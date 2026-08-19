@@ -20,8 +20,8 @@ worth reading before starting, particularly the RTSP one, which fixed a bug that
 silently corrupting recordings.
 
 **Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
-recorder and its CLI (35 files, ~9,800 lines). `CamWatch.Web` is four files and four pages
-(~3,400 lines). **Zero NuGet dependencies**, and worth keeping that way.
+recorder and its CLI (36 files, ~10,100 lines). `CamWatch.Web` is five files, five pages and a
+shared player (~5,200 lines). **Zero NuGet dependencies**, and worth keeping that way.
 
 **Working and verified against the live fleet:**
 
@@ -36,9 +36,10 @@ recorder and its CLI (35 files, ~9,800 lines). `CamWatch.Web` is four files and 
 | Live wall | `dotnet run --project CamWatch.Web` → http://127.0.0.1:5087 |
 | **Live video on the wall** | **6 of 14 cameras, MSE over WebSocket, verified at 1.000x wall clock with zero dropped frames** |
 | Clip archive | `/clips.html` and `clips` on the CLI; index beside the footage, thumbnails at the trigger |
+| **Reviewing footage** | **`/review.html`: a day timeline over both tiers, slow motion and slow reverse, frame stepping, a time-of-day clock — and it works on all 14 cameras** |
 | Health | `/health.html` and `config check --wire`; **14 of 14 healthy** |
 | Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls |
-| Self-test | **55 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **60 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -66,17 +67,45 @@ would drift, and the one in the UI would be the one people believed.
    silent. See "Trigger source selection". What remains of next-step 18 is the ONNX tier.
 3. ~~Clip index + thumbnails.~~ **Done 2026-08-19** - a file-based index beside the footage
    rather than the planned database, plus an archive browser at `/clips.html`.
-4. **Trigger topics and object classes in the settings UI** — the last CLI-only setting, and
+4. ~~Reviewing recorded footage.~~ **Done 2026-08-19** — `/review.html`: a timeline across both
+   tiers, slow motion and slow reverse, frame stepping, a time-of-day clock, and server-rendered
+   frames for the cameras this browser cannot decode, so it covers **all fourteen**. See
+   "Reviewing the footage".
+5. **Live video on the eight HEVC cameras — and it may be nearly free.** Building the review page
+   turned up something that contradicts an assumption this file has carried since the wall was
+   built: **this host's Chromium decodes every HEVC *substream* on the fleet through MSE.**
+   Measured directly, feeding recorded fMP4 segments into a `SourceBuffer`:
+
+   | Camera | Substream | MSE result |
+   |---|---|---|
+   | `.27` | 320x240 H265 | **played**, 2.5 s, no error |
+   | `.23` | 352x240 H265 | **played** |
+   | `.22` | 640x360 H265 | **played** |
+   | `.26` | 704x480 H265 | **played** |
+   | `.17` | 1024x480 H265 | **played** |
+
+   The 4K HEVC *main* stream still fails on the same machine, so the limit is picture size and
+   decoder level, **not the codec** — and `LiveStream` currently refuses every non-H.264 camera
+   by name, before ever trying. That refusal is the one place in this project that decides a
+   decode question by inspection instead of by attempting it, which is exactly the rule the rest
+   of the codebase is built on. Fixing it means: pick the depacketiser from the SDP rather than
+   rejecting, emit an `hvc1` sample entry (the recorder's writer already does), derive the
+   RFC 6381 codec string from the HEVC SPS (**the risky part — a wrong string makes
+   `addSourceBuffer` throw**), and leave the client's existing `video.onerror` → stills fallback
+   to catch viewers whose machines cannot. Note the decision is **per viewer machine**, so it has
+   to stay a real attempt with a fallback and must never become a server-side assumption.
+6. **Trigger topics and object classes in the settings UI** — the last CLI-only setting, and
    small. Everything else on the admin page is done.
-5. **A soak test.** See below; this is arguably the most valuable thing left, and it needs no
+7. **A soak test.** See below; this is arguably the most valuable thing left, and it needs no
    code, only patience.
-6. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence
+8. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence
    rules) to turn "something moved" into "a person moved". `PixelMotionDetector` is the seam it
    plugs into and `TriggerAudit` is the pattern for deciding whether to believe it.
-7. **A WebRTC relay** for the eight HEVC cameras, if their tiles are ever to move. **Held
-   deliberately, not forgotten:** it is the only remaining item that would add an external
-   process dependency *and* a transcode on the viewing path, and every other part of this
-   project has avoided both. That is the user's call to make, not a default to slide into.
+9. **A WebRTC relay** for the HEVC cameras, if their tiles are ever to move. **Held deliberately,
+   not forgotten** — and item 5 above may well have removed the reason for it entirely, since a
+   relay's whole purpose was to reach browsers that cannot decode HEVC and this one plainly can
+   at substream sizes. It remains the only outstanding item that would add an external process
+   dependency *and* a transcode on the viewing path. Try item 5 first; it costs nothing external.
 
 **Three things to be careful about:**
 
@@ -677,6 +706,144 @@ trigger audit can switch a camera over on its own.
 clips [camera] [--days n] [--all]     newest first, grouped by day
 ```
 
+## Reviewing the footage: `/review.html`
+
+Built 2026-08-19. The clip archive answers *"show me what triggered something"*. This answers the
+question the continuous tier exists for and nothing could ask until now: **"show me 14:20 to 14:40
+on that camera, whether or not anything decided it was worth recording"** — with slow motion in
+both directions, frame stepping, and a clock that reads the time of day rather than an offset into
+a file.
+
+Until this existed the continuous tier was **write-only**. Fourteen days of substream footage were
+being recorded, retained, costed and swept, and there was no way to look at any of it short of
+finding the file on disk. That is a strange thing for a safety net to be, and it is the gap this
+closes.
+
+**The timeline is the page.** A 24-hour ruler carrying both tiers at once: a bar for every
+continuous segment, a mark for every motion clip, and a playhead. Scroll zooms about the cursor,
+drag scrubs, and clicking a moment loads whichever file covers it — *which file that is, is
+CamWatch's problem and never the reviewer's*. Clips and segments are the same timeline because
+they are the same day: find the moment in the substream, then switch to the main stream for the
+detail, at the same wall clock.
+
+**A gap in the bar is time nothing was recorded, and it is never smoothed over.** Running off the
+end of a segment says so — `6m53s with nothing recorded — skipped to 13:43:18` — rather than
+sliding silently into the next one. The distinction between *nothing happened* and *nothing was
+recorded* is the entire difference between footage that exonerates and footage that misleads, and
+a review tool that blurs it is worse than no review tool.
+
+### Four things about playback that are not obvious
+
+**1. There is no reverse playback in HTML video.** A negative `playbackRate` is not implemented in
+any shipping browser, so backwards is done by seeking: every animation frame moves `currentTime`
+back by the elapsed wall clock times the rate. It therefore lands on the nearest decodable point,
+which means **reverse is exactly as smooth as the camera's keyframe interval** — the eight cameras
+now at a 1s GOP scrub cleanly, the four Reolinks at 1.7-2.5s and `.45` at 4s step. That is the
+encoder showing through, not a defect, and it is one more thing the GOP fix bought. A seek still
+in flight is never given another on top of it, or the decoder spends the whole time seeking and
+presents nothing.
+
+**2. The frame interval is measured, never assumed.** Main streams here run 4-20 fps and the
+substreams differ again, so a hard-coded 1/25s step would be wrong on every camera on this fleet.
+`requestVideoFrameCallback` times the frames the browser actually presents and the median gap is
+used, so one press of the step key really is one frame. Same rule as everywhere else here: the
+bitstream is ground truth, ONVIF and convention are hints.
+
+**3. The clock stops when the picture does.** In rendered-frame mode the playhead freezes the
+moment it outruns the buffer. A clock that carried on past the last frame would be putting a time
+under a picture from a different moment, which in an evidence tool is the one unforgivable bug.
+
+**4. Running out of frames while *paused* is not the same event as running out while playing.**
+Both look identical from inside the player - the buffer is empty - but the first is someone
+parking the playhead at the end of a segment, and jumping them seven minutes down the timeline for
+standing still is its own kind of lie. Only playback crosses a boundary. Found by testing, after
+the first version teleported a parked playhead.
+
+### The frame server, and what it is really for
+
+`FrameServer` renders runs of frames out of recorded footage as JPEG, and it is what takes review
+from six cameras to **all fourteen**.
+
+**The problem it solves is measured, not assumed.** This host's Chromium refuses `.23`'s 3840x2160
+HEVC clip with `DECODER_ERROR_NOT_SUPPORTED: GetVideoDecoderConfigCount failed` while FFmpeg
+decodes the same bytes without a single error — the failure CLAUDE.md has recorded since the
+recorder was written. Ten of fourteen cameras record HEVC main streams, so without this the clip
+tier is reviewable on four cameras and unreviewable on ten.
+
+**It does not break the no-transcode rule**, and the reason is worth stating precisely: that rule
+governs the *recording* path. Nothing rendered here is ever written to the archive, and the clip
+itself is still served untouched to anything that can play it. Review is also not real time, which
+is exactly why this is affordable and why a transcoding relay for the *live* wall still is not.
+
+**A run, not a frame — that is the whole trick.** The expensive part is the process launch and the
+seek, not the decoding. Measured on this fleet:
+
+| Request | Cost | Per frame |
+|---|---|---|
+| 1 frame, 352x240 HEVC substream | 70 ms | 70 ms |
+| **12 frames, 352x240 HEVC substream** | **121 ms** | **10 ms** |
+| 1 frame, 3840x2160 HEVC clip at 960 px | 377 ms | 377 ms |
+
+So two seconds of substream footage costs about one frame's worth of work, and the client buffers a
+run ahead of the playhead and shows the frames on its own clock. Concurrency is capped at a quarter
+of the cores: review happens while the recorder is running, and the recorder is the reason the
+footage exists at all.
+
+The client splits the run on JPEG start markers, which is safe because inside entropy-coded data
+every `FF` is followed by `00` — a bare `FF D8 FF` is always a real marker and never picture data.
+
+**Verified on live footage**, playing at ¼x with the browser's decoder entirely out of the loop:
+
+| Case | Result |
+|---|---|
+| `.23` substream, 352x240 HEVC, ¼x forward | 996 ms of footage in 4.0 s of wall clock (want 1000) |
+| `.23` substream, ¼x reverse | −1000 ms in 4.0 s |
+| Frame step | 167 ms — exactly 1/6 s, the rate that camera is pinned at |
+| `.23` **4K HEVC clip**, ¼x, rendered at 960x540 | 1246 ms in 5.0 s, no stall, 24 frames buffered |
+| Clip archive → "Open in review" → decode fails → frames | automatic, and it lands on the same moment |
+
+The switch to rendered frames is driven by **`video.onerror` — a real decode attempt** — never by
+a capability query, for the reason this file has recorded since the first HEVC clip:
+`canPlayType('...hvc1...')` answers `"probably"` on this very machine for files it then refuses.
+
+### The clip player got the same transport
+
+`/clips.html` no longer hands the browser's own control bar to an evidence file. Same speeds, same
+reverse, same frame stepping, a time-of-day clock, and a scale with the trigger marked on it — the
+implementation is shared (`wwwroot/review.js`), for the same reason `CameraHealth` is shared
+between the health page and `config check`. When the browser cannot decode a clip, the player links
+to the review page rather than growing a second copy of the frame path.
+
+One thing that fell out of this: **a clip with no sidecar has no length in the listing** — the
+archive deliberately refuses to launch ffprobe per clip to find one — so its scale would have
+collapsed to zero width. The file knows its own duration by the time metadata loads, and that is
+where the extent now comes from. Verified on `.20`'s un-indexed clip: 88 s recovered, scale
+`08:52:07 → 08:53:34`.
+
+### Segment durations, and why not the obvious answer
+
+A continuous segment carries no sidecar — it is written by the second, forever, and one sidecar per
+segment would be tens of thousands of files for the tier whose whole value is being cheap. ffprobe
+per segment is worse: a day of five-minute segments is 288 process launches for one page of
+timeline.
+
+So a segment ends **when it was last written to**, capped by the next segment's start. The obvious
+answers are both wrong, and the fleet proves it: `cam-32`'s six segments on 2026-08-19 have starts
+up to **3.8 hours apart** and not one of them runs longer than 99 seconds, because the recorder was
+started and stopped through the morning. Taking the next start as this one's end would have drawn
+six bars covering the whole morning and claimed footage that does not exist.
+
+### What is still limited
+
+- **The picture is only as good as the tier.** Continuous is the substream: 320x240 on `.27` and
+  `.45`, 352x240 on four more. For reading a plate or a face, switch to the clip — that is what the
+  tier toggle is for, and what the two-tier design was always for.
+- **Rendered-frame mode is not live.** It buffers ~2 s ahead, so a stall is possible on a 4K clip
+  at 4x or more. The clock stops rather than lying about it.
+- **Nothing above ½x is worth much on a 4 fps camera** — sixteen real frames a second means four
+  distinct pictures. The slow end is the useful end here, which is why the rate buttons are
+  crowded below 1x and thin above it.
+
 ## Motion detection for cameras that report none
 
 Built 2026-08-19. Four Reolinks advertise `RuleEngine/CellMotionDetector/Motion` but have never
@@ -1085,12 +1252,16 @@ argv, which is world-readable in the process list.
 - `ClipIndex.cs` — the archive, read from the footage tree: a sidecar per clip where one exists
   and a reconstruction from the file where it does not. Also the only place a clip id from a URL
   is turned into a path, so the traversal guard lives here and is pinned by the self-test.
-- `SelfTest.cs` — 55 checks; should still become a real test project. Now covers the event
+- `ContinuousIndex.cs` — the same idea for the continuous tier, and what makes the safety net
+  reviewable rather than merely stored. Segment lengths are derived from the last write rather
+  than from the nominal length or the next segment's start, and gaps between segments are kept
+  rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
+- `SelfTest.cs` — 60 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
-  retention's blast radius, the trigger audit's verdicts in both directions, and the archive
-  listing with and without an index entry.
+  retention's blast radius, the trigger audit's verdicts in both directions, the archive
+  listing with and without an index entry, and the continuous timeline's durations and gaps.
 
-`CamWatch.Web` is four files plus four pages, and it project-references the recorder so there is
+`CamWatch.Web` is five files plus five pages, and it project-references the recorder so there is
 one implementation of everything, never two:
 
 - `Program.cs` — the endpoints. Loopback-bound on purpose (see item 16).
@@ -1101,9 +1272,14 @@ one implementation of everything, never two:
   viewers as fragmented MP4. See the live-video section for what it cost to get right.
 - `ClipArchive.cs` — the archive: thumbnails rendered on first view and cached beside the clip,
   one render at a time per clip so a page of forty cards cannot spawn forty FFmpeg processes.
+- `FrameServer.cs` — the review path: runs of JPEG frames rendered out of recorded footage for
+  the cameras this browser cannot decode. A run rather than a frame, because the seek and the
+  process launch are the cost and the decoding is not. See the review section.
 
-Four pages: the wall at `/`, the archive at `/clips.html`, health at `/health.html`, and settings
-at `/settings.html`.
+Five pages: the wall at `/`, the archive at `/clips.html`, **review at `/review.html`**, health at
+`/health.html`, and settings at `/settings.html`. `wwwroot/review.js` is the shared transport —
+variable-speed playback both ways, frame stepping and the time-of-day scale — used by the review
+page and the clip player alike.
 
 ## Network notes
 
@@ -1545,13 +1721,20 @@ set every camera's TZ to the property's actual zone rather than the factory CST+
     *reduced* the wall's load on the fleet. It also found the Reolink stale-session bug, which
     was corrupting the recorder's timestamps too.
 
-    **What is left is only the HEVC half.** The other eight are HEVC on every profile and MSE
-    will not decode HEVC in most browsers — proven on this very host, where Chromium refused a
-    file FFmpeg decoded without error. They need either MediaMTX (MIT) as an RTSP→WebRTC relay
-    with a **substream-only** transcode (352x240-704x480 is cheap enough to be plausible;
-    transcoding their 4K main streams is not), or they stay on stills. The no-transcode rule
-    still holds for recording — any transcode there would be on the *viewing* path only, which
-    CLAUDE.md anticipated from the start.
+    **What is left is only the HEVC half — and the reason recorded here for holding it turns out
+    to be wrong on this host.** The claim was that MSE will not decode HEVC in most browsers,
+    "proven on this very host, where Chromium refused a file FFmpeg decoded without error". That
+    proof was on a **3840x2160** file. Measured again on 2026-08-19 while building the review
+    page, feeding recorded fMP4 *substream* segments straight into a `SourceBuffer`: **all five
+    HEVC substream sizes on this fleet played** — 320x240, 352x240, 640x360, 704x480, 1024x480 —
+    and only the 4K main stream still fails. The limit is picture size and decoder level, not the
+    codec.
+
+    So `LiveStream`'s blanket refusal of anything not H.264 is very likely costing eight cameras
+    their live tiles for no reason, and a MediaMTX relay with a substream transcode may not be
+    needed at all. See next-step 5 for what it would take and where the risk is. The general
+    lesson is the one this file already states and this refusal quietly broke: **decide a decode
+    question by attempting it, never by inspecting the codec name.**
 
     The clip archive browser is done too, at `/clips.html` - see "The clip archive".
 
@@ -1568,6 +1751,7 @@ set every camera's TZ to the property's actual zone rather than the factory CST+
     | Triggers: object classes, topic overrides | `ObjectClasses`, `TriggerTopics` |
     | Camera encoder: fps, GOP, bitrate | **done** - shares `CameraTuner` with `config tune`, verifies on the wire |
     | Health: reachable, codec agrees, GOP on wire | **done** - `/health.html`, shares `CameraHealth` with `config check` |
+    | Review: scrub a day, slow motion both ways, frame step | **done** - `/review.html`, shares `ContinuousIndex`/`ClipIndex` with the CLI |
 
     Two things the page must get right, both learned the hard way above: a storage figure
     shown next to the retention controls, because that is the number the admin is actually

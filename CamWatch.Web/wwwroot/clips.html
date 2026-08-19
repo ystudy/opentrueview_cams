@@ -91,12 +91,31 @@
   dialog::backdrop{background:rgba(8,12,16,.86)}
   .player{background:var(--tile);border-radius:8px;overflow:hidden;border:1px solid var(--line);
           display:flex;flex-direction:column}
-  .player video{max-width:92vw;max-height:80vh;display:block;background:#000}
+  .player video{max-width:92vw;max-height:66vh;display:block;background:#000}
   .pbar{display:flex;gap:1rem;align-items:center;padding:.7rem .9rem;background:var(--surface);flex-wrap:wrap}
   .pbar .nm{font-family:Saira,sans-serif;font-weight:600;font-size:1rem}
   .pbar .meta2{font-family:"IBM Plex Mono",monospace;font-size:.72rem;color:var(--muted)}
   .pbar .spacer{flex:1 1 auto}
   .warn{padding:.6rem .9rem;background:var(--signal-bg);color:var(--signal);font-size:.8rem}
+
+  /* the transport, shared with the review page */
+  .tbar{display:flex;gap:.5rem;align-items:center;padding:.55rem .7rem;flex-wrap:wrap;
+        background:var(--surface-2);border-top:1px solid var(--line-soft)}
+  .tbar .grp{display:flex;gap:.25rem;align-items:center}
+  .tbar button{padding:.35rem .55rem;min-width:2.1rem;text-align:center;font:inherit;font-size:.82rem;
+               border-radius:5px;border:1px solid var(--line);background:var(--surface);color:var(--ink);
+               cursor:pointer}
+  .tbar button:hover{border-color:var(--confirmed)}
+  .tbar button.on{background:var(--confirmed);border-color:var(--confirmed);color:#fff}
+  .tbar .rate{font-family:"IBM Plex Mono",monospace;font-size:.75rem}
+  .tbar .spacer{flex:1 1 auto}
+  .tbar .readout{font-family:"IBM Plex Mono",monospace;font-variant-numeric:tabular-nums;
+                 display:flex;flex-direction:column;line-height:1.2;text-align:right}
+  .tbar .readout .big{font-size:1.15rem;font-weight:600}
+  .tbar .readout .sub{font-size:.68rem;color:var(--muted)}
+  .scalewrap{padding:.3rem .7rem .6rem;background:var(--surface-2);border-top:1px solid var(--line-soft)}
+  canvas{width:100%;height:56px;display:block;cursor:crosshair;touch-action:none}
+  .hint{font-family:"IBM Plex Mono",monospace;font-size:.66rem;color:var(--muted);padding-top:.15rem}
 
   .empty{padding:3rem 1rem;text-align:center;color:var(--muted)}
   footer{border-top:1px solid var(--line);padding-top:1rem;color:var(--muted);font-size:.78rem;
@@ -118,6 +137,7 @@
       <label>From <input type="date" id="from"></label>
       <label>To <input type="date" id="to"></label>
       <a href="/"><button class="ghost" type="button">Live wall</button></a>
+      <a href="/review.html"><button class="ghost" type="button">Review</button></a>
       <a href="/health.html"><button class="ghost" type="button">Health</button></a>
       <a href="/settings.html"><button class="ghost" type="button">Settings</button></a>
     </div>
@@ -128,12 +148,36 @@
 
   <dialog id="play">
     <div class="player">
-      <video id="video" controls playsinline></video>
+      <video id="video" playsinline></video>
       <div class="warn" id="playWarn" hidden></div>
+
+      <div class="tbar">
+        <div class="grp">
+          <button type="button" id="back" title="Play backwards (J)">◀◀</button>
+          <button type="button" id="stepBack" title="One frame back (,)">◀|</button>
+          <button type="button" id="playPause" title="Play / pause (space)">▶</button>
+          <button type="button" id="stepFwd" title="One frame forward (.)">|▶</button>
+          <button type="button" id="fwd" title="Play forwards (L)">▶▶</button>
+        </div>
+        <div class="grp" id="rates"></div>
+        <div class="spacer"></div>
+        <div class="readout">
+          <span class="big" id="clock">--:--:--</span>
+          <span class="sub" id="sub"></span>
+        </div>
+      </div>
+
+      <div class="scalewrap">
+        <canvas id="scale"></canvas>
+        <p class="hint">The amber mark is the moment motion was reported — everything left of it is
+           pre-roll. Scroll to zoom, drag to scrub.</p>
+      </div>
+
       <div class="pbar">
         <span class="nm" id="playName"></span>
         <span class="meta2" id="playMeta"></span>
         <span class="spacer"></span>
+        <a id="playReview"><button class="ghost" type="button">Open in review</button></a>
         <a id="playDownload" download><button class="ghost" type="button">Save a copy</button></a>
         <button class="ghost" type="button" id="playClose">Close</button>
       </div>
@@ -148,6 +192,7 @@
   </footer>
 </div>
 
+<script src="/review.js"></script>
 <script>
 const $ = s => document.querySelector(s);
 let clips = [], cameras = [], current = null;
@@ -259,6 +304,71 @@ function cameraName(id) {
   return c ? (c.name || c.id) : id;
 }
 
+// ---------------------------------------------------------------- the player
+//
+// The same transport the review page uses, on the same footage: slow motion in both directions,
+// frame stepping, and a clock showing the time of day rather than an offset into a file. A
+// browser's own control bar has none of that, and "what time did this happen" is the first
+// question anyone asks of a clip.
+
+const video = $('#video');
+
+const transport = new CW.Transport(video, {
+  onTick: () => paintPlayer(),
+  onState: () => paintPlayer()
+});
+
+const scale = new CW.Scale($('#scale'), {
+  onSeek: at => {
+    if (!current) return;
+    transport.pause();
+    video.currentTime = Math.max(0, Math.min(current.seconds || video.duration || 0,
+      (at - new Date(current.started).getTime()) / 1000));
+  }
+});
+
+for (const rate of CW.RATES) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'rate';
+  b.dataset.rate = rate;
+  b.textContent = rate === 0.125 ? '⅛x' : rate === 0.25 ? '¼x' : rate === 0.5 ? '½x' : `${rate}x`;
+  b.title = `${rate}x`;
+  b.addEventListener('click', () => transport.setRate(rate));
+  $('#rates').append(b);
+}
+
+$('#playPause').addEventListener('click', () => transport.toggle());
+$('#fwd').addEventListener('click', () => { transport.setDirection(1); transport.play(); });
+$('#back').addEventListener('click', () => { transport.setDirection(-1); transport.play(); });
+$('#stepFwd').addEventListener('click', () => transport.stepBy(1));
+$('#stepBack').addEventListener('click', () => transport.stepBy(-1));
+
+// Only while the player is open, so the arrow keys still belong to the archive behind it.
+CW.bindKeys(() => $('#play').open ? transport : null);
+
+function paintPlayer() {
+  if (!current) return;
+
+  const start = new Date(current.started).getTime();
+  const at = start + video.currentTime * 1000;
+
+  $('#playPause').textContent = transport.playing ? '❚❚' : '▶';
+  $('#back').classList.toggle('on', transport.playing && transport.direction < 0);
+  $('#fwd').classList.toggle('on', transport.playing && transport.direction > 0);
+  for (const b of document.querySelectorAll('#rates button'))
+    b.classList.toggle('on', Number(b.dataset.rate) === transport.rate);
+
+  scale.position = at;
+  scale.draw();
+
+  $('#clock').textContent = CW.clock(at);
+  $('#sub').textContent =
+    `${transport.direction < 0 ? '◀' : '▶'} ${transport.rate === 1 ? '1x' : transport.rate + 'x'} · ` +
+    (transport.fps ? `${transport.fps.toFixed(1)} fps` : 'measuring…') +
+    ` · ${(video.currentTime - (current.triggerAt || 0)).toFixed(1)}s from the trigger`;
+}
+
 function open(id) {
   const c = clips.find(c => c.id === id);
   if (!c) return;
@@ -274,41 +384,71 @@ function open(id) {
   $('#playDownload').href = url;
   $('#playDownload').setAttribute('download', c.id.split('/').pop());
 
-  const v = $('#video');
-  v.src = url;
+  const start = new Date(c.started).getTime();
+  const day = c.id.split('/')[1];
+
+  // The review page can render this clip's frames on the NVR, which is the only way to see it at
+  // all when the browser has no decoder for it - so the way out of a failed decode is a link,
+  // not a second implementation of the frame path here.
+  $('#playReview').href =
+    `/review.html?camera=${encodeURIComponent(c.camera)}&date=${day}` +
+    `&at=${Math.round(start + (c.triggerAt || 0) * 1000)}&tier=clip`;
+
+  scale.viewStart = 0; scale.viewEnd = 0;   // a new clip gets its own extent, not the last one's
+  scale.set({
+    start,
+    end: start + (c.seconds || 0) * 1000,
+    spans: [{ from: start, to: start + (c.seconds || 0) * 1000 }],
+    markers: c.triggerAt > 0
+      ? [{ from: start + c.triggerAt * 1000, to: start + c.triggerAt * 1000 + 400 }]
+      : []
+  });
+
+  video.src = url;
 
   // The one moment in the clip known to be worth seeing. Everything before it is pre-roll of a
   // scene where nothing has happened yet, so starting at zero shows an empty frame every time.
-  v.addEventListener('loadedmetadata', () => {
-    if (c.triggerAt > 0 && c.triggerAt < v.duration) v.currentTime = Math.max(0, c.triggerAt - 1);
-    v.play().catch(() => {});
+  video.addEventListener('loadedmetadata', () => {
+    // A clip with no sidecar has no length in the listing - the archive deliberately refuses to
+    // launch ffprobe per clip to find one. The file itself knows, and by now it has said so, so
+    // the scale gets its real extent rather than collapsing to a zero-width day.
+    if (!(c.seconds > 0) && video.duration > 0) {
+      c.seconds = video.duration;
+      scale.viewStart = 0; scale.viewEnd = 0;
+      scale.set({ end: start + c.seconds * 1000, spans: [{ from: start, to: start + c.seconds * 1000 }] });
+    }
+
+    if (c.triggerAt > 0 && c.triggerAt < video.duration) video.currentTime = Math.max(0, c.triggerAt - 1);
+    transport.setRate(1);
+    transport.setDirection(1);
+    transport.play();
+    paintPlayer();
   }, { once: true });
 
   // Ten of the fourteen cameras record HEVC, and browser H.265 playback rides on hardware decode
   // this machine may not have. Say so plainly rather than showing a black rectangle - the file is
-  // fine, and 'Save a copy' still gets it to something that can play it.
+  // fine, and both the review page and 'Save a copy' still get you the picture.
   $('#playWarn').hidden = true;
-  v.onerror = () => {
+  video.onerror = () => {
     $('#playWarn').hidden = false;
     $('#playWarn').textContent =
       `This browser could not decode ${c.codec ?? 'this clip'}. The file itself is fine — ` +
-      `save a copy and open it in VLC, or view it on a machine with hardware ${c.codec ?? 'HEVC'} decoding.`;
+      `open it in review, where the NVR renders the frames, or save a copy for VLC.`;
   };
 
   $('#play').showModal();
 }
 
 function close() {
-  const v = $('#video');
-  v.pause();
-  v.removeAttribute('src');
-  v.load();
+  transport.pause();
+  video.removeAttribute('src');
+  video.load();
   current = null;
   $('#play').close();
 }
 
 $('#playClose').addEventListener('click', close);
-$('#play').addEventListener('close', () => { const v = $('#video'); v.pause(); v.removeAttribute('src'); });
+$('#play').addEventListener('close', () => { transport.pause(); video.removeAttribute('src'); });
 $('#play').addEventListener('click', e => { if (e.target.id === 'play') close(); });
 
 for (const id of ['#camera', '#from', '#to'])

@@ -27,6 +27,7 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 builder.Services.AddSingleton<CamWatch.Web.SnapshotProxy>();
 builder.Services.AddSingleton<CamWatch.Web.LiveStreamHub>();
 builder.Services.AddSingleton<CamWatch.Web.ClipArchive>();
+builder.Services.AddSingleton<CamWatch.Web.FrameServer>();
 
 var app = builder.Build();
 
@@ -188,6 +189,108 @@ app.MapGet("/api/clips/video", (string id) =>
     // enableRangeProcessing is what makes seeking work at all: without it the browser has to
     // pull a 50 MB clip from the start to show a frame in the middle.
     return Results.File(clip.Path, "video/mp4", enableRangeProcessing: true);
+});
+
+// ------------------------------------------------------- the continuous timeline
+//
+// The clip archive answers "show me what triggered something". This answers the harder question,
+// which is the one the continuous tier exists for: "show me 14:20 to 14:40 on that camera, whether
+// or not anything decided it was worth recording". Everything here is per camera and per day,
+// because that is exactly one directory on disk.
+
+/// Which days this camera has continuous footage for, so the page never offers an empty day.
+app.MapGet("/api/continuous/days", (string camera) =>
+{
+    if (!CamWatchConfig.Exists()) return Results.NotFound();
+
+    var config = CamWatchConfig.Load();
+    if (config.Find(camera) is not { } cam) return Results.NotFound(new { errors = new[] { $"No camera '{camera}'." } });
+
+    return Results.Ok(new
+    {
+        camera = cam.Id,
+        days = ContinuousIndex.DaysWithFootage(config, cam.Id).Select(d => d.ToString("yyyy-MM-dd"))
+    });
+});
+
+/// One camera, one day: the segments, and the clips of the same day as markers on the same scale.
+app.MapGet("/api/continuous", (string camera, string date) =>
+{
+    if (!CamWatchConfig.Exists()) return Results.NotFound();
+
+    var config = CamWatchConfig.Load();
+    if (config.Find(camera) is not { } cam) return Results.NotFound(new { errors = new[] { $"No camera '{camera}'." } });
+
+    if (!DateOnly.TryParseExact(date, "yyyy-MM-dd", out var day))
+        return Results.BadRequest(new { errors = new[] { "date must be yyyy-MM-dd." } });
+
+    var segments = ContinuousIndex.Query(config, cam.Id, day);
+
+    // The clips of the same day belong on the same timeline. A reviewer scrubbing the safety net
+    // is trying to find out whether anything happened, and the moments the recorder already
+    // decided something did are the first places worth looking.
+    var clips = ClipIndex.Query(config, cam.Id, day, day, limit: 2000);
+
+    return Results.Ok(new
+    {
+        camera = new { cam.Id, cam.Name },
+        date = day.ToString("yyyy-MM-dd"),
+        view = cam.View?.Summary,
+
+        // The frame rate each tier was pinned at. The reviewer's client needs it to ask for
+        // frames at the rate the camera actually recorded: asking for more renders duplicates,
+        // asking for fewer silently skips past the frame someone is looking for.
+        substream = cam.View is null ? null : new { cam.View.Codec, cam.View.Fps, cam.View.Width, cam.View.Height },
+        mainstream = cam.Record is null ? null : new { cam.Record.Codec, cam.Record.Fps, cam.Record.Width, cam.Record.Height },
+        segments = segments.Select(s => new { s.Id, s.Started, s.Seconds, s.Bytes }),
+        clips = clips.Select(c => new
+        {
+            c.Id, c.Started, c.Seconds, c.TriggerAt, c.Trigger, c.Codec, indexed = c.FromSidecar
+        })
+    });
+});
+
+/// A segment, range-served, exactly as a clip is: seeking inside it must not refetch it.
+app.MapGet("/api/continuous/video", (string id) =>
+{
+    if (!CamWatchConfig.Exists()) return Results.NotFound();
+    if (ContinuousIndex.Find(CamWatchConfig.Load(), id) is not { } segment) return Results.NotFound();
+
+    return Results.File(segment.Path, "video/mp4", enableRangeProcessing: true);
+});
+
+/// A run of frames as JPEG, for the footage this browser cannot decode. See FrameServer for why
+/// this is a run rather than a frame, and why it does not contradict the no-transcode rule.
+app.MapGet("/api/frames", async (
+    string id, double t, CamWatch.Web.FrameServer frames, HttpContext http, CancellationToken ct,
+    int n = 8, double fps = 6, int w = 640) =>
+{
+    if (!CamWatchConfig.Exists()) return Results.NotFound();
+    if (CamWatch.Web.FrameServer.Resolve(CamWatchConfig.Load(), id) is not { } path) return Results.NotFound();
+
+    // Bounded because these are process launches. The ceiling on a run is what stops one request
+    // occupying a core for a minute; the floor on fps stops a run covering half an hour of
+    // footage in eight frames and looking like a stall.
+    var run = await frames.RunAsync(
+        path,
+        Math.Max(0, t),
+        Math.Clamp(n, 1, 48),
+        Math.Clamp(fps, 0.5, 30),
+        Math.Clamp(w, 160, 1920),
+        ct);
+
+    if (run is null) return Results.NoContent();
+
+    // The client needs to know what it is looking at to put a clock on each frame, and it cannot
+    // read that out of a JPEG.
+    http.Response.Headers["X-Frame-Start"] = t.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+    http.Response.Headers["X-Frame-Fps"] = fps.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+
+    // Footage never changes once written, so a run is cacheable exactly as a thumbnail is - which
+    // is what makes scrubbing back over ground already covered free.
+    http.Response.Headers.CacheControl = "private, max-age=3600";
+
+    return Results.File(run, CamWatch.Web.FrameServer.ContentType);
 });
 
 // ---------------------------------------------------------------- reading

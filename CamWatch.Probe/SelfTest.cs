@@ -55,6 +55,7 @@ public static class SelfTest
         Console.WriteLine("\n== Clip archive ==\n");
 
         TheArchiveListsClipsWithAndWithoutAnIndexEntry();
+        TheTimelineMeasuresSegmentsAndKeepsTheGaps();
 
         Console.WriteLine("\n== Pre-roll accuracy vs keyframe interval ==\n");
         Console.WriteLine("  GOP      requested   actual clip start   overshoot");
@@ -608,6 +609,90 @@ public static class SelfTest
             Check("and a crafted id resolves to nothing",
                 hostile.All(h => ClipIndex.Find(config, h) is null),
                 string.Join(" | ", hostile.Where(h => ClipIndex.Find(config, h) is not null)));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// The continuous timeline: how long each segment is held to run, and - the part that matters
+    /// for review - that the space between two of them survives as a gap. A timeline that smoothed
+    /// segments into one bar would tell a reviewer they had looked at a stretch of the day that
+    /// was never recorded, which is the worst thing an evidence tool can do.
+    /// </summary>
+    private static void TheTimelineMeasuresSegmentsAndKeepsTheGaps()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new CamWatchConfig
+            {
+                Storage = new StorageOptions { Root = root },
+                Cameras = { new CameraConfig { Id = "cam-32", Host = "192.168.20.32" } }
+            };
+
+            var today = DateTime.Today;
+            var day = DateOnly.FromDateTime(today);
+            var dir = Path.Combine(root, "cam-32", day.ToString("yyyy-MM-dd"), CamWatchConfig.ContinuousFolder);
+            Directory.CreateDirectory(dir);
+
+            // Three segments: two a minute and a half long, and a nineteen-minute gap between the
+            // second and the third. This is the real shape measured on cam-32, where the recorder
+            // was started and stopped several times in a morning.
+            void Segment(string time, double seconds)
+            {
+                var path = Path.Combine(dir, $"cont-{today:yyyyMMdd}-{time}.mp4");
+                File.WriteAllBytes(path, new byte[1024]);
+                File.SetLastWriteTime(path,
+                    DateTime.ParseExact($"{today:yyyyMMdd}-{time}", "yyyyMMdd-HHmmss", null).AddSeconds(seconds));
+            }
+
+            Segment("083021", 90);
+            Segment("083321", 96);
+            Segment("085148", 97);
+
+            // Not a segment, and a clip sitting in the day folder above must not be picked up either.
+            File.WriteAllText(Path.Combine(dir, "notes.txt"), "not footage");
+
+            var segments = ContinuousIndex.Query(config, "cam-32", day);
+
+            Check("every segment is listed, oldest first and nothing else",
+                segments.Count == 3 && segments[0].Started < segments[1].Started,
+                $"count={segments.Count}");
+
+            Check("a segment runs until it was last written, not until the next one starts",
+                Math.Abs(segments[0].Seconds - 90) < 1.5 && Math.Abs(segments[1].Seconds - 96) < 1.5,
+                $"{segments[0].Seconds:0.#}s, {segments[1].Seconds:0.#}s");
+
+            Check("so the gap between segments survives as a gap",
+                (segments[2].Started - segments[1].Ended).TotalMinutes > 16,
+                $"{(segments[2].Started - segments[1].Ended).TotalMinutes:0.#} minutes");
+
+            Check("the day is offered because it has footage",
+                ContinuousIndex.DaysWithFootage(config, "cam-32").Contains(day));
+
+            Check("a segment is addressable by a stable id",
+                ContinuousIndex.Find(config, segments[0].Id)?.Path == segments[0].Path, segments[0].Id);
+
+            // The id arrives from a URL, so it is hostile until proven otherwise - the same rule
+            // and the same shapes as the clip archive's.
+            var dayText = day.ToString("yyyy-MM-dd");
+            string[] hostile =
+            [
+                $"cam-32/{dayText}/continuous/../../../../windows/win.ini",
+                $"cam-32/{dayText}/clips/cont-{today:yyyyMMdd}-083021.mp4",
+                $"cam-99/{dayText}/continuous/cont-{today:yyyyMMdd}-083021.mp4",
+                $"cam-32/not-a-date/continuous/cont-{today:yyyyMMdd}-083021.mp4",
+                $"cam-32/{dayText}/continuous/notcont-083021.mp4",
+                $"cam-32/{dayText}/continuous/cont-{today:yyyyMMdd}-083021.txt"
+            ];
+
+            Check("and a crafted id resolves to nothing",
+                hostile.All(h => ContinuousIndex.Find(config, h) is null),
+                string.Join(" | ", hostile.Where(h => ContinuousIndex.Find(config, h) is not null)));
         }
         finally
         {
