@@ -14,7 +14,7 @@ Two deliverables:
 Last updated **2026-08-19**. Everything below this section is the accumulated detail; this is
 the state of play.
 
-**Two projects.** `CamWatch.Probe` is the recorder and its CLI (33 files). `CamWatch.Web` is
+**Two projects.** `CamWatch.Probe` is the recorder and its CLI (34 files). `CamWatch.Web` is
 the settings page and live wall. About 9,300 lines total, zero NuGet dependencies.
 
 **Working and verified against the live fleet:**
@@ -49,7 +49,8 @@ the settings page and live wall. About 9,300 lines total, zero NuGet dependencie
    silent. See "Trigger source selection". What remains of next-step 18 is the ONNX tier.
 3. ~~Clip index + thumbnails.~~ **Done 2026-08-19** - a file-based index beside the footage
    rather than the planned database, plus an archive browser at `/clips.html`.
-4. Remaining settings pages: cameras add/remove, passwords, trigger topics, encoder controls.
+4. Remaining settings pages: **cameras add/remove**, trigger topics, encoder controls. Passwords,
+   motion mode and the health view are done - see "The health page".
 5. **A WebRTC relay** for the eight HEVC cameras, if their tiles are ever to move. Everything
    else is done; this is the only remaining gap on the wall.
 
@@ -456,6 +457,62 @@ distinction the per-camera map could not express even when it was not throwing.
 Two general shapes worth keeping: *a nicety must not be able to break the picture*, and *an
 aggregation that discards a key is a bug waiting for the second key to arrive.*
 
+## The health page, and one implementation of "is this camera working"
+
+Built 2026-08-19. `/health.html` in the browser, `config check [camera] [--wire]` on the command
+line, and **both run the same code** — `CameraHealth.InspectAsync`. Two implementations of "is
+this camera healthy" would drift, and the one in the UI would be the one people believed.
+
+**Everything it reports is measured against the camera, never read back from it.** That is the
+standing rule here and it has now been paid for four times — the codec, the picture size, the
+keyframe interval, and the GOP that `.45` accepted and never applied. A health page that echoed
+ONVIF's own claims would confidently show a 1s GOP on a camera sending 4s, which is worse than
+showing nothing at all.
+
+Six checks per camera: password readable, ONVIF answering, the SDP codec against what is stored,
+whether an event service exists, whether there is a substream, and — only when asked — the
+keyframe interval measured on the wire.
+
+**Failures and notes are different things, and the split is deliberate:**
+
+- **ONVIF being down is a note, not a failure.** A camera whose ONVIF has fallen over — `.17`
+  does this — still streams, and the recorder is built to keep the safety net running when it
+  does. Marking that red would train people to ignore red.
+- **A codec disagreement is a failure.** Recording it produces clips that only fail on playback,
+  months later, when someone needs them.
+- **No event service is a note**, and the advice depends on what is already configured: a camera
+  already on pixel detection is covered, one that is not gets told to be.
+
+**The keyframe measurement is opt-in because it is the only check that costs the fleet
+anything** — twelve seconds of main stream per camera, against cameras that are also recording.
+Without it the whole fleet checks in about 25 seconds.
+
+Verified on the live fleet: **14 of 14 healthy**, and `--wire` on `.45` reproduces the documented
+lie exactly:
+
+```
+keyframes  .   4.00s on the wire, 4.1 fps - the config says 1.00s
+               this camera accepted a setting it never applied, so pre-roll will overshoot
+               by up to 4.0s. It needs changing in its own web UI, or a reboot
+```
+
+That ordering matters: the disagreement is reported *before* the plain "your GOP is too long"
+warning, because it is the more dangerous finding. A camera that is simply slow can be tuned; a
+camera that reports success and does nothing will silently keep a wrong pre-roll assumption in
+the config forever.
+
+Two more things the settings page can now do, both of which had been CLI-only:
+
+- **`motionMode` and the pixel threshold per camera.** Newly worth surfacing, because `auto` is
+  now a real choice rather than the absence of one. The threshold is shown as a percentage,
+  because "0.25% of the frame" is what it means to a person, and stored as a fraction, because
+  that is what the detector compares against.
+- **Password entry.** One way only: `/api/settings` has never carried a password value and still
+  does not, so there is nothing to prefill and nothing to leak into a cached page. An empty
+  password is accepted as a real value rather than refused — the four Reolinks genuinely have
+  none, which is the same distinction `Secret` already draws. Loopback binding is doing real work
+  for this endpoint in particular.
+
 ## The clip archive
 
 Built 2026-08-19 — next-step 13. `clips` on the command line, `/clips.html` in the browser.
@@ -730,7 +787,7 @@ dotnet run -- config set <key> <value>     site setting; three words for a per-c
 dotnet run -- config passwd <cam>          re-enter a password  [--machine] [--env VAR]
 dotnet run -- config rescan [cam|all]      re-read profiles after changing camera settings
 dotnet run -- config tune <cam|all> --gop auto [--apply]   write fps/GOP/bitrate to the camera
-dotnet run -- config check [cam]           validate, then actually connect to every camera
+dotnet run -- config check [cam] [--wire]  validate, then actually connect to every camera
 
 Recording
 dotnet run -- run [cam...] [--for secs]    record the fleet: motion clips + continuous substream
@@ -911,6 +968,9 @@ argv, which is world-readable in the process list.
   pixel detection as the instrument, and promotes the observer to a trigger when the camera is
   shown to be silent. Pure and clock-injected, so the self-test can drive nine hours through it
   in a millisecond. See "Trigger source selection".
+- `CameraHealth.cs` — the one implementation of "is this camera working", shared by `config check`
+  and the health page. Everything it reports is measured on the wire; nothing is read back from
+  the camera's own settings.
 - `ClipIndex.cs` — the archive, read from the footage tree: a sidecar per clip where one exists
   and a reconstruction from the file where it does not. Also the only place a clip id from a URL
   is turned into a path, so the traversal guard lives here and is pinned by the self-test.
@@ -919,7 +979,7 @@ argv, which is world-readable in the process list.
   retention's blast radius, the trigger audit's verdicts in both directions, and the archive
   listing with and without an index entry.
 
-`CamWatch.Web` is four files plus three pages, and it project-references the recorder so there is
+`CamWatch.Web` is four files plus four pages, and it project-references the recorder so there is
 one implementation of everything, never two:
 
 - `Program.cs` — the endpoints. Loopback-bound on purpose (see item 16).
@@ -930,6 +990,9 @@ one implementation of everything, never two:
   viewers as fragmented MP4. See the live-video section for what it cost to get right.
 - `ClipArchive.cs` — the archive: thumbnails rendered on first view and cached beside the clip,
   one render at a time per clip so a page of forty cards cannot spawn forty FFmpeg processes.
+
+Four pages: the wall at `/`, the archive at `/clips.html`, health at `/health.html`, and settings
+at `/settings.html`.
 
 ## Network notes
 
@@ -1386,13 +1449,14 @@ set every camera's TZ to the property's actual zone rather than the factory CST+
 
     | Page | Backing |
     |---|---|
-    | Cameras: add, rename, enable/disable, password | `config add` / `set` / `passwd` |
+    | Cameras: rename, enable/disable, **password** | done - add/remove still CLI-only |
     | Per-camera recording: pre/post/merge, max clip | `RecordingOverrides`, per camera or site |
     | Continuous: on/off, segment length | `Tuning.Continuous`, `SegmentMinutes` |
     | Retention: clip days, continuous days, free floor | `StorageOptions` |
+    | **Motion mode + pixel threshold** | done |
     | Triggers: object classes, topic overrides | `ObjectClasses`, `TriggerTopics` |
     | Camera encoder: fps, GOP, bitrate | `config tune` — writes to the camera, needs `--verify` |
-    | Health: reachable, codec agrees, GOP on wire, disk | `config check` + `GopProbe` |
+    | Health: reachable, codec agrees, GOP on wire | **done** - `/health.html`, shares `CameraHealth` with `config check` |
 
     Two things the page must get right, both learned the hard way above: a storage figure
     shown next to the retention controls, because that is the number the admin is actually

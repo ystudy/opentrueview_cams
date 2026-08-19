@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CamWatch Health</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --ground:#EDF0F3; --surface:#FFFFFF; --surface-2:#F5F7F9;
+    --ink:#101922; --ink-2:#34434F; --muted:#5A6A77;
+    --line:#D3DAE0; --line-soft:#E4E9ED;
+    --signal:#B4720C; --signal-bg:#FBF0DC;
+    --confirmed:#0B6E78; --confirmed-bg:#DDEFF1;
+    --refused:#9E3B26; --refused-bg:#F7E4DF;
+    --tile:#1A2229; --focus:#0B6E78;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground:#0F151A; --surface:#182128; --surface-2:#1E2931;
+      --ink:#E2E9EE; --ink-2:#BAC7D1; --muted:#8B9BA8;
+      --line:#2C3A45; --line-soft:#232F38;
+      --signal:#E5A33C; --signal-bg:#3A2B12;
+      --confirmed:#3FB5C0; --confirmed-bg:#0F3238;
+      --refused:#DC7357; --refused-bg:#3A1F17;
+      --tile:#0A0E12; --focus:#3FB5C0;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground:#0F151A; --surface:#182128; --surface-2:#1E2931;
+    --ink:#E2E9EE; --ink-2:#BAC7D1; --muted:#8B9BA8;
+    --line:#2C3A45; --line-soft:#232F38;
+    --signal:#E5A33C; --signal-bg:#3A2B12;
+    --confirmed:#3FB5C0; --confirmed-bg:#0F3238;
+    --refused:#DC7357; --refused-bg:#3A1F17;
+    --tile:#0A0E12; --focus:#3FB5C0;
+  }
+
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--ground);color:var(--ink);
+       font-family:"IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;font-size:.95rem;line-height:1.5;
+       -webkit-font-smoothing:antialiased}
+  .wrap{max-width:1100px;margin:0 auto;padding:1.5rem 1.25rem 4rem;display:flex;flex-direction:column;gap:1.5rem}
+  h1{font-family:Saira,sans-serif;font-size:1.7rem;font-weight:700;letter-spacing:-.02em;margin:0;line-height:1.1}
+  p{margin:0}
+  .eyebrow{font-family:"IBM Plex Mono",monospace;font-size:.72rem;letter-spacing:.14em;
+           text-transform:uppercase;color:var(--muted);margin:0}
+  a{color:var(--confirmed)}
+
+  header{display:flex;flex-wrap:wrap;gap:1rem 1.5rem;align-items:flex-end;justify-content:space-between;
+         border-bottom:1px solid var(--line);padding-bottom:1rem}
+  .titles{display:flex;flex-direction:column;gap:.25rem}
+  .controls{display:flex;gap:.9rem;align-items:center;flex-wrap:wrap}
+  .controls label{display:flex;align-items:center;gap:.45rem;font-size:.8rem;color:var(--ink-2)}
+  button.ghost,button.save{font:inherit;font-size:.82rem;padding:.4rem .75rem;border-radius:5px;
+        border:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer}
+  button.save{background:var(--confirmed);border-color:var(--confirmed);color:#fff;font-weight:600}
+  button:disabled{opacity:.55;cursor:default}
+  button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+  .status{font-family:"IBM Plex Mono",monospace;font-size:.75rem;color:var(--muted)}
+  .status b{color:var(--confirmed);font-weight:600}
+  .status i{color:var(--refused);font-style:normal;font-weight:600}
+  .status s{color:var(--signal);text-decoration:none;font-weight:600}
+
+  .note{background:var(--surface-2);border:1px solid var(--line-soft);border-radius:7px;
+        padding:.7rem .9rem;font-size:.82rem;color:var(--ink-2)}
+
+  .cams{display:flex;flex-direction:column;gap:.6rem}
+  .cam{border:1px solid var(--line);border-radius:7px;background:var(--surface);overflow:hidden}
+  .cam > .head{display:flex;align-items:center;gap:.7rem;padding:.6rem .8rem;flex-wrap:wrap}
+  .cid{font-family:"IBM Plex Mono",monospace;font-size:.78rem;color:var(--muted);min-width:5.5rem}
+  .cname{font-weight:600;flex:1 1 12rem}
+  .chost{font-family:"IBM Plex Mono",monospace;font-size:.75rem;color:var(--muted)}
+
+  .pill{font-family:"IBM Plex Mono",monospace;font-size:.68rem;letter-spacing:.05em;text-transform:uppercase;
+        padding:.15rem .45rem;border-radius:99px;font-weight:600}
+  .pill.ok{background:var(--confirmed-bg);color:var(--confirmed)}
+  .pill.warn{background:var(--signal-bg);color:var(--signal)}
+  .pill.fail{background:var(--refused-bg);color:var(--refused)}
+  .pill.idle{background:var(--surface-2);color:var(--muted)}
+
+  table{width:100%;border-collapse:collapse;font-size:.82rem}
+  tbody tr{border-top:1px solid var(--line-soft)}
+  td{padding:.4rem .8rem;vertical-align:top}
+  td.n{font-family:"IBM Plex Mono",monospace;color:var(--muted);width:7rem}
+  td.s{width:4.5rem}
+  td.d{font-family:"IBM Plex Mono",monospace;word-break:break-word}
+  .advice{display:block;color:var(--signal);font-family:"IBM Plex Sans",sans-serif;font-size:.78rem;margin-top:.15rem}
+  .advice code{font-family:"IBM Plex Mono",monospace;background:var(--signal-bg);padding:0 .25rem;border-radius:3px}
+
+  footer{border-top:1px solid var(--line);padding-top:1rem;color:var(--muted);font-size:.78rem;
+         display:flex;flex-direction:column;gap:.3rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="titles">
+      <p class="eyebrow"><a href="/" style="color:inherit">&larr; Live wall</a> ·
+         <a href="/clips.html" style="color:inherit">Clips</a> ·
+         <a href="/settings.html" style="color:inherit">Settings</a></p>
+      <h1>Health</h1>
+      <p class="status" id="status">ready</p>
+    </div>
+
+    <div class="controls">
+      <label><input type="checkbox" id="wire"> Measure keyframes on the wire</label>
+      <button class="save" id="run" type="button">Check all cameras</button>
+    </div>
+  </header>
+
+  <div class="note" id="wirenote">
+    Everything here is measured against the camera, not read back from its own settings. That is
+    the standing rule on this fleet: the codec, the picture size and the keyframe interval have
+    each been reported one way over ONVIF and contradicted by the actual stream.
+    <b>Measuring keyframes</b> opens the main stream for twelve seconds per camera, which is the
+    only check here that puts real load on a camera that is also recording — so it is off unless
+    you ask for it.
+  </div>
+
+  <div class="cams" id="cams"></div>
+
+  <footer>
+    <p>Cameras are checked one at a time. Fourteen simultaneous connections to a fleet that is
+       already carrying two recorder sessions and two from Blue Iris is load for no benefit.</p>
+  </footer>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+let cameras = [], running = false;
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c =>
+    ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]);
+}
+
+// Advice is our own text and often contains a command worth making obvious.
+function advice(a) {
+  const m = String(a).match(/^(.*?)(config [^\s].*)$/);
+  return m ? `${esc(m[1])}<code>${esc(m[2])}</code>` : esc(a);
+}
+
+async function boot() {
+  let s;
+  try { s = await (await fetch('/api/settings')).json(); }
+  catch { $('#status').textContent = 'Could not reach the CamWatch service.'; return; }
+
+  if (!s.configured || !s.cameras.length) {
+    $('#status').textContent = 'No cameras configured yet.';
+    return;
+  }
+
+  cameras = s.cameras.filter(c => c.enabled);
+  render();
+  $('#status').textContent = `${cameras.length} enabled camera(s). Nothing checked yet.`;
+}
+
+function render() {
+  $('#cams').innerHTML = cameras.map(c => `
+    <div class="cam" data-id="${esc(c.id)}">
+      <div class="head">
+        <span class="cid">${esc(c.id)}</span>
+        <span class="cname">${esc(c.name)}</span>
+        <span class="chost">${esc(c.host)}</span>
+        <span class="pill idle" data-pill>not checked</span>
+      </div>
+      <table hidden><tbody data-rows></tbody></table>
+    </div>`).join('');
+}
+
+async function runAll() {
+  if (running) return;
+  running = true;
+  $('#run').disabled = true;
+
+  const wire = $('#wire').checked;
+  let ok = 0, warn = 0, bad = 0, done = 0;
+
+  for (const c of cameras) {
+    const el = document.querySelector(`.cam[data-id="${CSS.escape(c.id)}"]`);
+    const pill = el.querySelector('[data-pill]');
+    pill.className = 'pill idle';
+    pill.textContent = 'checking…';
+
+    $('#status').innerHTML = `checking <b>${esc(c.id)}</b> — ${done}/${cameras.length} done`;
+
+    let r;
+    try {
+      const res = await fetch(`/api/health/${encodeURIComponent(c.id)}?wire=${wire}`);
+      if (!res.ok) throw new Error(res.status);
+      r = await res.json();
+    } catch (e) {
+      pill.className = 'pill fail';
+      pill.textContent = 'unreachable';
+      el.querySelector('table').hidden = false;
+      el.querySelector('[data-rows]').innerHTML =
+        `<tr><td class="n">service</td><td class="s"><span class="pill fail">fail</span></td>` +
+        `<td class="d">the CamWatch service could not run this check (${esc(e.message)})</td></tr>`;
+      bad++; done++;
+      continue;
+    }
+
+    const state = !r.healthy ? 'fail' : r.hasWarnings ? 'warn' : 'ok';
+    pill.className = 'pill ' + state;
+    pill.textContent = state === 'ok' ? 'healthy' : state === 'warn' ? 'works, with notes' : 'not recording';
+
+    el.querySelector('table').hidden = false;
+    el.querySelector('[data-rows]').innerHTML = r.checks.map(k => `
+      <tr>
+        <td class="n">${esc(k.name)}</td>
+        <td class="s"><span class="pill ${k.state === 'skipped' ? 'idle' : k.state}">${esc(k.state)}</span></td>
+        <td class="d">${esc(k.detail)}${k.advice ? `<span class="advice">${advice(k.advice)}</span>` : ''}</td>
+      </tr>`).join('');
+
+    if (state === 'ok') ok++; else if (state === 'warn') warn++; else bad++;
+    done++;
+  }
+
+  $('#status').innerHTML =
+    `<b>${ok}</b> healthy` +
+    (warn ? ` · <s>${warn}</s> with notes` : '') +
+    (bad ? ` · <i>${bad}</i> not recording` : '') +
+    ` · checked ${new Date().toLocaleTimeString()}`;
+
+  running = false;
+  $('#run').disabled = false;
+}
+
+$('#run').addEventListener('click', runAll);
+
+boot();
+</script>
+</body>
+</html>

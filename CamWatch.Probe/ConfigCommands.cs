@@ -34,7 +34,7 @@ public static class ConfigCommands
             "set" => Set(rest.Skip(2).ToList()),
             "rescan" => await RescanAsync(Opt(rest, 2) ?? "all", ct),
             "tune" => await TuneAsync(Opt(rest, 2) ?? "all", flags, ct),
-            "check" => await CheckAsync(Opt(rest, 2), ct),
+            "check" => await CheckAsync(Opt(rest, 2), flags, ct),
             var other => Unknown(other)
         };
     }
@@ -63,7 +63,8 @@ public static class ConfigCommands
                                                 write frame rate / keyframe interval / bitrate
                                                 to the camera itself  (--apply to act, --verify to
                                                 confirm on the wire afterwards)
-          config check [camera]                 validate the file, then actually connect
+          config check [camera] [--wire]         validate the file, then actually connect
+                                                --wire also measures keyframes on the stream itself
         """);
 
     // ------------------------------------------------------------------ init / path
@@ -961,7 +962,7 @@ public static class ConfigCommands
     /// depacketiser and produces clips that look fine until something tries to decode them.
     /// The SDP is what the camera is about to send, so it is the only answer that counts.
     /// </summary>
-    private static async Task<int> CheckAsync(string? which, CancellationToken ct)
+    private static async Task<int> CheckAsync(string? which, Flags flags, CancellationToken ct)
     {
         var config = CamWatchConfig.Load();
 
@@ -981,83 +982,38 @@ public static class ConfigCommands
 
         if (which is not null && targets.Count == 0) return NotFound(config, which);
 
-        Console.WriteLine($"\nConnecting to {targets.Count} camera(s)...\n");
+        // --wire opens each stream and counts keyframes. Off by default because it costs an RTSP
+        // session and twelve seconds per camera against cameras that are also recording.
+        var measureGop = flags.Has("wire");
+
+        Console.WriteLine($"\nConnecting to {targets.Count} camera(s)" +
+                          (measureGop ? ", measuring keyframes on the wire" : "") + "...\n");
 
         var healthy = 0;
 
         foreach (var cam in targets)
         {
             Console.WriteLine($"-- {cam.Display}  {cam.Host}");
-            var ok = true;
 
-            var pass = cam.Password.Reveal(w => Console.WriteLine($"   ! password: {w}"));
-            if (pass is null)
-            {
-                Console.WriteLine($"   ! run 'config passwd {cam.Id}'");
-                continue;
-            }
+            // The same inspection the settings page runs. Two implementations of "is this camera
+            // healthy" would drift, and the one in the UI is the one people would believe.
+            var report = await CameraHealth.InspectAsync(config, cam, measureGop, ct);
 
-            // ONVIF
-            try
+            foreach (var check in report.Checks)
             {
-                var dev = new OnvifDevice(cam.DeviceServiceUrl ?? OnvifDevice.DeviceUrlFor(cam.Host), cam.Username, pass);
-                var info = await dev.GetDeviceInformationAsync(ct);
-                Console.WriteLine($"   onvif    ok  {info.GetValueOrDefault("Manufacturer", "?")} " +
-                                  $"{info.GetValueOrDefault("Model", "?")}  fw {info.GetValueOrDefault("FirmwareVersion", "?")}");
-            }
-            catch (Exception ex)
-            {
-                ok = false;
-                Console.WriteLine($"   onvif    FAILED  {ex.Message.Trim()}");
-            }
-
-            // RTSP - and, more to the point, what the wire format really is.
-            if (cam.Record?.Uri is { Length: > 0 } uri)
-            {
-                try
+                var mark = check.State switch
                 {
-                    using var client = new RtspClient(new Uri(uri), cam.Username, pass);
-                    await client.ConnectAsync(ct);
+                    HealthState.Ok => "ok  ",
+                    HealthState.Warn => ".   ",
+                    HealthState.Fail => "FAIL",
+                    _ => "-   "
+                };
 
-                    var video = (await client.DescribeAsync(ct)).FirstOrDefault(m => m.IsVideo);
-                    await client.TeardownAsync(CancellationToken.None);
-
-                    if (video is null)
-                    {
-                        ok = false;
-                        Console.WriteLine("   rtsp     FAILED  no video media in the SDP");
-                    }
-                    else
-                    {
-                        var wire = video.Codec ?? "?";
-                        var declared = cam.Record.Codec ?? "?";
-                        var agrees = Normalise(wire) == Normalise(declared);
-
-                        Console.WriteLine($"   rtsp     ok  SDP says {wire}" +
-                                          (agrees ? "" : $"  <-- config says {declared}"));
-
-                        if (!agrees)
-                        {
-                            ok = false;
-                            Console.WriteLine("   !        the camera is not sending what ONVIF advertised. " +
-                                              "Run 'config rescan' - recording this would produce clips that " +
-                                              "only fail when something tries to decode them.");
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    ok = false;
-                    Console.WriteLine($"   rtsp     FAILED  {ex.Message.Trim()}");
-                }
+                Console.WriteLine($"   {check.Name,-10} {mark}  {check.Detail}");
+                if (check.Advice is { } advice) Console.WriteLine($"   {"",-10}       {advice}");
             }
 
-            // Events are optional, so a camera without them is reported, not failed.
-            Console.WriteLine(cam.EventsUrl is null
-                ? "   events   none advertised - this camera cannot trigger motion clips"
-                : $"   events   {cam.EventsUrl}");
-
-            if (ok) healthy++;
+            if (report.Healthy) healthy++;
             Console.WriteLine();
         }
 

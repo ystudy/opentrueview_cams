@@ -96,6 +96,37 @@ app.Map("/api/cameras/{id}/live", async (
     return Results.Empty;
 });
 
+// ---------------------------------------------------------------- health
+
+/// Inspects one camera. One at a time on purpose: each check opens a real connection to a camera
+/// that is also recording, and a page that fires fourteen of these at once is a burst of load on
+/// the fleet for a screen nobody is watching yet. The page walks the list itself.
+app.MapGet("/api/health/{id}", async (string id, bool wire, CancellationToken ct) =>
+{
+    if (!CamWatchConfig.Exists()) return Results.NotFound();
+
+    var config = CamWatchConfig.Load();
+    if (config.Find(id) is not { } cam) return Results.NotFound();
+
+    var report = await CameraHealth.InspectAsync(config, cam, wire, ct);
+
+    return Results.Ok(new
+    {
+        report.Camera,
+        report.Name,
+        report.Host,
+        report.Healthy,
+        report.HasWarnings,
+        checks = report.Checks.Select(c => new
+        {
+            c.Name,
+            state = c.State.ToString().ToLowerInvariant(),
+            c.Detail,
+            c.Advice
+        })
+    });
+});
+
 // ---------------------------------------------------------------- clip archive
 
 /// The listing. A directory walk over day folders, so a request for one day never opens another.
@@ -195,6 +226,9 @@ app.MapGet("/api/settings", () =>
             // Whether the wall should open a video tile for this camera or poll its snapshots.
             // Decided here because "can a browser decode this" is fleet knowledge, not page logic.
             live = CamWatch.Web.LiveStreamHub.Supports(c),
+            motionMode = config.MotionModeFor(c),
+            motionModeSet = c.Tuning?.MotionMode,
+            motionThreshold = c.Tuning?.MotionThreshold,
             tuning = c.Tuning,
             // Never the password itself - only how it is held.
             password = c.Password.Describe()
@@ -264,7 +298,12 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
         MergeWindowSeconds = update.MergeWindowSeconds,
         MaxClipMinutes = update.MaxClipMinutes,
         Continuous = update.Continuous,
-        SegmentMinutes = update.SegmentMinutes
+        SegmentMinutes = update.SegmentMinutes,
+
+        // Empty means "inherit", which is not the same as any of the modes - and 'auto' is a
+        // real choice rather than the absence of one, now that it audits the camera's detector.
+        MotionMode = string.IsNullOrWhiteSpace(update.MotionMode) ? null : update.MotionMode,
+        MotionThreshold = update.MotionThreshold
     };
 
     var updated = cam with
@@ -282,6 +321,37 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
 
     config.Save();
     return Results.Ok(new { saved = true });
+});
+
+/// Re-enters a camera's password.
+///
+/// It goes straight into DPAPI and is never echoed back: everything this app reports about a
+/// password is how it is held, never what it is. Loopback-only binding is doing real work here -
+/// this endpoint accepts a credential in a request body, which is exactly the thing that should
+/// not be reachable from the property network without authentication in front of it.
+app.MapPost("/api/cameras/{id}/password", (string id, PasswordUpdate update) =>
+{
+    var config = CamWatchConfig.Load();
+    var cam = config.Find(id);
+    if (cam is null) return Results.NotFound(new { errors = new[] { $"No camera '{id}'." } });
+
+    var warnings = new List<string>();
+
+    // An empty password is a real value on this fleet, not a missing one: the four Reolinks
+    // genuinely have none. So it is stored as an empty plain secret rather than refused, which
+    // is the same distinction Secret draws.
+    var secret = update.Password.Length == 0
+        ? Secret.Plain("")
+        : Secret.Protect(update.Password, update.MachineScope, warnings.Add);
+
+    var i = config.Cameras.FindIndex(c => c.Id == cam.Id);
+    config.Cameras[i] = cam with { Password = secret };
+
+    var problems = config.Validate();
+    if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+
+    config.Save();
+    return Results.Ok(new { saved = true, held = secret.Describe(), warnings });
 });
 
 app.Run();
@@ -321,4 +391,11 @@ record StorageUpdate(string Root, int RetentionDays, int ContinuousRetentionDays
 record CameraUpdate(
     string? Name, bool Enabled,
     int? PreRollSeconds, int? PostRollSeconds, int? MergeWindowSeconds, int? MaxClipMinutes,
-    bool? Continuous, int? SegmentMinutes);
+    bool? Continuous, int? SegmentMinutes,
+    string? MotionMode, double? MotionThreshold);
+
+/// <summary>
+/// A camera's password, on its way in. It is never sent the other way - the settings payload
+/// carries only how a password is held, never the value.
+/// </summary>
+record PasswordUpdate(string Password, bool MachineScope);
