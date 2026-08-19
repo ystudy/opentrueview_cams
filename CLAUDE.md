@@ -1,0 +1,1148 @@
+# CamWatch
+
+Self-hosted NVR and web viewer for the property-management cameras. Started 2026-08-18.
+
+Two deliverables:
+
+1. **Recorder** — pulls RTSP continuously, keeps motion-triggered main-stream clips plus a
+   continuous low-res safety net, writes fragmented MP4 to disk.
+2. **Web viewer** — ASP.NET Core. Live wall of all cameras on substreams, click-to-expand
+   to main stream, plus a browsable clip archive.
+
+## Where things stand — read this first
+
+Last updated **2026-08-19**. Everything below this section is the accumulated detail; this is
+the state of play.
+
+**Two projects.** `CamWatch.Probe` is the recorder and its CLI (30 files). `CamWatch.Web` is
+the settings page and live wall. About 8,900 lines total, zero NuGet dependencies.
+
+**Working and verified against the live fleet:**
+
+| | State |
+|---|---|
+| 14 cameras configured | `C:\ProgramData\CamWatch\camwatch.json` |
+| Motion clips off the main stream | pre-roll / post-roll / merge, verified reaching ~11s before the trigger |
+| Continuous substream segments | fMP4, verified decoding and surviving truncation |
+| Pixel motion detection | verified producing real clips on `.20` and `.25` |
+| Two-clock retention | clips 30 days, continuous 14 days, verified |
+| Live wall + settings UI | `dotnet run --project CamWatch.Web` → http://127.0.0.1:5087 |
+| Self-test | **34 checks, all passing** — `dotnet run -- selftest` |
+
+**Fleet state right now:**
+
+- Footage root is `V:\CamWatch`. It holds **~104 MB of test footage** from this session's
+  verification runs — real recordings, safe to delete if unwanted.
+- **8 of 14 cameras are at a 1.0s keyframe interval.** Six refused: the four Reolinks and
+  `.45` silently ignored the write, `.27` clamped to ~1.3s. Those six need their own web UI.
+- The four Reolinks are on `motionMode pixel`; everything else uses its own ONVIF events.
+- **Blue Iris is still running, deliberately** — it is a development asset, not a conflict.
+
+**Next, in the order that makes sense:**
+
+1. **MSE live video for the four H.264 Reolinks** (next-step 17). Every piece exists; it is
+   less bandwidth than their snapshot polling and needs no new dependency.
+2. **Motion trigger auto-detection** (next-step 18) — notice a camera that has delivered zero
+   events for a long window and say so, instead of `auto` guessing from what it advertises.
+3. **Clip index + thumbnails** (next-step 13). The index is the product, not the files.
+4. Remaining settings pages: cameras add/remove, passwords, trigger topics, encoder controls.
+
+**Two things to be careful about:**
+
+- **There is no version control.** ~8,900 lines and a fleet config live only on this disk, and
+  `camwatch-src.zip` is a stale snapshot. `git init` before the next substantial change.
+- **Nothing has been soak-tested beyond a couple of minutes.** Every verification run in this
+  document was 25-150 seconds. The keepalive, the retention loop and the supervisor restart
+  paths are all *designed* for the long run and none of them has actually had one.
+
+## Hard constraints
+
+This code is expected to ship inside a product that gets **sold**, so licence hygiene is
+not optional. Same reasoning that got QuestPDF removed from InvenCloud.
+
+| Rule | Why |
+|---|---|
+| No vendor SDKs (Hikvision, Dahua, Uniview) | Binary blobs with EULAs. The cameras speak RTSP + ONVIF; that is enough. |
+| **Ultralytics YOLO (v5/v8/v11) is banned** | AGPL-3.0. Use YOLOX / NanoDet / MobileNet-SSD (Apache 2.0) under ONNX Runtime (MIT). |
+| FFmpeg only as a subprocess, never linked | LGPL when stock, **GPL** if built `--enable-gpl`. A separate process is mere aggregation. The build installed on the NVR host (Gyan 9.0 full) **is** `--enable-gpl --enable-version3`, though not `--enable-nonfree`, so it is redistributable but carries GPL obligations if ever shipped alongside the product. If CamWatch is to bundle FFmpeg rather than expect it present, prefer an LGPL build. |
+| Never transcode, only remux | Keeps CPU near zero and stays clear of codec-patent licensing — the browser does the decoding. |
+| **Support H.264 and H.265 equally** | Decided 2026-08-18. The installed fleet is genuinely mixed and reconfiguring it away is not on the table. Because we only ever remux, CamWatch implements neither an encoder nor a decoder — the camera encodes, the browser decodes. See the codec section below for what this costs. |
+| Rejected outright | ZoneMinder (GPL), Shinobi, Emgu CV (GPL/commercial dual). |
+
+`CamWatch.Probe` currently has **zero NuGet dependencies** — raw SOAP over `HttpClient`.
+Keep it that way where practical.
+
+## Design decisions already made
+
+- **Dual stream.** Motion detection and the live grid both run on the camera's substream
+  (~640x480, ~512 kbps). Recording and click-to-expand use the main stream. This is the
+  single most important decision — it is what makes a 16-camera wall viable.
+- **Continuous substream recording as a safety net**, alongside motion-triggered main-stream
+  clips. Motion-only recording always eventually loses the one incident that mattered.
+  **Built 2026-08-19** — see the two-tier model below.
+- **Pre-roll must snap to keyframes.** H.264 clips cannot start mid-GOP. See below.
+- **Camera-side smart detection as a pre-filter.** Modern cameras classify person/vehicle
+  on their own silicon and publish it over ONVIF. Free, zero CPU. Use it as a gate, not as
+  the final word; add ONNX object detection later only if the camera's own labels are weak.
+- **Write fragmented MP4**, not plain MP4. A plain MP4 writes its index at close, so a power
+  cut leaves an unplayable file. fMP4 stays playable when truncated and needs no transcode
+  to serve to a browser.
+- **Event merging matters more than it sounds.** Without a merge window, one person pacing a
+  lot produces 22 separate clips and the archive becomes useless.
+- **Everything a site differs on lives in `camwatch.json`, and adding a camera is one command
+  with an IP in it.** Decided 2026-08-19. The fleet survey is the argument: the right record
+  profile, the right view profile, the real codec, and whether the GOP will wreck pre-roll all
+  vary per camera and none of them is something an installer should be expected to know. So
+  `config add` discovers them and writes them down, and the recorder reads the file rather
+  than re-deriving anything at start-up. Corollary: **pin the choice, do not recompute it** —
+  a camera silently switching which stream it records after a firmware update is exactly the
+  class of failure that only surfaces when someone needs the footage.
+- **Codec-agnostic pipeline: H.264 and H.265 are both first-class.** Decided 2026-08-18,
+  after probing found five of nine cameras emitting HEVC. Nothing in the pipeline decodes,
+  so the codec only has to be *understood* at three points — everywhere else moves opaque
+  byte ranges and must not care:
+
+  | Layer | Codec-sensitive? | Detail |
+  |---|---|---|
+  | RTSP client (DESCRIBE/SETUP/PLAY, auth, RTP framing) | no | Reads the codec name from the SDP `rtpmap` and hands it on. |
+  | RTP depacketiser | **yes** | H.264 (RFC 6184): 1-byte NAL header, single 1-23, STAP-A 24, FU-A 28. H.265 (RFC 7798): 2-byte header with a 6-bit type, AP 48, FU 49. |
+  | Keyframe flag | **yes** | H.264 IDR is NAL type 5. H.265 IDR is types 16-21. Getting this wrong silently corrupts every clip, because `PreRollBuffer` trusts the flag completely. |
+  | Parameter sets | **yes** | H.264 SPS 7 / PPS 8. H.265 VPS 32 / SPS 33 / PPS 34. Needed to build the sample entry. |
+  | `PreRollBuffer` | no | Only ever asks "is this frame a keyframe". |
+  | fMP4 writer | mostly no | Same box structure; only the sample entry differs: `avc1` + `avcC` vs `hvc1` + `hvcC`. |
+
+  So put the NAL parsing behind one small interface with two implementations, and keep the
+  codec out of every other type. Doing this from the start is cheap; retrofitting it after
+  an H.264-only recorder exists is not.
+
+- **The HEVC cost lands on the viewer, not the recorder.** Browser HEVC playback exists in
+  current Safari, Chrome and Firefox but generally rides on *hardware* decode with no
+  software fallback — it plays on a modern laptop and fails on an older leasing-office
+  desktop. That is a client-compatibility problem to solve in deliverable 2 (transcode at
+  the relay for incompatible clients, or serve those cameras' H.264 substream instead),
+  not a reason to constrain the recorder.
+
+
+### The two-tier recording model
+
+Settled 2026-08-19, and it is the shape of the whole recorder:
+
+| | Substream tier | Main-stream tier |
+|---|---|---|
+| What | continuous, fixed-length segments | motion-triggered clips |
+| Why | safety net + the motion source | the evidence |
+| Bitrate | 64-512 kbps | 4-8 Mbps |
+| Retention | short (default 14 days) | full policy (default 30 days) |
+| Under disk pressure | **stops first, deleted first** | keeps going |
+
+The flow, in order:
+
+1. The substream records **continuously**, and is also what any motion detection runs on.
+   Decoding 4K at 6 fps for sixteen cameras is not viable; decoding 640x360 is.
+2. Motion fires. The trigger reaches **back** `preRoll` seconds into `PreRollBuffer`, which
+   snaps to the enclosing keyframe, and starts a clip off the **main stream** from there.
+3. The clip records forward for `postRoll` seconds after the last motion.
+4. Motion during `postRoll + mergeWindow` **continues the same file** rather than opening a
+   new one. Repeat until motion stops; the clip closes at `lastMotion + postRoll + merge`.
+5. `maxClipMinutes` caps it, so a stuck sensor cannot record until the disk fills.
+
+Steps 2-5 were already built and verified on 2026-08-18 (one person moving for a minute
+produced **56 events → 1 clip of 84s**, closing to the second). Step 1 is the new part.
+
+**The two tiers are supervised independently, and that is the point.** A camera whose ONVIF
+event service has fallen over — `.17` does this — still has a working RTSP stream, and there
+is no reason for the safety net to stop because the trigger source did. It is also what
+finally covers the four Reolinks, which publish no ONVIF events at all and until now were
+skipped entirely by `run`.
+
+**Continuous is the expendable tier.** It pauses below `storage.minFreeGb` while motion clips
+carry on, and the retention sweep deletes continuous folders before day folders when space is
+short. Evidence of a known incident outranks footage of a day when nothing happened.
+
+### Storage and tuning are the admin's call, and the tool has to say so
+
+The knobs exist so a site can be sized deliberately rather than discovered to be full. Both
+`config list` and `config check` print the two figures that matter, and they mean different
+things:
+
+- **Continuous is a floor.** It is written whether or not anything happens. If it does not
+  fit, nothing else matters.
+- **Clips are a ceiling.** Only a camera triggering non-stop would reach it, and real sites
+  land far below.
+
+Measured on four of the fleet: continuous costs **0.9 Mbps ≈ 9.7 GB/day ≈ 0.14 TB at 14
+days**, against a clip ceiling of ~10 Mbps. That ratio is the argument for the whole design —
+the safety net costs roughly a tenth of what it insures.
+
+**Frame rate, GOP and bitrate are camera settings, not recorder settings, and this is forced
+by the no-transcode rule.** Without decoding there is no way to drop frames from an H.264 or
+H.265 stream: every non-keyframe is a delta from its predecessor, so discarding one corrupts
+everything after it until the next IDR. So `config set` deliberately has **no** frame-rate
+key; `config tune` pushes the value to the camera over ONVIF Media2 instead. It defaults to a
+dry run because it changes the cameras and not just our own file, and it **reads back** after
+writing, because cameras clamp values they dislike while accepting the request.
+
+### The keyframe thing
+
+Measured by `dotnet run -- selftest`, asking for 10s of pre-roll:
+
+| Camera GOP | Actual clip start | Overshoot |
+|---|---|---|
+| 1s | −10.96s | 0.59s |
+| 2s (Hikvision default) | −11.96s | 1.59s |
+| 8s | −17.96s | 7.59s |
+
+**Set every camera's I-frame interval to 1× its frame rate.** Costs ~10-15% bitrate, buys
+sub-second pre-roll accuracy. Do this before tuning anything else.
+
+Pre-roll RAM is a non-issue: 16 cameras × 20s × 6 Mbps ≈ 229 MB.
+
+## Paths
+
+**Running it.** There is no `.sln` or `.csproj` at the repo root, so `dotnet run` from
+`C:\Users\Camera\Desktop\CODE\CamWatch` fails with *"Couldn't find a project to run"*. That is
+a `dotnet` error, not a CamWatch one, and it is the first thing that catches everybody. Either
+`cd` into the project first, or use `--project` from anywhere:
+
+```
+cd C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe
+dotnet run -- <command>
+
+dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <command>
+```
+
+| What | Where | Notes |
+|---|---|---|
+| Source | `C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe` | the only runnable project |
+| Config | `C:\ProgramData\CamWatch\camwatch.json` | all 14 cameras, written 2026-08-19 |
+| Footage root | `C:\CamWatch\clips` | `storage.root`; change with `config set storage.root <path>` |
+| Motion clips | `{root}\{camera id}\{yyyy-MM-dd}\*.mp4` | kept `storage.retentionDays` (30) |
+| Continuous | `{root}\{camera id}\{yyyy-MM-dd}\continuous\cont-*.mp4` | kept `storage.continuousRetentionDays` (14) |
+| FFmpeg | `%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\ffmpeg-9.0-full_build\bin` | on PATH; validation only, never linked |
+
+**Config resolution order**, highest first — worth knowing because it is easy to edit one file
+and run against another:
+
+1. `CAMWATCH_CONFIG` environment variable, if set to a path
+2. `camwatch.json` in the **current working directory** — so a stray copy in `CamWatch.Probe`
+   would silently shadow the installed one. There is deliberately none there.
+3. `C:\ProgramData\CamWatch\camwatch.json` — the installed location, and what is in use now
+
+`config path` prints which file is actually being used. Run it first whenever a command seems
+to be looking at the wrong fleet.
+
+**The footage root must move off `C:` before this runs for real** — and the host already has
+the right drives:
+
+| Drive | Size | Free | In use by |
+|---|---|---|---|
+| `C:` | 953 GB | 861 GB | OS. **Not for footage.** |
+| `V:` (Vid1) | 3,711 GB | 1,745 GB | `V:\VideoStor` — Blue Iris archive, 1,966 GB / 2,336 files |
+| `W:` (Vid2) | 1,895 GB | 707 GB | `W:\Video` — Blue Iris "New", 1,187 GB / 1,454 files |
+
+`storage.root` currently still points at `C:\CamWatch\clips`, which is the default and wrong
+for this host. Nothing has been written there yet.
+
+## The live wall
+
+Built 2026-08-19, at `/` in `CamWatch.Web` (settings moved to `/settings.html`). All 14 cameras
+on one page, tiles on the substream, click to expand onto the main stream.
+
+**It shows stills, not video, and that is a deliberate choice rather than a shortcut.** Ten of
+the fourteen cameras are HEVC on every profile, and browser H.265 playback rides on hardware
+decode this fleet's viewers may not have — the recorder already proved that by producing a
+valid HEVC file that FFmpeg decoded perfectly and Chromium refused. A snapshot comes from the
+camera's own JPEG encoder, so it works on **every** camera regardless of codec, needs no relay,
+no transcoding and no new dependency. Full-motion live view is still the WebRTC relay's job.
+
+Two things found while building it, both of which would have gone unnoticed:
+
+**1. Cameras ignore the profile on a snapshot request.** Hikvision `.22` returns the same
+3840x2160, 1.4 MB JPEG for `?Profile_1` and `?Profile_2` — asking for the substream's snapshot
+gets the main stream's resolution anyway. Fourteen of those once a second is ~19 MB/s pulled off
+the camera VLAN to draw a page of thumbnails. Fixed by caching each camera's snapshot for 900 ms
+(so several viewers, a fast refresh and an open expanded view share one fetch) and scaling to
+480 px with FFmpeg as a subprocess. **Measured: 1,400 KB → 13 KB per tile, a 100x reduction**,
+with all 14 cameras live at 1 fps.
+
+**2. `.17` puts a working credential in every URL it hands out** — and this one is worth
+carrying forward, because it silently defeated the password protection everywhere it touched:
+
+- its ONVIF **snapshot** URI contains the password in **plain text**;
+- its ONVIF **stream** URI contains `password=<md5>`, and that MD5 *is* what the camera accepts,
+  so it is a credential, not a redaction. Confirmed it is the MD5 of the fleet's actual password.
+
+That stream URI was being stored verbatim in `camwatch.json`, so one camera's working credential
+sat in the clear in a file whose entire point is that passwords live in DPAPI. Now fixed:
+`ProfilePicker.StripCredentials` removes `username`/`password`-style query parameters and any
+`user:pass@host` userinfo before a URL is stored, and snapshot URIs are resolved at runtime and
+never written to disk at all. Verified `.17` streams perfectly with the credentials stripped,
+using ordinary RTSP Digest — which is what `RtspClient` was doing anyway.
+
+**Still to do on that camera:** its password should be rotated, since it has been travelling in
+URLs, and it is the one camera on the fleet with real person/vehicle classification.
+
+### How fast the wall can go, measured
+
+The refresh ceiling is **per camera and varies by 23x**, so a single rate is always wrong for
+someone. Measured directly, substream requested:
+
+| Camera | Snapshot latency | Size | Resolution returned |
+|---|---|---|---|
+| `.26` Amcrest | **638 ms** | 1.74 MB | 3840x2160 — ignores the profile |
+| `.22` Hikvision | 274 ms | 1.36 MB | 3840x2160 — ignores the profile |
+| `.17` | 99 ms | 48 KB | 1024x480 — **honours the substream** |
+| `.32` Reolink | **27 ms** | 154 KB | 2560x1440 |
+
+So the wall now paces each camera at **twice its own measured service time**, floored at 200 ms
+and capped at 5 s, and reports the interval in an `X-Poll-After` header the page schedules from.
+`.32` updates several times a second; `.26` is left alone at about 0.8/s. Unthrottled the whole
+wall reaches ~16 frames/sec against ~8.7 at the "1 / sec" setting — the gain is modest because
+the 4K cameras dominate, and that is the honest ceiling rather than a tuning failure.
+
+Two real costs bound it, neither of them the browser:
+
+- **The cameras.** A 4K JPEG encode is not free, and these cameras are *simultaneously* serving
+  RTSP to the recorder and to Blue Iris. A smoother wall is not worth dropped recording frames.
+- **Host CPU.** Scaling costs ~80 ms of FFmpeg process start per snapshot; at ~15 scales/sec
+  that is over a core spent on thumbnails. Now skipped entirely for images already under 250 KB,
+  which covers `.17` and the Reolinks.
+
+**One failure observed under load was ours, not a camera's.** `.32` showed "not answering" and
+stayed that way while curl fetched from it in 17 ms and its RTSP kept recording — a transient
+ONVIF lookup during the burst had been cached as a failure for the full ten-minute TTL. Failed
+lookups are now remembered for 20 seconds, successes for ten minutes. Worth remembering the
+shape: *cache the failure as long as the success and a blip becomes an outage.*
+
+Incidental: `.17`'s event service is again answering `ter:BlockedThreadUpperLimit` and refusing
+subscriptions, exactly as documented. The backoff behaved (20s, then 40s) and **the continuous
+tier kept recording throughout** — which is the independent-supervision design doing its job.
+That camera most likely needs a power cycle.
+
+## Motion detection for cameras that report none
+
+Built 2026-08-19. Four Reolinks advertise `RuleEngine/CellMotionDetector/Motion` but have never
+been observed to fire it, so without this they contribute a continuous substream and no clips
+at all. `PixelMotionDetector` + `FrameDifferencer` fill that gap.
+
+**It decodes, and that does not break the no-transcode rule.** The recording path still never
+decodes anything — nothing the detector produces is ever written. Detection needs pixels, so
+frames go to **FFmpeg as a subprocess** (permitted; linking is not) and come back as 160x90
+greyscale at 4 fps, about 14 KB a frame.
+
+**Fed over stdin, not pointed at the camera.** Two consequences, both deliberate:
+- No second RTSP session. It consumes the substream `ContinuousRecorder` is already pulling,
+  through the `FrameReceived` seam built for it. Pixel detection therefore *requires* continuous
+  recording to be on for that camera, which `run` says plainly rather than silently doing nothing.
+- **No camera password in any command line.** Pointing FFmpeg at an RTSP URL would put the
+  credential in argv, which this project avoids everywhere else.
+
+Detection is best-effort by construction: a bounded drop-oldest channel, so a stalled decoder
+costs detection latency and never back-pressures the loop that is also feeding the recorder.
+A detector that dies is logged and the substream keeps recording.
+
+### Three things that cost time here, all silent failures
+
+**1. FFmpeg flags that produce nothing.** Measured against a captured Reolink substream, out of
+14 decodable frames:
+
+| Flags | Frames out |
+|---|---|
+| `-flags low_delay` | 14 |
+| `-probesize 32 -analyzeduration 500000` | 14 |
+| `-analyzeduration 0` | **0** — disables stream detection entirely |
+| `-fflags nobuffer` | **0** — on a raw elementary-stream pipe |
+
+Both failures look exactly like a missing decoder from the outside. The probe limits are not
+tuning either, they are required: FFmpeg's defaults buffer 5 MB or 5 seconds before emitting
+anything, and a 64 kbps substream needs *ten minutes* to produce 5 MB. **Do not add
+`-fflags nobuffer`.**
+
+**2. The default threshold was wrong by 3x, in the direction that hides subjects.** "About 1% of
+the frame" sounds conservative and is not: most of this fleet is 4K, and scaled to 160x90 a
+person at moderate distance is roughly 4x12 pixels — **0.33% of the picture**. The original
+0.8% threshold ignored exactly the subject the camera exists to catch, silently. The default is
+now **0.25%**, and the self-test pins both ends: a person-sized object (1.22%) triggers, a
+distant one (0.33%) triggers, low-level sensor noise (0.00%) does not.
+
+**3. Whole-frame changes are suppressed.** Above 70% changed it is the IR cut filter switching
+at dusk, a security light, or headlights raking a wall — not a subject. Left in, every camera
+triggers twice a day at exactly the hours nobody is watching.
+
+### Tuning it
+
+Sensitivity cannot honestly be chosen at a desk. Two instruments:
+
+```
+motion <camera> [secs]              live meter; walk in front of the camera
+motion x --file <clip.mp4>          score footage you already have, and get a suggested threshold
+```
+
+`--file` answers the question that actually gets asked: *would this threshold have caught the
+thing we missed*. Verified on real footage — a Blue Iris clip scored 5 trigger frames across 3
+bursts, while two static live scenes peaked at 0.07%, well under the threshold. Both the live
+and file paths were checked against the *same* 20 seconds of `.17` substream and agreed.
+
+### Trigger source selection
+
+`motionMode` is `auto` (default), `onvif`, `pixel`, `both`, or `off`.
+
+**The four Reolinks are set to `pixel` (2026-08-19).** They advertise
+`RuleEngine/CellMotionDetector/Motion` and never fire it — they are old units on old firmware,
+so their ONVIF implementation is advertisement without substance, the same way their encoder
+configuration accepts writes and ignores them. `auto` cannot tell that apart from a working
+detector, so it is set explicitly rather than guessed. Treat a Reolink's ONVIF surface as
+read-only and largely decorative; the RTSP stream is the only part of it that is real.
+
+`auto` still has the gap: it picks ONVIF whenever an event service exists. The honest fix is
+not to infer from what a camera advertises but to notice at runtime that a camera with clips
+enabled has delivered zero recordable events over a long window, and say so — next-step 18.
+
+### Verified end to end on live hardware, 2026-08-19
+
+`run cam-20 cam-25 cam-31 cam-32 --for 100`, all four in pixel mode:
+
+| Camera | Result |
+|---|---|
+| `.20` | pixel trigger → clip, **10.5s of pre-roll before the trigger**, 3072x1728, 352 frames, 88s |
+| `.25` | pixel trigger → clip, **11.9s of pre-roll before the trigger**, 2560x1440, 362 frames, 97s |
+| `.31` `.32` | quiet, no clips — static scenes, correctly no false positives |
+
+Both clips decode with **zero errors** and frames written equal frames decoded (352→352,
+362→362). So the whole chain works: substream pulled once, decoded to 160x90 grey by an FFmpeg
+subprocess, frame-differenced, trigger raised onto the bus, clip cut from the *main* stream
+reaching back before the trigger through `PreRollBuffer`.
+
+That is the first evidence of a camera on this fleet producing a motion clip without any
+camera-side detection at all, which was the whole point — and it means the Reolinks are no
+longer a quarter of the fleet recording nothing.
+
+## Blue Iris is the incumbent, and it is running right now
+
+Discovered 2026-08-19. **Blue Iris 5 is installed and its `BlueIris` service is Running**, with
+14 cameras enabled and actively recording. Four things follow, and the first is the one that
+will bite:
+
+1. **Keeping it running is a development asset, not a problem** — decided 2026-08-19. It is a
+   working reference NVR on the same footage, its clips are test material for `motion --file`,
+   and it means the site keeps recording while CamWatch is still being built. Worth knowing
+   that every camera is already carrying two RTSP sessions from it and `run` adds up to two
+   more; cameras do cap concurrent sessions, so if unexplained stream drops ever appear across
+   the fleet at once, this is the first thing to rule out. Nothing has hit that limit so far.
+2. **It is a working reference for storage.** ~3.15 TB of footage for 14 cameras across the
+   two drives, with the "New" folder capped at ~1.7 TB / **15 days** before it moves to the
+   archive. That independently corroborates CamWatch's 14-day continuous default, and the
+   two-folder new→archive arrangement is the same shape as the two-tier retention.
+3. **Its camera list cross-validates `ProfilePicker`.** Blue Iris pairs a main and a sub URL
+   per camera, and every pairing matches what CamWatch chose independently over ONVIF —
+   Hikvision `Channels/101` + `/102`, Dahua `subtype=0` + `subtype=1`, Reolink
+   `h264Preview_01_main` + `_sub`. Two exceptions worth noting: `.26` has **no** substream
+   configured in Blue Iris, and `.27` has **no path at all** (`:80//:554:1[]`).
+4. **`.28` exists in its config but is disabled**, which is why the network scan never found
+   it. There is a fifteenth camera position, not fourteen.
+
+**No friendly camera names exist anywhere yet.** Blue Iris still calls them
+`My Camera 1`-`My Camera 15`, i.e. the factory defaults, and CamWatch currently derives names
+from the ONVIF model string (`General VD-2T81-AS`). The `LinseyDoor_Cam2...mp4` on the Desktop
+was a hand-renamed export, not a configured name. So naming the fleet is real, unavoidable,
+human work — nothing can be imported. `config set <cam> name "Front gate"` is how it lands.
+
+**Security finding, worth fixing before anything ships.** Blue Iris addresses `.17` as
+`/stream0?username=admin&password=<md5-of-a-trivial-default>`. That hash is
+`MD5("123456")` — verified. So the one camera on this fleet with genuine person/vehicle
+classification is on a trivial default password, passed in a query string. Two separate
+problems: the weak credential, and a scheme that puts it in URLs, logs and process lists.
+CamWatch itself never does this — it uses RTSP Digest and keeps the password in DPAPI — but
+the camera still needs its password changed.
+
+### Cameras can always be adjusted by hand, and for six of them that is the only way
+
+`config tune` is a convenience, not the authority. The six cameras that refused it over ONVIF
+(`.20 .25 .31 .32` Reolink, `.45`, and `.27`'s clamp) can simply be set in their own web UI,
+and anything CamWatch cannot reach — encoder profile, zones, schedules, IR cut, password —
+belongs there anyway. After changing a camera by hand, run:
+
+```
+config rescan <camera>          pick up the new resolution / codec / GOP
+config tune <camera> --verify   confirm on the wire what it is really sending
+```
+
+`rescan` is what stops the config drifting away from the fleet, and the whole design depends
+on the config being an account of what the cameras *are*, not what they were when added.
+
+## Current state
+
+`CamWatch.Probe` — builds clean, self-test passes. Commands:
+
+```
+Setting up
+dotnet run -- config init [--local]        create camwatch.json
+dotnet run -- config add <host> [u] [p]    probe a camera and add it  [--name] [--id] [--machine]
+dotnet run -- config add-subnet 192.168.20 scan a /24 and add everything that answers
+dotnet run -- config list | show <cam>     what is configured
+dotnet run -- config set <key> <value>     site setting; three words for a per-camera one
+dotnet run -- config passwd <cam>          re-enter a password  [--machine] [--env VAR]
+dotnet run -- config rescan [cam|all]      re-read profiles after changing camera settings
+dotnet run -- config tune <cam|all> --gop auto [--apply]   write fps/GOP/bitrate to the camera
+dotnet run -- config check [cam]           validate, then actually connect to every camera
+
+Recording
+dotnet run -- run [cam...] [--for secs]    record the fleet: motion clips + continuous substream
+dotnet run -- retention [--apply]          what the retention policy would delete
+
+Inspecting one camera (no config needed)
+dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked across VLANs)
+dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
+dotnet run -- probe <host> [user] [pass]  device info, profiles, stream URLs, event topics
+dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
+dotnet run -- selftest                    24 checks + pre-roll accuracy table
+dotnet run -- stream <rtsp-url> [secs]    pull live video, depacketise, measure real GOP
+dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
+dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
+```
+
+Once a camera is in the config, its id works anywhere a host does, and its stored
+credentials, chosen profile and tuning are used. `CAMWATCH_CONFIG` overrides the config path;
+otherwise a `camwatch.json` in the working directory wins, then `%ProgramData%\CamWatch\`.
+
+Credentials come from `CAM_USER` / `CAM_PASS` or a masked prompt — deliberately not from
+argv, which is world-readable in the process list.
+
+- `Soap.cs` — SOAP 1.2 + WS-Security UsernameToken digest. The digest is
+  `SHA1(rawNonceBytes || created || password)`; using the base64 nonce text instead is the
+  classic cause of "Sender not authorized".
+- `Discovery.cs`, `Scanner.cs` — finding cameras. Port 8000/88/8080 alone are **not** a
+  camera signal (they produced false positives against a Heimdall dashboard); only 554,
+  8554 and 37777 count.
+- `OnvifDevice.cs` — device info, media profiles (incl. `GovLength`), event topic set.
+  **Media1 alone is not enough — for two independent reasons.**
+  1. Dahua/Amcrest answer both `GetProfiles` and `GetVideoEncoderConfiguration` with a stub
+     containing only `Name` and `UseCount` — no resolution, no rate, no GOP — which silently
+     rendered every Dahua profile as `0x0 @ 0 fps`.
+  2. Media1 predates HEVC, so its `GovLength` sits under an `<H264>` element that does not
+     exist on an H.265 stream. Hikvision's H.265 profiles therefore parsed *perfectly except
+     for the one number the entire pre-roll design turns on*, which is a far more dangerous
+     failure than the obviously-broken Dahua case.
+
+  Both are fixed by falling back to **Media2** (`ver20/media/wsdl`), where `GovLength` is an
+  *attribute* on `tr2:Configurations` and H.265 is representable at all. The fallback fires
+  when resolution **or** GOP is missing — keying it on resolution alone misses case 2.
+
+  Three related traps, all of which bit: matching the service namespace on `/media/wsdl`
+  catches both ver10 and ver20 (match the full `/ver10/` and `/ver20/` strings); Dahua
+  reports frame rates as `"6.000000"`, which `int.TryParse` rejects, silently yielding 0 fps;
+  and **Reolink serves ONVIF on port 8000**, which made four cameras look like ONVIF was
+  switched off. `ResolveDeviceUrlAsync` now tries 80 then 8000 using the unauthenticated
+  `GetSystemDateAndTime` that ONVIF requires every device to answer.
+- `EventMonitor.cs` — ONVIF PullPoint long-poll, with START/stop edge and object-class
+  extraction across vendor naming differences.
+- `PreRollBuffer.cs` — the design-critical piece. Evicts and extracts on whole GOPs.
+- `RtspClient.cs` — RTSP 1.0 over **interleaved TCP**, with Basic and Digest auth. TCP rather
+  than UDP because it needs no inbound RTP port pairs through the VLAN boundary and cannot
+  silently drop packets; head-of-line blocking is irrelevant when writing to disk. Two things
+  that bite: a 401 on the first request is normal (the camera is announcing its scheme, not
+  refusing), and RTSP messages can arrive *interleaved with media*, so the reader must consume
+  a whole message when a frame does not begin with `$` or the next read lands mid-header.
+  It also keeps the session alive: `GET_PARAMETER` (or `OPTIONS`) every half-timeout, on its
+  own task, writes serialised behind a lock. **Dahua cameras drop the stream at ~83s without
+  this**; Hikvision and Reolink do not, which is exactly why it is easy to miss.
+- `Sdp.cs` — enough of RFC 4566 to get the codec, clock rate, control URL and out-of-band
+  parameter sets. H.264 packs those into one `sprop-parameter-sets`; H.265 splits them across
+  `sprop-vps` / `sprop-sps` / `sprop-pps`.
+- `Depacketiser.cs` + `H264Depacketiser.cs` + `H265Depacketiser.cs` — the codec-sensitive
+  layer, one interface and two implementations. Shared logic (NAL buffering, Annex-B framing,
+  access-unit assembly, prepending parameter sets to keyframes) lives in the base class; only
+  the payload split and the "is this a keyframe / a parameter set" tests differ. The HEVC NAL
+  header is **two bytes** with the type at `(b0 >> 1) & 0x3F` — using H.264's `b0 & 0x1F`
+  yields a stream that looks plausible until something tries to decode it.
+  Access units are closed on an RTP **timestamp change** as well as on the marker bit: per
+  RFC 3550 all packets of one access unit share a timestamp, so that is definitive, whereas
+  the marker is only a claim.
+- `Mp4Box.cs` — box construction. Everything in MP4 is length + 4CC + payload; the only trap
+  is that *which* boxes are FullBoxes (a version byte and 3 flag bytes before the payload) is
+  per-box in the spec and not guessable, and getting one wrong shifts every later field by 4.
+- `SpsReader.cs` — pulls width and height out of the SPS, undoing RBSP emulation-prevention
+  bytes first. Worth the ~200 lines because the bitstream is ground truth: ONVIF has already
+  been caught lying about the codec on this fleet, so it cannot be trusted for dimensions
+  either. Verified independently — it derives 2560x1440 and 3840x2160, matching ONVIF.
+- `Fmp4Writer.cs` — init segment (ftyp + moov) then a moof+mdat per fragment, cut on keyframe
+  boundaries because that is the only place a fragment may legally start. Things that cost
+  time here, all of which fail *silently*:
+  - **`mvex` is what declares the file fragmented.** Omit it and a player reads the empty
+    sample table, concludes the track has no samples, and plays nothing — the file opens fine.
+  - The sample table (`stts`/`stsc`/`stsz`/`stco`) must stay **empty**; the fragments describe
+    the samples. Filling both in and having them disagree is a classic unplayable file.
+  - MP4 stores NALs **length-prefixed**, not Annex-B. The depacketiser emits Annex-B (which is
+    what the pre-roll buffer and any future ONNX tier want), so the conversion happens here.
+  - `trun`'s `data_offset` is measured from the first byte of the enclosing `moof`, so the moof
+    has to be built once to learn its own length before the offset can be filled in.
+  - Sample durations come from **RTP timestamps**, not arrival times, or network jitter gets
+    baked into the file as real timing.
+- `ClipRecorder.cs` — the recorder proper: ONVIF events on one task, RTSP frames on another,
+  producing motion-triggered clips that begin before their own trigger. Design points:
+  - **All clip state is mutated only on the frame loop.** The event task does nothing but
+    record that motion happened; the frame loop decides what that means. Otherwise pre-roll
+    extraction races with frames still arriving.
+  - **Triggers are stamped with our clock, never the camera's.** Camera clocks on this fleet
+    are up to 21 years out — a trigger timestamped from one of those would ask `PreRollBuffer`
+    for a moment it has never held.
+  - The clip closes at `lastMotion + PostRoll + MergeWindow`, so motion resuming inside the
+    window continues the same file rather than opening a new one.
+  - Pre-roll is written as a single fragment. Legal, because `PreRollBuffer.Since` guarantees
+    it starts on a keyframe and a fragment may span several GOPs.
+  - `MaxClipLength` exists so a stuck sensor cannot record until the disk fills.
+- `Config.cs` — `camwatch.json`: storage, site defaults, and a list of cameras each pinning
+  its **record** and **view** profile. Both streams are stored explicitly rather than
+  re-derived at start-up, because the fleet survey proved there is no fleet-wide rule (see
+  `ProfilePicker`). Overrides are nullable throughout so "not set" stays distinct from "set
+  to the value that happens to equal the default", and `ClipOptionsFor` is the single place
+  the camera-override → site-default → built-in fallback precedence lives. Saves via temp
+  file + `File.Replace`, so a crash mid-save cannot leave the site with no camera list.
+- `Secret.cs` — camera passwords, encrypted with **DPAPI reached by P/Invoke** rather than
+  the `System.Security.Cryptography.ProtectedData` package, to hold the zero-NuGet line. It
+  is about forty lines. Three encodings: `dpapi-user` (default), `dpapi-machine` (for a
+  service running as a different account), and `env` (vault-injected). `plain` remains,
+  because the four Reolinks' password is genuinely **empty**, which is not the same as unset,
+  and an empty `CAM_PASS` reads back as unset on Windows. A failed decrypt is reported as
+  "re-enter the password", never as corruption — a user-scoped secret read by a service
+  account looks exactly like that and is entirely recoverable.
+- `ProfilePicker.cs` — picks the record and view streams. Record is the largest picture;
+  view is the largest stream under 1280x720, falling back to the smallest available. This
+  exists because "profile 0 is main, profile 1 is the substream" is wrong on this fleet:
+  the second profile ranges 1280x720 down to 320x240 and on several units the *third* is
+  better. It also emits the notes that turn a survey finding into installer-facing advice —
+  GOP over 1.5s, sub-6 fps main stream, HEVC-only, substream below 640x360.
+- `ConfigCommands.cs` — the `config` verbs. `add` is one command with an IP in it; everything
+  an installer should not be expected to know is discovered and written down. `check` is the
+  important one: it validates the file and then *connects*, comparing the SDP codec against
+  what is stored, because Media1 has no legal `H265` value and firmware therefore reports an
+  HEVC encoder as H264. It also sizes the fleet's continuous-recording ceiling against actual
+  free space.
+- `EventTopics.cs` — decides whether an ONVIF notification is worth recording. See the
+  status-topic finding below; this is not fussiness, it is the difference between a working
+  recorder and one that records continuously forever.
+- `ContinuousRecorder.cs` — the substream tier: fixed-length fMP4 segments, cut on keyframe
+  boundaries because that is the only place a fragment may legally start. Each segment is
+  standalone (its own init segment), so any one of them plays alone and a truncated one plays
+  up to its last complete fragment. `FrameReceived` is the seam for the detection tier that
+  does not exist yet, and it keeps firing even when writing is paused for disk space — running
+  out of disk should not mean stopping detection. Two things that would silently misbehave:
+  the segment end time is passed into the close path rather than read off the pending
+  fragment buffer (by then it has usually just been flushed, which yields a zero-length
+  segment), and the free-space check is on a 30s timer rather than per frame, because
+  `DriveInfo` is a syscall and this loop runs at the substream's full frame rate for every
+  camera at once.
+- `Retention.cs` — **two tiers, two clocks.** Continuous folders expire on
+  `storage.continuousRetentionDays`, day folders on `storage.retentionDays`, and the continuous
+  sweep runs first so a day past the substream cutoff but inside the clip cutoff loses the bulk
+  and keeps the evidence. Under space pressure it deletes continuous first regardless of age.
+  Deliberately narrow: it will only delete a directory whose name parses as a date, or the
+  `continuous` folder inside one, and whose camera is **configured** — a camera removed from
+  the config keeps its footage until someone deletes it on purpose. Clip bytes are measured
+  non-recursively so the continuous subfolder is not double-counted, which would make the
+  space pass think it had freed twice what it did. `retention` alone is a dry run; `--apply`
+  acts.
+- `RunCommand.cs` — the fleet supervisor: up to **two** recorders per camera (clips and
+  continuous) plus the retention loop, until Ctrl+C. `watch` records one camera and stops when
+  its stream stops, which is right for a test and useless for a product — every failure that
+  matters here is transient. The backoff resets only if the recorder survived two minutes, so
+  a camera refusing connections is not hammered. Directories resolve **per clip and per
+  segment**, not per run, or a recorder up for a month files everything under the day it
+  started and retention-by-directory has nothing to work with. It prints the storage
+  consequences of the plan before it starts, because that is the number the admin owns.
+- `SelfTest.cs` — 24 checks; should still become a real test project. Now covers the event
+  classifier both ways, config round-tripping, override precedence, DPAPI round-trip, and
+  retention's blast radius.
+
+## Network notes
+
+Cameras are on **192.168.20.0/24**, isolated from the 192.168.10.0/24 LAN — nothing on
+.20.x answers TCP from a .10.x host, and multicast discovery does not cross the boundary.
+Development therefore happens **on the NVR host**, which sits on the camera network.
+
+### Camera inventory (surveyed 2026-08-18 from the NVR host, 192.168.20.19)
+
+The original "no host has 554 open" note was **wrong** — it was a scan run from the .10.x
+side of the VLAN boundary, which cannot reach these cameras at all. From the NVR host,
+**14 cameras answer RTSP** and all 14 return a valid RTSP `OPTIONS` response.
+
+All 14 have now been probed over ONVIF. Vendor mix: 4 Reolink, 5 Hikvision-family,
+5 Dahua-family.
+
+| Cam | Vendor / model | ONVIF port | RTSP `OPTIONS` |
+|---|---|---|---|
+| .17 | D80A_WL (gSOAP) | 80 | 200, no auth |
+| .20 | Reolink `IPC` | **8000** | 200, no auth |
+| .21 | HS-VST08G2-ISA-SL | 80 | 200, no auth |
+| .22 | Hikvision DS-2CD2386G2-ISU/SL | 80 | 200, no auth |
+| .23 | Dahua `IP Camera` | 80 | 401 Digest |
+| .24 | Dahua `IP Camera` | 80 | 401 Digest |
+| .25 | Reolink `IPC` | **8000** | 200, no auth |
+| .26 | Amcrest IPC-Color4K-T | 80 | 401 Digest |
+| .27 | Hikvision DS-2CD2385FWD-I | 80 | 200, no auth |
+| .29 | VD-2T81-AS (Dahua OEM) | 80 | 401 Digest |
+| .30 | VD-2T81-AS (Dahua OEM) | 80 | 401 Digest |
+| .31 | Reolink `IPC` | **8000** | 200, no auth |
+| .32 | Reolink `IPC` | **8000** | 200, no auth |
+| .45 | HS-AST08G2-IA | 80 | 200, no auth |
+
+Not cameras: .1 (gateway), .12, .13, .18 — 80/443 only, no RTSP.
+
+**The "five cameras have ONVIF disabled" conclusion was wrong.** Four of them (.20, .25,
+.31, .32) are Reolink, and **Reolink serves ONVIF on port 8000, not 80** — they had been
+answering the whole time; the probe was simply knocking on the wrong door. Only `.27`
+genuinely needed enabling, which was done. `OnvifDevice.ResolveDeviceUrlAsync` now tries
+80 then 8000, so a bare IP works for every camera in the fleet.
+
+Credentials are not uniform: the Reolinks are `admin` with an **empty** password, the rest
+share one login. Note a Windows wrinkle — an empty `CAM_PASS` env var reads back as unset,
+so the tool falls through to its password prompt; pass the empty password as an argument,
+or answer the prompt with a bare Enter.
+
+### What the cameras actually stream (probed 2026-08-18, all 14)
+
+Codec figures here are from **Media2 and confirmed against the live RTSP stream**. An earlier
+version of this table was wrong — see finding 1.
+
+| Cam | Model | Main stream | fps | kbps | GOP | Other profiles | Smart events |
+|---|---|---|---|---|---|---|---|
+| .17 | D80A_WL | **H265** 4096x1944 | 20 | 8000 | 80 = **4.0s** | H265 1024x480 @500k | **person/vehicle** |
+| .20 | Reolink IPC | H264 3072x1728 | 4 | 4096 | 10 = 2.5s | H264 640x360 @64k | none |
+| .21 | HS-VST08G2-ISA-SL | **H265** 3840x2160 | 6 | 8192 | 16 = 2.7s | H265 320x240; **H264 1280x720 @768k** | geometry only |
+| .22 | Hikvision DS-2CD2386G2-ISU/SL | **H265** 3840x2160 | 6 | 6144 | 16 = 2.7s | H265 640x360 @128k | geometry only |
+| .23 | Dahua IP Camera | **H265** 3840x2160 | 6 | 4096 | 12 = 2.0s | H265 352x240 | face |
+| .24 | Dahua IP Camera | **H265** 2688x1520 | 8 | 4096 | 16 = 2.0s | H265 352x240; **H264 704x480** | face |
+| .25 | Reolink IPC | H264 2560x1440 | 4 | 4096 | 10 = 2.5s | H264 640x360 @64k | none |
+| .26 | Amcrest IPC-Color4K-T | **H265** 3840x2160 | 6 | 4096 | 16 = 2.7s | H265 352x240; H265 704x480 @512k | face, people-count |
+| .27 | Hikvision DS-2CD2385FWD-I | **H265** 3840x2160 | 6 | 8192 | 16 = 2.7s | H265 320x240 @128k | geometry only |
+| .29 | VD-2T81-AS | **H265** 3840x2160 | 6 | 4096 | 16 = 2.7s | H265 352x240 | face |
+| .30 | VD-2T81-AS | **H265** 3840x2160 | 7 | 8192 | 16 = 2.3s | H265 352x240 | face |
+| .31 | Reolink IPC | H264 2560x1440 | 4 | 4096 | 10 = 2.5s | H264 640x360 @64k | none |
+| .32 | Reolink IPC | H264 2560x1440 | 6 | 4096 | 10 = 1.7s | H264 640x360 @160k | none |
+| .45 | HS-AST08G2-IA | **H265** 1920x1080 | 4 | 2048 | 16 = **4.0s** | H265 320x240; H265 GOP 50 = **12.5s** | geometry only |
+
+Four findings, each of which contradicts something the design assumed:
+
+**1. The fleet is overwhelmingly H.265: 10 of 14, not the 6 first recorded here.**
+Only the four Reolinks (`.20 .25 .31 .32`) are H.264. Every Hikvision-family and every
+Dahua-family camera encodes HEVC.
+
+The first count was wrong because **Media1's `Encoding` field has no legal `H265` value, so
+firmware reports an H.265 encoder as `H264`.** Caught on `.22`: Media1 said H264, Media2 said
+H265, and `stream` proved the wire format was H265. Believing Media1 would have routed HEVC
+into the H.264 depacketiser and produced silent garbage — the failure would have surfaced as
+unplayable clips long after recording. `OnvifDevice` now prefers Media2 for **every** profile
+rather than only for profiles Media1 left obviously incomplete.
+
+Two consequences worth carrying forward:
+- **Never trust an ONVIF-declared codec.** Select the depacketiser from the SDP `rtpmap`,
+  which is what the camera is actually about to send. `stream` already does this.
+- **Only 6 of 14 cameras can offer the browser an H.264 stream at all** — the four Reolinks,
+  plus `.21` (H.264 third stream, 1280x720) and `.24` (H.264 SubStream2, 704x480). The other
+  eight are HEVC on every profile, so any "serve H.264 to incompatible clients" fallback in
+  the viewer covers less than half the fleet and the rest would need transcoding.
+
+**2. Not one camera meets the "GOP = 1x frame rate" rule.** Every GOP is 1.7-4.0s, and
+`.45`'s third stream is a 12.5s GOP. Per the `selftest` table that is 1.6-3.6s of pre-roll
+overshoot on most cameras and ~12s on `.45`. Cheapest large win available; do it before
+any recorder tuning.
+
+**3. Main-stream frame rates are 4-8 fps, not the ~25 the storage model assumed.** Only
+`.17` runs at 20. At 4 fps (`.20 .25 .31 .45`) a person crossing frame gives roughly four
+samples — thin for identification. Storage will land well under the 5.8 TB budget, so
+there is headroom to raise frame rate; that is a deliberate quality decision, not a default.
+
+**4. The substream plan must be per-camera, not fleet-wide.** The design assumed a
+~640x480 / ~512 kbps substream everywhere. Actual: `.21` (1280x720), `.24`/`.26` (704x480),
+`.17` (1024x480) and the four Reolinks (640x360) are usable; `.23 .29 .30` offer only
+352x240 and `.27`/`.45` only 320x240. Several cameras' *third* profile beats their second,
+so profile choice has to be resolved per camera at config time.
+
+**Camera-side smart detection is far too inconsistent to build on.** Exactly one camera
+(`.17`) advertises person/vehicle classification. Five Dahua-family units offer face
+detection (`.26` adds people-counting); four Hikvision-family units advertise only
+geometric rules, whose `ObjectId` is a tracking handle rather than a class; and the four
+Reolinks publish **no smart topics at all**. So the ONVIF pre-filter survives only as a
+per-camera optimisation. **A uniform person/vehicle gate across this fleet requires the
+ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence constraints).
+
+### The GOP fix, applied 2026-08-19 — and what it exposed
+
+`config tune all --gop auto --apply` run against all 14 cameras. **Result measured on the
+wire, not from ONVIF:**
+
+| Outcome | Cameras | Before → after (observed keyframe spacing) |
+|---|---|---|
+| Applied exactly | `.17 .21 .22 .23 .24 .26 .29 .30` (8) | 2.0-4.0s → **~1.00s** |
+| Applied, clamped | `.27` | 2.67s → **~1.3s** (encoder settled near 8 frames, not the 6 requested) |
+| Stored, not applied | `.45` | 4.0s → **still 3.96s** — ONVIF reports 1.0s |
+| Refused silently | `.20 .25 .31 .32` (Reolink) | **unchanged**, 2.5s / 1.7s |
+
+So 9 of 14 improved, 8 of them exactly. Pre-roll overshoot on those eight is now ~1s instead
+of up to 4s, which was the entire point of next-step 4.
+
+**Re-run independently with `--verify` and it reproduced exactly** — same eight at 1.00s, `.27`
+at 1.33s, `.45` at 3.96s, the four Reolinks still reporting 10. The command is idempotent, so
+re-running it is the right way to check the fleet has not drifted: it reports
+`8 updated, 6 accepted-but-ignored, 0 failed` and that tally is now the honest one, because
+`--verify` demotes the cameras that only *claim* to have taken the setting.
+
+**Three vendor behaviours worth carrying forward, all of which look like success:**
+
+1. **Reolink exposes no Media2 service at all.** They are all H.264, so Media1 *can* express
+   their encoder — `GovLength` lives in an `<H264>` child element rather than as an attribute,
+   and the request needs `ForcePersistence`. `OnvifDevice` now falls back to Media1 for exactly
+   this case. It makes no difference: all four accept the SOAP call without a fault and then
+   report the old value. **Their ONVIF encoder configuration is effectively read-only.**
+2. **`.45` reports the new value and keeps streaming the old one.** `GetProfiles` says
+   `GovLength 4` (~1.0s); the RTSP stream sends keyframes 3.96s apart. It stored the setting
+   without applying it — probably wants a reboot.
+3. **`.27` silently clamps.** Asked for 6, reports 6, emits about 8.
+
+**This is why `--verify` exists.** A readback cannot distinguish case 2 from success, and case
+2 is the dangerous one: the config would have recorded a 1s GOP that the camera never adopted,
+and pre-roll would have been quietly wrong by 3 seconds with nothing looking broken. `config
+tune --verify` now opens the stream afterwards and measures the real keyframe spacing, and a
+camera that fails that check is counted as ignored rather than updated.
+
+It is the same rule that already governs codec selection, applied one layer further out:
+**ONVIF is a statement of intent, the bitstream is ground truth.** That rule has now been paid
+for three times on this fleet — the codec, the dimensions, and now the keyframe interval.
+
+Still to do by hand, in each camera's own web UI: `.20 .25 .31 .32` (Reolink), `.45` (or
+reboot it and re-measure), and `.27` if 1.27s is not close enough.
+
+### Most of what a PullPoint subscription carries is not motion
+
+Found 2026-08-19, the first time the multi-camera recorder was run against live cameras.
+Hikvision `.22` produced **two clips and 46 MB in seventy seconds** with nothing whatsoever
+happening in front of it. The recorder was treating every ONVIF notification as a trigger,
+and a PullPoint subscription carries the camera's *whole* notification surface:
+
+```
+tns1:Monitoring/ProcessorUsage                      <-- fires on a timer, forever
+tns1:Monitoring/OperatingTime/LastReboot
+tns1:Monitoring/OperatingTime/LastClockSynchronization
+tns1:Device/HardwareFailure/StorageFailure
+tns1:Device/Trigger/Relay
+```
+
+`ProcessorUsage` alone means a 4K camera records continuously until the disk fills. Two
+separate fixes were needed, and both matter:
+
+1. **Topic classification, allowlist not denylist** (`EventTopics`). An unrecognised topic
+   does **not** record. The opposite failure — a camera whose detector we do not recognise,
+   silently recording nothing — is quieter and just as bad, so ignored topics are counted and
+   **named in the run summary**, and `config set <cam> triggerTopics <fragment>` overrides the
+   classifier without a code change.
+2. **`PropertyOperation="Initialized"` is not an event.** ONVIF requires a camera to replay
+   the current value of every property when a subscription opens; `.22` sends seven. The
+   event pump re-subscribes *by design* whenever a camera drops the subscription, so without
+   this every reconnect fires a clip off stale state — and `.17` reconnects a lot.
+
+After the fix the same run recorded nothing, correctly, and reported exactly which topics it
+had declined to act on. `events` now marks each topic `[not a trigger]` or `[initial state]`
+live, which is the fastest way to work out what a new camera model calls its detector.
+
+Incidental finding: Amcrest `.26` publishes `tns1:AudioAnalytics/Audio/DetectedSound`. It is
+not treated as a trigger by default, which is the right call given the two-party-consent
+exposure — but note the camera is listening whether or not we record it.
+
+Audio note: the Dahua units return fully populated `AudioEncoderConfiguration` (G.711),
+i.e. audio is live on them. Given the two-party-consent exposure, audio should be switched
+off per-camera rather than merely ignored by the recorder.
+
+### Clock drift is real, and currently fatal to multi-angle review
+
+`GetSystemDateAndTime` against every ONVIF-reachable camera, compared to host UTC:
+
+| Camera | Mode | Camera UTC | Drift | Reported TZ |
+|---|---|---|---|---|
+| .17 | Manual | 2018-01-22 17:04Z | **−3130 days** | CST-8 |
+| .21 | NTP | 2026-08-18 21:26Z | +74 s | CST+8 |
+| .22 | Manual | 2026-08-18 22:59Z | **+5609 s** | CST+8 |
+| .23 | Manual | 2006-12-01 17:13Z | **−7200 days** | GMT+08:00 |
+| .24 | Manual | 2005-06-02 07:39Z | **−7748 days** | GMT-08:00PDT |
+| .26 | Manual | 2026-08-18 21:37Z | +686 s | GMT-08:00 |
+| .29 | Manual | 2026-08-18 21:42Z | +1020 s | GMT-08:00 |
+| .30 | Manual | 2026-08-18 21:28Z | +158 s | GMT-08:00 |
+| .45 | NTP | 2026-08-18 21:26Z | +74 s | CST+8 |
+
+Three cameras are years out. Among the ones that are merely *wrong*, .22 and .21 sit
+**93 minutes apart** — so an incident recorded on both is unreconstructable today.
+
+The two cameras set to `NTP` mode are still +74 s off, so their sync is failing rather than
+merely being switched off. It is **not** an egress problem: the NVR host on .20.19 pings
+8.8.8.8 and the .1 gateway fine, so the camera VLAN does have a route out. The likelier
+cause is the factory NTP target — these units still report `CST+8`, i.e. untouched Chinese
+factory defaults, and typically ship pointing at a Chinese NTP pool that is slow or
+unreachable from here. Worth confirming per-camera rather than assuming.
+
+**NVR host time — fixed 2026-08-18.** `w32time` was Stopped/Manual; it is now
+Running/Automatic, peered to `time.windows.com` + `pool.ntp.org`, stratum 3, with a
+confirmed successful sync. Note that `w32tm /config … /update` errors with `0x80070426`
+if the service is not already running — the registry write still lands, so start the
+service first and the error is harmless.
+
+Being an NTP *client* is not enough: on Windows client SKUs the `NtpServer` provider ships
+`Enabled=0 / InputProvider=0` and there is no inbound UDP/123 firewall rule, so the host
+will not answer the cameras. Both must be set before pointing any camera at .20.19. Scope
+the firewall rule to `192.168.20.0/24` — this host has working internet egress, so an
+unscoped UDP/123 allow turns it into a public NTP reflector.
+
+Fix before recording anything: stand up an NTP server reachable from .20.x (the NVR host
+itself is the obvious candidate — it has working upstream), point every camera at it, and
+set every camera's TZ to the property's actual zone rather than the factory CST+8.
+
+## Next steps
+
+0. ~~Install a .NET SDK.~~ **Done 2026-08-18** — SDK 10.0.400 via winget. Build clean,
+   `selftest` passes, `scan 192.168.20` reproduces the 14-camera inventory.
+1. ~~Probe a real camera for `GovLength` and smart topics.~~ **Done 2026-08-18** — **all 14
+   cameras** probed; see the stream table above. Required three fixes to `OnvifDevice.cs`
+   first (Media2 fallback, float frame rates, Reolink's port 8000).
+2. ~~Decide the H.265 question.~~ **Resolved 2026-08-18: both codecs are supported.** No
+   camera reconfiguration on codec grounds; the work moves into the depacketiser instead.
+3. ~~Enable ONVIF on the cameras that 404.~~ **Done/void 2026-08-18** — `.27` genuinely
+   needed enabling and was fixed; the other four were Reolinks answering on port 8000 all
+   along.
+4. ~~Set every camera's GOP to 1x its frame rate.~~ **Done 2026-08-19** via `config tune all
+   --gop auto --apply`. 8 of 14 now measure ~1.00s on the wire, one clamped to 1.27s; the four
+   Reolinks and `.45` refused it silently and need their own web UI. See the GOP section above.
+5. **Finish the time fix.** Host `w32time` is now a working NTP server (see above); the
+   cameras still need pointing at 192.168.20.19 and their timezones corrected off CST+8.
+6. Choose the live-wall/motion profile **per camera** — the usable second/third stream
+   differs per unit, and five cameras have nothing better than 352x240.
+7. Run `events` while walking in front of `.17` (the only unit advertising person/vehicle)
+   and a Dahua (face detection) to see how the labels behave in practice. The four Reolinks
+   publish no smart topics at all, so they will need motion from the ONNX tier or from
+   pixel-difference on their 640x360 substream.
+8. ~~RTSP client + depacketisers.~~ **Done 2026-08-18.** `RtspClient` (interleaved TCP,
+   Digest/Basic auth) plus both depacketisers behind `IDepacketiser`, exercised by the new
+   `stream` command. Verified against real hardware:
+   - `.20` (Reolink, H.264): 51 frames in 15s at 4.0 fps, GOP 1.91-2.09s — matches ONVIF.
+   - `.22` (Hikvision, H.265): 151 frames in 25s at 6.1 fps, gap sequence
+     `0.17  2.67  2.66  2.62  2.67  2.63  2.63  2.68  2.76  2.64`.
+     The steady ~2.65s matches `GovLength 16 / 6 fps` exactly. The short first gap is the
+     camera emitting an IDR on PLAY before resuming its schedule — camera behaviour, not a
+     depacketiser fault, and worth remembering when the recorder starts measuring GOPs itself.
+9. ~~fMP4 segment writer.~~ **Done and fully verified 2026-08-18**, via the new `record`
+   command: RTSP -> depacketiser -> `PreRollBuffer` -> fMP4 on disk. FFmpeg 9.0 was installed
+   on the NVR host to validate this independently.
+
+   | Check | H.264 (`.32`) | H.265 (`.22`) |
+   |---|---|---|
+   | ffprobe container | `avc1`, Baseline, 2560x1440, L5.1 | `hvc1`, Main, 3840x2160, L5.1 |
+   | duration / rate | 18.23s, 5.87 fps | 19.89s, 6.03 fps |
+   | full decode (`-f null -`) | **no errors** | **no errors** |
+   | frames written -> decoded | 107 -> **107** | 120 -> **120** |
+   | extracted frame | clean, correct colour | clean 4K, correct colour |
+
+   Both also pass an independent box walk (all required boxes present, every length walks to
+   EOF, `moof` and `mdat` counts equal), and H.264 played in Chromium with 0 corrupted frames.
+
+   **Truncation resilience confirmed** — the whole reason for choosing fMP4. `h265.mp4` cut to
+   55% of its length mid-fragment still yielded **57 of 120 frames**, with errors confined to
+   the incomplete trailing fragment. A power cut costs the fragment in flight, not the clip.
+
+   **Chromium could not decode the H.265 file** — `DECODER_ERROR_NOT_SUPPORTED:
+   GetVideoDecoderConfigCount failed` — while FFmpeg decoded the same bytes without a single
+   error. So this is a missing hardware decoder on the host, not a file defect, and it is a
+   live preview of the viewer's problem: 10 of 14 cameras are HEVC. Note too that
+   `canPlayType('video/mp4; codecs="hvc1..."')` returned **"probably"** on the very machine
+   that then failed to decode, so the viewer's fallback logic must be a real decode attempt
+   with an error handler, never a capability query.
+10. ~~Session keepalive.~~ **Done and verified 2026-08-18.** All three vendor families
+    advertise `timeout=60` and all three list `GET_PARAMETER`, which is what the client now
+    uses (falling back to `OPTIONS`), sent every 30s — half the timeout, so one lost keepalive
+    does not end the session.
+
+    A/B tested at 140s per run, well past the 60s timeout:
+
+    | Camera | Without keepalive | With keepalive |
+    |---|---|---|
+    | Dahua `.26` | **DROPPED at ~83s** — "Connection closed by camera", 484 frames | 843 frames, full 140s |
+    | Hikvision `.22` | survived, 841 frames | 841 frames, 4 keepalives |
+    | Reolink `.32` | survived, 832 frames | — |
+
+    **Only the Dahua family actually enforces the timeout**, but that is 5 of 14 cameras, so
+    keepalive is not optional. Hikvision and Reolink appear to treat inbound interleaved media
+    as session activity; Dahua does not, and counts only RTSP requests. Worth knowing that a
+    short test cannot detect this at all — the failure is invisible below ~80s.
+
+    Two implementation points that matter:
+    - Once PLAY has started the socket carries media, so a keepalive must be **written without
+      reading its own reply**. The reply arrives interleaved and is drained by the packet
+      reader. The same applies to TEARDOWN after streaming.
+    - Writes are serialised behind a lock, because the keepalive loop runs on its own task;
+      two half-written request lines interleaved on the socket would desynchronise the session
+      permanently. Concurrent *reading* is fine — TCP is full duplex.
+
+    Verified non-disruptive: with keepalives every 30s the Hikvision delivered exactly the same
+    841 frames as without, and the GOP cadence stayed flat across 52 intervals (2.59-2.76s).
+11. ~~Motion-triggered clips.~~ **Done and verified 2026-08-18** — `watch <host>` resolves the
+    camera over ONVIF, records its largest profile, and cuts clips on ONVIF motion.
+    Verified against `.17`, the one camera with real person classification, on live footage:
+    a `<Human>` trigger produced a 4096x1944 HEVC clip that ffmpeg decoded with no errors
+    (760 frames written, 760 decoded), containing **7.8s of footage from before the trigger
+    fired** — confirmed by extracting a frame from 2s in.
+
+    **The merge window is worth exactly as much as CLAUDE.md claimed.** One person moving
+    around for a minute generated **56 events**, which without merging would have been ~18
+    unusable clips. It produced **1 clip of 84s**. Closing time was exact: last motion
+    16:41:16 + 10s post-roll + 20s merge = closed 16:41:46.
+
+    **`.17`'s ONVIF event service is fragile, and this shapes the design.** It answers
+    `ter:BlockedThreadUpperLimit` once a handful of PullPoint subscriptions have accumulated,
+    and repeated testing exhausted it to the point of refusing every subscription. Two lessons
+    already burned in:
+    - Failure in the event pump must be **recoverable**, never fatal. A recorder whose event
+      pump dies silently goes on streaming and never records anything again.
+    - The retry must **back off on the right signal**. Resetting the backoff when `Subscribe`
+      succeeds is useless here, because subscribe succeeds and *pull* is what fails; that
+      version re-subscribed 28 times in 3 minutes and caught 9 events, where one subscription
+      left alone caught 56. Backoff now resets only after a successful pull.
+
+    **The fragility is specific to `.17`, not general.** The same recorder against Dahua `.26`
+    subscribed once, needed **zero restarts**, and turned 18 events into 2 clips — correctly
+    merged within each burst and correctly split across the ~30s gap between them, with the
+    second clip carrying the full **10.1s pre-roll**. Both clips are 3840x2160 HEVC and
+    stream-copy remux cleanly.
+
+    Caveat worth carrying: repeated subscribe/unsubscribe cycles during this testing left
+    `.17`'s event service refusing almost every subscription, and it had not recovered after
+    several minutes. It most likely needs a power cycle. Treat that camera's ONVIF event stack
+    as a known-weak component and avoid rapid re-subscription against it.
+12. ~~Configuration, so cameras can be added at install time.~~ **Done 2026-08-19.**
+    `camwatch.json` plus the `config` verbs, DPAPI-encrypted passwords, per-camera profile
+    pinning and tuning overrides, retention, and `run` — the supervised multi-camera recorder.
+    Verified against four live cameras (`.22 .26 .32 .45`, three vendors, both codecs): all
+    four added by IP in one command each, `config check` connected to all four and confirmed
+    the SDP codec matched what was stored, and `run` drove three concurrently with correct
+    per-camera event subscriptions and keepalives. This is what found the status-topic bug
+    above.
+13. Clip index (MariaDB) + thumbnail at motion peak. The index is the product, not the files.
+    FFmpeg is now on the host, so thumbnail extraction is a subprocess call away. The config's
+    camera `Id` is the intended primary key, and clips already file under
+    `{root}/{id}/{yyyy-MM-dd}/`.
+14. ~~Continuous substream recording.~~ **Done and verified 2026-08-19.**
+    `ContinuousRecorder` writes fixed-length fMP4 segments off the substream; `run` drives it
+    alongside the clip recorder, supervised independently. Two-tier retention with a separate,
+    shorter clock for the substream. Verified against live hardware, both codecs:
+
+    | Check | H.264 (`.32` sub) | H.265 (`.22` sub) |
+    |---|---|---|
+    | ffprobe container | `avc1`, 640x352 | `hvc1`, Main, 640x360 |
+    | segment rotation | 3 segments, 1.1m / 1.0m / 0.4m | 3 segments, 1.0m / 1.0m / 0.5m |
+    | full decode (`-f null -`) | **no errors** | **no errors** |
+    | frames written → decoded | — | 369 → **369** |
+    | truncated to 55% | — | **193 of 369 frames recovered** |
+
+    Note the H.264 segment reports 640x**352**, not the 640x360 ONVIF advertises: `SpsReader`
+    reads the real encoded height off the bitstream, and 352 is the macroblock-aligned truth.
+    Another instance of the standing rule that ONVIF is a hint and the bitstream is ground
+    truth.
+
+    Storage measured across four cameras: continuous is **0.9 Mbps ≈ 9.7 GB/day ≈ 0.14 TB at
+    14 days**, against a motion-clip ceiling of ~10 Mbps. So the earlier "~30 TB for 45 days of
+    everything" figure was the wrong thing to plan against — it priced *continuous main-stream*
+    recording, which is not what this does. The real floor is the substream tier, and it is
+    about a tenth of the clip ceiling.
+
+    Also fixed as a side effect: the four Reolinks are no longer skipped. They publish no
+    ONVIF events, so they get no motion clips, but their substream is now recorded
+    continuously — which is the whole point of the safety net.
+
+15. ~~A frame-rate knob.~~ **Done 2026-08-19** as `config tune`, which writes frame rate,
+    keyframe interval and bitrate to the camera over ONVIF Media2. `--gop auto` resolves 1×
+    frame rate per camera. Dry run by default; reads back after writing because cameras clamp
+    silently. The write path is verified against `.45` (wrote GOP 16 → 16, i.e. a deliberate
+    no-op round trip, and the readback confirmed) — **so the SOAP path works, but no camera on
+    this fleet has actually had its settings changed yet.** Running `config tune all --gop auto
+    --apply` is next-step 4 below, and it is a decision to make deliberately, not a default.
+16. **Settings UI — started 2026-08-19.** `CamWatch.Web` (ASP.NET Core, project-references the
+    recorder so there is one implementation of the config, not two). Bound to **loopback** on
+    port 5087 deliberately: it edits where footage is written and lists the camera inventory,
+    so exposing it to the property network should be a decision with authentication in front of
+    it, never a default. Passwords are never sent to the browser — only how they are held.
+
+    ```
+    dotnet run --project CamWatch.Web      then http://127.0.0.1:5087
+    ```
+
+    Done: **storage location** (volume picker, live validation, retention and free-space floor),
+    site recording defaults, and per-camera overrides including continuous and segment length.
+    `StorageTarget` does the validation and lives in the recorder so `config set` can share it —
+    it checks by **actually writing a file**, because share/NTFS/inherited-deny layering means
+    inspecting permissions proves nothing, and it reports footage left behind at the old root,
+    which retention would otherwise silently stop expiring.
+
+    Still to add: cameras add/remove, password entry, trigger topics and object classes, the
+    `config tune` encoder controls, and a health view.
+
+17. **Web viewer — live wall done 2026-08-19 as stills** (see the live wall section). All 14
+    cameras on one page, paced per camera, cached and downscaled server-side, click-to-expand
+    onto the main stream.
+
+    **Next, and the right answer to "why not real video": a hybrid, because the fleet splits
+    cleanly in two.**
+
+    - **The four Reolinks have H.264 substreams**, and every piece needed to stream them
+      already exists — `RtspClient`, the depacketiser and `Fmp4Writer`. Pushing the init
+      segment and each fragment down a WebSocket into MediaSource gives genuine ~7 fps video at
+      **160 kbps, which is less bandwidth than polling their snapshots**, with zero JPEG encoding
+      asked of the camera and no transcoding anywhere. Strictly better than stills for those
+      four, and it needs no new dependency.
+    - **The other ten are HEVC on every profile.** MSE will not decode HEVC in most browsers —
+      proven on this very host, where Chromium refused a file FFmpeg decoded without error. They
+      need either MediaMTX (MIT) as an RTSP→WebRTC relay with a **substream-only** transcode
+      (640x360-704x480 is cheap enough to be plausible; transcoding their 4K main streams is
+      not), or they stay on stills.
+
+    So: MSE where the substream is H.264, stills elsewhere, and the wall picks per camera. The
+    no-transcode rule still holds for recording — any transcode here is on the *viewing* path
+    only, which CLAUDE.md anticipated from the start.
+
+    Also still outstanding: the clip archive browser, which wants the index in item 13 first.
+
+    The settings half is under way as `CamWatch.Web` (item 16). What the admin UI still has to
+    cover, all of which already exists behind the CLI — the ticked rows are done:
+
+    | Page | Backing |
+    |---|---|
+    | Cameras: add, rename, enable/disable, password | `config add` / `set` / `passwd` |
+    | Per-camera recording: pre/post/merge, max clip | `RecordingOverrides`, per camera or site |
+    | Continuous: on/off, segment length | `Tuning.Continuous`, `SegmentMinutes` |
+    | Retention: clip days, continuous days, free floor | `StorageOptions` |
+    | Triggers: object classes, topic overrides | `ObjectClasses`, `TriggerTopics` |
+    | Camera encoder: fps, GOP, bitrate | `config tune` — writes to the camera, needs `--verify` |
+    | Health: reachable, codec agrees, GOP on wire, disk | `config check` + `GopProbe` |
+
+    Two things the page must get right, both learned the hard way above: a storage figure
+    shown next to the retention controls, because that is the number the admin is actually
+    responsible for and it is invisible otherwise; and encoder changes reported from the
+    **wire**, never from the ONVIF readback, or the page will confidently show a 1s GOP on a
+    camera sending 4s.
+
+18. **Finish motion trigger selection.** `auto` cannot yet tell a camera that advertises a
+    motion topic from one that actually fires it, so the four Reolinks need `motionMode pixel`
+    set by hand. Detect silence at runtime and report it. Then the ONNX tier (YOLOX / NanoDet /
+    MobileNet-SSD under ONNX Runtime, per the licence constraints) to turn "something moved"
+    into "a person moved" - the pixel detector is the seam it plugs into.
+
+## Operational cautions
+
+- Use CMR surveillance drives (WD Purple, Seagate Skyhawk). Consumer SMR drives fail under
+  sustained multi-stream writes, and it presents as random dropped segments.
+- NTP every camera, or timestamps will not line up when reconstructing an incident across
+  several angles.
+- **Audio off by default, per-camera opt-in.** Several states are two-party consent for
+  audio; it is a larger legal exposure than video.
+- Set retention deliberately. Holding 90 days when the written policy says 30 is a
+  discovery problem if there is ever litigation.
+- NDAA §889 bans Hikvision and Dahua gear at any property with federal funding or a
+  government tenant, regardless of how it is viewed. **Assessed 2026-08-18: not applicable
+  to this property** (no federal funding, no government tenant). Re-check if the tenant mix
+  changes. Note the fleet is not uniform: 5 Hikvision-family and 5 Dahua-family units are in
+  scope of the ban, but the 4 Reolinks (.20 .25 .31 .32) are not, so a partial remediation is
+  possible if the tenancy ever changes.

@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CamWatch Settings</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --ground:#EDF0F3; --surface:#FFFFFF; --surface-2:#F5F7F9;
+    --ink:#101922; --ink-2:#34434F; --muted:#5A6A77;
+    --line:#D3DAE0; --line-soft:#E4E9ED;
+    --signal:#B4720C; --signal-bg:#FBF0DC;
+    --confirmed:#0B6E78; --confirmed-bg:#DDEFF1;
+    --refused:#9E3B26; --refused-bg:#F7E4DF;
+    --focus:#0B6E78;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground:#0F151A; --surface:#182128; --surface-2:#1E2931;
+      --ink:#E2E9EE; --ink-2:#BAC7D1; --muted:#8B9BA8;
+      --line:#2C3A45; --line-soft:#232F38;
+      --signal:#E5A33C; --signal-bg:#3A2B12;
+      --confirmed:#3FB5C0; --confirmed-bg:#0F3238;
+      --refused:#DC7357; --refused-bg:#3A1F17;
+      --focus:#3FB5C0;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground:#0F151A; --surface:#182128; --surface-2:#1E2931;
+    --ink:#E2E9EE; --ink-2:#BAC7D1; --muted:#8B9BA8;
+    --line:#2C3A45; --line-soft:#232F38;
+    --signal:#E5A33C; --signal-bg:#3A2B12;
+    --confirmed:#3FB5C0; --confirmed-bg:#0F3238;
+    --refused:#DC7357; --refused-bg:#3A1F17;
+    --focus:#3FB5C0;
+  }
+
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--ground);color:var(--ink);
+       font-family:"IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;font-size:.95rem;line-height:1.55;
+       -webkit-font-smoothing:antialiased}
+  .wrap{max-width:940px;margin:0 auto;padding:2rem 1.25rem 5rem;display:flex;flex-direction:column;gap:2.5rem}
+  h1,h2,h3{font-family:Saira,"IBM Plex Sans",sans-serif;margin:0;line-height:1.15;text-wrap:balance}
+  h1{font-size:2rem;font-weight:700;letter-spacing:-.02em}
+  h2{font-size:1.3rem;font-weight:600;letter-spacing:-.01em}
+  h3{font-size:.95rem;font-weight:600}
+  p{margin:0}
+  .eyebrow{font-family:"IBM Plex Mono",monospace;font-size:.72rem;letter-spacing:.14em;
+           text-transform:uppercase;color:var(--muted);margin:0}
+  .mono,code{font-family:"IBM Plex Mono",monospace;font-variant-numeric:tabular-nums}
+  code{font-size:.85em;background:var(--surface-2);border:1px solid var(--line-soft);
+       border-radius:3px;padding:.08em .34em}
+
+  header{display:flex;flex-direction:column;gap:.5rem;border-bottom:1px solid var(--line);padding-bottom:1.25rem}
+  .path{font-family:"IBM Plex Mono",monospace;font-size:.78rem;color:var(--muted)}
+
+  section{display:flex;flex-direction:column;gap:1rem}
+  .sec-head{display:flex;flex-direction:column;gap:.3rem}
+  .hint{color:var(--muted);font-size:.85rem;max-width:66ch}
+
+  .panel{background:var(--surface);border:1px solid var(--line);border-radius:8px;
+         padding:1.25rem;display:flex;flex-direction:column;gap:1.1rem}
+
+  label{display:flex;flex-direction:column;gap:.35rem;font-size:.82rem;color:var(--ink-2)}
+  label .lab{font-family:"IBM Plex Mono",monospace;font-size:.72rem;letter-spacing:.08em;
+             text-transform:uppercase;color:var(--muted)}
+  input[type=text],input[type=number]{
+    font-family:"IBM Plex Mono",monospace;font-size:.9rem;
+    padding:.55rem .7rem;border:1px solid var(--line);border-radius:5px;
+    background:var(--surface-2);color:var(--ink);width:100%}
+  input:focus-visible,button:focus-visible,.vol:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+  input[type=checkbox]{accent-color:var(--confirmed);width:1rem;height:1rem}
+
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.9rem}
+
+  /* volume picker */
+  .vols{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.7rem}
+  .vol{text-align:left;background:var(--surface-2);border:1px solid var(--line);border-radius:6px;
+       padding:.8rem .9rem;cursor:pointer;display:flex;flex-direction:column;gap:.45rem;
+       color:var(--ink);font:inherit}
+  .vol:hover{border-color:var(--confirmed)}
+  .vol[aria-pressed="true"]{border-color:var(--confirmed);background:var(--confirmed-bg)}
+  .vol .top{display:flex;align-items:baseline;gap:.5rem}
+  .vol .drv{font-family:Saira,sans-serif;font-size:1.15rem;font-weight:600}
+  .vol .lbl{font-size:.76rem;color:var(--muted)}
+  .vol .free{font-family:"IBM Plex Mono",monospace;font-size:.76rem;color:var(--ink-2)}
+  .bar{height:4px;border-radius:2px;background:var(--line);overflow:hidden}
+  .bar i{display:block;height:100%;background:var(--confirmed)}
+  .bar.tight i{background:var(--signal)}
+  .badge{font-family:"IBM Plex Mono",monospace;font-size:.64rem;letter-spacing:.06em;text-transform:uppercase;
+         padding:.1rem .38rem;border-radius:3px;background:var(--signal-bg);color:var(--signal)}
+
+  /* messages */
+  .msgs{display:flex;flex-direction:column;gap:.45rem}
+  .msg{display:flex;gap:.55rem;font-size:.82rem;padding:.6rem .75rem;border-radius:5px;line-height:1.45}
+  .msg.err{background:var(--refused-bg);color:var(--refused)}
+  .msg.warn{background:var(--signal-bg);color:var(--signal)}
+  .msg.ok{background:var(--confirmed-bg);color:var(--confirmed)}
+  .msg b{font-weight:600}
+
+  .row{display:flex;gap:.7rem;align-items:center;flex-wrap:wrap}
+  button.save{font:inherit;font-weight:600;font-size:.85rem;padding:.55rem 1.1rem;border-radius:5px;
+              border:1px solid var(--confirmed);background:var(--confirmed);color:var(--surface);cursor:pointer}
+  button.save:disabled{opacity:.45;cursor:not-allowed}
+  button.ghost{font:inherit;font-size:.85rem;padding:.55rem .9rem;border-radius:5px;
+               border:1px solid var(--line);background:transparent;color:var(--ink-2);cursor:pointer}
+
+  /* estimate strip */
+  .est{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:1px;
+       background:var(--line);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+  .est div{background:var(--surface-2);padding:.75rem .85rem;display:flex;flex-direction:column;gap:.15rem}
+  .est b{font-family:Saira,sans-serif;font-size:1.35rem;font-weight:600;font-variant-numeric:tabular-nums;line-height:1}
+  .est span{font-size:.72rem;color:var(--muted);line-height:1.3}
+
+  /* cameras */
+  .cams{display:flex;flex-direction:column;gap:.6rem}
+  details.cam{background:var(--surface);border:1px solid var(--line);border-radius:7px;overflow:hidden}
+  details.cam summary{padding:.75rem 1rem;cursor:pointer;display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;
+                      list-style:none}
+  details.cam summary::-webkit-details-marker{display:none}
+  .cid{font-family:"IBM Plex Mono",monospace;font-weight:600;font-size:.85rem;min-width:5rem}
+  .cname{flex:1 1 12ch;font-size:.88rem}
+  .cmeta{font-family:"IBM Plex Mono",monospace;font-size:.72rem;color:var(--muted)}
+  .tag{font-family:"IBM Plex Mono",monospace;font-size:.64rem;letter-spacing:.05em;text-transform:uppercase;
+       padding:.12rem .4rem;border-radius:3px}
+  .tag.on{background:var(--confirmed-bg);color:var(--confirmed)}
+  .tag.off{background:var(--refused-bg);color:var(--refused)}
+  .tag.noev{background:var(--signal-bg);color:var(--signal)}
+  .cambody{padding:0 1rem 1.1rem;display:flex;flex-direction:column;gap:.9rem;border-top:1px solid var(--line-soft)}
+  .inherit{font-size:.72rem;color:var(--muted);font-family:"IBM Plex Mono",monospace}
+
+  footer{border-top:1px solid var(--line);padding-top:1.2rem;color:var(--muted);font-size:.8rem}
+  .loading{color:var(--muted);font-family:"IBM Plex Mono",monospace;font-size:.85rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <p class="eyebrow"><a href="/" style="color:inherit">&larr; Live wall</a></p>
+    <h1>Settings</h1>
+    <p class="path" id="cfgpath">loading…</p>
+  </header>
+
+  <div id="boot" class="loading">Reading configuration…</div>
+
+  <main id="app" hidden>
+
+    <!-- ========== STORAGE ========== -->
+    <section>
+      <div class="sec-head">
+        <p class="eyebrow">Storage</p>
+        <h2>Where footage is written</h2>
+        <p class="hint">
+          Pick a volume, or type a full path. This is checked by actually writing a file there,
+          not by inspecting permissions &mdash; a share that is offline at 3am looks fine until it isn't.
+        </p>
+      </div>
+
+      <div class="panel">
+        <div>
+          <p class="eyebrow" style="margin-bottom:.6rem">Available volumes</p>
+          <div class="vols" id="vols"></div>
+        </div>
+
+        <label>
+          <span class="lab">Footage folder</span>
+          <input type="text" id="root" spellcheck="false" autocomplete="off"
+                 placeholder="V:\CamWatch">
+        </label>
+
+        <div class="msgs" id="storagemsgs"></div>
+
+        <div class="grid">
+          <label>
+            <span class="lab">Keep clips (days)</span>
+            <input type="number" id="retentionDays" min="1" max="3650">
+          </label>
+          <label>
+            <span class="lab">Keep continuous (days)</span>
+            <input type="number" id="continuousRetentionDays" min="0" max="3650">
+          </label>
+          <label>
+            <span class="lab">Free-space floor (GB)</span>
+            <input type="number" id="minFreeGb" min="0" max="10000">
+          </label>
+        </div>
+
+        <p class="hint">
+          The two retentions are separate on purpose. Continuous substream footage is roughly ten
+          times the volume of the clips and its value decays in days; the clips are the evidence.
+          Below the free-space floor, continuous recording stops and motion clips carry on.
+        </p>
+
+        <div class="est" id="est"></div>
+
+        <div class="row">
+          <button class="save" id="saveStorage">Save storage settings</button>
+          <span id="storageState" class="hint"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== DEFAULTS ========== -->
+    <section>
+      <div class="sec-head">
+        <p class="eyebrow">Recording</p>
+        <h2>Site defaults</h2>
+        <p class="hint">Applied to every camera that has no override of its own.</p>
+      </div>
+
+      <div class="panel">
+        <div class="grid">
+          <label><span class="lab">Pre-roll (s)</span><input type="number" id="d_pre" min="0" max="120"></label>
+          <label><span class="lab">Post-roll (s)</span><input type="number" id="d_post" min="0" max="600"></label>
+          <label><span class="lab">Merge window (s)</span><input type="number" id="d_merge" min="0" max="600"></label>
+          <label><span class="lab">Max clip (min)</span><input type="number" id="d_max" min="1" max="240"></label>
+          <label><span class="lab">Segment (min)</span><input type="number" id="d_seg" min="1" max="60"></label>
+        </div>
+        <label class="row" style="flex-direction:row;align-items:center;gap:.6rem">
+          <input type="checkbox" id="d_cont">
+          <span>Record the substream continuously</span>
+        </label>
+        <p class="hint">
+          Pre-roll reaches back before the trigger; the clip then runs until motion has been quiet
+          for the post-roll, and motion returning inside the merge window extends the same file
+          rather than starting a new one.
+        </p>
+        <div class="msgs" id="defmsgs"></div>
+        <div class="row">
+          <button class="save" id="saveDefaults">Save defaults</button>
+          <span id="defState" class="hint"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== CAMERAS ========== -->
+    <section>
+      <div class="sec-head">
+        <p class="eyebrow">Cameras</p>
+        <h2 id="camcount">Per-camera overrides</h2>
+        <p class="hint">
+          Leave a field empty to inherit the site default. Frame rate, keyframe interval and
+          bitrate are not here &mdash; they live on the camera, and CamWatch never transcodes.
+          Use <code>config tune</code> or the camera's own web UI.
+        </p>
+      </div>
+      <div class="cams" id="cams"></div>
+    </section>
+
+  </main>
+
+  <footer>
+    CamWatch settings &middot; bound to localhost. Everything here is also available as
+    <code>config set</code> on the command line.
+  </footer>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+let S = null, volumes = [], checkTimer = null;
+
+const gb = n => n >= 1000 ? (n/1000).toFixed(2) + ' TB' : Math.round(n) + ' GB';
+
+async function boot() {
+  const [settings, vols] = await Promise.all([
+    fetch('/api/settings').then(r => r.json()),
+    fetch('/api/volumes').then(r => r.json())
+  ]);
+
+  volumes = vols;
+  $('#cfgpath').textContent = settings.path;
+
+  if (!settings.configured) {
+    $('#boot').innerHTML = 'No configuration yet. Run <code>config init</code> then ' +
+                           '<code>config add-subnet 192.168.20</code> first.';
+    return;
+  }
+
+  S = settings;
+  $('#boot').hidden = true;
+  $('#app').hidden = false;
+
+  renderVolumes();
+  $('#root').value = S.storage.root;
+  $('#retentionDays').value = S.storage.retentionDays;
+  $('#continuousRetentionDays').value = S.storage.continuousRetentionDays;
+  $('#minFreeGb').value = S.storage.minFreeGb;
+
+  const d = S.defaults || {};
+  $('#d_pre').value = d.preRollSeconds ?? 10;
+  $('#d_post').value = d.postRollSeconds ?? 30;
+  $('#d_merge').value = d.mergeWindowSeconds ?? 20;
+  $('#d_max').value = d.maxClipMinutes ?? 10;
+  $('#d_seg').value = d.segmentMinutes ?? 5;
+  $('#d_cont').checked = d.continuous !== false;
+
+  renderEstimate();
+  renderCameras();
+  checkPath();
+}
+
+function renderVolumes() {
+  $('#vols').innerHTML = volumes.map(v => {
+    const usedPct = v.totalBytes ? Math.round((v.totalBytes - v.freeBytes) / v.totalBytes * 100) : 0;
+    const tight = v.freeGb < 100;
+    return `<button type="button" class="vol" data-drive="${v.name}" aria-pressed="false">
+      <span class="top">
+        <span class="drv">${v.name.replace(/\\$/,'')}</span>
+        <span class="lbl">${v.label}</span>
+        ${v.isSystemDrive ? '<span class="badge">system</span>' : ''}
+      </span>
+      <span class="bar ${tight?'tight':''}"><i style="width:${usedPct}%"></i></span>
+      <span class="free">${gb(v.freeGb)} free of ${gb(v.totalGb)}</span>
+    </button>`;
+  }).join('');
+
+  document.querySelectorAll('.vol').forEach(b => b.addEventListener('click', () => {
+    $('#root').value = b.dataset.drive.replace(/\\$/,'\\') + 'CamWatch';
+    checkPath();
+  }));
+}
+
+function markSelectedVolume(path) {
+  const root = (path || '').slice(0, 3).toUpperCase();
+  document.querySelectorAll('.vol').forEach(b =>
+    b.setAttribute('aria-pressed', b.dataset.drive.toUpperCase().startsWith(root) ? 'true' : 'false'));
+}
+
+async function checkPath() {
+  const path = $('#root').value.trim();
+  markSelectedVolume(path);
+  if (!path) { $('#storagemsgs').innerHTML = ''; return; }
+
+  const c = await fetch('/api/storage/check?path=' + encodeURIComponent(path)).then(r => r.json());
+
+  const msgs = [
+    ...c.errors.map(e => `<div class="msg err"><b>Cannot use this:</b> ${esc(e)}</div>`),
+    ...c.warnings.map(w => `<div class="msg warn">${esc(w)}</div>`)
+  ];
+
+  if (!msgs.length && c.usable) {
+    const v = c.volume;
+    msgs.push(`<div class="msg ok">Writable. ${v ? gb(v.freeGb) + ' free on ' + v.name : ''}</div>`);
+  }
+
+  $('#storagemsgs').innerHTML = msgs.join('');
+  $('#saveStorage').disabled = !c.usable;
+}
+
+function renderEstimate() {
+  const e = S.estimate;
+  $('#est').innerHTML = `
+    <div><b>${e.continuousMbps}</b><span>Mbps continuous, written whatever happens</span></div>
+    <div><b>${e.continuousGbPerDay}</b><span>GB per day of substream</span></div>
+    <div><b>${e.continuousTb}</b><span>TB held at ${S.storage.continuousRetentionDays} days</span></div>
+    <div><b>${e.clipTb}</b><span>TB clip ceiling at ${S.storage.retentionDays} days</span></div>
+    <div><b>${e.freeGb == null ? '—' : gb(e.freeGb)}</b><span>free where footage goes now</span></div>`;
+}
+
+function renderCameras() {
+  $('#camcount').textContent = `Per-camera overrides · ${S.cameras.length} cameras`;
+
+  $('#cams').innerHTML = S.cameras.map(c => {
+    const t = c.tuning || {};
+    const rec = c.record ? `${c.record.width}×${c.record.height} ${c.record.codec}` : 'no stream';
+    return `<details class="cam" data-id="${c.id}">
+      <summary>
+        <span class="cid">${c.id}</span>
+        <span class="cname">${esc(c.name)}</span>
+        <span class="cmeta">${rec}</span>
+        ${c.enabled ? '' : '<span class="tag off">disabled</span>'}
+        ${c.hasEvents ? '' : '<span class="tag noev">no events</span>'}
+        ${c.continuous ? '<span class="tag on">continuous</span>' : ''}
+      </summary>
+      <div class="cambody">
+        <label><span class="lab">Name</span><input type="text" data-f="name" value="${esc(c.name)}"></label>
+        <div class="grid">
+          <label><span class="lab">Pre-roll (s)</span><input type="number" data-f="preRollSeconds" value="${t.preRollSeconds ?? ''}" placeholder="inherit"></label>
+          <label><span class="lab">Post-roll (s)</span><input type="number" data-f="postRollSeconds" value="${t.postRollSeconds ?? ''}" placeholder="inherit"></label>
+          <label><span class="lab">Merge (s)</span><input type="number" data-f="mergeWindowSeconds" value="${t.mergeWindowSeconds ?? ''}" placeholder="inherit"></label>
+          <label><span class="lab">Max clip (min)</span><input type="number" data-f="maxClipMinutes" value="${t.maxClipMinutes ?? ''}" placeholder="inherit"></label>
+          <label><span class="lab">Segment (min)</span><input type="number" data-f="segmentMinutes" value="${t.segmentMinutes ?? ''}" placeholder="inherit"></label>
+        </div>
+        <div class="row">
+          <label class="row" style="gap:.5rem"><input type="checkbox" data-f="enabled" ${c.enabled?'checked':''}><span>Enabled</span></label>
+          <label class="row" style="gap:.5rem"><input type="checkbox" data-f="continuous" ${c.continuous?'checked':''}><span>Continuous</span></label>
+        </div>
+        <p class="inherit">password ${esc(c.password)}${c.view ? ' · substream ' + c.view.width + '×' + c.view.height : ' · no substream'}</p>
+        <div class="msgs" data-msgs></div>
+        <div class="row"><button class="save" data-save>Save ${c.id}</button><span class="hint" data-state></span></div>
+      </div>
+    </details>`;
+  }).join('');
+
+  document.querySelectorAll('details.cam').forEach(d => {
+    d.querySelector('[data-save]').addEventListener('click', () => saveCamera(d));
+  });
+}
+
+const numOrNull = el => el.value.trim() === '' ? null : Number(el.value);
+
+async function saveCamera(d) {
+  const f = k => d.querySelector(`[data-f="${k}"]`);
+  const body = {
+    name: f('name').value,
+    enabled: f('enabled').checked,
+    preRollSeconds: numOrNull(f('preRollSeconds')),
+    postRollSeconds: numOrNull(f('postRollSeconds')),
+    mergeWindowSeconds: numOrNull(f('mergeWindowSeconds')),
+    maxClipMinutes: numOrNull(f('maxClipMinutes')),
+    segmentMinutes: numOrNull(f('segmentMinutes')),
+    continuous: f('continuous').checked
+  };
+  await post(`/api/cameras/${d.dataset.id}`, body, d.querySelector('[data-msgs]'), d.querySelector('[data-state]'));
+}
+
+async function post(url, body, msgEl, stateEl) {
+  stateEl.textContent = 'Saving…';
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const j = await r.json().catch(() => ({}));
+
+  if (!r.ok) {
+    msgEl.innerHTML = (j.errors || ['Could not save.']).map(e => `<div class="msg err">${esc(e)}</div>`).join('');
+    stateEl.textContent = '';
+    return false;
+  }
+
+  msgEl.innerHTML = (j.warnings || []).map(w => `<div class="msg warn">${esc(w)}</div>`).join('');
+  stateEl.textContent = 'Saved.';
+  setTimeout(() => stateEl.textContent = '', 2500);
+  return true;
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c =>
+    ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]);
+}
+
+$('#root').addEventListener('input', () => {
+  clearTimeout(checkTimer);
+  checkTimer = setTimeout(checkPath, 350);
+});
+
+$('#saveStorage').addEventListener('click', async () => {
+  const ok = await post('/api/storage', {
+    root: $('#root').value.trim(),
+    retentionDays: Number($('#retentionDays').value),
+    continuousRetentionDays: Number($('#continuousRetentionDays').value),
+    minFreeGb: Number($('#minFreeGb').value)
+  }, $('#storagemsgs'), $('#storageState'));
+
+  if (ok) { S = await fetch('/api/settings').then(r => r.json()); renderEstimate(); }
+});
+
+$('#saveDefaults').addEventListener('click', async () => {
+  const ok = await post('/api/defaults', {
+    preRollSeconds: Number($('#d_pre').value),
+    postRollSeconds: Number($('#d_post').value),
+    mergeWindowSeconds: Number($('#d_merge').value),
+    maxClipMinutes: Number($('#d_max').value),
+    segmentMinutes: Number($('#d_seg').value),
+    continuous: $('#d_cont').checked
+  }, $('#defmsgs'), $('#defState'));
+
+  if (ok) { S = await fetch('/api/settings').then(r => r.json()); renderEstimate(); renderCameras(); }
+});
+
+boot();
+</script>
+</body>
+</html>

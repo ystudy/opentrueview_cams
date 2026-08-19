@@ -1,0 +1,452 @@
+namespace CamWatch.Probe;
+
+public sealed record ClipOptions
+{
+    /// <summary>How far back from the trigger a clip should reach.</summary>
+    public TimeSpan PreRoll { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>How long to keep recording after the last motion event.</summary>
+    public TimeSpan PostRoll { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Extra grace on top of the post-roll during which the file stays open. Motion that
+    /// resumes inside this window continues the same clip instead of starting a new one.
+    /// Without it, one person pacing a lot produces twenty-odd useless clips.
+    /// </summary>
+    public TimeSpan MergeWindow { get; init; } = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// If set, only events whose camera-reported object class matches will trigger a clip.
+    /// A pre-filter, not the final word - the fleet's classification is wildly inconsistent
+    /// (one camera does person/vehicle, five do face, four report nothing at all).
+    /// </summary>
+    public string[]? ObjectClasses { get; init; }
+
+    /// <summary>
+    /// Overrides which ONVIF topics count as a trigger. Null uses <see cref="EventTopics"/>'s
+    /// built-in classification, which is what almost every install wants.
+    /// </summary>
+    public string[]? TriggerTopics { get; init; }
+
+    public string OutputDirectory { get; init; } = ".";
+
+    /// <summary>
+    /// Resolves the directory for a clip from the moment it starts, so a recorder left running
+    /// for weeks files Tuesday's clips under Tuesday. Fixing the directory at construction
+    /// instead would quietly pile a month of footage into whichever day the service happened to
+    /// start, and retention-by-directory would then have nothing to work with.
+    /// </summary>
+    public Func<DateTimeOffset, string>? DirectoryFor { get; init; }
+
+    public string ResolveDirectory(DateTimeOffset clipStart)
+    {
+        var dir = DirectoryFor?.Invoke(clipStart) ?? OutputDirectory;
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    /// <summary>Guards against a stuck sensor recording until the disk fills.</summary>
+    public TimeSpan MaxClipLength { get; init; } = TimeSpan.FromMinutes(10);
+}
+
+public sealed record ClipResult(string Path, DateTimeOffset Started, int Frames, int Fragments, long Bytes, string? Trigger)
+{
+    public TimeSpan Length { get; init; }
+}
+
+/// <summary>
+/// Joins the two halves of the recorder: ONVIF motion events on one side, a live RTSP stream
+/// feeding <see cref="PreRollBuffer"/> on the other, producing motion-triggered fMP4 clips
+/// that begin *before* the trigger fired.
+///
+/// The event pump and the frame pump run as separate tasks, but all clip state is mutated
+/// only on the frame loop. The event task does nothing but record that motion happened; the
+/// frame loop decides what that means. That keeps the pre-roll extraction free of races with
+/// frames still arriving.
+/// </summary>
+public sealed class ClipRecorder(
+    Uri rtspUrl,
+    string? eventsUrl,
+    string user,
+    string pass,
+    ClipOptions options)
+{
+    private readonly object _gate = new();
+    private DateTimeOffset? _pendingTrigger;
+    private DateTimeOffset _lastMotion;
+    private string? _pendingClass;
+
+    public List<ClipResult> Clips { get; } = [];
+    public int EventsSeen { get; private set; }
+    public int EventsIgnored { get; private set; }
+
+    /// <summary>Property snapshots replayed on every subscribe; never a trigger.</summary>
+    public int InitialStateEvents { get; private set; }
+
+    /// <summary>Topics seen but not classified as motion, with how often each arrived.</summary>
+    public Dictionary<string, int> NonTriggerTopics { get; } = [];
+
+    /// <summary>How many times the ONVIF subscription had to be re-established.</summary>
+    public int EventPumpRestarts { get; private set; }
+
+    public event Action<string>? Log;
+
+    public async Task RunAsync(TimeSpan duration, CancellationToken ct = default)
+    {
+        using var life = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+        // TimeSpan.MaxValue means "until cancelled", which is how the service runs. CancelAfter
+        // cannot express that - anything past int.MaxValue milliseconds throws - so an unbounded
+        // run installs no timer at all and relies on the caller's token.
+        if (duration > TimeSpan.Zero && duration.TotalMilliseconds < int.MaxValue)
+            life.CancelAfter(duration);
+
+        // A camera with no event service is not an error any more: the four Reolinks publish
+        // nothing at all, and their triggers arrive through ExternalMotion from the pixel
+        // detector instead.
+        var events = eventsUrl is null ? Task.CompletedTask : PumpEventsAsync(life.Token);
+        var frames = PumpFramesAsync(life.Token);
+
+        try { await Task.WhenAll(events, frames); }
+        catch (OperationCanceledException) { /* the run ended */ }
+    }
+
+    // ------------------------------------------------------------------ events
+
+    /// <summary>
+    /// Long-polls the camera for events, re-subscribing when the subscription dies.
+    ///
+    /// It *will* die. `.17` answered `ter:BlockedThreadUpperLimit` about a minute in, which is
+    /// the camera refusing to hold any more long-polls - typically because an earlier session
+    /// was not torn down cleanly. A recorder whose event pump quits silently goes on streaming
+    /// and never records anything again, so failure here has to be recoverable, not fatal.
+    /// </summary>
+    private async Task PumpEventsAsync(CancellationToken ct)
+    {
+        // Backoff grows on repeated failure and is reset only by a *successful pull*. Resetting
+        // it when SubscribeAsync succeeds looks equivalent and is not: on `.17` the subscribe
+        // succeeds and the pull is what fails, so that version never backed off at all. It
+        // re-subscribed 28 times in 3 minutes and caught 9 events, where a single subscription
+        // left alone had caught 56. Hammering a camera that is out of threads keeps it out of
+        // threads.
+        var backoff = TimeSpan.FromSeconds(5);
+
+        while (!ct.IsCancellationRequested)
+        {
+            // Non-null by construction: RunAsync only starts this pump when eventsUrl is set.
+            var monitor = new EventMonitor(eventsUrl!, user, pass);
+            var subscribed = false;
+
+            try
+            {
+                // A shorter termination time means an abandoned subscription expires sooner,
+                // which is what frees the thread this camera is short of.
+                await monitor.SubscribeAsync(TimeSpan.FromSeconds(60), ct);
+                subscribed = true;
+                Log?.Invoke("events: subscribed");
+
+                var nextRenew = DateTimeOffset.UtcNow.AddSeconds(30);
+
+                while (!ct.IsCancellationRequested)
+                {
+                    if (DateTimeOffset.UtcNow >= nextRenew)
+                    {
+                        await monitor.RenewAsync(TimeSpan.FromSeconds(60), ct);
+                        nextRenew = DateTimeOffset.UtcNow.AddSeconds(30);
+                    }
+
+                    foreach (var e in await monitor.PullAsync(TimeSpan.FromSeconds(10), 50, ct))
+                        Consider(e);
+
+                    backoff = TimeSpan.FromSeconds(5);   // the subscription is genuinely working
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                EventPumpRestarts++;
+                Log?.Invoke($"events: {ex.Message.Trim()} - retrying in {backoff.TotalSeconds:0}s");
+            }
+
+            if (subscribed)
+                try { await monitor.UnsubscribeAsync(CancellationToken.None); } catch { }
+
+            if (ct.IsCancellationRequested) return;
+
+            try { await Task.Delay(backoff, ct); }
+            catch (OperationCanceledException) { return; }
+
+            backoff = TimeSpan.FromSeconds(Math.Min(60, backoff.TotalSeconds * 2));
+        }
+    }
+
+
+
+    /// <summary>
+    /// Reports motion detected somewhere other than the camera's own event service - today the
+    /// pixel detector running on the substream.
+    ///
+    /// It joins the same path an ONVIF event takes, deliberately: pre-roll, post-roll and the
+    /// merge window all behave identically whatever noticed the motion, so a camera that has no
+    /// detector of its own produces clips indistinguishable from one that does. The topic
+    /// allowlist is skipped because there is no vendor topic to classify - this source only
+    /// ever reports motion.
+    /// </summary>
+    public void ExternalMotion(string source, string? objectClass = null)
+    {
+        EventsSeen++;
+
+        var now = DateTimeOffset.UtcNow;
+
+        lock (_gate)
+        {
+            _lastMotion = now;
+            _pendingTrigger ??= now;
+            _pendingClass ??= objectClass;
+        }
+
+        // Only announce the start of a burst. The detector fires several times a second while
+        // something is moving, and logging each one buries everything else.
+        if (_lastExternalLog is null || now - _lastExternalLog > TimeSpan.FromSeconds(10))
+        {
+            Log?.Invoke($"motion: {source}{(objectClass is { } c ? $" <{c}>" : "")}");
+            _lastExternalLog = now;
+        }
+    }
+
+    private DateTimeOffset? _lastExternalLog;
+
+    private void Consider(CameraEvent e)
+    {
+        EventsSeen++;
+
+        // The initial property dump is state, not news. Every re-subscription replays it, and
+        // the event pump re-subscribes by design.
+        if (e.IsInitialState) { NoteNonTrigger(e.Topic, initial: true); return; }
+
+        // Most of what a PullPoint subscription carries is not motion at all - Hikvision
+        // publishes processor usage and reboot times down the same pipe, and acting on those
+        // records continuously while nothing happens.
+        if (!EventTopics.IsRecordable(e.Topic, options.TriggerTopics))
+        {
+            NoteNonTrigger(e.Topic, initial: false);
+            return;
+        }
+
+        // The stop edge is not a trigger; it is the absence of one. Treat "no edge reported"
+        // as a start, because several cameras send stateless pulses for their smart events.
+        if (e.IsActive == false) return;
+
+        if (options.ObjectClasses is { Length: > 0 } wanted)
+        {
+            var cls = e.ObjectClass;
+            if (cls is null || !wanted.Any(w => cls.Contains(w, StringComparison.OrdinalIgnoreCase)))
+            {
+                EventsIgnored++;
+                return;
+            }
+        }
+
+        // Trust our own clock, not the camera's. Camera clocks on this fleet were up to
+        // 21 years out; a trigger timestamped from one of those would ask the pre-roll buffer
+        // for a moment it has never held.
+        var now = DateTimeOffset.UtcNow;
+
+        lock (_gate)
+        {
+            _lastMotion = now;
+            _pendingTrigger ??= now;
+            _pendingClass ??= e.ObjectClass;
+        }
+
+        Log?.Invoke($"motion: {Short(e.Topic)}{(e.ObjectClass is { } c ? $" <{c}>" : "")}");
+    }
+
+    /// <summary>
+    /// Records that a topic was seen and not acted on. The tally exists so the *other*
+    /// failure is visible: a camera whose detector this build does not recognise records
+    /// nothing at all, and without this the only symptom is an empty archive.
+    /// </summary>
+    private void NoteNonTrigger(string topic, bool initial)
+    {
+        if (initial) { InitialStateEvents++; return; }
+
+        lock (_gate)
+        {
+            NonTriggerTopics.TryGetValue(topic, out var count);
+            NonTriggerTopics[topic] = count + 1;
+        }
+    }
+
+    private static string Short(string topic) =>
+        topic.Contains(':') ? topic[(topic.IndexOf(':') + 1)..] : topic;
+
+    // ------------------------------------------------------------------ frames
+
+    private async Task PumpFramesAsync(CancellationToken ct)
+    {
+        using var client = new RtspClient(rtspUrl, user, pass);
+        await client.ConnectAsync(ct);
+
+        var video = (await client.DescribeAsync(ct)).FirstOrDefault(m => m.IsVideo)
+            ?? throw new RtspException("No video media in the SDP.");
+
+        DepacketiserBase depack = video.Codec?.ToUpperInvariant() switch
+        {
+            "H264" => new H264Depacketiser(),
+            "H265" or "HEVC" => new H265Depacketiser(),
+            var other => throw new RtspException($"Unsupported codec '{other}'.")
+        };
+        depack.SeedParameterSets(video.ParameterSets);
+
+        await client.SetupAsync(video, ct);
+        await client.PlayAsync(ct);
+
+        Log?.Invoke($"stream: {video.Codec}, keepalive {client.KeepaliveMethod} " +
+                    $"every {Math.Max(5, client.SessionTimeout.TotalSeconds / 2):0}s");
+
+        var buffer = new PreRollBuffer(options.PreRoll + TimeSpan.FromSeconds(10));
+
+        Fmp4Writer? writer = null;
+        FileStream? file = null;
+        var gop = new List<EncodedFrame>();
+        string? path = null;
+        DateTimeOffset clipStart = default;
+        DateTimeOffset closeAt = default;
+        string? trigger = null;
+        var clipFrames = 0;
+        long clipBytes = 0;
+        uint lastWritten = 0;
+        var haveLastWritten = false;
+
+        try
+        {
+            await foreach (var packet in client.ReadPacketsAsync(ct))
+            {
+                if (depack.Push(packet.Payload, packet.Marker, packet.Timestamp, DateTimeOffset.UtcNow)
+                    is not { } frame) continue;
+
+                buffer.Add(frame);
+
+                DateTimeOffset? startNow = null;
+                DateTimeOffset lastMotion;
+                string? cls;
+
+                lock (_gate)
+                {
+                    if (_pendingTrigger is { } t && writer is null) { startNow = t; _pendingTrigger = null; }
+                    else if (writer is not null) _pendingTrigger = null;
+                    lastMotion = _lastMotion;
+                    cls = _pendingClass;
+                }
+
+                // ---- open a clip -------------------------------------------------
+                if (startNow is { } triggeredAt && writer is null)
+                {
+                    var preRoll = buffer.Since(triggeredAt - options.PreRoll);
+                    if (preRoll.Count == 0) continue;   // nothing decodable yet
+
+                    var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                    var suffix = cls is null ? "" : "-" + Sanitise(cls);
+                    path = Path.Combine(options.ResolveDirectory(preRoll[0].Utc),
+                        $"{rtspUrl.Host.Replace('.', '_')}-{stamp}{suffix}.mp4");
+
+                    file = File.Create(path);
+                    writer = new Fmp4Writer(file, video.Codec!, depack.ParameterSets);
+
+                    if (writer.Width == 0 || writer.Height == 0)
+                    {
+                        Log?.Invoke("clip: no usable SPS yet, skipping trigger");
+                        file.Dispose(); file = null; writer = null;
+                        try { File.Delete(path); } catch { }
+                        continue;
+                    }
+
+                    writer.WriteInitSegment();
+
+                    // The pre-roll is written as one fragment. That is legal because
+                    // PreRollBuffer guarantees it begins on a keyframe, and a fragment may
+                    // span several GOPs so long as its first sample is a sync sample.
+                    writer.WriteFragment(preRoll);
+
+                    clipStart = preRoll[0].Utc;
+                    clipFrames = preRoll.Count;
+                    clipBytes = preRoll.Sum(f => (long)f.Size);
+                    trigger = cls;
+                    lastWritten = preRoll[^1].RtpTimestamp;
+                    haveLastWritten = true;
+                    gop.Clear();
+
+                    Log?.Invoke($"clip: opened {Path.GetFileName(path)} with " +
+                                $"{preRoll.Count} pre-roll frames ({(triggeredAt - clipStart).TotalSeconds:0.0}s before trigger)");
+                }
+
+                // ---- feed an open clip -------------------------------------------
+                if (writer is null) continue;
+
+                closeAt = lastMotion + options.PostRoll + options.MergeWindow;
+
+                // Skip anything the pre-roll already covered.
+                if (haveLastWritten && frame.RtpTimestamp == lastWritten) continue;
+                if (haveLastWritten && unchecked(frame.RtpTimestamp - lastWritten) > uint.MaxValue / 2) continue;
+
+                if (frame.IsKeyframe && gop.Count > 0)
+                {
+                    writer.WriteFragment(gop);
+                    gop.Clear();
+                }
+
+                gop.Add(frame);
+                clipFrames++;
+                clipBytes += frame.Size;
+                lastWritten = frame.RtpTimestamp;
+                haveLastWritten = true;
+
+                var tooLong = DateTimeOffset.UtcNow - clipStart > options.MaxClipLength;
+
+                // ---- close it ----------------------------------------------------
+                if (DateTimeOffset.UtcNow < closeAt && !tooLong) continue;
+
+                if (gop.Count > 0) { writer.WriteFragment(gop); gop.Clear(); }
+
+                var length = frame.Utc - clipStart;
+                file!.Dispose();
+
+                Clips.Add(new ClipResult(path!, clipStart, clipFrames, writer.FragmentsWritten, clipBytes, trigger)
+                {
+                    Length = length
+                });
+
+                Log?.Invoke($"clip: closed {Path.GetFileName(path!)} - {clipFrames} frames, " +
+                            $"{length.TotalSeconds:0.0}s{(tooLong ? " (hit max length)" : "")}");
+
+                writer = null; file = null; path = null; trigger = null;
+                haveLastWritten = false;
+                lock (_gate) _pendingClass = null;
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (RtspException ex) { Log?.Invoke($"stream: {ex.Message}"); }
+        finally
+        {
+            // A clip still open when the run ends is still worth keeping - it is fMP4, so
+            // everything already flushed is playable.
+            if (writer is not null && file is not null)
+            {
+                if (gop.Count > 0) writer.WriteFragment(gop);
+                file.Dispose();
+
+                Clips.Add(new ClipResult(path!, clipStart, clipFrames, writer.FragmentsWritten, clipBytes, trigger)
+                {
+                    Length = DateTimeOffset.UtcNow - clipStart
+                });
+                Log?.Invoke($"clip: closed {Path.GetFileName(path!)} at shutdown - {clipFrames} frames");
+            }
+
+            await client.TeardownAsync(CancellationToken.None);
+        }
+    }
+
+    private static string Sanitise(string s) =>
+        new(s.Where(char.IsLetterOrDigit).Take(16).ToArray());
+}

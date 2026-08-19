@@ -1,0 +1,501 @@
+using System.Net.Sockets;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace CamWatch.Probe;
+
+public sealed class RtspException(string message) : Exception(message);
+
+/// <summary>One RTP packet as it arrived, already stripped of its interleaving frame.</summary>
+public readonly record struct RtpPacket(int Channel, byte[] Payload, bool Marker, uint Timestamp, ushort Sequence);
+
+public sealed record RtspResponse(int Status, string Reason, Dictionary<string, string> Headers, string Body)
+{
+    public string? Header(string name) => Headers.GetValueOrDefault(name);
+}
+
+/// <summary>
+/// A minimal RTSP 1.0 client that streams over <b>interleaved TCP</b> rather than UDP.
+///
+/// TCP is the deliberate choice: it needs no inbound RTP/RTCP port pairs punched through the
+/// VLAN boundary, and it cannot silently drop packets the way UDP does on a loaded switch -
+/// a recorder that loses packets produces clips that look fine until someone actually needs
+/// them. The cost is head-of-line blocking, which does not matter when writing to disk.
+/// </summary>
+public sealed class RtspClient(Uri url, string? user, string? pass, bool keepalive = true) : IDisposable
+{
+    private TcpClient? _tcp;
+    private NetworkStream? _stream;
+    private int _cseq;
+    private string? _session;
+    private string? _contentBase;
+
+    // Digest state, remembered once the camera has challenged us.
+    private string? _realm, _nonce, _qop, _opaque;
+    private bool _useBasic;
+    private int _nonceCount;
+
+    // Keepalive state. Once PLAY has started the socket is carrying media, so a keepalive
+    // must be written without waiting for its reply - the reply arrives interleaved and is
+    // drained by the packet reader instead.
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly bool _keepaliveEnabled = keepalive;
+    private volatile bool _streaming;
+    private TimeSpan _sessionTimeout = TimeSpan.FromSeconds(60);
+    private CancellationTokenSource? _keepaliveCts;
+    private Task? _keepaliveLoop;
+    private string[] _publicMethods = [];
+
+    /// <summary>Session timeout the camera asked for, from the SETUP response.</summary>
+    public TimeSpan SessionTimeout => _sessionTimeout;
+
+    /// <summary>Which verb is being used to hold the session open.</summary>
+    public string KeepaliveMethod { get; private set; } = "OPTIONS";
+
+    public int KeepalivesSent { get; private set; }
+    public Uri Url { get; } = url;
+    public string? SessionId => _session;
+
+    public async Task ConnectAsync(CancellationToken ct = default)
+    {
+        _tcp = new TcpClient { NoDelay = true };
+        await _tcp.ConnectAsync(Url.Host, Url.Port <= 0 ? 554 : Url.Port, ct);
+        _stream = _tcp.GetStream();
+
+        // OPTIONS up front is how an RTSP session normally opens, and its Public header is
+        // what tells us which verb to hold the session open with later.
+        try
+        {
+            var resp = await SendAsync("OPTIONS", Url.ToString(), null, ct);
+            _publicMethods = (resp.Header("Public") ?? "")
+                .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        }
+        catch (RtspException)
+        {
+            // Not fatal: some firmware refuses OPTIONS before SETUP. We just fall back to the
+            // default keepalive verb.
+        }
+
+        // GET_PARAMETER is the better choice where it exists: it is the verb RFC 2326 intends
+        // for this, and .17 does not even list OPTIONS in its own Public header.
+        KeepaliveMethod = _publicMethods.Any(m => m.Equals("GET_PARAMETER", StringComparison.OrdinalIgnoreCase))
+            ? "GET_PARAMETER"
+            : "OPTIONS";
+    }
+
+    // ---------------------------------------------------------------- requests
+
+    public Task<RtspResponse> OptionsAsync(CancellationToken ct = default) =>
+        SendAsync("OPTIONS", Url.ToString(), null, ct);
+
+    public async Task<List<SdpMedia>> DescribeAsync(CancellationToken ct = default)
+    {
+        var resp = await SendAsync("DESCRIBE", Url.ToString(),
+            new Dictionary<string, string> { ["Accept"] = "application/sdp" }, ct);
+
+        if (resp.Status != 200) throw new RtspException($"DESCRIBE failed: {resp.Status} {resp.Reason}");
+
+        _contentBase = resp.Header("Content-Base") ?? resp.Header("Content-Location");
+        return Sdp.Parse(resp.Body);
+    }
+
+    /// <summary>
+    /// SETUP over interleaved TCP. Channels are 0 (RTP) and 1 (RTCP); we only read 0, but the
+    /// pair must still be requested or some firmware rejects the transport outright.
+    /// </summary>
+    public async Task SetupAsync(SdpMedia media, CancellationToken ct = default)
+    {
+        var target = ResolveControl(media.Control);
+
+        var resp = await SendAsync("SETUP", target,
+            new Dictionary<string, string> { ["Transport"] = "RTP/AVP/TCP;unicast;interleaved=0-1" }, ct);
+
+        if (resp.Status != 200) throw new RtspException($"SETUP failed: {resp.Status} {resp.Reason}");
+
+        // "Session: 12345678;timeout=60" - the id before the semicolon is mandatory, the
+        // timeout is how long the camera will hold the session with no traffic from us. Miss
+        // it and the stream simply stops, typically a minute in, long after any short test.
+        var session = resp.Header("Session") ?? throw new RtspException("SETUP returned no Session header.");
+        _session = session.Split(';')[0].Trim();
+
+        foreach (var part in session.Split(';').Skip(1))
+        {
+            var p = part.Trim();
+            if (!p.StartsWith("timeout=", StringComparison.OrdinalIgnoreCase)) continue;
+            if (int.TryParse(p["timeout=".Length..], out var secs) && secs > 0)
+                _sessionTimeout = TimeSpan.FromSeconds(secs);
+        }
+    }
+
+    public async Task PlayAsync(CancellationToken ct = default)
+    {
+        var resp = await SendAsync("PLAY", _contentBase ?? Url.ToString(),
+            new Dictionary<string, string> { ["Range"] = "npt=0.000-" }, ct);
+
+        if (resp.Status != 200) throw new RtspException($"PLAY failed: {resp.Status} {resp.Reason}");
+
+        // From here the socket carries media, so every later request is write-only.
+        _streaming = true;
+
+        if (!_keepaliveEnabled) return;
+
+        _keepaliveCts = new CancellationTokenSource();
+        _keepaliveLoop = KeepaliveLoopAsync(_keepaliveCts.Token);
+    }
+
+    /// <summary>
+    /// Re-arms the session well before it expires. Half the advertised timeout leaves room for
+    /// one keepalive to be lost without the session dying, which matters because we never see
+    /// an acknowledgement - the reply is drained by the packet reader, not read here.
+    /// </summary>
+    private async Task KeepaliveLoopAsync(CancellationToken ct)
+    {
+        var interval = TimeSpan.FromSeconds(Math.Max(5, _sessionTimeout.TotalSeconds / 2));
+
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(interval, ct);
+                await SendKeepaliveAsync(ct);
+            }
+        }
+        catch (OperationCanceledException) { /* teardown */ }
+        catch (Exception) { /* the stream is failing anyway; the reader will surface it */ }
+    }
+
+    private async Task SendKeepaliveAsync(CancellationToken ct)
+    {
+        var target = _contentBase ?? Url.ToString();
+        await WriteRequestAsync(KeepaliveMethod, target, null, ct);
+        KeepalivesSent++;
+    }
+
+    public async Task TeardownAsync(CancellationToken ct = default)
+    {
+        if (_keepaliveCts is not null)
+        {
+            await _keepaliveCts.CancelAsync();
+            if (_keepaliveLoop is not null)
+                try { await _keepaliveLoop; } catch { /* already cancelled */ }
+        }
+
+        if (_session is null || _stream is null) return;
+
+        try
+        {
+            // Write-only: after streaming there may still be unread media in the socket, so
+            // trying to read a reply here would parse whatever happens to be next.
+            if (_streaming) await WriteRequestAsync("TEARDOWN", _contentBase ?? Url.ToString(), null, ct);
+            else await SendAsync("TEARDOWN", _contentBase ?? Url.ToString(), null, ct);
+        }
+        catch { /* the socket is about to close anyway */ }
+    }
+
+
+    /// <summary>
+    /// Reads interleaved RTP off the same socket the control messages used. Framing is
+    /// a dollar sign, a 1-byte channel, a 2-byte big-endian length, then that many bytes.
+    /// </summary>
+    public async IAsyncEnumerable<RtpPacket> ReadPacketsAsync([EnumeratorCancellation] CancellationToken ct = default)
+    {
+        var stream = _stream ?? throw new InvalidOperationException("Not connected.");
+
+        while (!ct.IsCancellationRequested)
+        {
+            var b = await ReadByteAsync(stream, ct);
+
+            if (b != 0x24)
+            {
+                // An RTSP message (a keepalive reply, or an announcement) has arrived mid
+                // stream. Consume all of it, so the next marker lands on a real frame
+                // boundary rather than somewhere inside a header.
+                await DrainMessageAsync(stream, b, ct);
+                continue;
+            }
+
+            var channel = await ReadByteAsync(stream, ct);
+            var hi = await ReadByteAsync(stream, ct);
+            var lo = await ReadByteAsync(stream, ct);
+            var length = (hi << 8) | lo;
+
+            var buf = new byte[length];
+            await ReadExactlyAsync(stream, buf, ct);
+
+            if (channel != 0 || length < 12) continue;   // channel 1 is RTCP; ignore it
+
+            if (ParseRtp(buf, channel) is { } packet) yield return packet;
+        }
+    }
+
+    /// <summary>
+    /// RTP header: V/P/X/CC, M/PT, sequence, timestamp, SSRC, then any CSRCs and an optional
+    /// extension. Both are rare from cameras, but skipping them is four lines and *not*
+    /// skipping them corrupts every payload on the cameras that do send them.
+    /// </summary>
+    private static RtpPacket? ParseRtp(byte[] buf, int channel)
+    {
+        var csrcCount = buf[0] & 0x0F;
+        var hasExtension = (buf[0] & 0x10) != 0;
+        var marker = (buf[1] & 0x80) != 0;
+
+        var sequence = (ushort)((buf[2] << 8) | buf[3]);
+        var timestamp = (uint)((buf[4] << 24) | (buf[5] << 16) | (buf[6] << 8) | buf[7]);
+
+        var offset = 12 + csrcCount * 4;
+        if (offset > buf.Length) return null;
+
+        if (hasExtension)
+        {
+            if (offset + 4 > buf.Length) return null;
+            var words = (buf[offset + 2] << 8) | buf[offset + 3];
+            offset += 4 + words * 4;
+            if (offset > buf.Length) return null;
+        }
+
+        return new RtpPacket(channel, buf[offset..], marker, timestamp, sequence);
+    }
+
+    // ---------------------------------------------------------------- plumbing
+
+    private string ResolveControl(string? control)
+    {
+        if (string.IsNullOrEmpty(control) || control == "*") return _contentBase ?? Url.ToString();
+        if (control.StartsWith("rtsp://", StringComparison.OrdinalIgnoreCase)) return control;
+
+        var b = _contentBase ?? Url.ToString();
+        return b.EndsWith('/') ? b + control : b + "/" + control;
+    }
+
+    private async Task<RtspResponse> SendAsync(
+        string method, string target, Dictionary<string, string>? headers, CancellationToken ct)
+    {
+        var resp = await SendOnceAsync(method, target, headers, ct);
+
+        // A 401 on the first attempt is the norm, not a failure: the camera is telling us
+        // which scheme it wants. Repeat the request with credentials attached.
+        if (resp.Status == 401 && user is not null)
+        {
+            ReadChallenge(resp);
+            resp = await SendOnceAsync(method, target, headers, ct);
+        }
+
+        return resp;
+    }
+
+    private async Task<RtspResponse> SendOnceAsync(
+        string method, string target, Dictionary<string, string>? headers, CancellationToken ct)
+    {
+        var stream = _stream ?? throw new InvalidOperationException("Not connected.");
+
+        await WriteRequestAsync(method, target, headers, ct);
+
+        var head = await ReadHeaderBlockAsync(stream, null, ct);
+        return await FinishResponseAsync(stream, head, ct);
+    }
+
+    /// <summary>
+    /// Writes a request and returns without waiting for a reply.
+    ///
+    /// The lock matters: the keepalive loop runs on its own task while the caller may still be
+    /// issuing requests, and two half-written request lines interleaved on the socket would
+    /// desynchronise the session permanently. Reading concurrently is fine - TCP is full
+    /// duplex - so only writes are serialised.
+    /// </summary>
+    private async Task WriteRequestAsync(
+        string method, string target, Dictionary<string, string>? headers, CancellationToken ct)
+    {
+        var stream = _stream ?? throw new InvalidOperationException("Not connected.");
+
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            var sb = new StringBuilder();
+            sb.Append($"{method} {target} RTSP/1.0\r\n");
+            sb.Append($"CSeq: {Interlocked.Increment(ref _cseq)}\r\n");
+            sb.Append("User-Agent: CamWatch\r\n");
+
+            if (_session is not null) sb.Append($"Session: {_session}\r\n");
+            if (Authorization(method, target) is { } auth) sb.Append($"Authorization: {auth}\r\n");
+            if (headers is not null)
+                foreach (var (k, v) in headers) sb.Append($"{k}: {v}\r\n");
+
+            sb.Append("\r\n");
+
+            var bytes = Encoding.ASCII.GetBytes(sb.ToString());
+            await stream.WriteAsync(bytes, ct);
+            await stream.FlushAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+
+    private void ReadChallenge(RtspResponse resp)
+    {
+        var header = resp.Header("WWW-Authenticate");
+        if (header is null) return;
+
+        if (header.StartsWith("Basic", StringComparison.OrdinalIgnoreCase))
+        {
+            _useBasic = true;
+            return;
+        }
+
+        _useBasic = false;
+        _realm = Token(header, "realm");
+        _nonce = Token(header, "nonce");
+        _qop = Token(header, "qop");
+        _opaque = Token(header, "opaque");
+        _nonceCount = 0;
+
+        static string? Token(string s, string key)
+        {
+            var needle = key + "=\"";
+            var i = s.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
+            if (i < 0) return null;
+            i += needle.Length;
+            var j = s.IndexOf('"', i);
+            return j < 0 ? null : s[i..j];
+        }
+    }
+
+    /// <summary>
+    /// RFC 2617 digest: response = MD5( HA1 : nonce : HA2 ), with HA1 = MD5(user:realm:pass)
+    /// and HA2 = MD5(method:uri). When the camera offers qop the middle term grows to
+    /// nonce:nc:cnonce:qop. MD5 is not a security choice here - it is what the spec and every
+    /// camera on this network implement.
+    /// </summary>
+    private string? Authorization(string method, string uri)
+    {
+        if (user is null) return null;
+        var password = pass ?? "";
+
+        if (_useBasic)
+            return "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{password}"));
+
+        if (_realm is null || _nonce is null) return null;
+
+        var ha1 = Md5($"{user}:{_realm}:{password}");
+        var ha2 = Md5($"{method}:{uri}");
+
+        var sb = new StringBuilder();
+        sb.Append($"Digest username=\"{user}\", realm=\"{_realm}\", nonce=\"{_nonce}\", uri=\"{uri}\"");
+
+        string response;
+        if (!string.IsNullOrEmpty(_qop))
+        {
+            var nc = (++_nonceCount).ToString("x8");
+            var cnonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
+            var qop = _qop.Split(',')[0].Trim();
+
+            response = Md5($"{ha1}:{_nonce}:{nc}:{cnonce}:{qop}:{ha2}");
+            sb.Append($", qop={qop}, nc={nc}, cnonce=\"{cnonce}\"");
+        }
+        else
+        {
+            response = Md5($"{ha1}:{_nonce}:{ha2}");
+        }
+
+        sb.Append($", response=\"{response}\"");
+        if (_opaque is not null) sb.Append($", opaque=\"{_opaque}\"");
+
+        return sb.ToString();
+    }
+
+    private static string Md5(string s) =>
+        Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(s))).ToLowerInvariant();
+
+    private static async Task DrainMessageAsync(NetworkStream stream, byte first, CancellationToken ct)
+    {
+        var head = await ReadHeaderBlockAsync(stream, first, ct);
+        await FinishResponseAsync(stream, head, ct);
+    }
+
+    /// <summary>
+    /// Reads to the blank line one byte at a time. A buffered reader would be faster and
+    /// would also over-read into the binary RTP that follows, which is unrecoverable.
+    /// </summary>
+    private static async Task<string> ReadHeaderBlockAsync(NetworkStream stream, byte? firstByte, CancellationToken ct)
+    {
+        var sb = new StringBuilder();
+        if (firstByte is { } f) sb.Append((char)f);
+
+        var matched = 0;
+        while (matched < 4)
+        {
+            var c = (char)await ReadByteAsync(stream, ct);
+            sb.Append(c);
+            matched = c switch
+            {
+                '\r' when matched is 0 or 2 => matched + 1,
+                '\n' when matched is 1 or 3 => matched + 1,
+                _ => 0
+            };
+        }
+
+        return sb.ToString();
+    }
+
+    private static async Task<RtspResponse> FinishResponseAsync(NetworkStream stream, string head, CancellationToken ct)
+    {
+        var lines = head.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        var status = 0;
+        var reason = "";
+
+        if (lines.Length > 0)
+        {
+            var parts = lines[0].Split(' ', 3);
+            if (parts.Length >= 2) int.TryParse(parts[1], out status);
+            if (parts.Length >= 3) reason = parts[2];
+        }
+
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in lines.Skip(1))
+        {
+            var colon = line.IndexOf(':');
+            if (colon > 0) headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
+        }
+
+        var body = "";
+        if (headers.TryGetValue("Content-Length", out var lenText)
+            && int.TryParse(lenText, out var len) && len > 0)
+        {
+            var buf = new byte[len];
+            await ReadExactlyAsync(stream, buf, ct);
+            body = Encoding.UTF8.GetString(buf);
+        }
+
+        return new RtspResponse(status, reason, headers, body);
+    }
+
+    private static async Task<byte> ReadByteAsync(NetworkStream stream, CancellationToken ct)
+    {
+        var one = new byte[1];
+        await ReadExactlyAsync(stream, one, ct);
+        return one[0];
+    }
+
+    private static async Task ReadExactlyAsync(NetworkStream stream, byte[] buffer, CancellationToken ct)
+    {
+        var read = 0;
+        while (read < buffer.Length)
+        {
+            var n = await stream.ReadAsync(buffer.AsMemory(read), ct);
+            if (n == 0) throw new RtspException("Connection closed by camera.");
+            read += n;
+        }
+    }
+
+    public void Dispose()
+    {
+        _keepaliveCts?.Cancel();
+        _keepaliveCts?.Dispose();
+        _writeLock.Dispose();
+        _stream?.Dispose();
+        _tcp?.Dispose();
+    }
+}

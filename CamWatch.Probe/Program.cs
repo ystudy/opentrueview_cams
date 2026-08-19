@@ -1,0 +1,936 @@
+using CamWatch.Probe;
+
+var cts = new CancellationTokenSource();
+Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+
+try
+{
+    return args switch
+    {
+        ["discover", ..] => await DiscoverAsync(SecondsArg(args, 1) ?? 5),
+        ["scan", var subnet, ..] => await ScanAsync(subnet),
+        ["selftest", ..] => SelfTest.Run(),
+        ["probe", var host, ..] => await ProbeAsync(host, Arg(args, 2), Arg(args, 3)),
+        ["events", var host, ..] => await EventsAsync(host, Arg(args, 2), Arg(args, 3), SecondsArg(args, 4) ?? 120),
+        ["stream", var target, ..] => await StreamAsync(target, SecondsArg(args, 2) ?? 15, Arg(args, 3) != "nokeepalive"),
+        ["record", var target, ..] => await RecordAsync(target, SecondsArg(args, 2) ?? 20, Arg(args, 3)),
+        ["watch", var host, ..] => await WatchAsync(host, SecondsArg(args, 2) ?? 300, Arg(args, 3)),
+        ["motion", var target, ..] => await MotionAsync(target, SecondsArg(args, 2) ?? 60, args),
+        ["config", ..] => await ConfigCommands.RunAsync(args, cts.Token),
+        ["run", ..] => await RunCommand.RunAsync(args, cts.Token),
+        ["retention", ..] => Retention_(args.Contains("--apply")),
+        _ => Usage()
+    };
+}
+catch (OperationCanceledException)
+{
+    Console.WriteLine("\nCancelled.");
+    return 130;
+}
+catch (Exception ex)
+{
+    Console.Error.WriteLine($"\nERROR: {ex.Message}");
+    if (ex.InnerException is not null) Console.Error.WriteLine($"       {ex.InnerException.Message}");
+    return 1;
+}
+
+int Usage()
+{
+    Console.WriteLine("""
+        CamWatch - self-hosted NVR
+
+        Setting up
+        """);
+
+    ConfigCommands.Usage();
+
+    Console.WriteLine("""
+
+        Recording
+          run [camera...] [--for secs]         record the configured fleet, supervised, until Ctrl+C
+                                               motion clips off the main stream + continuous substream
+          retention [--apply]                  show what the retention policy would delete (or do it)
+
+        Inspecting one camera (no config needed)
+          discover [seconds]                   find ONVIF cameras via multicast (no credentials needed)
+          scan     <192.168.10>                TCP sweep a /24 for camera ports (works when multicast is blocked)
+          probe    <host> [user] [pass]        dump device info, profiles, stream URLs, event topics
+          events   <host> [user] [pass] [secs] watch live events; walk in front of the camera
+          stream   <rtsp-url> [secs] [nokeepalive]  pull live video, depacketise, report frames and GOP
+          record   <rtsp-url> [secs] [out.mp4]  record a fragmented MP4 clip to disk
+          watch    <camera|host> [secs] [outdir]  motion-triggered clips from one camera
+          selftest                             PreRollBuffer checks + pre-roll accuracy table
+
+        <host> is an IP, or a full http://.../onvif/device_service URL. Once a camera is in the
+        config, its id works anywhere a host does, and its stored credentials are used.
+        Otherwise credentials come from the CAM_USER / CAM_PASS env vars, or a prompt.
+        """);
+    return 2;
+}
+
+/// <summary>
+/// Retention is destructive, so the default is to say what it would do and change nothing.
+/// Nobody should discover the policy is set to 3 days by looking at an empty disk.
+/// </summary>
+int Retention_(bool apply)
+{
+    var config = CamWatchConfig.Load();
+
+    Console.WriteLine($"Storage root   {config.Storage.Root}");
+    Console.WriteLine($"Clips kept     {config.Storage.RetentionDays} days");
+    Console.WriteLine($"Continuous     {config.Storage.ContinuousRetentionDays} days");
+    Console.WriteLine($"Free floor     {config.Storage.MinFreeGb} GB");
+
+    if (Retention.FreeBytes(config.Storage.Root) is { } free)
+        Console.WriteLine($"Free now       {free / 1024.0 / 1024 / 1024:0.0} GB");
+
+    Console.WriteLine(apply ? "\nApplying:\n" : "\nDry run - nothing will be deleted. Add --apply to act.\n");
+
+    var result = Retention.Sweep(config, dryRun: !apply);
+
+    if (result.Notes.Count == 0) Console.WriteLine("  nothing to remove");
+    foreach (var note in result.Notes) Console.WriteLine($"  {note}");
+
+    if (apply && result.DirectoriesRemoved > 0)
+        Console.WriteLine($"\nRemoved {result.DirectoriesRemoved} day-folder(s), " +
+                          $"{result.BytesFreed / 1024.0 / 1024 / 1024:0.0} GB.");
+
+    return 0;
+}
+
+int? SecondsArg(string[] a, int index) =>
+    a.Length > index && int.TryParse(a[index], out var v) ? v : null;
+
+string? Arg(string[] a, int index) => a.Length > index ? a[index] : null;
+
+async Task<int> DiscoverAsync(int seconds)
+{
+    Console.WriteLine($"WS-Discovery, listening {seconds}s...\n");
+    var devices = await Discovery.ProbeAsync(TimeSpan.FromSeconds(seconds), cts.Token);
+
+    if (devices.Count == 0)
+    {
+        Console.WriteLine("""
+
+            No cameras answered. Things worth checking:
+              - Windows Firewall is blocking the inbound UDP reply (this is the usual cause)
+              - the cameras are on a different VLAN/subnet, so multicast never reaches them
+              - ONVIF/discovery is disabled in the camera's own settings
+
+            If you know a camera's IP you can skip discovery entirely and run 'probe' directly.
+            """);
+        return 0;
+    }
+
+    Console.WriteLine($"Found {devices.Count} device(s):\n");
+    foreach (var d in devices)
+    {
+        Console.WriteLine($"  {d.Address}");
+        if (d.Name is not null) Console.WriteLine($"    name      {d.Name}");
+        if (d.Model is not null) Console.WriteLine($"    hardware  {d.Model}");
+        foreach (var x in d.XAddrs) Console.WriteLine($"    service   {x}");
+        Console.WriteLine();
+    }
+    return 0;
+}
+
+async Task<int> ScanAsync(string subnet)
+{
+    subnet = subnet.TrimEnd('.');
+    if (subnet.Count(c => c == '.') != 2)
+    {
+        Console.Error.WriteLine("Give the first three octets, e.g. 192.168.10");
+        return 2;
+    }
+
+    Console.WriteLine($"Sweeping {subnet}.1-254 for camera ports...\n");
+    var hits = await Scanner.SweepAsync(subnet, 1, 254, 400, cts.Token);
+
+    if (hits.Count == 0)
+    {
+        Console.WriteLine("Nothing with an RTSP or vendor port open on this subnet.");
+        return 0;
+    }
+
+    Console.WriteLine($"{hits.Count} candidate(s):\n");
+    foreach (var h in hits)
+        Console.WriteLine($"  {h.Address,-16} ports {string.Join(",", h.OpenPorts),-28} {h.Guess}");
+
+    Console.WriteLine("\nNext: probe <ip> <user> <pass>");
+    return 0;
+}
+
+async Task<int> ProbeAsync(string host, string? userArg, string? passArg)
+{
+    var (user, pass) = Credentials.Resolve(userArg, passArg);
+    var url = await OnvifDevice.ResolveDeviceUrlAsync(host, cts.Token);
+    Console.WriteLine($"Device service: {url}\n");
+
+    var dev = new OnvifDevice(url, user, pass);
+
+    Console.WriteLine("== Device ==");
+    foreach (var (k, v) in await dev.GetDeviceInformationAsync(cts.Token))
+        Console.WriteLine($"  {k,-16} {v}");
+
+    await dev.ResolveServicesAsync(cts.Token);
+    Console.WriteLine($"\n  media service   {dev.MediaUrl ?? "(none)"}");
+    Console.WriteLine($"  media2 service  {dev.Media2Url ?? "(none)"}");
+    Console.WriteLine($"  events service  {dev.EventsUrl ?? "(none)"}");
+
+    Console.WriteLine("\n== Stream profiles ==");
+    var profiles = await dev.GetProfilesAsync(cts.Token);
+    foreach (var p in profiles)
+    {
+        var gop = p.GovLength > 0 && p.FrameRate > 0
+            ? $"{p.GovLength} frames (~{p.GovLength / p.FrameRate:0.0}s)"
+            : p.GovLength > 0 ? $"{p.GovLength} frames" : "(not reported)";
+
+        // Both codecs are supported (see CLAUDE.md), but which one a camera uses decides
+        // which depacketiser and which fMP4 sample entry the recorder needs, so it is worth
+        // calling out rather than leaving to be read off the profile list.
+        var codec = p.Encoding is null or "" ? "(not reported)" : p.Encoding;
+        var codecFlag = p.Encoding is { } e && e.Contains("265", StringComparison.OrdinalIgnoreCase)
+            ? "   <-- HEVC path: FU 49 / AP 48, IDR 16-21, hvc1/hvcC"
+            : "";
+
+        // A GOP longer than one second of frames costs pre-roll accuracy one-for-one.
+        var govFlag = p.GovLength > 0 && p.FrameRate > 0 && p.GovLength > p.FrameRate * 1.5
+            ? $"   <-- {p.GovLength / p.FrameRate:0.0}s GOP; set to {Math.Round(p.FrameRate)} for ~1s pre-roll"
+            : "";
+
+        Console.WriteLine($"\n  [{p.Name}]  token={p.Token}");
+        Console.WriteLine($"    codec       {codec}{codecFlag}");
+        Console.WriteLine($"    resolution  {p.Width}x{p.Height} @ {p.FrameRate:0.#} fps");
+        Console.WriteLine($"    bitrate     {(p.Bitrate > 0 ? p.Bitrate + " kbps" : "(not reported)")}");
+        Console.WriteLine($"    keyframes   {gop}{govFlag}");
+        Console.WriteLine($"    rtsp        {p.StreamUri ?? "(none)"}");
+        if (p.SnapshotUri is not null) Console.WriteLine($"    snapshot    {p.SnapshotUri}");
+    }
+
+    Console.WriteLine("\n== Event topics ==");
+    try
+    {
+        var topics = await dev.GetEventTopicsAsync(cts.Token);
+        if (topics.Count == 0)
+        {
+            Console.WriteLine("  (camera reported no topic set)");
+        }
+        else
+        {
+            foreach (var t in topics.OrderBy(t => t)) Console.WriteLine($"  {t}");
+
+            var smart = topics.Where(t => new[]
+                { "Human", "Person", "Pedestrian", "Vehicle", "Car", "Face", "Object", "Classif", "Smart", "Intrusion", "LineDetector", "FieldDetector" }
+                .Any(w => t.Contains(w, StringComparison.OrdinalIgnoreCase))).ToList();
+
+            Console.WriteLine(smart.Count > 0
+                ? $"\n  >> {smart.Count} topic(s) look like smart/object detection:\n" +
+                  string.Join("\n", smart.Select(s => "     " + s))
+                : "\n  >> No object-classification topics advertised. Basic motion only, or the\n" +
+                  "     camera hides smart events behind its vendor API rather than ONVIF.");
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"  (failed: {ex.Message})");
+    }
+
+    Console.WriteLine();
+    return 0;
+}
+
+async Task<int> EventsAsync(string host, string? userArg, string? passArg, int seconds)
+{
+    var (user, pass) = Credentials.Resolve(userArg, passArg);
+    var url = await OnvifDevice.ResolveDeviceUrlAsync(host, cts.Token);
+    var dev = new OnvifDevice(url, user, pass);
+    await dev.ResolveServicesAsync(cts.Token);
+
+    if (dev.EventsUrl is null)
+    {
+        Console.Error.WriteLine("Camera exposes no ONVIF events service.");
+        return 1;
+    }
+
+    var monitor = new EventMonitor(dev.EventsUrl, user, pass);
+    var pullPoint = await monitor.SubscribeAsync(TimeSpan.FromSeconds(120), cts.Token);
+    Console.WriteLine($"Subscribed: {pullPoint}");
+    Console.WriteLine($"Watching for {seconds}s. Walk in front of the camera, drive past it, wave.");
+    Console.WriteLine("Ctrl+C to stop early.\n");
+
+    var deadline = DateTime.UtcNow.AddSeconds(seconds);
+    var nextRenew = DateTime.UtcNow.AddSeconds(60);
+    var count = 0;
+
+    try
+    {
+        while (DateTime.UtcNow < deadline && !cts.IsCancellationRequested)
+        {
+            if (DateTime.UtcNow >= nextRenew)
+            {
+                await monitor.RenewAsync(TimeSpan.FromSeconds(120), cts.Token);
+                nextRenew = DateTime.UtcNow.AddSeconds(60);
+            }
+
+            var events = await monitor.PullAsync(TimeSpan.FromSeconds(15), 50, cts.Token);
+
+            foreach (var e in events)
+            {
+                count++;
+                var state = e.IsActive switch { true => "START", false => "stop ", _ => "     " };
+                var cls = e.ObjectClass is { } c ? $"  <{c}>" : "";
+
+                // Whether this topic would actually cut a clip is the thing people are here to
+                // find out. Most of what a PullPoint subscription carries is camera status, and
+                // it is not obvious from the topic name which is which.
+                var verdict = e.IsInitialState ? "  [initial state, never a trigger]"
+                    : EventTopics.IsRecordable(e.Topic) ? ""
+                    : "  [not a trigger]";
+
+                Console.WriteLine($"{e.Utc.ToLocalTime():HH:mm:ss.fff}  {state}  {ShortTopic(e.Topic)}{cls}{verdict}");
+
+                foreach (var (k, v) in e.Data)
+                    Console.WriteLine($"                          {k} = {Clip(v)}");
+            }
+        }
+    }
+    finally
+    {
+        await monitor.UnsubscribeAsync(CancellationToken.None);
+    }
+
+    Console.WriteLine($"\n{count} event(s) in {seconds}s.");
+    Console.WriteLine("Topics marked [not a trigger] are camera status, not detection. If one of them\n" +
+                      "really is this camera's detector: config set <camera> triggerTopics <fragment>");
+    if (count == 0)
+        Console.WriteLine("Nothing fired - motion detection may be disabled in the camera's own settings,\n" +
+                          "or its zones/schedule exclude the area you were moving in.");
+    return 0;
+}
+
+string ShortTopic(string topic) =>
+    topic.Contains(':') ? topic[(topic.IndexOf(':') + 1)..] : topic;
+
+string Clip(string v) => v.Length <= 90 ? v : v[..90] + "...";
+
+/// <summary>
+/// Pulls live video off a camera and runs it through the depacketiser, so the RTSP client
+/// and both codec paths can be verified against real hardware rather than a fixture.
+/// The GOP it measures is the *observed* keyframe spacing, which is the number that actually
+/// governs pre-roll accuracy - ONVIF's GovLength is only the camera's intention.
+/// </summary>
+async Task<int> StreamAsync(string target, int seconds, bool keepalive)
+{
+    var (user, pass) = Credentials.Resolve(null, null);
+
+    var url = target.StartsWith("rtsp://", StringComparison.OrdinalIgnoreCase)
+        ? new Uri(target)
+        : new Uri($"rtsp://{target}:554/");
+
+    Console.WriteLine($"RTSP {url}");
+    Console.WriteLine($"Streaming for {seconds}s. Ctrl+C to stop early.\n");
+
+    using var client = new RtspClient(url, user, pass, keepalive);
+    await client.ConnectAsync(cts.Token);
+
+    var media = await client.DescribeAsync(cts.Token);
+    var video = media.FirstOrDefault(m => m.IsVideo);
+
+    if (video is null)
+    {
+        Console.Error.WriteLine("No video media section in the SDP.");
+        return 1;
+    }
+
+    Console.WriteLine($"  codec       {video.Codec} @ {video.ClockRate} Hz  (payload type {video.PayloadType})");
+    Console.WriteLine($"  control     {video.Control ?? "(session)"}");
+    Console.WriteLine($"  sdp params  {video.ParameterSets.Count} set(s) out of band");
+
+    DepacketiserBase depack = video.Codec?.ToUpperInvariant() switch
+    {
+        "H264" => new H264Depacketiser(),
+        "H265" or "HEVC" => new H265Depacketiser(),
+        var other => throw new RtspException($"Unsupported codec '{other}'. Only H264 and H265 are handled.")
+    };
+    depack.SeedParameterSets(video.ParameterSets);
+
+    await client.SetupAsync(video, cts.Token);
+    Console.WriteLine($"  session     {client.SessionId}  (camera timeout {client.SessionTimeout.TotalSeconds:0}s)");
+    Console.WriteLine($"  keepalive   {(keepalive ? client.KeepaliveMethod + $" every {Math.Max(5, client.SessionTimeout.TotalSeconds / 2):0}s" : "DISABLED")}");
+    await client.PlayAsync(cts.Token);
+    Console.WriteLine("  playing\n");
+
+    var buffer = new PreRollBuffer(TimeSpan.FromSeconds(20));
+
+    var packets = 0;
+    var frames = 0;
+    var keyframes = 0;
+    long bytes = 0;
+    DateTimeOffset? firstFrame = null;
+    DateTimeOffset? lastKey = null;
+    var gaps = new List<double>();
+
+    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+    deadline.CancelAfter(TimeSpan.FromSeconds(seconds));
+
+    try
+    {
+        await foreach (var packet in client.ReadPacketsAsync(deadline.Token))
+        {
+            packets++;
+            var now = DateTimeOffset.UtcNow;
+
+            if (depack.Push(packet.Payload, packet.Marker, packet.Timestamp, now) is not { } frame) continue;
+
+            frames++;
+            bytes += frame.Size;
+            firstFrame ??= frame.Utc;
+            buffer.Add(frame);
+
+            if (!frame.IsKeyframe) continue;
+
+            keyframes++;
+            if (lastKey is { } prev) gaps.Add((frame.Utc - prev).TotalSeconds);
+            lastKey = frame.Utc;
+        }
+    }
+    catch (OperationCanceledException) { /* the deadline, not a failure */ }
+    catch (RtspException ex) { Console.Error.WriteLine($"\nstream ended: {ex.Message}"); }
+    finally
+    {
+        await client.TeardownAsync(CancellationToken.None);
+    }
+
+    var elapsed = firstFrame is { } f && frames > 0 ? (DateTimeOffset.UtcNow - f).TotalSeconds : seconds;
+
+    Console.WriteLine("== Received ==");
+    Console.WriteLine($"  rtp packets   {packets}");
+    Console.WriteLine($"  frames        {frames}   ({frames / Math.Max(elapsed, 0.001):0.0} fps)");
+    Console.WriteLine($"  keyframes     {keyframes}");
+    Console.WriteLine($"  video bytes   {bytes / 1024.0 / 1024.0:0.00} MB   ({bytes * 8 / Math.Max(elapsed, 0.001) / 1_000_000:0.00} Mbps)");
+    Console.WriteLine($"  param sets    {depack.ParameterSets.Count} (SDP + in-band, de-duplicated)");
+    Console.WriteLine($"  keepalives    {client.KeepalivesSent} sent");
+
+    if (gaps.Count > 0)
+    {
+        Console.WriteLine($"\n  observed GOP  {gaps.Average():0.00}s avg, {gaps.Min():0.00}s min, {gaps.Max():0.00}s max");
+        Console.WriteLine($"  gap sequence  {string.Join("  ", gaps.Select(g => g.ToString("0.00")))}");
+        Console.WriteLine($"  worst-case pre-roll overshoot is one GOP: ~{gaps.Max():0.0}s");
+    }
+    else if (keyframes <= 1)
+    {
+        Console.WriteLine("\n  Not enough keyframes to measure a GOP - try a longer run.");
+    }
+
+    Console.WriteLine($"\n  pre-roll buffer holds {buffer.Count} frames, {buffer.Bytes / 1024.0 / 1024.0:0.0} MB, {buffer.Span.TotalSeconds:0.0}s");
+
+    if (frames == 0)
+    {
+        Console.Error.WriteLine("\nNo frames assembled. The transport connected but nothing decoded -\n" +
+                                "check the codec above is one we handle.");
+        return 1;
+    }
+
+    return 0;
+}
+
+/// <summary>
+/// Records a live stream to a fragmented MP4, exercising the whole chain end to end:
+/// RTSP -> depacketiser -> PreRollBuffer -> fMP4 on disk.
+///
+/// Fragments are cut on keyframe boundaries, because that is the only place a fragment can
+/// legally begin, and it is also what makes a truncated file play up to its last whole GOP.
+/// </summary>
+async Task<int> RecordAsync(string target, int seconds, string? outPath)
+{
+    var (user, pass) = Credentials.Resolve(null, null);
+
+    var url = target.StartsWith("rtsp://", StringComparison.OrdinalIgnoreCase)
+        ? new Uri(target)
+        : new Uri($"rtsp://{target}:554/");
+
+    var path = outPath ?? $"camwatch-{DateTime.Now:yyyyMMdd-HHmmss}.mp4";
+
+    using var client = new RtspClient(url, user, pass);
+    await client.ConnectAsync(cts.Token);
+
+    var video = (await client.DescribeAsync(cts.Token)).FirstOrDefault(m => m.IsVideo)
+        ?? throw new RtspException("No video media section in the SDP.");
+
+    DepacketiserBase depack = video.Codec?.ToUpperInvariant() switch
+    {
+        "H264" => new H264Depacketiser(),
+        "H265" or "HEVC" => new H265Depacketiser(),
+        var other => throw new RtspException($"Unsupported codec '{other}'.")
+    };
+    depack.SeedParameterSets(video.ParameterSets);
+
+    await client.SetupAsync(video, cts.Token);
+    await client.PlayAsync(cts.Token);
+
+    Console.WriteLine($"RTSP {url}");
+    Console.WriteLine($"  codec       {video.Codec}");
+    Console.WriteLine($"  recording   {seconds}s -> {path}\n");
+
+    var buffer = new PreRollBuffer(TimeSpan.FromSeconds(20));
+    var gop = new List<EncodedFrame>();
+
+    Fmp4Writer? writer = null;
+    FileStream? file = null;
+
+    var frames = 0;
+    var keyframes = 0;
+    long written = 0;
+
+    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+    deadline.CancelAfter(TimeSpan.FromSeconds(seconds));
+
+    try
+    {
+        await foreach (var packet in client.ReadPacketsAsync(deadline.Token))
+        {
+            if (depack.Push(packet.Payload, packet.Marker, packet.Timestamp, DateTimeOffset.UtcNow)
+                is not { } frame) continue;
+
+            frames++;
+            buffer.Add(frame);
+
+            if (frame.IsKeyframe)
+            {
+                keyframes++;
+
+                // The init segment can only be written once the parameter sets have arrived,
+                // which for some cameras is not until the first in-band keyframe.
+                if (writer is null)
+                {
+                    file = File.Create(path);
+                    writer = new Fmp4Writer(file, video.Codec!, depack.ParameterSets);
+
+                    if (!(writer.Width > 0 && writer.Height > 0))
+                    {
+                        Console.Error.WriteLine("Could not read dimensions from the SPS; refusing to write\n" +
+                                                "a file with a zero-sized track.");
+                        return 1;
+                    }
+
+                    Console.WriteLine($"  init        {writer.Codec} {writer.Width}x{writer.Height}, " +
+                                      $"{depack.ParameterSets.Count} parameter set(s)");
+                    writer.WriteInitSegment();
+                }
+                else if (gop.Count > 0)
+                {
+                    writer.WriteFragment(gop);
+                    written += gop.Sum(f => (long)f.Size);
+                    gop.Clear();
+                }
+            }
+
+            if (writer is not null) gop.Add(frame);
+        }
+    }
+    catch (OperationCanceledException) { /* the deadline */ }
+    catch (RtspException ex) { Console.Error.WriteLine($"\nstream ended: {ex.Message}"); }
+    finally
+    {
+        await client.TeardownAsync(CancellationToken.None);
+
+        if (writer is not null && gop.Count > 0)
+        {
+            writer.WriteFragment(gop);
+            written += gop.Sum(f => (long)f.Size);
+        }
+
+        file?.Dispose();
+    }
+
+    if (writer is null)
+    {
+        Console.Error.WriteLine("No keyframe arrived, so nothing could be written. Try a longer run -\n" +
+                                "a clip must begin on a keyframe.");
+        return 1;
+    }
+
+    var size = new FileInfo(path).Length;
+
+    Console.WriteLine($"\n== Wrote {path} ==");
+    Console.WriteLine($"  frames        {frames}  ({keyframes} keyframes)");
+    Console.WriteLine($"  fragments     {writer.FragmentsWritten}");
+    Console.WriteLine($"  video payload {written / 1024.0 / 1024.0:0.00} MB");
+    Console.WriteLine($"  file on disk  {size / 1024.0 / 1024.0:0.00} MB");
+    Console.WriteLine($"  overhead      {(size - written) * 100.0 / Math.Max(written, 1):0.0}% of payload");
+
+    return 0;
+}
+
+/// <summary>
+/// The recorder proper: ONVIF motion events driving clip capture off the main stream, with
+/// pre-roll pulled out of the rolling buffer so a clip starts before its own trigger.
+/// </summary>
+async Task<int> WatchAsync(string host, int seconds, string? outDir)
+{
+    // A configured camera can be named by its id, and then everything - login, which profile
+    // records, pre-roll, trigger filter - comes from the config rather than from defaults.
+    // This is the command people reach for when checking one camera's tuning, so it should
+    // exercise that camera's real settings, not a generic approximation of them.
+    if (CamWatchConfig.Exists() && CamWatchConfig.Load().Find(host) is { } configured)
+        return await WatchConfiguredAsync(configured, seconds, outDir);
+
+    var (user, pass) = Credentials.Resolve(null, null);
+
+    var url = await OnvifDevice.ResolveDeviceUrlAsync(host, cts.Token);
+    var dev = new OnvifDevice(url, user, pass);
+    await dev.ResolveServicesAsync(cts.Token);
+
+    if (dev.EventsUrl is null)
+    {
+        Console.Error.WriteLine("Camera exposes no ONVIF events service, so nothing can trigger a clip.");
+        return 1;
+    }
+
+    // Record the main stream, per the dual-stream decision: the substream exists for the live
+    // wall and for our own motion detection later, but evidence comes off the main stream.
+    var profiles = await dev.GetProfilesAsync(cts.Token);
+    var main = profiles
+        .Where(p => p.StreamUri is not null)
+        .OrderByDescending(p => (long)p.Width * p.Height)
+        .FirstOrDefault();
+
+    if (main?.StreamUri is null)
+    {
+        Console.Error.WriteLine("No profile advertised an RTSP URL.");
+        return 1;
+    }
+
+    var dir = outDir ?? ".";
+    Directory.CreateDirectory(dir);
+
+    var options = new ClipOptions { OutputDirectory = dir };
+
+    Console.WriteLine($"Watching {host} for {seconds}s");
+    Console.WriteLine($"  stream      {main.Name} {main.Width}x{main.Height} {main.Encoding}");
+    Console.WriteLine($"  rtsp        {main.StreamUri}");
+    Console.WriteLine($"  events      {dev.EventsUrl}");
+    Console.WriteLine($"  pre-roll    {options.PreRoll.TotalSeconds:0}s   " +
+                      $"post-roll {options.PostRoll.TotalSeconds:0}s   merge {options.MergeWindow.TotalSeconds:0}s");
+    Console.WriteLine($"  output      {Path.GetFullPath(dir)}\n");
+
+    var recorder = new ClipRecorder(new Uri(main.StreamUri), dev.EventsUrl, user, pass, options);
+    recorder.Log += m => Console.WriteLine($"  [{DateTime.Now:HH:mm:ss}] {m}");
+
+    await recorder.RunAsync(TimeSpan.FromSeconds(seconds), cts.Token);
+
+    Console.WriteLine($"\n== {recorder.Clips.Count} clip(s) from {recorder.EventsSeen} event(s) ==");
+    if (recorder.EventPumpRestarts > 0)
+        Console.WriteLine($"  event subscription was re-established {recorder.EventPumpRestarts} time(s)");
+    if (recorder.EventsIgnored > 0)
+        Console.WriteLine($"  {recorder.EventsIgnored} ignored by the object-class filter");
+
+    foreach (var c in recorder.Clips)
+        Console.WriteLine($"  {Path.GetFileName(c.Path),-44} {c.Length.TotalSeconds,6:0.0}s  " +
+                          $"{c.Frames,5} frames  {c.Fragments,3} frags  {c.Bytes / 1024.0 / 1024.0,7:0.00} MB" +
+                          $"{(c.Trigger is null ? "" : "  <" + c.Trigger + ">")}");
+
+    if (recorder.Clips.Count == 0 && recorder.EventsSeen == 0)
+        Console.WriteLine("  No events fired at all. Motion detection may be disabled in the camera's\n" +
+                          "  own settings, or its zones exclude where you were moving.");
+
+    return 0;
+}
+
+/// <summary>
+/// Live view of the pixel motion detector, for cameras that report no motion of their own.
+///
+/// This is a tuning instrument. Sensitivity cannot be chosen from a desk - it depends on what
+/// is in frame, how far away it is, and what the wind does to it - so the only useful thing to
+/// offer is a meter that shows the score while somebody walks around in front of the camera.
+/// It runs on the substream, which is what the detector uses in production.
+/// </summary>
+async Task<int> MotionAsync(string target, int seconds, string[] argv)
+{
+    double? FlagValue(string name)
+    {
+        for (var i = 0; i < argv.Length - 1; i++)
+            if (argv[i] == "--" + name && double.TryParse(argv[i + 1], out var v)) return v;
+        return null;
+    }
+
+    string? FlagText(string name)
+    {
+        for (var i = 0; i < argv.Length - 1; i++)
+            if (argv[i] == "--" + name) return argv[i + 1];
+        return null;
+    }
+
+    var optionsForFile = new PixelMotionOptions
+    {
+        AreaThreshold = FlagValue("threshold") ?? 0.0025,
+        PixelThreshold = (int)(FlagValue("pixel") ?? 18),
+        Fps = (int)(FlagValue("fps") ?? 4)
+    };
+
+    // Tuning against recorded footage, rather than against whatever happens to be in front of
+    // the camera right now. 'motion --file <clip>' answers "would this threshold have caught
+    // the thing we missed", which is the question that actually gets asked.
+    if (FlagText("file") is { } clipPath)
+        return await MotionFromFileAsync(clipPath, optionsForFile);
+
+    Uri url;
+    string user, pass;
+    var label = target;
+
+    if (CamWatchConfig.Exists() && CamWatchConfig.Load().Find(target) is { } cam)
+    {
+        if (cam.View?.Uri is not { Length: > 0 } viewUri)
+        {
+            Console.Error.WriteLine($"{cam.Id} has no substream, and motion detection runs on the substream.");
+            return 1;
+        }
+
+        if (cam.Password.Reveal(w => Console.Error.WriteLine($"password: {w}")) is not { } p)
+        {
+            Console.Error.WriteLine($"Could not read {cam.Id}'s password. Run 'config passwd {cam.Id}'.");
+            return 1;
+        }
+
+        url = new Uri(viewUri);
+        user = cam.Username;
+        pass = p;
+        label = $"{cam.Display}  {cam.View.Summary}";
+    }
+    else
+    {
+        (user, pass) = Credentials.Resolve(null, null);
+        url = target.StartsWith("rtsp://", StringComparison.OrdinalIgnoreCase)
+            ? new Uri(target)
+            : new Uri($"rtsp://{target}:554/");
+    }
+
+    var options = new PixelMotionOptions
+    {
+        AreaThreshold = FlagValue("threshold") ?? 0.0025,
+        PixelThreshold = (int)(FlagValue("pixel") ?? 18),
+        Fps = (int)(FlagValue("fps") ?? 4)
+    };
+
+    Console.WriteLine($"Motion detection preview - {label}");
+    Console.WriteLine($"  rtsp        {url}");
+    Console.WriteLine($"  trigger     above {options.AreaThreshold:P1} of the frame changing by " +
+                      $"{options.PixelThreshold}/255");
+    Console.WriteLine($"  watching    {seconds}s. Walk in front of the camera.\n");
+
+    using var client = new RtspClient(url, user, pass);
+    await client.ConnectAsync(cts.Token);
+
+    var video = (await client.DescribeAsync(cts.Token)).FirstOrDefault(m => m.IsVideo)
+        ?? throw new RtspException("No video media in the SDP.");
+
+    DepacketiserBase depack = video.Codec?.ToUpperInvariant() switch
+    {
+        "H264" => new H264Depacketiser(),
+        "H265" or "HEVC" => new H265Depacketiser(),
+        var other => throw new RtspException($"Unsupported codec '{other}'.")
+    };
+    depack.SeedParameterSets(video.ParameterSets);
+
+    await client.SetupAsync(video, cts.Token);
+    await client.PlayAsync(cts.Token);
+
+    using var detector = new PixelMotionDetector(video.Codec!, options);
+    detector.Log += m => Console.WriteLine($"  {m}");
+
+    var bursts = 0;
+    var inMotion = false;
+    DateTimeOffset lastMotion = default;
+
+    detector.Analysed += e =>
+    {
+        // A 40-column meter, log-ish so the quiet end is still readable.
+        var filled = (int)Math.Round(Math.Min(1, e.Score / 0.08) * 40);
+        var bar = new string('#', filled).PadRight(40, '.');
+
+        var tag = e.Suppressed ? "  <- lighting, suppressed"
+                : e.Score > options.AreaThreshold ? "  <- MOTION" : "";
+
+        Console.WriteLine($"  {DateTime.Now:HH:mm:ss}  {e.Score,7:P2}  {bar}{tag}");
+    };
+
+    detector.Motion += e =>
+    {
+        if (!inMotion || e.Utc - lastMotion > TimeSpan.FromSeconds(5)) bursts++;
+        inMotion = true;
+        lastMotion = e.Utc;
+    };
+
+    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+    deadline.CancelAfter(TimeSpan.FromSeconds(seconds));
+
+    var analysis = detector.RunAsync(deadline.Token);
+
+    try
+    {
+        await foreach (var packet in client.ReadPacketsAsync(deadline.Token))
+            if (depack.Push(packet.Payload, packet.Marker, packet.Timestamp, DateTimeOffset.UtcNow)
+                is { } frame)
+                detector.Push(frame);
+    }
+    catch (OperationCanceledException) { }
+    catch (RtspException ex) { Console.Error.WriteLine($"\nstream ended: {ex.Message}"); }
+    finally
+    {
+        await client.TeardownAsync(CancellationToken.None);
+        try { await analysis; } catch (OperationCanceledException) { }
+    }
+
+    Console.WriteLine($"\n== {detector.FramesAnalysed} frame(s) analysed ==");
+    Console.WriteLine($"  motion frames    {detector.MotionFrames}  in roughly {bursts} burst(s)");
+    Console.WriteLine($"  suppressed       {detector.SuppressedFrames} (whole-frame lighting changes)");
+    Console.WriteLine($"  dropped          {detector.FramesDropped} (decoder behind; detection only)");
+
+    if (detector.FramesAnalysed == 0)
+        Console.WriteLine("\n  Nothing decoded. Check ffmpeg is on PATH - it is used as a subprocess for this.");
+    else if (detector.MotionFrames == 0)
+        Console.WriteLine($"\n  Never triggered. Lower the threshold: motion {target} {seconds} --threshold 0.001");
+
+    return 0;
+}
+
+/// <summary>Scores a recorded clip frame by frame, so a threshold can be set from evidence.</summary>
+async Task<int> MotionFromFileAsync(string path, PixelMotionOptions options)
+{
+    if (!File.Exists(path))
+    {
+        Console.Error.WriteLine($"No such file: {path}");
+        return 1;
+    }
+
+    Console.WriteLine($"Motion detection over {Path.GetFileName(path)}");
+    Console.WriteLine($"  trigger     above {options.AreaThreshold:P1} of the frame changing by " +
+                      $"{options.PixelThreshold}/255");
+    Console.WriteLine($"  sampling    {options.Fps} fps at {options.Width}x{options.Height} grey\n");
+
+    // The codec argument is unused for file input - FFmpeg reads the container - but the
+    // detector still wants one.
+    using var detector = new PixelMotionDetector("h264", options);
+    detector.Log += m => Console.WriteLine($"  {m}");
+
+    var scores = new List<double>();
+    var motionRuns = 0;
+    var wasMotion = false;
+
+    detector.Analysed += e =>
+    {
+        scores.Add(e.Score);
+
+        var isMotion = !e.Suppressed && e.Score > options.AreaThreshold;
+        if (isMotion && !wasMotion) motionRuns++;
+        wasMotion = isMotion;
+    };
+
+    await detector.RunFromFileAsync(path, cts.Token);
+
+    if (scores.Count == 0)
+    {
+        Console.Error.WriteLine("Nothing decoded from that file.");
+        return 1;
+    }
+
+    var seconds = scores.Count / (double)options.Fps;
+    var moving = scores.Count(s => s > options.AreaThreshold && s < options.GlobalChangeCeiling);
+
+    Console.WriteLine($"== {scores.Count} frame(s), about {seconds:0}s of footage ==");
+    Console.WriteLine($"  score range      {scores.Min():P2} to {scores.Max():P2}, median {Median(scores):P2}");
+    Console.WriteLine($"  would trigger    {moving} frame(s) ({moving * 100.0 / scores.Count:0.0}% of the clip) " +
+                      $"in {motionRuns} burst(s)");
+    Console.WriteLine($"  suppressed       {detector.SuppressedFrames} whole-frame lighting change(s)");
+
+    // A threshold that fires on nearly every frame is not detecting anything; it is just on.
+    var busy = moving * 100.0 / scores.Count;
+    Console.WriteLine(busy switch
+    {
+        > 90 => "\n  This threshold triggers on almost every frame - it would record continuously.\n" +
+                "  Raise it until the quiet stretches stop scoring.",
+        0    => "\n  Never triggers on this clip. If there is motion in it, lower --threshold.",
+        _    => $"\n  Suggested starting point: --threshold {Suggest(scores):0.000}"
+    });
+
+    return 0;
+
+    static double Median(List<double> xs)
+    {
+        var s = xs.OrderBy(x => x).ToList();
+        return s.Count == 0 ? 0 : s[s.Count / 2];
+    }
+
+    // Sit above the quiet baseline but below the busy frames: the 75th percentile of a mostly
+    // quiet clip is still background, so a little above it separates the two populations.
+    static double Suggest(List<double> xs)
+    {
+        var s = xs.OrderBy(x => x).ToList();
+        var p75 = s[(int)(s.Count * 0.75)];
+        return Math.Max(0.002, Math.Round(p75 * 1.5, 3));
+    }
+}
+
+/// <summary>Same run, but with every setting taken from the camera's config entry.</summary>
+async Task<int> WatchConfiguredAsync(CameraConfig cam, int seconds, string? outDir)
+{
+    var config = CamWatchConfig.Load();
+
+    if (cam.Record?.Uri is not { Length: > 0 } uri)
+    {
+        Console.Error.WriteLine($"{cam.Id} has no record stream. Run 'config rescan {cam.Id}'.");
+        return 1;
+    }
+
+    if (cam.EventsUrl is null)
+    {
+        Console.Error.WriteLine($"{cam.Id} advertises no ONVIF event service, so nothing can trigger a clip.");
+        return 1;
+    }
+
+    if (cam.Password.Reveal(w => Console.Error.WriteLine($"password: {w}")) is not { } pass)
+    {
+        Console.Error.WriteLine($"Could not read {cam.Id}'s password. Run 'config passwd {cam.Id}'.");
+        return 1;
+    }
+
+    var dir = outDir ?? config.OutputDirectoryFor(cam, DateTime.Now);
+    Directory.CreateDirectory(dir);
+
+    var options = config.ClipOptionsFor(cam, dir);
+
+    Console.WriteLine($"Watching {cam.Display} for {seconds}s   [configured camera]");
+    Console.WriteLine($"  stream      {cam.Record.Name} {cam.Record.Summary}");
+    Console.WriteLine($"  rtsp        {uri}");
+    Console.WriteLine($"  events      {cam.EventsUrl}");
+    Console.WriteLine($"  pre-roll    {options.PreRoll.TotalSeconds:0}s   " +
+                      $"post-roll {options.PostRoll.TotalSeconds:0}s   merge {options.MergeWindow.TotalSeconds:0}s");
+    Console.WriteLine($"  triggers    {(options.ObjectClasses is { Length: > 0 } c ? string.Join(", ", c) : "any motion event")}");
+    Console.WriteLine($"  output      {Path.GetFullPath(dir)}\n");
+
+    var recorder = new ClipRecorder(new Uri(uri), cam.EventsUrl, cam.Username, pass, options);
+    recorder.Log += m => Console.WriteLine($"  [{DateTime.Now:HH:mm:ss}] {m}");
+
+    await recorder.RunAsync(TimeSpan.FromSeconds(seconds), cts.Token);
+
+    Console.WriteLine($"\n== {recorder.Clips.Count} clip(s) from {recorder.EventsSeen} event(s) ==");
+    if (recorder.EventPumpRestarts > 0)
+        Console.WriteLine($"  event subscription was re-established {recorder.EventPumpRestarts} time(s)");
+    if (recorder.EventsIgnored > 0)
+        Console.WriteLine($"  {recorder.EventsIgnored} ignored by the object-class filter");
+
+    foreach (var clip in recorder.Clips)
+        Console.WriteLine($"  {Path.GetFileName(clip.Path),-44} {clip.Length.TotalSeconds,6:0.0}s  " +
+                          $"{clip.Frames,5} frames  {clip.Fragments,3} frags  {clip.Bytes / 1024.0 / 1024.0,7:0.00} MB" +
+                          $"{(clip.Trigger is null ? "" : "  <" + clip.Trigger + ">")}");
+
+    if (recorder.Clips.Count == 0 && recorder.NonTriggerTopics.Count > 0)
+    {
+        Console.WriteLine("\n  Nothing recorded. Topics this camera sent, none classified as detection:");
+        foreach (var (topic, n) in recorder.NonTriggerTopics.OrderByDescending(p => p.Value))
+            Console.WriteLine($"    {n,4}x  {topic}");
+        Console.WriteLine($"  If one of those is its detector: config set {cam.Id} triggerTopics <fragment>");
+    }
+
+    return 0;
+}

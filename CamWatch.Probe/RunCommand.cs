@@ -1,0 +1,519 @@
+namespace CamWatch.Probe;
+
+/// <summary>
+/// Runs the whole configured fleet, supervised, until Ctrl+C.
+///
+/// Each camera gets up to two independent recorders, and they are deliberately independent:
+///
+/// <list type="bullet">
+/// <item><b>Motion clips off the main stream.</b> A trigger reaches back into the pre-roll
+///       buffer, records forward, and keeps recording while motion continues. This is the
+///       evidence.</item>
+/// <item><b>Continuous segments off the substream.</b> The safety net for everything the
+///       detector missed, at roughly a tenth of the bitrate.</item>
+/// </list>
+///
+/// Independent because they fail independently. A camera whose ONVIF event service has fallen
+/// over - `.17` does this - still has a working RTSP stream, and there is no reason for the
+/// safety net to stop just because the trigger source did. It is also what finally covers the
+/// four Reolinks, which publish no ONVIF events at all and until now were skipped entirely.
+///
+/// The supervision is the point. `watch` records one camera and stops when its stream stops,
+/// which is right for a test and useless for a product: every failure that matters here is
+/// transient. A camera reboots, a switch port flaps, a subscription is refused. Each of those
+/// should cost one stream a few seconds, not take the site off the air until somebody notices.
+/// </summary>
+public static class RunCommand
+{
+    private static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(30);
+
+    private sealed record Plan(
+        CameraConfig Cam, string Pass, bool Clips, bool Continuous,
+        bool OnvifMotion, bool PixelMotion, MotionBus Bus);
+
+    /// <summary>
+    /// Carries motion from whatever noticed it to whatever should record it.
+    ///
+    /// The two tiers are supervised independently and each restarts on its own schedule, so
+    /// they cannot hold references to each other. The bus is the seam: the substream side
+    /// raises, the clip side subscribes, and either can come and go without the other caring.
+    /// </summary>
+    private sealed class MotionBus
+    {
+        public event Action<string>? Motion;
+        public void Raise(string reason) => Motion?.Invoke(reason);
+    }
+
+    public static async Task<int> RunAsync(string[] args, CancellationToken ct)
+    {
+        var config = CamWatchConfig.Load();
+
+        var problems = config.Validate();
+        if (problems.Count > 0)
+        {
+            Console.Error.WriteLine("Config has problems; fix these before recording:");
+            foreach (var p in problems) Console.Error.WriteLine($"  ! {p}");
+            return 2;
+        }
+
+        var (wanted, seconds) = ParseArgs(args);
+
+        var targets = wanted.Count > 0
+            ? wanted.Select(w => config.Find(w)).OfType<CameraConfig>().ToList()
+            : config.Cameras.Where(c => c.Enabled).ToList();
+
+        if (targets.Count == 0)
+        {
+            Console.Error.WriteLine(config.Cameras.Count == 0
+                ? "No cameras configured. Run 'config add-subnet 192.168.20'."
+                : "No enabled cameras matched. Try 'config list'.");
+            return 1;
+        }
+
+        var plans = BuildPlans(config, targets);
+
+        if (plans.Count == 0)
+        {
+            Console.Error.WriteLine("\nNothing left to record.");
+            return 1;
+        }
+
+        PrintPlan(config, plans, seconds);
+
+        using var life = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (seconds is { } s) life.CancelAfter(TimeSpan.FromSeconds(s));
+
+        var width = plans.Max(p => p.Cam.Id.Length);
+        var totals = plans.ToDictionary(p => p.Cam.Id, _ => new Tally());
+
+        var tasks = new List<Task>();
+
+        foreach (var plan in plans)
+        {
+            var tally = totals[plan.Cam.Id];
+
+            if (plan.Clips)
+                tasks.Add(SuperviseClipsAsync(config, plan, tally, width, life.Token));
+
+            if (plan.Continuous)
+                tasks.Add(SuperviseContinuousAsync(config, plan, tally, width, life.Token));
+        }
+
+        tasks.Add(SweepLoopAsync(config, life.Token));
+
+        await Task.WhenAll(tasks);
+
+        PrintSummary(plans, totals);
+        return 0;
+    }
+
+    // ------------------------------------------------------------------ planning
+
+    /// <summary>
+    /// Works out what each camera can actually do, and says plainly what it cannot. Everything
+    /// that can fail cheaply is resolved here, before a single socket opens, so a typo in one
+    /// camera's password surfaces now rather than four minutes into a run.
+    /// </summary>
+    private static List<Plan> BuildPlans(CamWatchConfig config, List<CameraConfig> targets)
+    {
+        var plans = new List<Plan>();
+
+        foreach (var cam in targets)
+        {
+            if (cam.Record?.Uri is not { Length: > 0 })
+            {
+                Console.Error.WriteLine($"  skip {cam.Id}: no record stream - run 'config rescan {cam.Id}'");
+                continue;
+            }
+
+            if (cam.Password.Reveal(w => Console.Error.WriteLine($"  {cam.Id}: {w}")) is not { } pass)
+            {
+                Console.Error.WriteLine($"  skip {cam.Id}: password unreadable - run 'config passwd {cam.Id}'");
+                continue;
+            }
+
+            var hasSubstream = cam.View?.Uri is { Length: > 0 };
+            var continuous = config.ContinuousEnabledFor(cam) && hasSubstream;
+
+            var (onvifMotion, pixelMotion) = config.MotionSourcesFor(cam);
+
+            // Pixel detection reads the substream the continuous recorder is already pulling,
+            // so it needs that stream to exist and to be running. Requiring it costs nothing -
+            // continuous is on by default - and buys one RTSP session per camera instead of two.
+            if (pixelMotion && !continuous)
+            {
+                Console.Error.WriteLine(hasSubstream
+                    ? $"  note {cam.Id}: pixel motion detection needs the continuous substream, which is off. " +
+                      $"'config set {cam.Id} continuous true' to enable it."
+                    : $"  note {cam.Id}: pixel motion detection needs a substream and this camera has none.");
+                pixelMotion = false;
+            }
+
+            var clips = onvifMotion || pixelMotion;
+
+            if (!clips)
+                Console.Error.WriteLine(continuous
+                    ? $"  note {cam.Id}: nothing can trigger a clip, so only the continuous substream is kept"
+                    : $"  skip {cam.Id}: no trigger source and continuous recording is off, so nothing " +
+                      "would be recorded.");
+
+            if (config.ContinuousEnabledFor(cam) && !continuous && hasSubstream is false)
+                Console.Error.WriteLine($"  note {cam.Id}: continuous recording is on but this camera has no " +
+                                        "substream, so it is skipped rather than recording the main stream " +
+                                        "around the clock. Re-run 'config rescan' if it should have one.");
+
+            if (!clips && !continuous) continue;
+
+            plans.Add(new Plan(cam, pass, clips, continuous, onvifMotion, pixelMotion, new MotionBus()));
+        }
+
+        return plans;
+    }
+
+    private static void PrintPlan(CamWatchConfig config, List<Plan> plans, int? seconds)
+    {
+        Console.WriteLine($"CamWatch - {plans.Count} camera(s), writing to {config.Storage.Root}");
+        Console.WriteLine($"  retention   clips {config.Storage.RetentionDays} days, " +
+                          $"continuous {config.Storage.ContinuousRetentionDays} days, " +
+                          $"floor {config.Storage.MinFreeGb} GB free");
+        Console.WriteLine($"  running     {(seconds is null ? "until Ctrl+C" : seconds + "s")}\n");
+
+        double clipMbps = 0, contMbps = 0;
+
+        foreach (var plan in plans)
+        {
+            var cam = plan.Cam;
+            var o = config.ClipOptionsFor(cam, "");
+
+            Console.WriteLine($"  {cam.Id,-14} {cam.Name}");
+
+            if (plan.Clips)
+                Console.WriteLine($"    clips      {cam.Record!.Summary}  " +
+                                  $"pre {o.PreRoll.TotalSeconds:0}s / post {o.PostRoll.TotalSeconds:0}s / " +
+                                  $"merge {o.MergeWindow.TotalSeconds:0}s / max {o.MaxClipLength.TotalMinutes:0}m");
+            else
+                Console.WriteLine("    clips      (none - no event service)");
+
+            if (plan.Continuous)
+            {
+                var c = config.ContinuousOptionsFor(cam, "");
+                Console.WriteLine($"    continuous {cam.View!.Summary}  {c.SegmentLength.TotalMinutes:0.#}m segments");
+                contMbps += Mbps(cam.View);
+            }
+            else
+            {
+                Console.WriteLine("    continuous (off)");
+            }
+
+            if (plan.Clips) clipMbps += Mbps(cam.Record);
+        }
+
+        // The number the admin is actually responsible for. Continuous is a hard floor - it is
+        // written whether or not anything happens - while the clip figure is a ceiling that
+        // only a camera triggering non-stop would reach.
+        var contTb = contMbps * config.Storage.ContinuousRetentionDays * 86400 / 8 / 1e6;
+        var clipTb = clipMbps * config.Storage.RetentionDays * 86400 / 8 / 1e6;
+
+        Console.WriteLine($"\n  storage     continuous {contMbps:0.0} Mbps -> ~{contTb:0.00} TB " +
+                          $"over {config.Storage.ContinuousRetentionDays} days (this is written whatever happens)");
+        Console.WriteLine($"              clips up to {clipMbps:0.0} Mbps -> ~{clipTb:0.00} TB " +
+                          $"over {config.Storage.RetentionDays} days if every camera triggered constantly");
+
+        if (Retention.FreeBytes(config.Storage.Root) is { } free)
+        {
+            var freeTb = free / 1024.0 / 1024 / 1024 / 1024;
+            Console.WriteLine($"              {freeTb:0.00} TB free now");
+
+            if (contTb > freeTb)
+                Console.WriteLine("  !           the continuous tier alone will not fit. Lower " +
+                                  "storage.continuousRetentionDays, turn continuous off on some cameras, " +
+                                  "or lower their substream bitrates.");
+        }
+
+        Console.WriteLine();
+    }
+
+    private static double Mbps(ProfileRef? p)
+    {
+        if (p is null) return 0;
+        if (p.Bitrate > 0) return p.Bitrate / 1000.0;
+        if (p.Width <= 0 || p.Fps <= 0) return 0;
+
+        var bitsPerPixel = p.Codec?.Contains("265") == true ? 0.06 : 0.10;
+        return (double)p.Width * p.Height * p.Fps * bitsPerPixel / 1e6;
+    }
+
+    // ------------------------------------------------------------------ tallies
+
+    private sealed class Tally
+    {
+        public int Clips, Events, ClipRestarts;
+        public long ClipBytes;
+
+        public int Segments, ContinuousRestarts, FramesNotWritten;
+        public int MotionFrames, MotionSuppressed, MotionAnalysed;
+        public long ContinuousBytes;
+
+        /// <summary>Topics that arrived but did not trigger, so a missed detector is visible.</summary>
+        public readonly Dictionary<string, int> Ignored = [];
+    }
+
+    private static void PrintSummary(List<Plan> plans, Dictionary<string, Tally> totals)
+    {
+        Console.WriteLine("\n== Session ==");
+
+        foreach (var plan in plans)
+        {
+            var t = totals[plan.Cam.Id];
+
+            Console.WriteLine($"  {plan.Cam.Id,-14} " +
+                              $"clips {t.Clips,3} ({t.ClipBytes / 1024.0 / 1024,7:0.0} MB)  " +
+                              $"continuous {t.Segments,3} segment(s) ({t.ContinuousBytes / 1024.0 / 1024,7:0.0} MB)  " +
+                              $"{t.Events,4} event(s)" +
+                              (t.ClipRestarts + t.ContinuousRestarts > 0
+                                  ? $"  {t.ClipRestarts + t.ContinuousRestarts} restart(s)"
+                                  : ""));
+
+            if (t.FramesNotWritten > 0)
+                Console.WriteLine($"                 ! {t.FramesNotWritten} substream frame(s) dropped - " +
+                                  "the disk was below the free-space floor");
+        }
+
+        // A camera that saw events, recorded no clips, and ignored a topic nothing recognises
+        // is the one failure this design cannot detect for itself. Name the topics so someone
+        // can point 'config set <cam> triggerTopics ...' at the right thing.
+        foreach (var plan in plans)
+        {
+            var t = totals[plan.Cam.Id];
+            if (t.Clips > 0 || t.Ignored.Count == 0) continue;
+
+            Console.WriteLine($"\n  {plan.Cam.Id} recorded no clips. Topics it sent, none of which count as motion:");
+            foreach (var (topic, count) in t.Ignored.OrderByDescending(p => p.Value).Take(8))
+                Console.WriteLine($"    {count,4}x  {topic}");
+            Console.WriteLine($"  If one of those really is its detector: " +
+                              $"config set {plan.Cam.Id} triggerTopics <fragment>");
+        }
+    }
+
+    // ------------------------------------------------------------------ supervision
+
+    private static async Task SuperviseClipsAsync(
+        CamWatchConfig config, Plan plan, Tally tally, int width, CancellationToken ct)
+    {
+        var cam = plan.Cam;
+
+        await SuperviseAsync($"{cam.Id.PadRight(width)}  clips", ct, async (log, _) =>
+        {
+            var options = config.ClipOptionsFor(cam, config.OutputDirectoryFor(cam, DateTime.Now)) with
+            {
+                DirectoryFor = when => config.OutputDirectoryFor(cam, when.ToLocalTime().Date)
+            };
+
+            var recorder = new ClipRecorder(
+                new Uri(cam.Record!.Uri),
+                plan.OnvifMotion ? cam.EventsUrl : null,
+                cam.Username, plan.Pass, options);
+
+            recorder.Log += log;
+
+            // Re-subscribed on every restart, and released after, so a recorder that has been
+            // replaced cannot keep receiving triggers into a dead object.
+            void OnBusMotion(string reason) => recorder.ExternalMotion(reason);
+            if (plan.PixelMotion) plan.Bus.Motion += OnBusMotion;
+
+            try
+            {
+                await recorder.RunAsync(TimeSpan.MaxValue, ct);
+            }
+            finally
+            {
+                if (plan.PixelMotion) plan.Bus.Motion -= OnBusMotion;
+
+                tally.Clips += recorder.Clips.Count;
+                tally.Events += recorder.EventsSeen;
+                tally.ClipBytes += recorder.Clips.Sum(c => c.Bytes);
+
+                foreach (var (topic, count) in recorder.NonTriggerTopics)
+                    tally.Ignored[topic] = tally.Ignored.GetValueOrDefault(topic) + count;
+            }
+        }, () => tally.ClipRestarts++);
+    }
+
+    private static async Task SuperviseContinuousAsync(
+        CamWatchConfig config, Plan plan, Tally tally, int width, CancellationToken ct)
+    {
+        var cam = plan.Cam;
+
+        await SuperviseAsync($"{cam.Id.PadRight(width)}  cont ", ct, async (log, _) =>
+        {
+            var options = config.ContinuousOptionsFor(cam, config.ContinuousDirectoryFor(cam, DateTime.Now)) with
+            {
+                DirectoryFor = when => config.ContinuousDirectoryFor(cam, when.ToLocalTime().Date)
+            };
+
+            var recorder = new ContinuousRecorder(new Uri(cam.View!.Uri), cam.Username, plan.Pass, options);
+            recorder.Log += log;
+
+            // The substream is pulled once and used twice: written to disk, and watched for
+            // motion. The detector consumes the frames already in hand, so enabling detection
+            // adds no RTSP session and no camera password to any command line.
+            PixelMotionDetector? detector = null;
+            Task analysis = Task.CompletedTask;
+
+            if (plan.PixelMotion)
+            {
+                detector = new PixelMotionDetector(cam.View.Codec ?? "H264", config.PixelMotionFor(cam));
+                detector.Log += log;
+                detector.Motion += _ => plan.Bus.Raise("pixel");
+
+                recorder.FrameReceived += detector.Push;
+                analysis = RunDetectorAsync(detector, log, ct);
+            }
+
+            try
+            {
+                await recorder.RunAsync(TimeSpan.MaxValue, ct);
+            }
+            finally
+            {
+                tally.Segments += recorder.Segments.Count;
+                tally.ContinuousBytes += recorder.BytesWritten;
+                tally.FramesNotWritten += recorder.FramesNotWritten;
+
+                if (detector is not null)
+                {
+                    tally.MotionFrames += detector.MotionFrames;
+                    tally.MotionSuppressed += detector.SuppressedFrames;
+                    tally.MotionAnalysed += detector.FramesAnalysed;
+
+                    detector.Dispose();
+                    try { await analysis; } catch { }
+                }
+            }
+        }, () => tally.ContinuousRestarts++);
+    }
+
+    /// <summary>
+    /// Runs the detector's FFmpeg subprocess. A detector that dies must not take the substream
+    /// recording with it - losing detection on one camera is bad, losing its footage is worse -
+    /// so this reports and returns rather than propagating.
+    /// </summary>
+    private static async Task RunDetectorAsync(PixelMotionDetector detector, Action<string> log, CancellationToken ct)
+    {
+        try
+        {
+            await detector.RunAsync(ct);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            log($"motion: detection stopped - {ex.Message.Trim()}. Recording continues.");
+        }
+    }
+
+    /// <summary>
+    /// The restart loop both tiers share. A recorder that returns without the run being
+    /// cancelled has lost its stream - both recorders swallow RTSP faults by design, so a dead
+    /// camera cannot take the process down - which makes noticing the quiet return this
+    /// method's whole job.
+    /// </summary>
+    private static async Task SuperviseAsync(
+        string tag, CancellationToken ct,
+        Func<Action<string>, CancellationToken, Task> body,
+        Action onRestart)
+    {
+        var backoff = TimeSpan.FromSeconds(5);
+
+        void Log(string message) => Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {tag}  {message}");
+
+        while (!ct.IsCancellationRequested)
+        {
+            var startedAt = DateTimeOffset.UtcNow;
+
+            try
+            {
+                await body(Log, ct);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                Log($"failed: {ex.Message.Trim()}");
+            }
+
+            if (ct.IsCancellationRequested) return;
+
+            onRestart();
+
+            // A recorder that survived a while was healthy and hit something transient; one
+            // that died immediately is misconfigured or the camera is down. Reset the backoff
+            // for the first case only, or a camera refusing connections gets hammered forever.
+            if (DateTimeOffset.UtcNow - startedAt > TimeSpan.FromMinutes(2))
+                backoff = TimeSpan.FromSeconds(5);
+
+            Log($"stream ended; reconnecting in {backoff.TotalSeconds:0}s");
+
+            try { await Task.Delay(backoff, ct); }
+            catch (OperationCanceledException) { return; }
+
+            backoff = TimeSpan.FromSeconds(Math.Min(120, backoff.TotalSeconds * 2));
+        }
+    }
+
+    private static async Task SweepLoopAsync(CamWatchConfig config, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var result = Retention.Sweep(config);
+
+                foreach (var note in result.Notes)
+                    Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] retention  {note}");
+
+                if (Retention.FreeBytes(config.Storage.Root) is { } free)
+                {
+                    var freeGb = free / 1024.0 / 1024 / 1024;
+                    if (freeGb < config.Storage.MinFreeGb * 1.5)
+                        Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] retention  {freeGb:0.0} GB free, " +
+                                          $"floor is {config.Storage.MinFreeGb} GB");
+                }
+            }
+            catch (Exception ex)
+            {
+                // Retention failing must never stop recording. Losing the oldest footage late
+                // is recoverable; not recording today is not.
+                Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] retention  sweep failed: {ex.Message}");
+            }
+
+            try { await Task.Delay(SweepInterval, ct); }
+            catch (OperationCanceledException) { return; }
+        }
+    }
+
+    /// <summary>
+    /// Splits "run cam-22 cam-26 --for 90" into camera names and a duration. The value after
+    /// --for has to be consumed explicitly - treating every non-flag word as a camera name
+    /// makes "run --for 90" look like a request to record a camera called 90, and then report
+    /// that no cameras matched.
+    /// </summary>
+    private static (List<string> Cameras, int? Seconds) ParseArgs(string[] args)
+    {
+        var cameras = new List<string>();
+        int? seconds = null;
+
+        for (var i = 1; i < args.Length; i++)
+        {
+            if (args[i] is "--for" or "--seconds")
+            {
+                if (i + 1 < args.Length && int.TryParse(args[i + 1], out var n)) { seconds = n; i++; }
+                continue;
+            }
+
+            if (args[i].StartsWith("--")) continue;
+
+            cameras.Add(args[i]);
+        }
+
+        return (cameras, seconds);
+    }
+}

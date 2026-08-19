@@ -1,0 +1,387 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace CamWatch.Probe;
+
+/// <summary>
+/// One camera as the installer configured it.
+///
+/// Both stream choices are stored explicitly rather than re-derived at run time. The fleet
+/// survey settled that: the usable second stream differs per unit (1280x720 on .21, but only
+/// 320x240 on .27 and .45), and on several cameras the *third* profile beats the second. A
+/// rule that picked "profile index 1" would quietly record the wrong stream on half the fleet,
+/// and nobody would notice until they needed the footage.
+/// </summary>
+public sealed record CameraConfig
+{
+    /// <summary>Stable handle used on the command line and, later, as the DB key.</summary>
+    public string Id { get; init; } = "";
+
+    /// <summary>What a human calls it. "Front gate", not "192.168.20.17".</summary>
+    public string Name { get; init; } = "";
+
+    public string Host { get; init; } = "";
+    public bool Enabled { get; init; } = true;
+
+    /// <summary>
+    /// Cached from discovery so start-up does not re-probe ports 80 and 8000 on every camera.
+    /// Reolink answers on 8000, which cost a day of believing ONVIF was switched off.
+    /// </summary>
+    public string? DeviceServiceUrl { get; init; }
+
+    public string? EventsUrl { get; init; }
+
+    public string Username { get; init; } = "";
+    public Secret Password { get; init; } = Secret.Plain("");
+
+    /// <summary>Main stream: what evidence is recorded from.</summary>
+    public ProfileRef? Record { get; init; }
+
+    /// <summary>Substream: the live wall, and later our own motion detection.</summary>
+    public ProfileRef? View { get; init; }
+
+    /// <summary>Per-camera departures from the site defaults. Null members inherit.</summary>
+    public RecordingOverrides? Tuning { get; init; }
+
+    /// <summary>
+    /// Whether to trust the camera's own person/vehicle labels as a trigger filter.
+    /// Only one camera in the surveyed fleet advertises real classification, so this is a
+    /// per-camera optimisation and never a fleet-wide assumption.
+    /// </summary>
+    public string[]? ObjectClasses { get; init; }
+
+    /// <summary>
+    /// Which ONVIF topics count as a trigger on this camera. Null uses the built-in
+    /// classification, which is right almost everywhere; this is the escape hatch for a
+    /// camera whose detector topic nothing recognises. 'config check' names the topics a
+    /// camera actually sent, which is where the value for this comes from.
+    /// </summary>
+    public string[]? TriggerTopics { get; init; }
+
+    [JsonIgnore]
+    public string Display => string.IsNullOrWhiteSpace(Name) ? Id : $"{Name} ({Id})";
+}
+
+/// <summary>A stream profile pinned at config time, with enough detail to explain itself.</summary>
+public sealed record ProfileRef
+{
+    public string Token { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Uri { get; init; } = "";
+    public string? Codec { get; init; }
+    public int Width { get; init; }
+    public int Height { get; init; }
+    public double Fps { get; init; }
+    public int GovLength { get; init; }
+
+    /// <summary>kbps as the camera reports it. 0 when it did not say.</summary>
+    public int Bitrate { get; init; }
+
+    /// <summary>
+    /// The Media2 *encoder configuration* token, which is not the profile token and is what
+    /// 'config tune' has to address to change frame rate, GOP or bitrate.
+    /// </summary>
+    public string? EncoderToken { get; init; }
+
+    [JsonIgnore]
+    public double GopSeconds => Fps > 0 ? GovLength / Fps : 0;
+
+    [JsonIgnore]
+    public string Summary =>
+        $"{Width}x{Height} {Codec ?? "?"} @ {Fps:0.#} fps" +
+        (GopSeconds > 0 ? $", GOP {GopSeconds:0.0}s" : "");
+}
+
+/// <summary>
+/// Recording knobs. Every member is nullable so the same type can express both the site
+/// defaults and a per-camera override, and so "not set" stays distinguishable from "set to
+/// the value that happens to equal the default".
+/// </summary>
+public sealed record RecordingOverrides
+{
+    public int? PreRollSeconds { get; init; }
+    public int? PostRollSeconds { get; init; }
+    public int? MergeWindowSeconds { get; init; }
+    public int? MaxClipMinutes { get; init; }
+
+    /// <summary>
+    /// Whether to keep the substream continuously as well as cutting motion clips off the
+    /// main stream. On by default: motion-only recording always eventually loses the one
+    /// incident that mattered. Off is a legitimate choice on a storage-constrained site, but
+    /// it should be a choice somebody made, not something that happened.
+    /// </summary>
+    public bool? Continuous { get; init; }
+
+    /// <summary>Length of each continuous file. Shorter costs more files; longer loses more to a power cut.</summary>
+    public int? SegmentMinutes { get; init; }
+
+    /// <summary>
+    /// Where motion triggers come from: <c>auto</c>, <c>onvif</c>, <c>pixel</c>, <c>both</c> or
+    /// <c>off</c>.
+    ///
+    /// <c>auto</c> is the sane default and means "the camera's own events if it has any,
+    /// otherwise watch the substream ourselves". It is what makes the four Reolinks record at
+    /// all. <c>both</c> exists for a camera whose detector is real but too conservative.
+    /// </summary>
+    public string? MotionMode { get; init; }
+
+    /// <summary>
+    /// Fraction of the frame that must change for pixel detection to call it motion. Null uses
+    /// the built-in 0.25%. Tune it per camera with <c>motion &lt;camera&gt;</c>, which shows the
+    /// live score, or against recorded footage with <c>motion --file</c>.
+    /// </summary>
+    public double? MotionThreshold { get; init; }
+
+    [JsonIgnore]
+    public bool IsEmpty =>
+        PreRollSeconds is null && PostRollSeconds is null &&
+        MergeWindowSeconds is null && MaxClipMinutes is null &&
+        Continuous is null && SegmentMinutes is null &&
+        MotionMode is null && MotionThreshold is null;
+}
+
+public sealed record StorageOptions
+{
+    /// <summary>Clips land in <c>{Root}/{camera id}/{yyyy-MM-dd}/</c>.</summary>
+    public string Root { get; init; } = OperatingSystem.IsWindows() ? @"C:\CamWatch\clips" : "./clips";
+
+    /// <summary>
+    /// How long motion clips are kept. Deliberate, not generous: holding 90 days when the
+    /// written policy says 30 is a discovery problem if there is ever litigation.
+    /// </summary>
+    public int RetentionDays { get; init; } = 30;
+
+    /// <summary>
+    /// How long the continuous substream footage is kept - separately, and shorter by default.
+    ///
+    /// These are two different things and giving them one number gets the trade-off wrong in
+    /// both directions. Continuous footage is roughly ten times the volume of the clips and
+    /// its value decays fast: it exists to answer "the detector missed something on Tuesday",
+    /// a question asked within days. Motion clips are the evidence and are worth keeping for
+    /// the full policy period. Fourteen days of substream plus thirty days of clips costs far
+    /// less than thirty days of both and loses almost nothing.
+    /// </summary>
+    public int ContinuousRetentionDays { get; init; } = 14;
+
+    /// <summary>Stop recording rather than fill the volume to zero and take the OS with it.</summary>
+    public int MinFreeGb { get; init; } = 20;
+}
+
+public sealed record CamWatchConfig
+{
+    public int Version { get; init; } = 1;
+    public StorageOptions Storage { get; init; } = new();
+
+    /// <summary>Site-wide recording settings. Each camera may override any of them.</summary>
+    public RecordingOverrides Defaults { get; init; } = new()
+    {
+        PreRollSeconds = 10,
+        PostRollSeconds = 30,
+        MergeWindowSeconds = 20,
+        MaxClipMinutes = 10,
+        Continuous = true,
+        SegmentMinutes = 5
+    };
+
+    public List<CameraConfig> Cameras { get; init; } = [];
+
+    // ------------------------------------------------------------------ resolution
+
+    /// <summary>
+    /// Folds the site defaults, the per-camera overrides and the hard-coded fallbacks into
+    /// the options the recorder actually takes. One place, so the precedence cannot drift.
+    /// </summary>
+    public ClipOptions ClipOptionsFor(CameraConfig cam, string outputDirectory)
+    {
+        var d = Defaults;
+        var o = cam.Tuning;
+
+        int Pick(int? camera, int? site, int fallback) => camera ?? site ?? fallback;
+
+        return new ClipOptions
+        {
+            PreRoll = TimeSpan.FromSeconds(Pick(o?.PreRollSeconds, d.PreRollSeconds, 10)),
+            PostRoll = TimeSpan.FromSeconds(Pick(o?.PostRollSeconds, d.PostRollSeconds, 10)),
+            MergeWindow = TimeSpan.FromSeconds(Pick(o?.MergeWindowSeconds, d.MergeWindowSeconds, 20)),
+            MaxClipLength = TimeSpan.FromMinutes(Pick(o?.MaxClipMinutes, d.MaxClipMinutes, 10)),
+            ObjectClasses = cam.ObjectClasses,
+            TriggerTopics = cam.TriggerTopics,
+            OutputDirectory = outputDirectory
+        };
+    }
+
+    /// <summary>
+    /// Builds the continuous substream recorder's options for one camera.
+    ///
+    /// The free-space floor is passed in here and deliberately *not* to the clip recorder.
+    /// When the disk runs low the safety net stops and the evidence does not.
+    /// </summary>
+    public ContinuousOptions ContinuousOptionsFor(CameraConfig cam, string outputDirectory) => new()
+    {
+        SegmentLength = TimeSpan.FromMinutes(
+            cam.Tuning?.SegmentMinutes ?? Defaults.SegmentMinutes ?? 5),
+        OutputDirectory = outputDirectory,
+        MinFreeBytes = Storage.MinFreeGb * 1024L * 1024 * 1024
+    };
+
+    /// <summary>Whether this camera keeps its substream continuously.</summary>
+    public bool ContinuousEnabledFor(CameraConfig cam) =>
+        cam.Tuning?.Continuous ?? Defaults.Continuous ?? true;
+
+    /// <summary>
+    /// Resolves where this camera's motion triggers come from. <c>auto</c> is answered from
+    /// what the camera actually offers, which is the whole point: the fleet is not uniform and
+    /// the config should not have to be edited camera by camera to say so.
+    /// </summary>
+    public (bool Onvif, bool Pixel) MotionSourcesFor(CameraConfig cam)
+    {
+        var mode = (cam.Tuning?.MotionMode ?? Defaults.MotionMode ?? "auto").ToLowerInvariant();
+        var hasEvents = cam.EventsUrl is not null;
+
+        return mode switch
+        {
+            "off" => (false, false),
+            "onvif" => (hasEvents, false),
+            "pixel" => (false, true),
+            "both" => (hasEvents, true),
+            _ => (hasEvents, !hasEvents)   // auto
+        };
+    }
+
+    public PixelMotionOptions PixelMotionFor(CameraConfig cam)
+    {
+        var threshold = cam.Tuning?.MotionThreshold ?? Defaults.MotionThreshold;
+        return threshold is { } t ? new PixelMotionOptions { AreaThreshold = t } : new PixelMotionOptions();
+    }
+
+    /// <summary>
+    /// Clips are filed per camera per day. The date folder is what makes retention a
+    /// directory listing rather than a scan of every file's timestamp.
+    /// </summary>
+    public string OutputDirectoryFor(CameraConfig cam, DateTime localDate) =>
+        Path.Combine(Storage.Root, cam.Id, localDate.ToString("yyyy-MM-dd"));
+
+    /// <summary>
+    /// Continuous footage sits in a subfolder of the same day folder, which is what lets
+    /// retention expire the two tiers on different schedules by deleting different directories.
+    /// </summary>
+    public string ContinuousDirectoryFor(CameraConfig cam, DateTime localDate) =>
+        Path.Combine(OutputDirectoryFor(cam, localDate), ContinuousFolder);
+
+    public const string ContinuousFolder = "continuous";
+
+    public CameraConfig? Find(string idOrHost) =>
+        Cameras.FirstOrDefault(c => string.Equals(c.Id, idOrHost, StringComparison.OrdinalIgnoreCase))
+        ?? Cameras.FirstOrDefault(c => string.Equals(c.Host, idOrHost, StringComparison.OrdinalIgnoreCase))
+        ?? Cameras.FirstOrDefault(c => string.Equals(c.Name, idOrHost, StringComparison.OrdinalIgnoreCase));
+
+    // ------------------------------------------------------------------ persistence
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true
+    };
+
+    /// <summary>
+    /// Where the config lives, in the order the answers are trusted:
+    /// an explicit <c>CAMWATCH_CONFIG</c>, then a <c>camwatch.json</c> beside the working
+    /// directory (how development works), then the installed location under ProgramData
+    /// (how a deployed NVR works).
+    /// </summary>
+    public static string ResolvePath()
+    {
+        if (Environment.GetEnvironmentVariable("CAMWATCH_CONFIG") is { Length: > 0 } explicitPath)
+            return Path.GetFullPath(explicitPath);
+
+        var local = Path.GetFullPath("camwatch.json");
+        if (File.Exists(local)) return local;
+
+        return InstalledPath;
+    }
+
+    public static string InstalledPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "CamWatch", "camwatch.json");
+
+    public static bool Exists() => File.Exists(ResolvePath());
+
+    public static CamWatchConfig Load(string? path = null)
+    {
+        path ??= ResolvePath();
+
+        if (!File.Exists(path))
+            throw new FileNotFoundException(
+                $"No config at {path}. Run 'config init' to create one, then 'config add <host>'.", path);
+
+        try
+        {
+            return JsonSerializer.Deserialize<CamWatchConfig>(File.ReadAllText(path), Json)
+                   ?? throw new InvalidDataException("config file is empty");
+        }
+        catch (JsonException ex)
+        {
+            // A hand-edited config with a stray comma is a normal thing to happen, and the
+            // raw System.Text.Json message alone does not say which file it read.
+            throw new InvalidDataException($"{path} is not valid JSON: {ex.Message}", ex);
+        }
+    }
+
+    /// <summary>
+    /// Writes via a temp file and a replace, so a crash mid-save cannot leave the site with
+    /// a half-written camera list and no way to start.
+    /// </summary>
+    public void Save(string? path = null)
+    {
+        path ??= ResolvePath();
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(this, Json));
+
+        if (File.Exists(path)) File.Replace(tmp, path, null);
+        else File.Move(tmp, path);
+    }
+
+    /// <summary>
+    /// Problems worth refusing to start over, separated from problems worth a warning.
+    /// Returned rather than thrown so 'config check' can print all of them at once instead
+    /// of making the installer fix them one restart at a time.
+    /// </summary>
+    public List<string> Validate()
+    {
+        var problems = new List<string>();
+
+        foreach (var dup in Cameras.GroupBy(c => c.Id, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
+            problems.Add($"duplicate camera id '{dup.Key}' ({dup.Count()} entries)");
+
+        foreach (var cam in Cameras)
+        {
+            if (string.IsNullOrWhiteSpace(cam.Id)) problems.Add($"a camera at {cam.Host} has no id");
+            if (string.IsNullOrWhiteSpace(cam.Host)) problems.Add($"camera '{cam.Id}' has no host");
+            if (cam.Enabled && cam.Record?.Uri is null or "")
+                problems.Add($"camera '{cam.Id}' is enabled but has no record stream URL - re-run 'config add {cam.Host}'");
+        }
+
+        if (Storage.RetentionDays <= 0) problems.Add("storage.retentionDays must be at least 1");
+        if (Storage.ContinuousRetentionDays < 0) problems.Add("storage.continuousRetentionDays cannot be negative");
+        if (Storage.MinFreeGb < 0) problems.Add("storage.minFreeGb cannot be negative");
+
+        if (Storage.ContinuousRetentionDays > Storage.RetentionDays)
+            problems.Add($"storage.continuousRetentionDays ({Storage.ContinuousRetentionDays}) is longer than " +
+                         $"storage.retentionDays ({Storage.RetentionDays}), so the bulky substream footage " +
+                         "outlives the evidence it was insuring. That is almost certainly backwards.");
+
+        var pre = Defaults.PreRollSeconds ?? 10;
+        if (pre is < 0 or > 120) problems.Add("defaults.preRollSeconds should be 0-120");
+
+        var segment = Defaults.SegmentMinutes ?? 5;
+        if (segment is < 1 or > 60) problems.Add("defaults.segmentMinutes should be 1-60");
+
+        return problems;
+    }
+}

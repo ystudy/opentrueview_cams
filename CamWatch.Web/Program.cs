@@ -1,0 +1,226 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using CamWatch.Probe;
+
+// CamWatch settings UI.
+//
+// The recorder owns the config format, its validation and every probe; this app is a face on
+// it and never a second implementation. Anything it can change, `config set` can change too,
+// and both go through CamWatchConfig.
+//
+// Bound to loopback by default and on purpose. This page edits where footage is written and
+// reveals the camera inventory, so it is not something to expose to the property network by
+// accident - putting it on the LAN should be a decision someone makes, with authentication in
+// front of it, not the default that shipped.
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Loopback unless someone deliberately overrides it with --urls.
+builder.WebHost.UseUrls(builder.Configuration["urls"] ?? "http://127.0.0.1:5087");
+
+builder.Services.ConfigureHttpJsonOptions(o =>
+{
+    o.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+    o.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
+});
+
+builder.Services.AddSingleton<CamWatch.Web.SnapshotProxy>();
+
+var app = builder.Build();
+
+app.UseDefaultFiles();
+app.UseStaticFiles();
+
+// ---------------------------------------------------------------- live wall
+
+/// The wall polls this once per camera per second or so. It answers with the camera's own JPEG,
+/// which is why it works for every camera on the fleet regardless of codec.
+app.MapGet("/api/cameras/{id}/snapshot", async (
+    string id, CamWatch.Web.SnapshotProxy proxy, HttpContext http, CancellationToken ct,
+    bool main = false, int w = 0) =>
+{
+    if (!CamWatchConfig.Exists()) return Results.NotFound();
+
+    var cam = CamWatchConfig.Load().Find(id);
+    if (cam is null) return Results.NotFound();
+
+    // Clamped so a crafted query cannot ask the host to scale to something enormous.
+    var width = w <= 0 ? 0 : Math.Clamp(w, 120, 1920);
+
+    var jpeg = await proxy.GetAsync(cam, main, width, ct);
+
+    // 503 rather than 404: the camera exists and is expected back, and the page distinguishes
+    // "no such camera" from "this one is not answering right now".
+    if (jpeg is null) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+
+    http.Response.Headers.CacheControl = "no-store, no-cache, must-revalidate";
+
+    // Tell the caller how soon this camera will have something new. The wall schedules from
+    // this rather than from a fixed rate, so a camera that answers in 27 ms is not held to the
+    // pace of one that takes 638 ms.
+    if (proxy.PollIntervalsMs().TryGetValue(cam.Id, out var ms))
+        http.Response.Headers["X-Poll-After"] = ((int)ms).ToString();
+
+    return Results.File(jpeg, "image/jpeg");
+});
+
+// ---------------------------------------------------------------- reading
+
+app.MapGet("/api/settings", () =>
+{
+    if (!CamWatchConfig.Exists())
+        return Results.Ok(new { configured = false, path = CamWatchConfig.ResolvePath() });
+
+    var config = CamWatchConfig.Load();
+
+    return Results.Ok(new
+    {
+        configured = true,
+        path = CamWatchConfig.ResolvePath(),
+        storage = new
+        {
+            root = config.Storage.Root,
+            retentionDays = config.Storage.RetentionDays,
+            continuousRetentionDays = config.Storage.ContinuousRetentionDays,
+            minFreeGb = config.Storage.MinFreeGb
+        },
+        defaults = config.Defaults,
+        problems = config.Validate(),
+        estimate = Estimate(config),
+        cameras = config.Cameras.Select(c => new
+        {
+            c.Id,
+            c.Name,
+            c.Host,
+            c.Enabled,
+            hasEvents = c.EventsUrl is not null,
+            record = c.Record is null ? null : new { c.Record.Width, c.Record.Height, c.Record.Codec, c.Record.Fps, gop = c.Record.GopSeconds },
+            view = c.View is null ? null : new { c.View.Width, c.View.Height, c.View.Codec, c.View.Fps, gop = c.View.GopSeconds },
+            continuous = config.ContinuousEnabledFor(c),
+            tuning = c.Tuning,
+            // Never the password itself - only how it is held.
+            password = c.Password.Describe()
+        })
+    });
+});
+
+app.MapGet("/api/volumes", () => Results.Ok(StorageTarget.Volumes()));
+
+// Live feedback while the operator is still typing a path, so the page can say "that is the
+// system drive" before Save rather than after.
+app.MapGet("/api/storage/check", (string path) =>
+{
+    var config = CamWatchConfig.Exists() ? CamWatchConfig.Load() : null;
+    return Results.Ok(StorageTarget.Check(path, config?.Storage.Root, config));
+});
+
+// ---------------------------------------------------------------- writing
+
+app.MapPost("/api/storage", (StorageUpdate update) =>
+{
+    var config = CamWatchConfig.Load();
+    var check = StorageTarget.Check(update.Root, config.Storage.Root, config);
+
+    if (!check.Usable)
+        return Results.BadRequest(new { errors = check.Errors });
+
+    var updated = config with
+    {
+        Storage = config.Storage with
+        {
+            Root = check.Path,
+            RetentionDays = update.RetentionDays,
+            ContinuousRetentionDays = update.ContinuousRetentionDays,
+            MinFreeGb = update.MinFreeGb
+        }
+    };
+
+    var problems = updated.Validate();
+    if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+
+    updated.Save();
+    return Results.Ok(new { saved = true, path = check.Path, warnings = check.Warnings });
+});
+
+app.MapPost("/api/defaults", (RecordingOverrides defaults) =>
+{
+    var config = CamWatchConfig.Load() with { Defaults = defaults };
+
+    var problems = config.Validate();
+    if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+
+    config.Save();
+    return Results.Ok(new { saved = true });
+});
+
+app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
+{
+    var config = CamWatchConfig.Load();
+    var cam = config.Find(id);
+    if (cam is null) return Results.NotFound(new { errors = new[] { $"No camera '{id}'." } });
+
+    var tuning = (cam.Tuning ?? new RecordingOverrides()) with
+    {
+        PreRollSeconds = update.PreRollSeconds,
+        PostRollSeconds = update.PostRollSeconds,
+        MergeWindowSeconds = update.MergeWindowSeconds,
+        MaxClipMinutes = update.MaxClipMinutes,
+        Continuous = update.Continuous,
+        SegmentMinutes = update.SegmentMinutes
+    };
+
+    var updated = cam with
+    {
+        Name = update.Name ?? cam.Name,
+        Enabled = update.Enabled,
+        Tuning = tuning.IsEmpty ? null : tuning
+    };
+
+    var i = config.Cameras.FindIndex(c => c.Id == cam.Id);
+    config.Cameras[i] = updated;
+
+    var problems = config.Validate();
+    if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+
+    config.Save();
+    return Results.Ok(new { saved = true });
+});
+
+app.Run();
+
+static object Estimate(CamWatchConfig config)
+{
+    var enabled = config.Cameras.Where(c => c.Enabled).ToList();
+
+    var contMbps = enabled
+        .Where(c => config.ContinuousEnabledFor(c) && c.View is not null)
+        .Sum(c => Mbps(c.View));
+
+    var clipMbps = enabled.Where(c => c.EventsUrl is not null).Sum(c => Mbps(c.Record));
+
+    return new
+    {
+        continuousMbps = Math.Round(contMbps, 2),
+        continuousGbPerDay = Math.Round(contMbps * 86400 / 8 / 1000, 1),
+        continuousTb = Math.Round(contMbps * config.Storage.ContinuousRetentionDays * 86400 / 8 / 1e6, 2),
+        clipMbps = Math.Round(clipMbps, 2),
+        clipTb = Math.Round(clipMbps * config.Storage.RetentionDays * 86400 / 8 / 1e6, 2),
+        freeGb = Retention.FreeBytes(config.Storage.Root) is { } f ? Math.Round(f / 1024.0 / 1024 / 1024, 1) : (double?)null
+    };
+
+    static double Mbps(ProfileRef? p)
+    {
+        if (p is null) return 0;
+        if (p.Bitrate > 0) return p.Bitrate / 1000.0;
+        if (p.Width <= 0 || p.Fps <= 0) return 0;
+        var bpp = p.Codec?.Contains("265") == true ? 0.06 : 0.10;
+        return (double)p.Width * p.Height * p.Fps * bpp / 1e6;
+    }
+}
+
+record StorageUpdate(string Root, int RetentionDays, int ContinuousRetentionDays, int MinFreeGb);
+
+record CameraUpdate(
+    string? Name, bool Enabled,
+    int? PreRollSeconds, int? PostRollSeconds, int? MergeWindowSeconds, int? MaxClipMinutes,
+    bool? Continuous, int? SegmentMinutes);

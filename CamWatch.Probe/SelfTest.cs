@@ -1,0 +1,538 @@
+namespace CamWatch.Probe;
+
+/// <summary>
+/// Exercises the pre-roll buffer against a simulated camera, so the keyframe-alignment
+/// behaviour can be verified before any real hardware is reachable. These should become
+/// proper tests once there is a test project.
+/// </summary>
+public static class SelfTest
+{
+    private static int _failures;
+
+    public static int Run()
+    {
+        _failures = 0;
+
+        Console.WriteLine("== PreRollBuffer ==\n");
+
+        RetainsRoughlyTheWindow();
+        AlwaysStartsOnAKeyframe();
+        SurvivesRequestsOlderThanTheBuffer();
+        RespectsTheMemoryCeiling();
+
+        Console.WriteLine("\n== Event classification ==\n");
+
+        StatusTopicsNeverTrigger();
+        DetectorTopicsDoTrigger();
+        InitialStateIsNotAnEvent();
+        ConfiguredTopicsOverrideTheDefault();
+
+        Console.WriteLine("\n== Pixel motion detection ==\n");
+
+        IdenticalFramesAreNotMotion();
+        WarmupFramesNeverTrigger();
+        APersonSizedObjectTriggers();
+        ADistantObjectTriggersAtTheDefault();
+        SensorNoiseDoesNot();
+        ALightingChangeIsSuppressed();
+
+        Console.WriteLine("\n== Config and credentials ==\n");
+
+        ConfigSurvivesARoundTrip();
+        OverridesBeatDefaultsAndDefaultsBeatNothing();
+        SecretsRoundTrip();
+        RetentionOnlyTouchesDatedCameraFolders();
+        ContinuousExpiresBeforeClips();
+
+        Console.WriteLine("\n== Pre-roll accuracy vs keyframe interval ==\n");
+        Console.WriteLine("  GOP      requested   actual clip start   overshoot");
+        Console.WriteLine("  -------  ----------  ------------------  ---------");
+        foreach (var gopSeconds in new[] { 0.5, 1.0, 2.0, 4.0, 8.0 })
+            MeasureOvershoot(gopSeconds);
+
+        Console.WriteLine("\n== Memory cost of a 20s pre-roll ==\n");
+        foreach (var (cams, mbps) in new[] { (8, 4.0), (16, 6.0), (32, 6.0) })
+        {
+            var perCam = 20 * mbps * 1_000_000 / 8 / 1024 / 1024;
+            Console.WriteLine($"  {cams,2} cameras @ {mbps} Mbps   {perCam:0.0} MB each   {perCam * cams:0} MB total");
+        }
+
+        Console.WriteLine(_failures == 0 ? "\nAll checks passed." : $"\n{_failures} check(s) FAILED.");
+        return _failures == 0 ? 0 : 1;
+    }
+
+    /// <summary>Feeds a synthetic 25fps H.264 stream into the buffer.</summary>
+    private static (PreRollBuffer Buffer, DateTimeOffset Now) Fill(
+        TimeSpan window, double gopSeconds, double seconds = 60, double fps = 25, double mbps = 6)
+    {
+        var buffer = new PreRollBuffer(window);
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        var frameCount = (int)(seconds * fps);
+        var gopFrames = Math.Max(1, (int)Math.Round(gopSeconds * fps));
+
+        // Keyframes are roughly 5x a delta frame; the average has to hit the bitrate.
+        var avgBytes = mbps * 1_000_000 / 8 / fps;
+        var deltaBytes = (int)(avgBytes * gopFrames / (gopFrames - 1 + 5.0));
+        var keyBytes = deltaBytes * 5;
+
+        var now = start;
+        for (var i = 0; i < frameCount; i++)
+        {
+            var isKey = i % gopFrames == 0;
+            now = start.AddSeconds(i / fps);
+            buffer.Add(new EncodedFrame(new byte[isKey ? keyBytes : deltaBytes], isKey, now));
+        }
+
+        return (buffer, now);
+    }
+
+    private static void RetainsRoughlyTheWindow()
+    {
+        var (buffer, _) = Fill(TimeSpan.FromSeconds(20), gopSeconds: 2);
+        var span = buffer.Span.TotalSeconds;
+
+        // It holds at least the window, plus up to one extra GOP because it evicts whole GOPs.
+        Check("retains at least the window", span >= 20, $"span={span:0.0}s");
+        Check("does not hoard", span <= 20 + 2 + 0.5, $"span={span:0.0}s");
+    }
+
+    private static void AlwaysStartsOnAKeyframe()
+    {
+        var (buffer, now) = Fill(TimeSpan.FromSeconds(20), gopSeconds: 2);
+        var ok = true;
+
+        // Probe lots of arbitrary, deliberately non-aligned instants.
+        for (var offset = 0.0; offset < 18; offset += 0.137)
+        {
+            var clip = buffer.Since(now.AddSeconds(-offset));
+            if (clip.Count == 0 || !clip[0].IsKeyframe) { ok = false; break; }
+        }
+
+        Check("every extraction starts on a keyframe", ok);
+    }
+
+    private static void SurvivesRequestsOlderThanTheBuffer()
+    {
+        var (buffer, now) = Fill(TimeSpan.FromSeconds(10), gopSeconds: 2);
+        var clip = buffer.Since(now.AddSeconds(-3600));
+
+        Check("ancient request returns the oldest GOP, not nothing", clip.Count > 0 && clip[0].IsKeyframe);
+    }
+
+    private static void RespectsTheMemoryCeiling()
+    {
+        var buffer = new PreRollBuffer(TimeSpan.FromHours(1), maxBytes: 4 * 1024 * 1024);
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        for (var i = 0; i < 2000; i++)
+            buffer.Add(new EncodedFrame(new byte[30_000], i % 50 == 0, start.AddSeconds(i / 25.0)));
+
+        // The cap is enforced per whole GOP, so allow one GOP of slack over the ceiling.
+        Check("honours the byte ceiling", buffer.Bytes <= 4 * 1024 * 1024 + 50 * 30_000,
+            $"{buffer.Bytes / 1024 / 1024.0:0.0} MB");
+    }
+
+    private static void MeasureOvershoot(double gopSeconds)
+    {
+        var (buffer, now) = Fill(TimeSpan.FromSeconds(30), gopSeconds, seconds: 90);
+
+        // The trigger lands at an arbitrary moment; we ask for 10s of lead-in.
+        var requested = now.AddSeconds(-10).AddMilliseconds(-370);
+        var clip = buffer.Since(requested);
+
+        var actual = clip[0].Utc;
+        var overshoot = (requested - actual).TotalSeconds;
+
+        Console.WriteLine($"  {gopSeconds,4:0.0}s    -10.37s     {(actual - now).TotalSeconds,7:0.00}s          " +
+                          $"{overshoot,5:0.00}s");
+    }
+
+    // ------------------------------------------------------------------ pixel motion
+
+    private static readonly PixelMotionOptions MotionDefaults = new();
+
+    /// <summary>A flat grey frame at the detector's analysis size.</summary>
+    private static byte[] Flat(byte level = 110)
+    {
+        var f = new byte[MotionDefaults.PixelCount];
+        Array.Fill(f, level);
+        return f;
+    }
+
+    /// <summary>Paints a rectangle, standing in for something in the scene.</summary>
+    private static byte[] WithBlock(byte[] frame, int x, int y, int w, int h, byte level = 220)
+    {
+        var copy = (byte[])frame.Clone();
+
+        for (var row = y; row < y + h && row < MotionDefaults.Height; row++)
+            for (var col = x; col < x + w && col < MotionDefaults.Width; col++)
+                copy[row * MotionDefaults.Width + col] = level;
+
+        return copy;
+    }
+
+    /// <summary>Pushes enough frames to get past warm-up, then returns the differencer.</summary>
+    private static FrameDifferencer Settled(byte[] background, PixelMotionOptions? options = null)
+    {
+        var differ = new FrameDifferencer(options ?? MotionDefaults);
+        for (var i = 0; i <= MotionDefaults.WarmupFrames + 1; i++) differ.Push(background);
+        return differ;
+    }
+
+    private static void IdenticalFramesAreNotMotion()
+    {
+        var bg = Flat();
+        var r = Settled(bg).Push(bg);
+
+        Check("an unchanging scene scores zero", !r.IsMotion && r.Score == 0);
+    }
+
+    private static void WarmupFramesNeverTrigger()
+    {
+        var differ = new FrameDifferencer(MotionDefaults);
+        var bg = Flat();
+        differ.Push(bg);
+
+        // A wildly different second frame during warm-up must not fire. Decoders and camera
+        // exposure settle over the first frames, and every recorder start would otherwise
+        // produce a detection at the moment it connects.
+        var triggered = false;
+        for (var i = 0; i < MotionDefaults.WarmupFrames; i++)
+            if (differ.Push(WithBlock(bg, 0, 0, 120, 80)).IsMotion) triggered = true;
+
+        Check("warm-up frames cannot trigger", !triggered);
+    }
+
+    private static void APersonSizedObjectTriggers()
+    {
+        var bg = Flat();
+        // ~8x22 of 160x90 - a person at moderate range, about 1.2% of the frame.
+        var r = Settled(bg).Push(WithBlock(bg, 70, 40, 8, 22));
+
+        Check("a person-sized object triggers", r.IsMotion, $"score {r.Score:P2}");
+    }
+
+    /// <summary>
+    /// The case that set the default. A person crossing a wide 4K scene at distance occupies
+    /// well under one percent of the picture once it is scaled to 160x90 - so a threshold
+    /// chosen by eye at "about 1%" silently ignores exactly the subject the camera is there
+    /// to catch. Roughly 0.3% of the frame has to count as motion.
+    /// </summary>
+    private static void ADistantObjectTriggersAtTheDefault()
+    {
+        var bg = Flat();
+        var r = Settled(bg).Push(WithBlock(bg, 100, 30, 4, 12));   // ~0.33% of the frame
+
+        Check("a distant person still triggers at the default threshold", r.IsMotion,
+            $"score {r.Score:P2} vs threshold {MotionDefaults.AreaThreshold:P2}");
+    }
+
+    private static void SensorNoiseDoesNot()
+    {
+        var bg = Flat();
+        var noisy = (byte[])bg.Clone();
+
+        // Low-amplitude noise across the whole frame, below the per-pixel threshold. This is
+        // what a real sensor does every frame in low light, and it must not read as motion or
+        // every camera records all night.
+        for (var i = 0; i < noisy.Length; i++)
+            noisy[i] = (byte)(bg[i] + (i % 3) * 5 - 5);
+
+        var r = Settled(bg).Push(noisy);
+
+        Check("low-level sensor noise does not trigger", !r.IsMotion, $"score {r.Score:P2}");
+    }
+
+    private static void ALightingChangeIsSuppressed()
+    {
+        var bg = Flat(90);
+        var lit = Flat(200);   // the whole frame jumps - IR cut filter, or a security light
+
+        var r = Settled(bg).Push(lit);
+
+        Check("a whole-frame lighting change is suppressed, not recorded",
+            r.Suppressed && !r.IsMotion, $"score {r.Score:P0}");
+    }
+
+    // ------------------------------------------------------------------ event classification
+
+    /// <summary>
+    /// The regression this exists for: a live run against `.22` recorded 46 MB in seventy
+    /// seconds because Hikvision publishes processor usage and reboot times down the same
+    /// PullPoint subscription as its detectors, and every one of them was treated as motion.
+    /// A 4K camera recording continuously while nothing happens fills a disk in days.
+    /// </summary>
+    private static void StatusTopicsNeverTrigger()
+    {
+        string[] statusTopics =
+        [
+            "tns1:Monitoring/ProcessorUsage",
+            "tns1:Monitoring/OperatingTime/LastReset",
+            "tns1:Monitoring/OperatingTime/LastReboot",
+            "tns1:Monitoring/OperatingTime/LastClockSynchronization",
+            "tns1:Device/HardwareFailure/StorageFailure",
+            "tns1:Device/Trigger/Relay",
+            "tns1:Media/ProfileChanged",
+            "tns1:Recording/JobState"
+        ];
+
+        var leaked = statusTopics.Where(t => EventTopics.IsRecordable(t)).ToList();
+
+        Check("camera status topics do not trigger clips", leaked.Count == 0,
+            leaked.Count == 0 ? $"{statusTopics.Length} checked" : string.Join(", ", leaked));
+    }
+
+    /// <summary>
+    /// The other side of the same coin. Over-filtering is quieter and just as bad: the camera
+    /// looks healthy, the disk stays empty, and nobody finds out until they need the footage.
+    /// These are the topic names the surveyed fleet actually emits.
+    /// </summary>
+    private static void DetectorTopicsDoTrigger()
+    {
+        string[] detectorTopics =
+        [
+            "tns1:VideoSource/MotionAlarm",
+            "tns1:RuleEngine/CellMotionDetector/Motion",
+            "tns1:RuleEngine/FieldDetector/ObjectsInside",
+            "tns1:RuleEngine/LineDetector/Crossed",
+            "tns1:RuleEngine/TamperDetector/Tamper",
+            "tns1:RuleEngine/MyRuleDetector/FaceDetect",
+            "tns1:RuleEngine/CrossLineDetection/Crossed",
+            "tns1:Device/Trigger/DigitalInput"
+        ];
+
+        var missed = detectorTopics.Where(t => !EventTopics.IsRecordable(t)).ToList();
+
+        Check("detector topics still trigger clips", missed.Count == 0,
+            missed.Count == 0 ? $"{detectorTopics.Length} checked" : string.Join(", ", missed));
+    }
+
+    /// <summary>
+    /// ONVIF replays the current value of every property when a subscription opens, and the
+    /// event pump re-subscribes on purpose whenever a camera drops it. Without this, every
+    /// reconnect would fire a clip off stale state - and `.17` reconnects a lot.
+    /// </summary>
+    private static void InitialStateIsNotAnEvent()
+    {
+        var snapshot = new CameraEvent(DateTimeOffset.UtcNow, "tns1:RuleEngine/CellMotionDetector/Motion",
+            new Dictionary<string, string>(), new Dictionary<string, string> { ["IsMotion"] = "true" },
+            "Initialized");
+
+        var real = snapshot with { PropertyOperation = "Changed" };
+
+        Check("the subscribe-time property dump is ignored", snapshot.IsInitialState);
+        Check("a genuine change is not", !real.IsInitialState);
+    }
+
+    private static void ConfiguredTopicsOverrideTheDefault()
+    {
+        string[] configured = ["DetectedSound"];
+
+        Check("a configured topic triggers even though the default would not",
+            EventTopics.IsRecordable("tns1:AudioAnalytics/Audio/DetectedSound", configured));
+
+        Check("and a configured allowlist excludes everything else",
+            !EventTopics.IsRecordable("tns1:RuleEngine/CellMotionDetector/Motion", configured));
+    }
+
+    // ------------------------------------------------------------------ config
+
+    private static void ConfigSurvivesARoundTrip()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            var original = new CamWatchConfig
+            {
+                Storage = new StorageOptions { Root = @"D:\clips", RetentionDays = 45, MinFreeGb = 25 },
+                Cameras =
+                {
+                    new CameraConfig
+                    {
+                        Id = "cam-22", Name = "Loading dock", Host = "192.168.20.22",
+                        Username = "admin", Password = Secret.Plain(""),
+                        Record = new ProfileRef { Uri = "rtsp://x/1", Codec = "H265", Width = 3840, Height = 2160, Fps = 6, GovLength = 16 },
+                        Tuning = new RecordingOverrides { PreRollSeconds = 15 },
+                        ObjectClasses = ["Human"]
+                    }
+                }
+            };
+
+            original.Save(path);
+            var loaded = CamWatchConfig.Load(path);
+
+            var cam = loaded.Find("cam-22");
+
+            Check("config round-trips through JSON",
+                cam is { Name: "Loading dock", Username: "admin" }
+                && cam.Record?.Width == 3840
+                && cam.Tuning?.PreRollSeconds == 15
+                && cam.ObjectClasses is ["Human"]
+                && loaded.Storage.RetentionDays == 45);
+
+            // An empty password is a real value on this fleet - the four Reolinks use one -
+            // and must not come back as null or as "unset".
+            Check("an empty password survives as empty, not missing", cam!.Password.Reveal() == "");
+
+            Check("a camera is findable by id, host and name",
+                loaded.Find("192.168.20.22") is not null && loaded.Find("Loading dock") is not null);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { }
+        }
+    }
+
+    private static void OverridesBeatDefaultsAndDefaultsBeatNothing()
+    {
+        var config = new CamWatchConfig
+        {
+            Defaults = new RecordingOverrides { PreRollSeconds = 8, PostRollSeconds = 12 }
+        };
+
+        var cam = new CameraConfig { Id = "x", Tuning = new RecordingOverrides { PreRollSeconds = 20 } };
+        var options = config.ClipOptionsFor(cam, ".");
+
+        Check("a camera override wins", options.PreRoll == TimeSpan.FromSeconds(20));
+        Check("the site default applies where there is no override", options.PostRoll == TimeSpan.FromSeconds(12));
+        Check("the built-in fallback applies where there is neither", options.MergeWindow == TimeSpan.FromSeconds(20));
+    }
+
+    private static void SecretsRoundTrip()
+    {
+        const string password = "n0t-the-real-one!";
+
+        var protectedSecret = Secret.Protect(password);
+        Check("a password survives protect/reveal", protectedSecret.Reveal() == password,
+            protectedSecret.Enc);
+
+        Check("the plaintext is not sitting in the stored value",
+            !protectedSecret.Value.Contains(password, StringComparison.Ordinal)
+            || protectedSecret.Enc == "plain");
+
+        Check("Describe never leaks the password",
+            !protectedSecret.Describe().Contains(password, StringComparison.Ordinal));
+
+        Environment.SetEnvironmentVariable("CAMWATCH_SELFTEST_SECRET", password);
+        Check("an environment reference resolves",
+            Secret.FromEnv("CAMWATCH_SELFTEST_SECRET").Reveal() == password);
+
+        Check("a missing environment variable reveals nothing rather than empty",
+            Secret.FromEnv("CAMWATCH_SELFTEST_ABSENT").Reveal() is null);
+    }
+
+    /// <summary>
+    /// Retention deletes footage, so its blast radius is worth pinning down. It must ignore
+    /// anything that is not a dated folder belonging to a configured camera - a stray
+    /// directory, exported evidence, or a camera someone removed from the config.
+    /// </summary>
+    private static void RetentionOnlyTouchesDatedCameraFolders()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new CamWatchConfig
+            {
+                Storage = new StorageOptions { Root = root, RetentionDays = 30, MinFreeGb = 0 },
+                Cameras = { new CameraConfig { Id = "cam-22", Host = "192.168.20.22" } }
+            };
+
+            var old = DateTime.Today.AddDays(-90).ToString("yyyy-MM-dd");
+            var recent = DateTime.Today.AddDays(-1).ToString("yyyy-MM-dd");
+
+            string[] shouldGo = [Path.Combine(root, "cam-22", old)];
+            string[] shouldStay =
+            [
+                Path.Combine(root, "cam-22", recent),          // inside the retention window
+                Path.Combine(root, "cam-22", "exported"),       // not a date
+                Path.Combine(root, "cam-99", old)               // not a configured camera
+            ];
+
+            foreach (var dir in shouldGo.Concat(shouldStay))
+            {
+                Directory.CreateDirectory(dir);
+                File.WriteAllBytes(Path.Combine(dir, "clip.mp4"), new byte[1024]);
+            }
+
+            Retention.Sweep(config);
+
+            Check("expired footage is deleted", shouldGo.All(d => !Directory.Exists(d)));
+            Check("everything else is left alone", shouldStay.All(Directory.Exists),
+                string.Join(", ", shouldStay.Where(d => !Directory.Exists(d)).Select(Path.GetFileName)));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// The two tiers expire on separate clocks, and the whole value of separating them is this
+    /// middle case: a day past the substream cutoff but inside the clip cutoff must lose the
+    /// bulky continuous footage and keep the evidence. Getting this backwards either bins
+    /// evidence early or lets ten-times-the-volume substream footage outlive what it insures.
+    /// </summary>
+    private static void ContinuousExpiresBeforeClips()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new CamWatchConfig
+            {
+                Storage = new StorageOptions
+                {
+                    Root = root, RetentionDays = 30, ContinuousRetentionDays = 7, MinFreeGb = 0
+                },
+                Cameras = { new CameraConfig { Id = "cam-22", Host = "192.168.20.22" } }
+            };
+
+            string Day(int daysAgo) => DateTime.Today.AddDays(-daysAgo).ToString("yyyy-MM-dd");
+
+            // 20 days back: past the 7-day substream cutoff, inside the 30-day clip cutoff.
+            var middleClips = Path.Combine(root, "cam-22", Day(20));
+            var middleContinuous = Path.Combine(middleClips, CamWatchConfig.ContinuousFolder);
+
+            // 40 days back: past both.
+            var oldClips = Path.Combine(root, "cam-22", Day(40));
+            var oldContinuous = Path.Combine(oldClips, CamWatchConfig.ContinuousFolder);
+
+            // 2 days back: inside both.
+            var freshClips = Path.Combine(root, "cam-22", Day(2));
+            var freshContinuous = Path.Combine(freshClips, CamWatchConfig.ContinuousFolder);
+
+            foreach (var dir in new[]
+                     { middleContinuous, oldContinuous, freshContinuous })
+            {
+                Directory.CreateDirectory(dir);
+                File.WriteAllBytes(Path.Combine(dir, "cont.mp4"), new byte[2048]);
+                File.WriteAllBytes(Path.Combine(Directory.GetParent(dir)!.FullName, "clip.mp4"), new byte[1024]);
+            }
+
+            Retention.Sweep(config);
+
+            Check("substream footage past its own cutoff is deleted", !Directory.Exists(middleContinuous));
+            Check("the clips from that same day are kept", Directory.Exists(middleClips)
+                && File.Exists(Path.Combine(middleClips, "clip.mp4")));
+
+            Check("a day past both cutoffs goes entirely", !Directory.Exists(oldClips));
+
+            Check("a recent day is untouched",
+                Directory.Exists(freshContinuous) && Directory.Exists(freshClips));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    private static void Check(string label, bool ok, string? detail = null)
+    {
+        if (!ok) _failures++;
+        var mark = ok ? "PASS" : "FAIL";
+        Console.WriteLine($"  [{mark}] {label}{(detail is null ? "" : $"  ({detail})")}");
+    }
+}
