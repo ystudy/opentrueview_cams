@@ -26,6 +26,7 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 
 builder.Services.AddSingleton<CamWatch.Web.SnapshotProxy>();
 builder.Services.AddSingleton<CamWatch.Web.LiveStreamHub>();
+builder.Services.AddSingleton<CamWatch.Web.ClipArchive>();
 
 var app = builder.Build();
 
@@ -93,6 +94,69 @@ app.Map("/api/cameras/{id}/live", async (
 
     await hub.ServeAsync(cam, socket, ct);
     return Results.Empty;
+});
+
+// ---------------------------------------------------------------- clip archive
+
+/// The listing. A directory walk over day folders, so a request for one day never opens another.
+app.MapGet("/api/clips", (string? camera, string? from, string? to, int limit = 200) =>
+{
+    if (!CamWatchConfig.Exists()) return Results.NotFound();
+
+    var config = CamWatchConfig.Load();
+
+    // An unknown camera is a 404, not an empty list: "no clips" and "no such camera" are
+    // different answers and the page says different things about them.
+    if (camera is { Length: > 0 } && config.Find(camera) is null)
+        return Results.NotFound(new { errors = new[] { $"No camera '{camera}'." } });
+
+    var clips = ClipIndex.Query(
+        config,
+        camera is { Length: > 0 } ? config.Find(camera)!.Id : null,
+        Day(from), Day(to),
+        Math.Clamp(limit, 1, 2000));
+
+    return Results.Ok(new
+    {
+        clips = clips.Select(c => new
+        {
+            c.Id, c.Camera, c.Started, c.Seconds, c.Bytes, c.Frames,
+            c.Width, c.Height, c.Codec, c.Trigger, c.TriggerAt,
+            indexed = c.FromSidecar
+        }),
+        cameras = config.Cameras.Where(c => c.Enabled).Select(c => new { c.Id, c.Name })
+    });
+
+    static DateOnly? Day(string? s) =>
+        DateOnly.TryParseExact(s ?? "", "yyyy-MM-dd", out var d) ? d : null;
+});
+
+// The clip id contains slashes - it is {camera}/{date}/{file} - so it travels as a query
+// parameter rather than in the path. A catch-all route segment cannot be followed by anything.
+app.MapGet("/api/clips/thumb", async (
+    string id, CamWatch.Web.ClipArchive archive, HttpContext http, CancellationToken ct) =>
+{
+    if (!CamWatchConfig.Exists()) return Results.NotFound();
+    if (ClipIndex.Find(CamWatchConfig.Load(), id) is not { } clip) return Results.NotFound();
+
+    if (await archive.ThumbnailAsync(clip, ct) is not { } jpeg)
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+
+    // A clip never changes once closed, so its thumbnail can be cached hard. This is the one
+    // place in the app where that is true - everything else here is live.
+    http.Response.Headers.CacheControl = "private, max-age=86400";
+    return Results.File(jpeg, "image/jpeg");
+});
+
+/// The clip itself, range-served so the browser can seek without fetching the whole file.
+app.MapGet("/api/clips/video", (string id) =>
+{
+    if (!CamWatchConfig.Exists()) return Results.NotFound();
+    if (ClipIndex.Find(CamWatchConfig.Load(), id) is not { } clip) return Results.NotFound();
+
+    // enableRangeProcessing is what makes seeking work at all: without it the browser has to
+    // pull a 50 MB clip from the start to show a frame in the middle.
+    return Results.File(clip.Path, "video/mp4", enableRangeProcessing: true);
 });
 
 // ---------------------------------------------------------------- reading

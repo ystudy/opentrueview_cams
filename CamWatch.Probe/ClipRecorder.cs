@@ -52,6 +52,18 @@ public sealed record ClipOptions
 public sealed record ClipResult(string Path, DateTimeOffset Started, int Frames, int Fragments, long Bytes, string? Trigger)
 {
     public TimeSpan Length { get; init; }
+
+    /// <summary>
+    /// How far into the clip the trigger fired - the pre-roll, in other words, as it actually
+    /// came out rather than as it was asked for. It is the one moment in the clip known to be
+    /// worth looking at, so it is where the thumbnail is taken from and what the archive scrubs
+    /// to. Snapping to a keyframe means it is never exactly the configured pre-roll.
+    /// </summary>
+    public TimeSpan TriggerAt { get; init; }
+
+    public int Width { get; init; }
+    public int Height { get; init; }
+    public string? Codec { get; init; }
 }
 
 /// <summary>
@@ -75,6 +87,15 @@ public sealed class ClipRecorder(
     private DateTimeOffset? _pendingTrigger;
     private DateTimeOffset _lastMotion;
     private string? _pendingClass;
+
+    /// <summary>
+    /// What noticed the motion - the camera's own topic, or the detector that stood in for it.
+    /// Recorded alongside the object class because on this fleet the class is almost always null:
+    /// one camera of fourteen classifies. Knowing a clip came from pixel detection rather than
+    /// from the camera is the difference between reading the archive and guessing at it, and it
+    /// matters more now that the trigger audit can switch a camera over on its own.
+    /// </summary>
+    private string? _pendingSource;
 
     public List<ClipResult> Clips { get; } = [];
     public int EventsSeen { get; private set; }
@@ -218,6 +239,7 @@ public sealed class ClipRecorder(
             _lastMotion = now;
             _pendingTrigger ??= now;
             _pendingClass ??= objectClass;
+            _pendingSource ??= source;
         }
 
         // Only announce the start of a burst. The detector fires several times a second while
@@ -230,6 +252,28 @@ public sealed class ClipRecorder(
     }
 
     private DateTimeOffset? _lastExternalLog;
+
+    /// <summary>
+    /// Writes the clip's sidecar, then hands the result back so the caller can record it.
+    ///
+    /// The sidecar carries what only the recorder ever knew: when the trigger actually fired
+    /// relative to the file, what raised it, and how many frames went in. Probing the MP4 later
+    /// recovers the duration and the dimensions but not one of those, and re-deriving them by
+    /// opening every clip in the archive is exactly the cost an index exists to avoid.
+    ///
+    /// A file rather than a database, on purpose. The footage tree is already the authority -
+    /// retention works by deleting directories - so an index that lives beside the clips is
+    /// deleted with them, survives a copy to another disk, and can always be rebuilt by walking
+    /// the tree. A missing sidecar degrades to a clip listed from its own filename, never to a
+    /// clip that has vanished.
+    /// </summary>
+    private ClipResult Finish(ClipResult clip)
+    {
+        try { ClipIndex.WriteSidecar(clip); }
+        catch (Exception ex) { Log?.Invoke($"clip: could not write the index entry - {ex.Message}"); }
+
+        return clip;
+    }
 
     private void Consider(CameraEvent e)
     {
@@ -275,6 +319,7 @@ public sealed class ClipRecorder(
             _lastMotion = now;
             _pendingTrigger ??= now;
             _pendingClass ??= e.ObjectClass;
+            _pendingSource ??= Short(e.Topic);
         }
 
         Log?.Invoke($"motion: {Short(e.Topic)}{(e.ObjectClass is { } c ? $" <{c}>" : "")}");
@@ -330,6 +375,7 @@ public sealed class ClipRecorder(
         var gop = new List<EncodedFrame>();
         string? path = null;
         DateTimeOffset clipStart = default;
+        DateTimeOffset clipTrigger = default;
         DateTimeOffset closeAt = default;
         string? trigger = null;
         var clipFrames = 0;
@@ -348,7 +394,7 @@ public sealed class ClipRecorder(
 
                 DateTimeOffset? startNow = null;
                 DateTimeOffset lastMotion;
-                string? cls;
+                string? cls, src;
 
                 lock (_gate)
                 {
@@ -356,6 +402,7 @@ public sealed class ClipRecorder(
                     else if (writer is not null) _pendingTrigger = null;
                     lastMotion = _lastMotion;
                     cls = _pendingClass;
+                    src = _pendingSource;
                 }
 
                 // ---- open a clip -------------------------------------------------
@@ -388,9 +435,12 @@ public sealed class ClipRecorder(
                     writer.WriteFragment(preRoll);
 
                     clipStart = preRoll[0].Utc;
+                    clipTrigger = triggeredAt;
                     clipFrames = preRoll.Count;
                     clipBytes = preRoll.Sum(f => (long)f.Size);
-                    trigger = cls;
+                    // The class when the camera gave one, otherwise what noticed it. Almost always the
+                    // latter here: one camera of fourteen classifies anything.
+                    trigger = cls ?? src;
                     lastWritten = preRoll[^1].RtpTimestamp;
                     haveLastWritten = true;
                     gop.Clear();
@@ -430,17 +480,21 @@ public sealed class ClipRecorder(
                 var length = frame.Utc - clipStart;
                 file!.Dispose();
 
-                Clips.Add(new ClipResult(path!, clipStart, clipFrames, writer.FragmentsWritten, clipBytes, trigger)
+                Clips.Add(Finish(new ClipResult(path!, clipStart, clipFrames, writer.FragmentsWritten, clipBytes, trigger)
                 {
-                    Length = length
-                });
+                    Length = length,
+                    TriggerAt = clipTrigger - clipStart,
+                    Width = writer.Width,
+                    Height = writer.Height,
+                    Codec = writer.Codec
+                }));
 
                 Log?.Invoke($"clip: closed {Path.GetFileName(path!)} - {clipFrames} frames, " +
                             $"{length.TotalSeconds:0.0}s{(tooLong ? " (hit max length)" : "")}");
 
                 writer = null; file = null; path = null; trigger = null;
                 haveLastWritten = false;
-                lock (_gate) _pendingClass = null;
+                lock (_gate) { _pendingClass = null; _pendingSource = null; }
             }
         }
         catch (OperationCanceledException) { }
@@ -454,10 +508,14 @@ public sealed class ClipRecorder(
                 if (gop.Count > 0) writer.WriteFragment(gop);
                 file.Dispose();
 
-                Clips.Add(new ClipResult(path!, clipStart, clipFrames, writer.FragmentsWritten, clipBytes, trigger)
+                Clips.Add(Finish(new ClipResult(path!, clipStart, clipFrames, writer.FragmentsWritten, clipBytes, trigger)
                 {
-                    Length = DateTimeOffset.UtcNow - clipStart
-                });
+                    Length = DateTimeOffset.UtcNow - clipStart,
+                    TriggerAt = clipTrigger - clipStart,
+                    Width = writer.Width,
+                    Height = writer.Height,
+                    Codec = writer.Codec
+                }));
                 Log?.Invoke($"clip: closed {Path.GetFileName(path!)} at shutdown - {clipFrames} frames");
             }
 

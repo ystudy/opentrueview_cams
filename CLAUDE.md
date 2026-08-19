@@ -14,7 +14,7 @@ Two deliverables:
 Last updated **2026-08-19**. Everything below this section is the accumulated detail; this is
 the state of play.
 
-**Two projects.** `CamWatch.Probe` is the recorder and its CLI (31 files). `CamWatch.Web` is
+**Two projects.** `CamWatch.Probe` is the recorder and its CLI (33 files). `CamWatch.Web` is
 the settings page and live wall. About 9,300 lines total, zero NuGet dependencies.
 
 **Working and verified against the live fleet:**
@@ -28,7 +28,7 @@ the settings page and live wall. About 9,300 lines total, zero NuGet dependencie
 | Two-clock retention | clips 30 days, continuous 14 days, verified |
 | Live wall + settings UI | `dotnet run --project CamWatch.Web` → http://127.0.0.1:5087 |
 | **Live video on the wall** | **6 of 14 cameras, MSE over WebSocket, verified at 1.000x wall clock with zero dropped frames** |
-| Self-test | **47 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **55 checks, all passing** — `dotnet run -- selftest` |
 
 **Fleet state right now:**
 
@@ -47,7 +47,8 @@ the settings page and live wall. About 9,300 lines total, zero NuGet dependencie
 2. ~~Motion trigger auto-detection.~~ **Done 2026-08-19** — `auto` now audits the camera's own
    detector against pixel detection and promotes the observer when the camera is shown to be
    silent. See "Trigger source selection". What remains of next-step 18 is the ONNX tier.
-3. **Clip index + thumbnails** (next-step 13). The index is the product, not the files.
+3. ~~Clip index + thumbnails.~~ **Done 2026-08-19** - a file-based index beside the footage
+   rather than the planned database, plus an archive browser at `/clips.html`.
 4. Remaining settings pages: cameras add/remove, passwords, trigger topics, encoder controls.
 5. **A WebRTC relay** for the eight HEVC cameras, if their tiles are ever to move. Everything
    else is done; this is the only remaining gap on the wall.
@@ -455,6 +456,64 @@ distinction the per-camera map could not express even when it was not throwing.
 Two general shapes worth keeping: *a nicety must not be able to break the picture*, and *an
 aggregation that discards a key is a bug waiting for the second key to arrive.*
 
+## The clip archive
+
+Built 2026-08-19 — next-step 13. `clips` on the command line, `/clips.html` in the browser.
+
+**The index is the footage tree, not a database, and that is a decision rather than a shortcut.**
+The notes had planned MariaDB. The disk is already the authority here: clips are filed under
+`{root}/{camera}/{yyyy-MM-dd}/` precisely so retention can be a directory delete, and every
+storage decision above rests on that. An index that lives beside the footage inherits all of it
+for nothing — it is deleted when the footage is deleted, it survives a copy to another disk, it
+needs no service running, no schema migration and no NuGet package, and it can always be rebuilt
+by walking the tree. A database buys query power this does not need yet: fourteen cameras at a
+hundred clips a day for thirty days is forty-odd thousand entries, which is a listing rather than
+a query problem. `ClipIndex.Query` is the seam if that ever changes — nothing above it touches
+the filesystem.
+
+**Two sources, and the fallback matters more than the fast path.** `ClipRecorder` writes a small
+`<clip>.mp4.json` sidecar as it closes each clip, carrying what only the recorder ever knew: where
+the trigger landed inside the file, what raised it, how many frames went in. Where no sidecar
+exists the entry is reconstructed from the filename and the file itself. That is the difference
+between an archive with holes in it and one that is merely thinner in places, and for an evidence
+store it is the whole ballgame — every clip recorded before today is in exactly that state, and
+all four of them list correctly.
+
+**The fallback is late by the pre-roll, and it is worth knowing why.** A clip is *named* when it
+opens, which is the moment of the trigger, but the footage begins a whole pre-roll earlier.
+Measured on `.26`: file named `134345`, footage starts `134334`. So an entry read off the filename
+is 10.7s late — precisely the interval someone searching for "just before it happened" cares about
+most. The sidecar is what fixes that, and the listing marks which entries have one.
+
+**Thumbnails are rendered on demand and kept.** Rendering at record time would put an FFmpeg
+launch on the recording path for every clip, and most clips are never looked at. Rendering per
+request would cost ~250 ms on every scroll. So the first request renders and writes `<clip>.jpg`
+next to the clip, and everything after is a file read. Measured: **296 ms to render from a 4K HEVC
+clip, 1-3 ms cached, ~9 KB each** — 54 KB for the whole archive so far. It lands inside the day
+folder, so retention deletes it with the footage and nothing else has to know it exists.
+
+**The frame is taken at the trigger, not at the start** — for the same reason the fallback is
+late. Frame zero of every clip is reliably a picture of a scene where nothing has happened yet, so
+thumbnailing it would make every card in the archive look identical.
+
+**The player says why when it cannot play something.** Ten of fourteen cameras record HEVC.
+Opening `.26`'s clip reproduces the documented failure exactly — the container parses, the
+duration and dimensions read fine, seeking works, and then
+`DECODER_ERROR_NOT_SUPPORTED: GetVideoDecoderConfigCount failed`. The page catches it and says the
+file is fine and to open it in VLC, rather than showing a black rectangle. `.20`'s H.264 clip
+plays normally: 3072x1728, 88s, zero dropped frames. Same rule as the live wall — **a real decode
+attempt with an error handler, never a capability query.**
+
+Incidental but useful: clips now record *what* triggered them, not just the object class. On this
+fleet the class is almost always null — one camera of fourteen classifies anything — so without
+this the archive could not distinguish a camera-detected clip from one the pixel detector cut. It
+shows as `RuleEngine/CellMotionDetector/Motion` or `pixel`, which matters more now that the
+trigger audit can switch a camera over on its own.
+
+```
+clips [camera] [--days n] [--all]     newest first, grouped by day
+```
+
 ## Motion detection for cameras that report none
 
 Built 2026-08-19. Four Reolinks advertise `RuleEngine/CellMotionDetector/Motion` but have never
@@ -676,6 +735,7 @@ dotnet run -- config check [cam]           validate, then actually connect to ev
 Recording
 dotnet run -- run [cam...] [--for secs]    record the fleet: motion clips + continuous substream
 dotnet run -- retention [--apply]          what the retention policy would delete
+dotnet run -- clips [cam] [--days n]       browse the clip archive, newest first
 
 Inspecting one camera (no config needed)
 dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked across VLANs)
@@ -851,11 +911,15 @@ argv, which is world-readable in the process list.
   pixel detection as the instrument, and promotes the observer to a trigger when the camera is
   shown to be silent. Pure and clock-injected, so the self-test can drive nine hours through it
   in a millisecond. See "Trigger source selection".
-- `SelfTest.cs` — 47 checks; should still become a real test project. Now covers the event
+- `ClipIndex.cs` — the archive, read from the footage tree: a sidecar per clip where one exists
+  and a reconstruction from the file where it does not. Also the only place a clip id from a URL
+  is turned into a path, so the traversal guard lives here and is pinned by the self-test.
+- `SelfTest.cs` — 55 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
-  retention's blast radius, and the trigger audit's verdicts in both directions.
+  retention's blast radius, the trigger audit's verdicts in both directions, and the archive
+  listing with and without an index entry.
 
-`CamWatch.Web` is three files plus two pages, and it project-references the recorder so there is
+`CamWatch.Web` is four files plus three pages, and it project-references the recorder so there is
 one implementation of everything, never two:
 
 - `Program.cs` — the endpoints. Loopback-bound on purpose (see item 16).
@@ -864,6 +928,8 @@ one implementation of everything, never two:
   reaches disk.
 - `LiveStream.cs` — the video path: one RTSP session per camera fanned out to N WebSocket
   viewers as fragmented MP4. See the live-video section for what it cost to get right.
+- `ClipArchive.cs` — the archive: thumbnails rendered on first view and cached beside the clip,
+  one render at a time per clip so a page of forty cards cannot spawn forty FFmpeg processes.
 
 ## Network notes
 
@@ -1232,10 +1298,14 @@ set every camera's TZ to the property's actual zone rather than the factory CST+
     the SDP codec matched what was stored, and `run` drove three concurrently with correct
     per-camera event subscriptions and keepalives. This is what found the status-topic bug
     above.
-13. Clip index (MariaDB) + thumbnail at motion peak. The index is the product, not the files.
-    FFmpeg is now on the host, so thumbnail extraction is a subprocess call away. The config's
-    camera `Id` is the intended primary key, and clips already file under
-    `{root}/{id}/{yyyy-MM-dd}/`.
+13. ~~Clip index + thumbnail at motion peak.~~ **Done 2026-08-19**, but **not with MariaDB** —
+    see "The clip archive". The index is a sidecar per clip plus a walk of the day folders, which
+    inherits everything the tree already guarantees: deleted with the footage, survives a copy to
+    another disk, no service to run, no schema to migrate, no NuGet package, and rebuildable from
+    the files themselves. Forty-odd thousand entries at full retention is a listing, not a query
+    problem. `ClipIndex.Query` is the seam if a database is ever warranted; nothing above it
+    touches the filesystem. Thumbnails are rendered on first view by FFmpeg and cached beside the
+    clip, taken at the trigger rather than at the start.
 14. ~~Continuous substream recording.~~ **Done and verified 2026-08-19.**
     `ContinuousRecorder` writes fixed-length fMP4 segments off the substream; `run` drives it
     alongside the clip recorder, supervised independently. Two-tier retention with a separate,
@@ -1309,7 +1379,7 @@ set every camera's TZ to the property's actual zone rather than the factory CST+
     still holds for recording — any transcode there would be on the *viewing* path only, which
     CLAUDE.md anticipated from the start.
 
-    Also still outstanding: the clip archive browser, which wants the index in item 13 first.
+    The clip archive browser is done too, at `/clips.html` - see "The clip archive".
 
     The settings half is under way as `CamWatch.Web` (item 16). What the admin UI still has to
     cover, all of which already exists behind the CLI — the ticked rows are done:

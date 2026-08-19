@@ -52,6 +52,10 @@ public static class SelfTest
         RetentionOnlyTouchesDatedCameraFolders();
         ContinuousExpiresBeforeClips();
 
+        Console.WriteLine("\n== Clip archive ==\n");
+
+        TheArchiveListsClipsWithAndWithoutAnIndexEntry();
+
         Console.WriteLine("\n== Pre-roll accuracy vs keyframe interval ==\n");
         Console.WriteLine("  GOP      requested   actual clip start   overshoot");
         Console.WriteLine("  -------  ----------  ------------------  ---------");
@@ -523,6 +527,94 @@ public static class SelfTest
     /// anything that is not a dated folder belonging to a configured camera - a stray
     /// directory, exported evidence, or a camera someone removed from the config.
     /// </summary>
+    /// <summary>
+    /// The archive listing, including the case that matters most: a clip with no sidecar. Every
+    /// clip recorded before the index existed is in that state, and an archive that hides them
+    /// is worse than one that lists them thinly - the whole point of an evidence store is that
+    /// nothing quietly disappears from it.
+    /// </summary>
+    private static void TheArchiveListsClipsWithAndWithoutAnIndexEntry()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new CamWatchConfig
+            {
+                Storage = new StorageOptions { Root = root },
+                Cameras = { new CameraConfig { Id = "cam-22", Host = "192.168.20.22" } }
+            };
+
+            var day = DateTime.Today.ToString("yyyy-MM-dd");
+            var dir = Path.Combine(root, "cam-22", day);
+            Directory.CreateDirectory(dir);
+
+            // One clip with a sidecar, written the way the recorder writes it.
+            var indexed = Path.Combine(dir, $"192_168_20_22-{DateTime.Today:yyyyMMdd}-120010.mp4");
+            File.WriteAllBytes(indexed, new byte[4096]);
+
+            // Constructed from a local DateTime so the offset is whatever this machine is really
+            // on, DST included. Pinning it to BaseUtcOffset throws for half the year.
+            ClipIndex.WriteSidecar(new ClipResult(indexed,
+                new DateTimeOffset(DateTime.Today.AddHours(12)),
+                Frames: 240, Fragments: 8, Bytes: 4096, Trigger: "Human")
+            {
+                Length = TimeSpan.FromSeconds(42.5),
+                TriggerAt = TimeSpan.FromSeconds(10.4),
+                Width = 3840,
+                Height = 2160,
+                Codec = "H265"
+            });
+
+            // One without, as every clip recorded before this existed will be.
+            var bare = Path.Combine(dir, $"192_168_20_22-{DateTime.Today:yyyyMMdd}-130000.mp4");
+            File.WriteAllBytes(bare, new byte[2048]);
+
+            // And a stray file that is not a clip at all.
+            File.WriteAllText(Path.Combine(dir, "notes.txt"), "not a clip");
+
+            var clips = ClipIndex.Query(config);
+
+            Check("both clips are listed and nothing else is", clips.Count == 2, $"count={clips.Count}");
+            Check("newest first", clips[0].Started > clips[1].Started);
+
+            var one = clips.Single(c => c.Path == indexed);
+            Check("the sidecar carries what only the recorder knew",
+                one.FromSidecar && one.Frames == 240 && one.Trigger == "Human"
+                && one.Width == 3840 && Math.Abs(one.TriggerAt - 10.4) < 0.001,
+                $"frames={one.Frames} trigger={one.Trigger} at={one.TriggerAt}");
+
+            Check("and the clip's real size wins over the recorded one", one.Bytes == 4096);
+
+            var two = clips.Single(c => c.Path == bare);
+            Check("a clip with no sidecar is still listed", !two.FromSidecar && two.Bytes == 2048);
+            Check("with its time recovered from its name",
+                two.Started.ToLocalTime().Hour == 13 && two.Started.ToLocalTime().Minute == 0,
+                two.Started.ToLocalTime().ToString("HH:mm"));
+
+            Check("a clip is addressable by a stable id", ClipIndex.Find(config, one.Id)?.Path == indexed, one.Id);
+
+            // The id arrives from a URL, so it is hostile until proven otherwise.
+            string[] hostile =
+            [
+                "cam-22/../../windows/system32/config/sam",
+                "../cam-22/" + day + "/x.mp4",
+                "cam-22/" + day + "/../../../secret.mp4",
+                "cam-99/" + day + "/clip.mp4",
+                "cam-22/not-a-date/clip.mp4",
+                "cam-22/" + day + "/clip.txt"
+            ];
+
+            Check("and a crafted id resolves to nothing",
+                hostile.All(h => ClipIndex.Find(config, h) is null),
+                string.Join(" | ", hostile.Where(h => ClipIndex.Find(config, h) is not null)));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
     private static void RetentionOnlyTouchesDatedCameraFolders()
     {
         var root = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");

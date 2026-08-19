@@ -19,6 +19,7 @@ try
         ["config", ..] => await ConfigCommands.RunAsync(args, cts.Token),
         ["run", ..] => await RunCommand.RunAsync(args, cts.Token),
         ["retention", ..] => Retention_(args.Contains("--apply")),
+        ["clips", ..] => Clips_(args),
         _ => Usage()
     };
 }
@@ -50,6 +51,7 @@ int Usage()
           run [camera...] [--for secs]         record the configured fleet, supervised, until Ctrl+C
                                                motion clips off the main stream + continuous substream
           retention [--apply]                  show what the retention policy would delete (or do it)
+          clips [camera] [--days n] [--all]    browse the clip archive, newest first
 
         Inspecting one camera (no config needed)
           discover [seconds]                   find ONVIF cameras via multicast (no credentials needed)
@@ -72,6 +74,67 @@ int Usage()
 /// Retention is destructive, so the default is to say what it would do and change nothing.
 /// Nobody should discover the policy is set to 3 days by looking at an empty disk.
 /// </summary>
+int Clips_(string[] args)
+{
+    var config = CamWatchConfig.Load();
+
+    var camera = args.Length > 1 && !args[1].StartsWith('-') ? args[1] : null;
+    var days = SecondsArg(args, Array.IndexOf(args, "--days") + 1) ?? 7;
+    var limit = args.Contains("--all") ? 0 : 200;
+
+    if (camera is not null && config.Find(camera) is null)
+    {
+        Console.Error.WriteLine($"No camera '{camera}'. Try 'config list'.");
+        return 1;
+    }
+
+    var from = DateOnly.FromDateTime(DateTime.Now.AddDays(-days + 1));
+    var clips = ClipIndex.Query(config, camera is null ? null : config.Find(camera)!.Id, from, limit: limit);
+
+    Console.WriteLine($"{config.Storage.Root}   {(camera is null ? "all cameras" : camera)}, " +
+                      $"last {days} day(s)\n");
+
+    if (clips.Count == 0)
+    {
+        Console.WriteLine("  no clips");
+        return 0;
+    }
+
+    var width = clips.Max(c => c.Camera.Length);
+
+    foreach (var group in clips.GroupBy(c => c.Started.ToLocalTime().Date).OrderByDescending(g => g.Key))
+    {
+        Console.WriteLine($"  {group.Key:ddd dd MMM yyyy}");
+
+        foreach (var c in group)
+            Console.WriteLine(
+                $"    {c.Started.ToLocalTime():HH:mm:ss}  {c.Camera.PadRight(width)}  " +
+                $"{Duration(c),8}  {c.Bytes / 1024.0 / 1024,7:0.0} MB  " +
+                $"{(c.Width > 0 ? $"{c.Width}x{c.Height}" : "?"),-10}  " +
+                $"{(c.Trigger ?? "motion"),-10}" +
+                // The distinction is worth showing: an entry read off the bare file has no
+                // trigger, no duration and no dimensions, and that is a fact about the archive
+                // rather than about the clip.
+                (c.FromSidecar ? "" : "  (no index entry)"));
+
+        Console.WriteLine();
+    }
+
+    var bytes = clips.Sum(c => c.Bytes);
+    var thin = clips.Count(c => !c.FromSidecar);
+
+    Console.WriteLine($"  {clips.Count} clip(s), {bytes / 1024.0 / 1024 / 1024:0.00} GB" +
+                      (thin > 0 ? $", {thin} without an index entry" : "") +
+                      (limit > 0 && clips.Count == limit ? "  (truncated - add --all)" : ""));
+
+    return 0;
+
+    static string Duration(ClipEntry c) =>
+        c.Seconds <= 0 ? "?" : c.Seconds >= 60
+            ? $"{(int)(c.Seconds / 60)}m{c.Seconds % 60:00}s"
+            : $"{c.Seconds:0.0}s";
+}
+
 int Retention_(bool apply)
 {
     var config = CamWatchConfig.Load();
