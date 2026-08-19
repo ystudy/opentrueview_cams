@@ -213,12 +213,26 @@ public sealed class Fmp4Writer
 
         if (sps.Count == 0) throw new InvalidOperationException("No SPS available; cannot write hvcC.");
 
-        // Skip the 2-byte NAL header and the byte holding vps_id / max_sub_layers / nesting.
-        var ptl = new byte[12];
-        Array.Copy(sps[0], 3, ptl, 0, Math.Min(12, sps[0].Length - 3));
+        // Emulation prevention has to be undone first, and this cost real time to find. The SPS is
+        // stored in the arrays below exactly as it arrived, escapes and all, which is correct -
+        // but the fields copied out of it here are syntax, and profile_tier_level is mostly zero
+        // bytes, so it is one of the likeliest places in the stream to carry an inserted 0x03.
+        // Reading it raw shifts every field after the first pair of zeros: measured on this
+        // fleet's H.265 cameras, the compatibility flags came out 60 00 00 03 instead of
+        // 60 00 00 00 and general_level_idc landed on 0, which is not a level at all.
+        //
+        // It stayed invisible because decoders take the real parameter sets from the arrays and
+        // largely ignore this record's copy - so every HEVC file written before this fix plays
+        // correctly and is still, strictly, malformed.
+        var body = BitReader.Unescape(sps[0], 2);   // past the 2-byte HEVC NAL header
 
-        var subLayersMinus1 = (sps[0][2] >> 1) & 0x07;
-        var temporalIdNested = sps[0][2] & 0x01;
+        // body[0] holds vps_id / max_sub_layers_minus1 / temporal_id_nesting; profile_tier_level
+        // is the twelve bytes after it.
+        var ptl = new byte[12];
+        if (body.Length > 1) Array.Copy(body, 1, ptl, 0, Math.Min(12, body.Length - 1));
+
+        var subLayersMinus1 = (body[0] >> 1) & 0x07;
+        var temporalIdNested = body[0] & 0x01;
 
         var parts = new List<byte[]>
         {

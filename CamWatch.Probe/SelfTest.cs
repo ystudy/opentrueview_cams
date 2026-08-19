@@ -13,7 +13,11 @@ public static class SelfTest
     {
         _failures = 0;
 
-        Console.WriteLine("== PreRollBuffer ==\n");
+        Console.WriteLine("== Bitstream ==\n");
+
+        EmulationPreventionIsUndoneBeforeFieldsAreRead();
+
+        Console.WriteLine("\n== PreRollBuffer ==\n");
 
         RetainsRoughlyTheWindow();
         AlwaysStartsOnAKeyframe();
@@ -98,6 +102,55 @@ public static class SelfTest
         }
 
         return (buffer, now);
+    }
+
+    /// <summary>
+    /// Emulation prevention, which cost a day of HEVC files being subtly malformed.
+    ///
+    /// An encoder inserts a 0x03 after any pair of zero bytes so a start code cannot appear inside
+    /// a NAL. profile_tier_level is mostly zero bytes, so it is one of the likeliest places in the
+    /// stream to carry one - and both <c>hvcC</c> and the RFC 6381 codec string copy those twelve
+    /// bytes out by offset. Reading them raw shifted general_level_idc to zero in every H.265 file
+    /// this recorder wrote, and nothing complained, because decoders read the real parameter sets
+    /// from the arrays instead. A silent wrong answer is exactly what this check exists for.
+    /// </summary>
+    private static void EmulationPreventionIsUndoneBeforeFieldsAreRead()
+    {
+        // An HEVC SPS as `.23` really sends it: two header bytes, the vps_id byte, then a
+        // profile_tier_level of Main profile, compatibility flags 60 00 00 00, constraint flags
+        // 80 00 00 00 00 00 and level 0x78 - carrying the three 0x03s the encoder had to insert
+        // because that record is nearly all zeros.
+        byte[] nal =
+        [
+            0x42, 0x01,                                     // NAL header, type 33 (SPS)
+            0x01,                                           // vps_id / max_sub_layers / nesting
+            0x01, 0x60, 0x00, 0x00, 0x03, 0x00,             // profile, compat flags 60 00 00 00
+            0x80, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, // constraint flags 80 00 00 00 00 00
+            0x78                                            // general_level_idc = 120, i.e. 4.0
+        ];
+
+        var body = BitReader.Unescape(nal, 2);
+
+        Check("the emulation prevention bytes are gone", body.Length == 13,
+            $"{body.Length} bytes from {nal.Length - 2}");
+
+        // body[0] is vps_id/max_sub_layers/nesting; profile_tier_level is the twelve after it,
+        // read exactly as hvcC and the codec string read it.
+        var ptl = body.AsSpan(1, 12);
+
+        Check("so the compatibility flags read as the camera meant them",
+            ptl[0] == 0x01 && ptl[1] == 0x60 && ptl[2] == 0 && ptl[3] == 0 && ptl[4] == 0,
+            string.Join(' ', ptl[..5].ToArray().Select(b => b.ToString("X2"))));
+
+        Check("the constraint flags are not shifted", ptl[5] == 0x80 && ptl[6] == 0,
+            string.Join(' ', ptl.Slice(5, 6).ToArray().Select(b => b.ToString("X2"))));
+
+        Check("and general_level_idc is a level rather than zero", ptl[11] == 0x78, $"0x{ptl[11]:X2}");
+
+        // Nothing to undo, nothing changed: the common case must survive the uncommon fix.
+        byte[] clean = [0x42, 0x01, 0x01, 0x60, 0x11, 0x22, 0x33];
+        Check("a NAL with nothing to unescape is copied verbatim",
+            BitReader.Unescape(clean, 2).SequenceEqual(clean.Skip(2)));
     }
 
     private static void RetainsRoughlyTheWindow()

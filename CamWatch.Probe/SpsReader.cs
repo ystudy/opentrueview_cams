@@ -21,6 +21,21 @@ public sealed class BitReader
 
     public BitReader(ReadOnlySpan<byte> nal, int skipHeaderBytes)
     {
+        _data = Unescape(nal, skipHeaderBytes);
+    }
+
+    /// <summary>
+    /// The NAL body with emulation prevention undone, as bytes.
+    ///
+    /// <para>Exposed separately because bit-reading is not the only thing that needs it. Both
+    /// <c>hvcC</c> and the RFC 6381 codec string copy profile_tier_level out of an HEVC SPS by
+    /// offset rather than by parsing it - the twelve bytes are laid out in exactly the order both
+    /// records want - and profile_tier_level is <b>full of zero bytes</b>, so it is one of the
+    /// likeliest places in the whole bitstream for an encoder to have inserted a 0x03. Copying it
+    /// raw shifts every field after the first pair of zeros.</para>
+    /// </summary>
+    public static byte[] Unescape(ReadOnlySpan<byte> nal, int skipHeaderBytes)
+    {
         var rbsp = new List<byte>(nal.Length);
         var zeros = 0;
 
@@ -38,7 +53,7 @@ public sealed class BitReader
             rbsp.Add(b);
         }
 
-        _data = rbsp.ToArray();
+        return rbsp.ToArray();
     }
 
     public bool HasMore => _bit < _data.Length * 8;

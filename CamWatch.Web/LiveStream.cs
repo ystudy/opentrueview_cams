@@ -41,18 +41,26 @@ public sealed class LiveStreamHub(ILogger<LiveStreamHub> log)
     private readonly Dictionary<string, CameraStream> _streams = [];
 
     /// <summary>
-    /// Whether this camera's <i>view</i> profile is something MSE will play.
+    /// Whether this camera has a substream to offer at all. Deliberately <b>not</b> a judgement
+    /// about codecs any more.
     ///
-    /// Answered here rather than in the page, because "can the browser decode this" is a judgement
-    /// about the fleet and belongs with the rest of the codec knowledge. Note it is a claim about
-    /// the config, not about the wire - the session re-checks the SDP and refuses if the camera is
-    /// really sending HEVC, because ONVIF has been caught reporting an H.265 encoder as H.264 on
-    /// this very fleet.
+    /// <para>This used to answer "is the view profile H.264", and that refusal cost eight cameras
+    /// their live tiles for two months on a false premise. The premise came from a real
+    /// measurement - Chromium on this host refused an HEVC file FFmpeg decoded perfectly - but
+    /// that file was <b>3840x2160</b>. Re-measured 2026-08-19 by feeding recorded fMP4 substream
+    /// segments straight into a <c>SourceBuffer</c>: 320x240, 352x240, 640x360, 704x480 and
+    /// 1024x480 HEVC <i>all played</i>, and only the 4K main stream still failed. The limit is
+    /// picture size and decoder level, not the codec - and live video only ever uses the
+    /// substream.</para>
+    ///
+    /// <para>So this refuses nothing on codec grounds, because <b>the browser is the only thing
+    /// that can answer whether the browser can decode something</b>, the answer differs per
+    /// viewing machine, and the page already handles a real decode failure by dropping back to
+    /// stills. It is the same rule the codec, the dimensions and the keyframe interval are already
+    /// governed by on this fleet, applied to the one place that was still deciding by
+    /// inspection.</para>
     /// </summary>
-    public static bool Supports(CameraConfig cam) =>
-        cam.View is { Uri.Length: > 0, Codec: { } codec }
-        && (codec.Contains("264", StringComparison.OrdinalIgnoreCase)
-            || codec.Equals("AVC", StringComparison.OrdinalIgnoreCase));
+    public static bool Supports(CameraConfig cam) => cam.View is { Uri.Length: > 0 };
 
     public async Task ServeAsync(CameraConfig cam, WebSocket socket, CancellationToken ct)
     {
@@ -260,15 +268,20 @@ internal sealed class CameraStream(CameraConfig cam, ILogger log)
         var video = (await client.DescribeAsync(ct)).FirstOrDefault(m => m.IsVideo)
             ?? throw new RtspException("No video media in the SDP.");
 
-        // The SDP is ground truth and the config is a hint. A camera that has been reconfigured
-        // to HEVC since it was added would otherwise be handed to MSE as H.264 and produce a
-        // black tile with no explanation.
-        if (video.Codec?.Contains("264", StringComparison.OrdinalIgnoreCase) != true)
-            throw new LiveUnsupportedException(
-                $"This camera's substream is {video.Codec ?? "an unknown codec"}, which the browser " +
-                "cannot decode. Run 'config rescan' and the wall will fall back to stills.");
+        // The SDP is ground truth and the config is a hint - ONVIF has been caught on this fleet
+        // reporting an H.265 encoder as H.264, because Media1 has no legal H265 value. So the
+        // depacketiser is chosen from what the camera is about to send, never from what it was
+        // recorded as offering.
+        DepacketiserBase depack = video.Codec?.ToUpperInvariant() switch
+        {
+            "H264" or "AVC" => new H264Depacketiser(),
+            "H265" or "HEVC" => new H265Depacketiser(),
+            var other => throw new LiveUnsupportedException(
+                $"This camera's substream is {other ?? "an unknown codec"}, which is neither H.264 " +
+                "nor H.265, so there is nothing to hand a browser. The wall stays on stills.")
+        };
 
-        var depack = new H264Depacketiser();
+        var hevc = depack is H265Depacketiser;
         depack.SeedParameterSets(video.ParameterSets);
 
         await client.SetupAsync(video, ct);
@@ -303,16 +316,23 @@ internal sealed class CameraStream(CameraConfig cam, ILogger log)
                 // init segment with no SPS in it.
                 if (!frame.IsKeyframe) continue;
 
-                writer = new Fmp4Writer(buffer, "H264", depack.ParameterSets);
+                writer = new Fmp4Writer(buffer, hevc ? "H265" : "H264", depack.ParameterSets);
                 if (writer.Width == 0 || writer.Height == 0) { writer = null; continue; }
 
                 writer.WriteInitSegment();
+
+                var mse = CodecString(depack.ParameterSets, hevc);
+
+                // Logged because it is the one value here that a browser can reject outright: a
+                // wrong RFC 6381 string makes addSourceBuffer throw and the tile never starts, and
+                // when that happens this line is what says which camera and which string.
+                log.LogInformation("live {Camera}: offering {Codec} as {Mse}", cam.Id, video.Codec, mse);
 
                 var init = Drain(buffer);
                 var ready = JsonSerializer.Serialize(new
                 {
                     type = "ready",
-                    codec = CodecString(depack.ParameterSets),
+                    codec = mse,
                     width = writer.Width,
                     height = writer.Height,
                     fps = cam.View.Fps
@@ -357,15 +377,76 @@ internal sealed class CameraStream(CameraConfig cam, ILogger log)
         return bytes;
     }
 
+    private static bool Says(string? codec, string what) =>
+        codec?.Contains(what, StringComparison.OrdinalIgnoreCase) == true;
+
     /// <summary>
-    /// The RFC 6381 codec string MSE needs, which is the SPS's profile_idc, its constraint byte
-    /// and its level_idc - the same three bytes avcC copies. Guessing it wrong is not a soft
-    /// failure: <c>addSourceBuffer</c> throws and the tile never starts.
+    /// The RFC 6381 codec string MSE needs. Guessing it wrong is not a soft failure:
+    /// <c>addSourceBuffer</c> throws and the tile never starts.
     /// </summary>
-    private static string CodecString(IReadOnlyList<byte[]> parameterSets)
+    private static string CodecString(IReadOnlyList<byte[]> parameterSets, bool hevc) =>
+        hevc ? HevcCodecString(parameterSets) : AvcCodecString(parameterSets);
+
+    /// <summary>H.264: profile_idc, the constraint byte and level_idc - the three bytes avcC copies.</summary>
+    private static string AvcCodecString(IReadOnlyList<byte[]> parameterSets)
     {
         var sps = parameterSets.FirstOrDefault(n => n.Length > 3 && (n[0] & 0x1F) == 7);
         return sps is null ? "avc1.42E01E" : $"avc1.{sps[1]:X2}{sps[2]:X2}{sps[3]:X2}";
+    }
+
+    /// <summary>
+    /// H.265, which is a great deal fussier than H.264 and where every part of the format is a
+    /// place to get it wrong. The string is <c>hvc1.{space}{profile}.{compat}.{tier}{level}.{constraints}</c>,
+    /// e.g. <c>hvc1.1.6.L93.B0</c>, and the fields come from profile_tier_level in the SPS - the
+    /// same twelve bytes <see cref="Fmp4Writer"/> copies into hvcC, at the same offset, for the
+    /// same reason: they are laid out in exactly the order both records want them.
+    ///
+    /// <para>Two traps live in here. The <b>compatibility flags are written in reverse bit
+    /// order</b> - the Main profile's 0x60000000 becomes the "6" everyone recognises in
+    /// <c>hvc1.1.6.…</c> - and the <b>six constraint bytes drop their trailing zeros</b>, which is
+    /// why the string usually ends at ".B0" rather than carrying five more empty bytes.</para>
+    /// </summary>
+    private static string HevcCodecString(IReadOnlyList<byte[]> parameterSets)
+    {
+        // HEVC NAL header is two bytes with the type at bits 1-6 of the first; SPS is type 33.
+        var sps = parameterSets.FirstOrDefault(n => n.Length >= 15 && (n[0] >> 1 & 0x3F) == 33);
+
+        // Main profile at level 3.1 - a deliberate lowest-common-denominator guess for a camera
+        // whose SPS never arrived, and the tile falls back to stills if it is wrong anyway.
+        if (sps is null) return "hvc1.1.6.L93.B0";
+
+        // Emulation prevention undone first, or profile_tier_level is read at the wrong offsets -
+        // it is mostly zero bytes and therefore full of inserted 0x03s. Skipping this produced
+        // `hvc1.1.C0000006.L0.…` on this fleet, a string naming level zero. Same trap as hvcC,
+        // and the same fix.
+        var body = BitReader.Unescape(sps, 2);
+        if (body.Length < 13) return "hvc1.1.6.L93.B0";
+
+        // body[0] is vps_id / max_sub_layers / nesting; profile_tier_level follows it.
+        var ptl = body.AsSpan(1, 12);
+
+        var space = (ptl[0] >> 6) & 0x03;          // 0 is the only value in practice
+        var tier = (ptl[0] >> 5) & 0x01;
+        var profile = ptl[0] & 0x1F;
+
+        var compat = (uint)(ptl[1] << 24 | ptl[2] << 16 | ptl[3] << 8 | ptl[4]);
+
+        uint reversed = 0;
+        for (var i = 0; i < 32; i++) { reversed = reversed << 1 | compat & 1; compat >>= 1; }
+
+        var text = new StringBuilder("hvc1.");
+
+        if (space > 0) text.Append((char)('A' + space - 1));
+        text.Append(profile).Append('.').Append(reversed.ToString("X"));
+        text.Append('.').Append(tier == 0 ? 'L' : 'H').Append(ptl[11]);
+
+        // The six constraint bytes, least significant first, with trailing zero bytes omitted.
+        var constraints = ptl.Slice(5, 6).ToArray();
+        var last = Array.FindLastIndex(constraints, b => b != 0);
+
+        for (var i = 0; i <= last; i++) text.Append('.').Append(constraints[i].ToString("X2"));
+
+        return text.ToString();
     }
 
     private void Broadcast(byte[] chunk, bool startsWithKeyframe)

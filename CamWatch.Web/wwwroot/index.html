@@ -233,9 +233,9 @@ function render() {
       offline: t.querySelector('.offline'),
       timer: null,
       ok: false,
-      // Whether the server says this camera's substream is something a browser can decode.
-      // A claim about the config, not proof - see startLive.
-      canLive: !!cam.live,
+      // Whether the server has a substream to offer and this machine has not already been shown
+      // it cannot decode it. Neither half is proof that it will play - see startLive.
+      canLive: !!cam.live && !noDecode.blocked(id),
       live: null,
       showing: 'stills'
     };
@@ -253,24 +253,48 @@ function render() {
 
 // ---------------------------------------------------------------- live video
 //
-// The fleet splits in two and so does this page. Four cameras are H.264 on their substream, and
-// for those the server remuxes the camera's own bytes into fragmented MP4 and pushes them down a
-// WebSocket into MediaSource - real video at ~7 fps for less bandwidth than polling their
-// snapshots costs, with no transcoding anywhere. The other ten are HEVC on every profile and stay
-// on stills until there is a relay that can serve them.
+// Every camera with a substream is offered as video: the server remuxes the camera's own bytes
+// into fragmented MP4 and pushes them down a WebSocket into MediaSource, with no transcoding
+// anywhere. That includes the ten HEVC cameras, which were refused for two months on a premise
+// that turned out to be about picture size rather than about the codec - this host decodes every
+// HEVC *substream* on the fleet and only fails on 4K. See CLAUDE.md, "the eight HEVC cameras".
 //
 // The one rule that matters here was learned the hard way, and it is why stills run underneath:
 // `canPlayType('...hvc1...')` returned "probably" on the very host that then failed to decode the
 // file. **A capability query is not evidence.** Video is only believed once a frame has actually
 // been decoded and the clock has advanced; anything short of that falls back.
+//
+// Which is also why the decision is now the *viewer's machine* to make and not the server's. A
+// leasing-office desktop with no HEVC decoder will fail where this host succeeds, so the failure
+// is remembered here, per machine, rather than being predicted anywhere.
+
+/// What this machine has been shown it cannot decode. Remembered for a day: a machine does not
+/// grow a decoder between page loads, and re-opening ten doomed RTSP sessions on every refresh is
+/// real load on cameras that are also recording. A day is short enough that a browser update or a
+/// different graphics driver gets re-tested for the price of one failed session.
+const noDecode = {
+  key: 'camwatch.noDecode',
+  ttl: 86400000,
+
+  all() { try { return JSON.parse(localStorage.getItem(this.key)) ?? {}; } catch { return {}; } },
+  save(m) { try { localStorage.setItem(this.key, JSON.stringify(m)); } catch { /* private mode */ } },
+
+  blocked(id) { const at = this.all()[id]; return !!at && Date.now() - at < this.ttl; },
+  remember(id) { const m = this.all(); m[id] = Date.now(); this.save(m); },
+  forget(id) { const m = this.all(); if (m[id]) { delete m[id]; this.save(m); } }
+};
 
 function startLive(id) {
   const t = tiles.get(id);
   if (!t || !t.canLive || t.live) return;
 
   t.live = attachLive(t.video, id, {
-    onPlaying: () => showVideo(t),
-    onFail: why => { t.canLive = false; t.note = why; showStills(t); }
+    onPlaying: () => { noDecode.forget(id); showVideo(t); },
+
+    // Failure here is always a decode question - a dropped session reconnects instead of
+    // reporting - so it is worth remembering. It is recorded against this machine, because that
+    // is what the answer depends on.
+    onFail: why => { noDecode.remember(id); t.canLive = false; t.note = why; showStills(t); }
   });
 }
 
@@ -342,8 +366,9 @@ function attachLive(video, id, { onPlaying, onFail }) {
 
   function control(msg) {
     if (msg.type === 'error') {
-      // 'fatal' means the server has decided this camera can never be played here - a HEVC
-      // substream, say. Retrying that is just load on the camera for a picture that cannot work.
+      // 'fatal' means the server found something no browser could be handed - a substream that
+      // is neither H.264 nor H.265, or a password it cannot read. Retrying that is just load on
+      // the camera for a picture that cannot appear.
       if (msg.fatal) { h.stopped = true; onFail?.(msg.message); }
       h.note = msg.message;
       return;

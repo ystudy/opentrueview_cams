@@ -34,12 +34,12 @@ shared player (~5,200 lines). **Zero NuGet dependencies**, and worth keeping tha
 | Trigger audit | `auto` measures whether a camera's own detector works instead of assuming it |
 | Two-clock retention | clips 30 days, continuous 14 days, verified |
 | Live wall | `dotnet run --project CamWatch.Web` → http://127.0.0.1:5087 |
-| **Live video on the wall** | **6 of 14 cameras, MSE over WebSocket, verified at 1.000x wall clock with zero dropped frames** |
+| **Live video on the wall** | **14 of 14 cameras, H.264 and H.265 alike, MSE over WebSocket - 9.1% of one core for the lot** |
 | Clip archive | `/clips.html` and `clips` on the CLI; index beside the footage, thumbnails at the trigger |
 | **Reviewing footage** | **`/review.html`: a day timeline over both tiers, slow motion and slow reverse, frame stepping, a time-of-day clock — and it works on all 14 cameras** |
 | Health | `/health.html` and `config check --wire`; **14 of 14 healthy** |
 | Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls |
-| Self-test | **60 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **65 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -71,29 +71,9 @@ would drift, and the one in the UI would be the one people believed.
    tiers, slow motion and slow reverse, frame stepping, a time-of-day clock, and server-rendered
    frames for the cameras this browser cannot decode, so it covers **all fourteen**. See
    "Reviewing the footage".
-5. **Live video on the eight HEVC cameras — and it may be nearly free.** Building the review page
-   turned up something that contradicts an assumption this file has carried since the wall was
-   built: **this host's Chromium decodes every HEVC *substream* on the fleet through MSE.**
-   Measured directly, feeding recorded fMP4 segments into a `SourceBuffer`:
-
-   | Camera | Substream | MSE result |
-   |---|---|---|
-   | `.27` | 320x240 H265 | **played**, 2.5 s, no error |
-   | `.23` | 352x240 H265 | **played** |
-   | `.22` | 640x360 H265 | **played** |
-   | `.26` | 704x480 H265 | **played** |
-   | `.17` | 1024x480 H265 | **played** |
-
-   The 4K HEVC *main* stream still fails on the same machine, so the limit is picture size and
-   decoder level, **not the codec** — and `LiveStream` currently refuses every non-H.264 camera
-   by name, before ever trying. That refusal is the one place in this project that decides a
-   decode question by inspection instead of by attempting it, which is exactly the rule the rest
-   of the codebase is built on. Fixing it means: pick the depacketiser from the SDP rather than
-   rejecting, emit an `hvc1` sample entry (the recorder's writer already does), derive the
-   RFC 6381 codec string from the HEVC SPS (**the risky part — a wrong string makes
-   `addSourceBuffer` throw**), and leave the client's existing `video.onerror` → stills fallback
-   to catch viewers whose machines cannot. Note the decision is **per viewer machine**, so it has
-   to stay a real attempt with a fallback and must never become a server-side assumption.
+5. ~~Live video on the eight HEVC cameras.~~ **Done 2026-08-19 — the wall is now video on all
+   fourteen.** See "Live video on every camera" below. It also turned up a latent bug in the
+   recorder's HEVC files, which is the more important half.
 6. **Trigger topics and object classes in the settings UI** — the last CLI-only setting, and
    small. Everything else on the admin page is done.
 7. **A soak test.** See below; this is arguably the most valuable thing left, and it needs no
@@ -101,11 +81,13 @@ would drift, and the one in the UI would be the one people believed.
 8. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence
    rules) to turn "something moved" into "a person moved". `PixelMotionDetector` is the seam it
    plugs into and `TriggerAudit` is the pattern for deciding whether to believe it.
-9. **A WebRTC relay** for the HEVC cameras, if their tiles are ever to move. **Held deliberately,
-   not forgotten** — and item 5 above may well have removed the reason for it entirely, since a
-   relay's whole purpose was to reach browsers that cannot decode HEVC and this one plainly can
-   at substream sizes. It remains the only outstanding item that would add an external process
-   dependency *and* a transcode on the viewing path. Try item 5 first; it costs nothing external.
+9. ~~A WebRTC relay for the HEVC cameras.~~ **Very probably unnecessary now, and still the user's
+   call.** Its whole purpose was to reach browsers that cannot decode HEVC — and the browsers here
+   plainly can, at substream sizes, without any relay, transcode or external process. It is worth
+   reopening only if a real viewing machine on this property turns out to fail; the wall already
+   falls back to stills and remembers, so that failure will be visible rather than silent. This is
+   the last item that would add an external dependency *and* a transcode on the viewing path,
+   which is why it stays a decision rather than a default.
 
 **Three things to be careful about:**
 
@@ -321,17 +303,17 @@ its current footage.
 Built 2026-08-19, at `/` in `CamWatch.Web` (settings moved to `/settings.html`). All 14 cameras
 on one page, tiles on the substream, click to expand onto the main stream.
 
-**It is now video where the browser can decode the substream and stills everywhere else** — six
-cameras and eight, respectively. The stills half is described here; the video half is the next
-section. The two are not alternatives, they are layers: **every** tile starts on stills and only
-switches to video once a frame has actually been decoded, so a tile is never blank and a failure
-in the video path degrades rather than breaks.
+**It is video wherever the browser can decode the substream and stills everywhere else** — on this
+host, since 2026-08-19, that is **all fourteen and none**. The stills half is described here; the
+video half is the next section. The two are not alternatives, they are layers: **every** tile
+starts on stills and only switches to video once a frame has actually been decoded, so a tile is
+never blank and a failure in the video path degrades rather than breaks.
 
-**Why stills remain the floor.** Ten of the fourteen cameras are HEVC on every profile, and
-browser H.265 playback rides on hardware decode this fleet's viewers may not have — the recorder
-already proved that by producing a valid HEVC file that FFmpeg decoded perfectly and Chromium
-refused. A snapshot comes from the camera's own JPEG encoder, so it works on **every** camera
-regardless of codec, needs no relay, no transcoding and no new dependency.
+**Why stills remain the floor**, even now that every tile here plays. The viewing machine decides,
+not the fleet: browser H.265 playback rides on hardware decode that an older leasing-office desktop
+may not have, and this host proved the failure mode itself by refusing a 4K HEVC file that FFmpeg
+decoded without a single error. A snapshot comes from the camera's own JPEG encoder, so it works
+on **every** camera regardless of codec, needs no relay, no transcoding and no new dependency.
 
 Two things found while building it, both of which would have gone unnoticed:
 
@@ -401,11 +383,15 @@ That camera most likely needs a power cycle.
 
 Built 2026-08-19, `CamWatch.Web/LiveStream.cs` plus the MSE client in `index.html`. This is
 next-step 17's hybrid, and it is the recorder's own pipeline pointed at a socket instead of a
-file: `RtspClient` → `H264Depacketiser` → `Fmp4Writer` → WebSocket → MediaSource. **No new
-dependency, no relay process, no transcode anywhere** — the camera encodes and the browser
-decodes, exactly as the no-transcode rule requires.
+file: `RtspClient` → depacketiser → `Fmp4Writer` → WebSocket → MediaSource. **No new dependency,
+no relay process, no transcode anywhere** — the camera encodes and the browser decodes, exactly
+as the no-transcode rule requires.
 
-**It covers six cameras, not the four expected.** The plan said "the four Reolinks"; in fact
+**It now covers all fourteen cameras.** The rest of this section is how it got to six; the
+H.265 half is the next section, and it is worth reading for how the six became fourteen by
+deleting a check rather than by adding a feature.
+
+**It covered six cameras, not the four expected.** The plan said "the four Reolinks"; in fact
 `ProfilePicker` had already chosen H.264 *view* profiles for `.21` (1280x720) and `.24` (704x480)
 back at config time, because those genuinely are the best sub-720p streams those units offer.
 CLAUDE.md had recorded that six cameras *could* offer H.264 — what was not noticed is that the
@@ -452,15 +438,101 @@ Four design points, each of which was paid for during the build:
   host that then failed to decode. So the switch to video is driven by `timeupdate` actually
   advancing, never by a capability query, and `video.onerror` puts the tile straight back on
   stills.
-- **Refusals distinguish "not yet" from "never".** An HEVC camera is refused with `fatal: true`
-  and the page stops trying; a dropped session is not, and the page reconnects with backoff.
-  Verified: `.22`, `.26` and `.45` each close cleanly with
-  `"H265 cannot be decoded by the browser; showing stills."`
+- **Refusals distinguish "not yet" from "never".** A camera the server cannot hand to any browser
+  is refused with `fatal: true` and the page stops trying; a dropped session is not, and the page
+  reconnects with backoff. *(Written when HEVC was refused server-side. It is not any more — see
+  the next section — so `fatal` now means only a substream that is neither H.264 nor H.265, or a
+  password that could not be read. A machine that cannot decode is the page's business now, and
+  it remembers.)*
 
 Expanding a tile offers both, because neither wins outright: **video** is the substream moving at
 640x352, **still** is the main stream at 2560x1440 once a second. Motion is what you expand for
 most of the time; detail is what you expand for when you are trying to read something. The
 expanded viewer is a second subscriber on the *same* session, so it costs the camera nothing.
+
+### Live video on every camera: the HEVC refusal was wrong
+
+Done 2026-08-19. **All fourteen tiles are live video.** The change to `LiveStream` was almost
+entirely *deletion*: the check that refused any substream that was not H.264.
+
+**The refusal was built on a real measurement applied to the wrong thing.** This file has recorded
+since the recorder was written that Chromium on this host refused an HEVC file FFmpeg decoded
+without a single error — true, and that file was **3840x2160**. Live video only ever uses the
+*substream*. Re-measured by feeding recorded fMP4 substream segments straight into a
+`SourceBuffer`, every HEVC size on the fleet played: **320x240, 352x240, 640x360, 704x480 and
+1024x480**, 2.5 s each, no error. Only the 4K main stream still fails. **The limit is picture size
+and decoder level, not the codec** — and eight cameras had been on stills for it.
+
+The lesson is the one already written here in three other places, and this was the last place in
+the project still breaking it: **decide a decode question by attempting it, never by inspecting a
+codec name.** `LiveStreamHub.Supports` now asks only whether the camera has a substream at all.
+
+**The decision belongs to the viewer's machine, not to the server.** A leasing-office desktop with
+no HEVC decoder will fail where this host succeeds, so `index.html` remembers what *this* machine
+was shown it cannot decode, in `localStorage`, for a day. Re-opening ten doomed RTSP sessions on
+every page load is real load on cameras that are also recording; a day is short enough that a
+browser update or a new graphics driver gets re-tested for the price of one failed session. The
+stills layer underneath is unchanged, so a failure still degrades rather than breaks.
+
+Measured with all fourteen playing at once, 30 seconds, this host:
+
+| | Result |
+|---|---|
+| Tiles on video | **14 of 14** |
+| Timeline vs wall clock | 0.96-1.07x (the spread is a background tab, not drift) |
+| fps | each camera's own: 20 on `.17` and `.21`, 3.6-8 on the rest, 26.7 on `.26` |
+| Dropped frames | **0 on eleven of fourteen**; 16, 20 and 5 on `.27`, `.31`, `.32` |
+| Buffer ahead of the playhead | 0.5-2.8 s, tracking each camera's keyframe interval |
+| **Server cost, all 14 streams** | **9.1% of one core, 109 MB** — it is remuxing, not decoding |
+
+**What it costs the fleet** is one more RTSP session per camera while the wall is open, and *zero*
+snapshot polling for any camera showing video — the same trade that made the six cheaper than
+stills. Every camera now carries two sessions from Blue Iris, one from the wall, and up to two
+from `run`. Nothing has hit a session cap, but this is now the most sessions this fleet has ever
+carried at once and it is the first thing to check if unexplained stream drops appear.
+
+#### The codec string, and the recorder bug it exposed
+
+The one part of this that a browser can reject outright is the RFC 6381 codec string: get it wrong
+and `addSourceBuffer` throws and the tile never starts. For H.265 it is
+`hvc1.{space}{profile}.{compat}.{tier}{level}.{constraints}` — e.g. `hvc1.1.6.L120.80` — and the
+fields come out of profile_tier_level in the SPS. Two things in the format are easy to miss: the
+**compatibility flags are written in reverse bit order** (Main's `0x60000000` becomes the "6"
+everyone recognises), and the **six constraint bytes drop their trailing zeros**.
+
+The first attempt produced `hvc1.1.C0000006.L0.00.00.03.00.00.03` — a string naming **level
+zero**, with `03` bytes scattered through it. Those `03`s are the tell: **emulation prevention.**
+An encoder inserts a `0x03` after any pair of zero bytes so a start code cannot appear inside a
+NAL, and profile_tier_level is *mostly zero bytes*, which makes it one of the likeliest places in
+the whole bitstream to contain one. Reading it raw shifts every field after the first pair of
+zeros.
+
+**And `Fmp4Writer` had exactly the same bug, in the recorder, since the day it was written.**
+`hvcC` copies those same twelve bytes by offset for the same reason, and it was copying them
+escaped. Confirmed by reading the box out of a segment recorded this morning:
+
+```
+old   hvcC 01 01 60 00 00 03 00 80 00 00 03 00 00 f0 ...   compat 60000003, level 0x00
+new   hvcC 01 01 60 00 00 00 80 00 00 00 00 00 78 f0 ...   compat 60000000, level 0x78 = 4.0
+```
+
+So **every H.265 file CamWatch has ever written carries a malformed decoder configuration
+record** — wrong compatibility flags, shifted constraint flags, and a general_level_idc of zero,
+which is not a level at all.
+
+**Why nobody noticed, and why that is the interesting part.** Decoders take the real parameter
+sets from the arrays inside `hvcC`, which are stored verbatim and were always correct, and largely
+ignore the record's own copy of the profile fields. So FFmpeg decodes those files perfectly,
+`ffprobe` reports `Main, level 120` for old and new files alike — reading it from the bitstream,
+not from the box — and Chromium plays them. The file is wrong in a way that only appears if
+something trusts the container over the bitstream, which some hardware decoders and stricter
+players do. It is the exact inverse of this project's standing rule: here *we* were the ones
+writing a container that disagreed with the stream inside it.
+
+Old recordings are not rewritten — they play, and rewriting an evidence archive to fix a field
+nothing reads is a worse idea than leaving it. Files written from now on are correct. Verified on
+a fresh 45-second recording of `.23`: 268 frames written, **268 decoded by FFmpeg with no
+errors**, and the corrected `hvcC` above.
 
 ### Reolink replays stale sessions, and it silently corrupts recordings
 
@@ -1004,7 +1076,10 @@ will bite:
    and it means the site keeps recording while CamWatch is still being built. Worth knowing
    that every camera is already carrying two RTSP sessions from it and `run` adds up to two
    more; cameras do cap concurrent sessions, so if unexplained stream drops ever appear across
-   the fleet at once, this is the first thing to rule out. Nothing has hit that limit so far.
+   the fleet at once, this is the first thing to rule out. Nothing has hit that limit so far —
+   but **the wall now adds a fifth session per camera** while it is open, since every tile is
+   live video rather than six of them, so the margin is thinner than it was. One session per
+   camera however many people are watching, which is what makes that affordable at all.
 2. **It is a working reference for storage.** ~3.15 TB of footage for 14 cameras across the
    two drives, with the "New" folder capped at ~1.7 TB / **15 days** before it moves to the
    archive. That independently corroborates CamWatch's 14-day continuous default, and the
@@ -1148,6 +1223,9 @@ argv, which is world-readable in the process list.
   bytes first. Worth the ~200 lines because the bitstream is ground truth: ONVIF has already
   been caught lying about the codec on this fleet, so it cannot be trusted for dimensions
   either. Verified independently — it derives 2560x1440 and 3840x2160, matching ONVIF.
+  `BitReader.Unescape` is that unescaping on its own, because **bit-reading is not the only
+  thing that needs it** — anything copying bytes out of a NAL by offset does too, and both
+  places that did were getting it wrong.
 - `Fmp4Writer.cs` — init segment (ftyp + moov) then a moof+mdat per fragment, cut on keyframe
   boundaries because that is the only place a fragment may legally start. Things that cost
   time here, all of which fail *silently*:
@@ -1165,6 +1243,12 @@ argv, which is world-readable in the process list.
     previous interval — right to within a frame when recording, and wrong by 6x for a live
     single-frame fragment, which is why `WriteFragment` takes an optional `nextRtpTimestamp`.
     Recording never has that value; the live path holds a frame back precisely to have it.
+  - **`hvcC` copies profile_tier_level out of the SPS by offset, so emulation prevention has to
+    be undone first.** It was not, until 2026-08-19, and every H.265 file written before then
+    carries `60 00 00 03` for compatibility flags it should read `60 00 00 00`, shifted
+    constraint flags, and a general_level_idc of **zero**. Nothing complained for two months
+    because decoders read the real parameter sets from the arrays and ignore this copy. The
+    arrays are still stored escaped, which is correct — only parsed *fields* need unescaping.
 - `ClipRecorder.cs` — the recorder proper: ONVIF events on one task, RTSP frames on another,
   producing motion-triggered clips that begin before their own trigger. Design points:
   - **All clip state is mutated only on the frame loop.** The event task does nothing but
@@ -1256,7 +1340,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 60 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 65 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius, the trigger audit's verdicts in both directions, the archive
   listing with and without an index entry, and the continuous timeline's durations and gaps.
@@ -1269,7 +1353,9 @@ one implementation of everything, never two:
   a subprocess, and snapshot URIs resolved at runtime so `.17`'s plaintext password never
   reaches disk.
 - `LiveStream.cs` — the video path: one RTSP session per camera fanned out to N WebSocket
-  viewers as fragmented MP4. See the live-video section for what it cost to get right.
+  viewers as fragmented MP4, H.264 and H.265 alike. Also the one place that builds an RFC 6381
+  codec string, which is the only value here a browser can reject outright. See the live-video
+  section for what it cost to get right.
 - `ClipArchive.cs` — the archive: thumbnails rendered on first view and cached beside the clip,
   one render at a time per clip so a page of forty cards cannot spawn forty FFmpeg processes.
 - `FrameServer.cs` — the review path: runs of JPEG frames rendered out of recorded footage for
@@ -1367,7 +1453,9 @@ Two consequences worth carrying forward:
 - **Only 6 of 14 cameras can offer the browser an H.264 stream at all** — the four Reolinks,
   plus `.21` (H.264 third stream, 1280x720) and `.24` (H.264 SubStream2, 704x480). The other
   eight are HEVC on every profile, so any "serve H.264 to incompatible clients" fallback in
-  the viewer covers less than half the fleet and the rest would need transcoding.
+  the viewer covers less than half the fleet and the rest would need transcoding. *(True, and
+  it turned out not to matter: browsers here decode the HEVC substreams directly, so no such
+  fallback was needed. See "Live video on every camera".)*
 
 **2. Not one camera meets the "GOP = 1x frame rate" rule.** Every GOP is 1.7-4.0s, and
 `.45`'s third stream is a 12.5s GOP. Per the `selftest` table that is 1.6-3.6s of pre-roll
@@ -1721,20 +1809,16 @@ set every camera's TZ to the property's actual zone rather than the factory CST+
     *reduced* the wall's load on the fleet. It also found the Reolink stale-session bug, which
     was corrupting the recorder's timestamps too.
 
-    **What is left is only the HEVC half — and the reason recorded here for holding it turns out
-    to be wrong on this host.** The claim was that MSE will not decode HEVC in most browsers,
-    "proven on this very host, where Chromium refused a file FFmpeg decoded without error". That
-    proof was on a **3840x2160** file. Measured again on 2026-08-19 while building the review
-    page, feeding recorded fMP4 *substream* segments straight into a `SourceBuffer`: **all five
-    HEVC substream sizes on this fleet played** — 320x240, 352x240, 640x360, 704x480, 1024x480 —
-    and only the 4K main stream still fails. The limit is picture size and decoder level, not the
-    codec.
+    ~~What is left is only the HEVC half.~~ **Done the same day, and it was a deletion.** The
+    reason recorded here for holding it was wrong: the claim that MSE will not decode HEVC was
+    "proven on this very host" — on a **3840x2160** file. Live video only ever uses the substream,
+    and all five HEVC substream sizes on this fleet play. `LiveStream` now picks the depacketiser
+    from the SDP and refuses nothing on codec grounds, and **the wall is fourteen of fourteen**.
+    No relay, no transcode, 9.1% of one core for all of them. See "Live video on every camera",
+    including the malformed `hvcC` the codec string exposed in the recorder.
 
-    So `LiveStream`'s blanket refusal of anything not H.264 is very likely costing eight cameras
-    their live tiles for no reason, and a MediaMTX relay with a substream transcode may not be
-    needed at all. See next-step 5 for what it would take and where the risk is. The general
-    lesson is the one this file already states and this refusal quietly broke: **decide a decode
-    question by attempting it, never by inspecting the codec name.**
+    The general lesson is the one this file already stated and this refusal quietly broke:
+    **decide a decode question by attempting it, never by inspecting the codec name.**
 
     The clip archive browser is done too, at `/clips.html` - see "The clip archive".
 
