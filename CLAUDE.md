@@ -211,9 +211,9 @@ dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <co
 
 | What | Where | Notes |
 |---|---|---|
-| Source | `C:SERSCAMERADESKTOPCODECAMWATCH` | `CAMWATCH.SLNX` BUILDS BOTH PROJECTS |
+| Source | `C:\Users\Camera\Desktop\CODE\CamWatch` | `CamWatch.slnx` builds both projects |
 | Config | `C:\ProgramData\CamWatch\camwatch.json` | all 14 cameras, written 2026-08-19 |
-| Footage root | `C:\CamWatch\clips` | `storage.root`; change with `config set storage.root <path>` |
+| Footage root | `V:\CamWatch` | `storage.root`; change on the settings page or with `config set storage.root <path>` |
 | Motion clips | `{root}\{camera id}\{yyyy-MM-dd}\*.mp4` | kept `storage.retentionDays` (30) |
 | Continuous | `{root}\{camera id}\{yyyy-MM-dd}\continuous\cont-*.mp4` | kept `storage.continuousRetentionDays` (14) |
 | FFmpeg | `%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\ffmpeg-9.0-full_build\bin` | on PATH; validation only, never linked |
@@ -238,8 +238,9 @@ the right drives:
 | `V:` (Vid1) | 3,711 GB | 1,745 GB | `V:\VideoStor` — Blue Iris archive, 1,966 GB / 2,336 files |
 | `W:` (Vid2) | 1,895 GB | 707 GB | `W:\Video` — Blue Iris "New", 1,187 GB / 1,454 files |
 
-`storage.root` currently still points at `C:\CamWatch\clips`, which is the default and wrong
-for this host. Nothing has been written there yet.
+`storage.root` was moved off `C:` to **`V:\CamWatch`** on 2026-08-19, through the settings
+page. `W:` is the other candidate but is the fuller of the two and is where Blue Iris writes
+its current footage.
 
 ## The live wall
 
