@@ -14,8 +14,14 @@ Two deliverables:
 Last updated **2026-08-19**. Everything below this section is the accumulated detail; this is
 the state of play.
 
-**Two projects.** `CamWatch.Probe` is the recorder and its CLI (36 files). `CamWatch.Web` is
-the settings page and live wall. About 9,300 lines total, zero NuGet dependencies.
+**The git log is the other half of this document.** Each commit message explains why a change
+was made and what it cost to find out, at the same length as the sections below — `git log` is
+worth reading before starting, particularly the RTSP one, which fixed a bug that had been
+silently corrupting recordings.
+
+**Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
+recorder and its CLI (35 files, ~9,800 lines). `CamWatch.Web` is four files and four pages
+(~3,400 lines). **Zero NuGet dependencies**, and worth keeping that way.
 
 **Working and verified against the live fleet:**
 
@@ -25,15 +31,26 @@ the settings page and live wall. About 9,300 lines total, zero NuGet dependencie
 | Motion clips off the main stream | pre-roll / post-roll / merge, verified reaching ~11s before the trigger |
 | Continuous substream segments | fMP4, verified decoding and surviving truncation |
 | Pixel motion detection | verified producing real clips on `.20` and `.25` |
+| Trigger audit | `auto` measures whether a camera's own detector works instead of assuming it |
 | Two-clock retention | clips 30 days, continuous 14 days, verified |
-| Live wall + settings UI | `dotnet run --project CamWatch.Web` → http://127.0.0.1:5087 |
+| Live wall | `dotnet run --project CamWatch.Web` → http://127.0.0.1:5087 |
 | **Live video on the wall** | **6 of 14 cameras, MSE over WebSocket, verified at 1.000x wall clock with zero dropped frames** |
+| Clip archive | `/clips.html` and `clips` on the CLI; index beside the footage, thumbnails at the trigger |
+| Health | `/health.html` and `config check --wire`; **14 of 14 healthy** |
+| Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls |
 | Self-test | **55 checks, all passing** — `dotnet run -- selftest` |
+
+Everything the CLI can do about a camera, the pages now do through the **same code** —
+`CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
+would drift, and the one in the UI would be the one people believed.
 
 **Fleet state right now:**
 
-- Footage root is `V:\CamWatch`. It holds **~105 MB of test footage** from verification runs —
-  real recordings, safe to delete if unwanted.
+- Footage root is `V:\CamWatch`. It holds **~360 MB across 36 files** from verification runs —
+  real recordings, safe to delete if unwanted. Eleven of the fourteen cameras have written
+  something; the largest are `.23` (145 MB), `.26` (104 MB) and the two Reolinks that produced
+  the first pixel-triggered clips. Clip sidecars (`*.mp4.json`) and thumbnails (`*.mp4.jpg`) sit
+  beside their clips, so deleting a day folder takes all three.
 - **8 of 14 cameras are at a 1.0s keyframe interval.** Six refused: the four Reolinks and
   `.45` silently ignored the write, `.27` clamped to ~1.3s. Those six need their own web UI.
 - The four Reolinks are pinned to `motionMode pixel`; the other ten are `auto`, which now audits
@@ -49,19 +66,39 @@ the settings page and live wall. About 9,300 lines total, zero NuGet dependencie
    silent. See "Trigger source selection". What remains of next-step 18 is the ONNX tier.
 3. ~~Clip index + thumbnails.~~ **Done 2026-08-19** - a file-based index beside the footage
    rather than the planned database, plus an archive browser at `/clips.html`.
-4. Remaining settings page: trigger topics and object classes - the last CLI-only setting. The
-   encoder controls, cameras add/remove, passwords, motion mode and health are all done.
-5. **A WebRTC relay** for the eight HEVC cameras, if their tiles are ever to move. Everything
-   else is done; this is the only remaining gap on the wall.
+4. **Trigger topics and object classes in the settings UI** — the last CLI-only setting, and
+   small. Everything else on the admin page is done.
+5. **A soak test.** See below; this is arguably the most valuable thing left, and it needs no
+   code, only patience.
+6. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence
+   rules) to turn "something moved" into "a person moved". `PixelMotionDetector` is the seam it
+   plugs into and `TriggerAudit` is the pattern for deciding whether to believe it.
+7. **A WebRTC relay** for the eight HEVC cameras, if their tiles are ever to move. **Held
+   deliberately, not forgotten:** it is the only remaining item that would add an external
+   process dependency *and* a transcode on the viewing path, and every other part of this
+   project has avoided both. That is the user's call to make, not a default to slide into.
 
-**Two things to be careful about:**
+**Three things to be careful about:**
 
 - **Nothing has been soak-tested beyond a couple of minutes.** Every verification run in this
-  document was 25-150 seconds. The keepalive, the retention loop and the supervisor restart
-  paths are all *designed* for the long run and none of them has actually had one.
+  document was 25-150 seconds, and the longest single recorder run was 150s. The keepalive, the
+  retention loop, the supervisor restart paths, the trigger audit's 10-minute grace and 6-hour
+  quiet window, and the live-stream linger are all *designed* for the long run and none of them
+  has had one. **A single overnight `run` would be worth more than the next feature.**
 - **Reolink cameras leak RTSP sessions, and it corrupts anything that does not defend against
-  it.** Found 2026-08-19 and now handled in `RtspClient`, but it is the sharpest edge on this
-  fleet — see "Reolink replays stale sessions" below before touching the streaming path.
+  it.** Found 2026-08-19 and now handled in `RtspClient` by locking onto one SSRC and always
+  sending TEARDOWN. It is the sharpest edge on this fleet — read "Reolink replays stale
+  sessions" below before touching the streaming path.
+- **Six cameras still need their encoder set by hand**, in their own web UIs: the four Reolinks
+  refuse ONVIF encoder writes outright, `.45` stores them without applying them, and `.27`
+  clamps. `config tune --verify` and the health page's `--wire` check both name them correctly;
+  nothing in CamWatch can fix them.
+
+**Still true and still unfixed from earlier sessions:** camera clocks are up to 21 years out and
+three cameras are years adrift, which makes multi-angle review impossible today (see "Clock drift
+is real"). The host is now a working NTP server; the cameras have not been pointed at it. `.17`
+is on a trivial default password that travels in URLs, and it is the one camera with real
+person/vehicle classification.
 
 ## Hard constraints
 
