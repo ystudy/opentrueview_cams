@@ -80,6 +80,14 @@ public sealed class ClipRecorder(
     public int EventsSeen { get; private set; }
     public int EventsIgnored { get; private set; }
 
+    /// <summary>
+    /// Events from the camera's <i>own</i> detector that were acted on - not the total, which
+    /// also counts external motion, ignored topics and replayed state. This is the only number
+    /// that answers "does this camera's detector actually work", so it is counted separately
+    /// rather than inferred from the others.
+    /// </summary>
+    public int OnvifTriggers { get; private set; }
+
     /// <summary>Property snapshots replayed on every subscribe; never a trigger.</summary>
     public int InitialStateEvents { get; private set; }
 
@@ -90,6 +98,13 @@ public sealed class ClipRecorder(
     public int EventPumpRestarts { get; private set; }
 
     public event Action<string>? Log;
+
+    /// <summary>
+    /// Raised when the camera's own detector produces a trigger. The seam <see cref="TriggerAudit"/>
+    /// listens on: a recorder is replaced on every restart, so the audit cannot simply read a
+    /// counter off one instance and expect it to survive the night.
+    /// </summary>
+    public event Action? OnvifTriggered;
 
     public async Task RunAsync(TimeSpan duration, CancellationToken ct = default)
     {
@@ -246,6 +261,9 @@ public sealed class ClipRecorder(
                 return;
             }
         }
+
+        OnvifTriggers++;
+        OnvifTriggered?.Invoke();
 
         // Trust our own clock, not the camera's. Camera clocks on this fleet were up to
         // 21 years out; a trigger timestamped from one of those would ask the pre-roll buffer

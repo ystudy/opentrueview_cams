@@ -36,6 +36,14 @@ public static class SelfTest
         SensorNoiseDoesNot();
         ALightingChangeIsSuppressed();
 
+        Console.WriteLine("\n== Trigger audit ==\n");
+
+        AWorkingDetectorEndsObservation();
+        ASilentDetectorIsCaughtAndTheObserverPromoted();
+        OneBurstIsNotEnoughToCondemnACamera();
+        AVerdictIsStatedOnce();
+        AQuietSceneIsNotAFault();
+
         Console.WriteLine("\n== Config and credentials ==\n");
 
         ConfigSurvivesARoundTrip();
@@ -337,6 +345,93 @@ public static class SelfTest
     }
 
     // ------------------------------------------------------------------ config
+
+    // ---------------------------------------------------------------- trigger audit
+    //
+    // The behaviour under test is a judgement about a camera, made from evidence, that changes
+    // what gets recorded. Both directions of being wrong are expensive: condemn a working
+    // detector and every camera on the fleet ends up running pixel detection it does not need;
+    // acquit a dead one and that camera records nothing, which is the failure this exists to end.
+
+    private static readonly DateTimeOffset Start = new(2026, 8, 19, 12, 0, 0, TimeSpan.Zero);
+
+    private static TriggerAudit NewAudit() => new(Start) { Grace = TimeSpan.FromMinutes(10) };
+
+    private static void AWorkingDetectorEndsObservation()
+    {
+        var audit = NewAudit();
+        audit.RecordOnvif();
+
+        var finding = audit.Assess(Start + TimeSpan.FromSeconds(30));
+
+        // Immediately, and without waiting out the grace period: a detector that has fired is
+        // real, and there is nothing left to check.
+        Check("a camera that reports motion is believed at once",
+            finding?.Verdict == TriggerVerdict.OnvifWorks);
+        Check("and its observer is stood down", !audit.StillObserving);
+        Check("without promoting pixel detection to a trigger", !audit.PixelTriggersClips);
+    }
+
+    private static void ASilentDetectorIsCaughtAndTheObserverPromoted()
+    {
+        var audit = NewAudit();
+        var at = Start;
+
+        // Three separate occasions, well apart, none of them reported by the camera.
+        for (var i = 0; i < 3; i++)
+        {
+            at = Start + TimeSpan.FromMinutes(4 * i);
+            for (var frame = 0; frame < 12; frame++) audit.RecordPixel(at + TimeSpan.FromSeconds(frame * 0.25));
+        }
+
+        Check("a burst of motion frames counts as one occasion, not twelve", audit.PixelBursts == 3,
+            $"bursts={audit.PixelBursts}");
+
+        var finding = audit.Assess(Start + TimeSpan.FromMinutes(11));
+
+        Check("a camera that reported none of it is called out",
+            finding?.Verdict == TriggerVerdict.OnvifSilent);
+        Check("and pixel detection starts cutting clips", audit.PixelTriggersClips);
+    }
+
+    private static void OneBurstIsNotEnoughToCondemnACamera()
+    {
+        var audit = NewAudit();
+        audit.RecordPixel(Start + TimeSpan.FromMinutes(1));
+
+        Check("one unreported occasion is not yet a verdict",
+            audit.Assess(Start + TimeSpan.FromMinutes(30)) is null);
+        Check("so the camera's own detector is still the trigger", !audit.PixelTriggersClips);
+    }
+
+    private static void AVerdictIsStatedOnce()
+    {
+        var audit = NewAudit();
+        for (var i = 0; i < 3; i++) audit.RecordPixel(Start + TimeSpan.FromMinutes(4 * i));
+
+        var first = audit.Assess(Start + TimeSpan.FromMinutes(11));
+        var again = audit.Assess(Start + TimeSpan.FromMinutes(12));
+        var later = audit.Assess(Start + TimeSpan.FromHours(9));
+
+        // Assess runs once a minute for as long as the recorder runs. A verdict repeated every
+        // minute until morning is noise, and noise is how the real line gets missed.
+        Check("a verdict is reported once and not restated",
+            first is not null && again is null && later is null);
+    }
+
+    private static void AQuietSceneIsNotAFault()
+    {
+        var audit = NewAudit();
+
+        Check("nothing moving is not yet worth mentioning",
+            audit.Assess(Start + TimeSpan.FromHours(1)) is null);
+
+        var finding = audit.Assess(Start + TimeSpan.FromHours(7));
+
+        Check("but an untested detector is said plainly after a long quiet spell",
+            finding?.Verdict == TriggerVerdict.NothingMoved);
+        Check("and a still scene never condemns the camera", !audit.PixelTriggersClips);
+    }
 
     private static void ConfigSurvivesARoundTrip()
     {

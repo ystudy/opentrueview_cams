@@ -27,9 +27,11 @@ public static class RunCommand
 {
     private static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(30);
 
+    private static readonly TimeSpan AuditInterval = TimeSpan.FromMinutes(1);
+
     private sealed record Plan(
         CameraConfig Cam, string Pass, bool Clips, bool Continuous,
-        bool OnvifMotion, bool PixelMotion, MotionBus Bus);
+        bool OnvifMotion, bool PixelMotion, MotionBus Bus, TriggerAudit? Audit);
 
     /// <summary>
     /// Carries motion from whatever noticed it to whatever should record it.
@@ -100,6 +102,7 @@ public static class RunCommand
         }
 
         tasks.Add(SweepLoopAsync(config, life.Token));
+        tasks.Add(AuditLoopAsync(plans, width, life.Token));
 
         await Task.WhenAll(tasks);
 
@@ -164,7 +167,18 @@ public static class RunCommand
 
             if (!clips && !continuous) continue;
 
-            plans.Add(new Plan(cam, pass, clips, continuous, onvifMotion, pixelMotion, new MotionBus()));
+            // The audit only makes sense where there is something to audit and something to
+            // audit it with: the camera's own detector is in use, and the observer is running
+            // alongside it. A camera pinned to one source has had its decision made by hand.
+            var audit = config.MotionModeFor(cam) == "auto" && onvifMotion && pixelMotion
+                ? new TriggerAudit(DateTimeOffset.UtcNow)
+                : null;
+
+            if (audit is not null)
+                Console.Error.WriteLine(
+                    $"  note {cam.Id}: trusting its own detector, and watching the substream to check that trust");
+
+            plans.Add(new Plan(cam, pass, clips, continuous, onvifMotion, pixelMotion, new MotionBus(), audit));
         }
 
         return plans;
@@ -247,7 +261,7 @@ public static class RunCommand
 
     private sealed class Tally
     {
-        public int Clips, Events, ClipRestarts;
+        public int Clips, Events, ClipRestarts, OnvifTriggers;
         public long ClipBytes;
 
         public int Segments, ContinuousRestarts, FramesNotWritten;
@@ -277,6 +291,27 @@ public static class RunCommand
             if (t.FramesNotWritten > 0)
                 Console.WriteLine($"                 ! {t.FramesNotWritten} substream frame(s) dropped - " +
                                   "the disk was below the free-space floor");
+        }
+
+        // What the audit concluded, for anyone reading the tail of a long run rather than
+        // watching it. The verdict that matters is the one against a camera: it is the answer
+        // to "why has this thing never recorded anything", and it is answered with evidence.
+        foreach (var plan in plans)
+        {
+            if (plan.Audit is not { } audit) continue;
+
+            var line = $"  {plan.Cam.Id,-14} trigger audit: ";
+
+            if (audit.OnvifTriggers > 0)
+                Console.WriteLine(line + $"its own detector fired {audit.OnvifTriggers}x - working");
+            else if (audit.PixelTriggersClips)
+                Console.WriteLine(line + $"! motion seen on {audit.PixelBursts} occasion(s), reported by the " +
+                                  $"camera 0 times. Pin it: config set {plan.Cam.Id} motionMode pixel");
+            else if (audit.PixelBursts > 0)
+                Console.WriteLine(line + $"motion seen on {audit.PixelBursts} occasion(s), camera reported none " +
+                                  "- not yet enough to call it");
+            else
+                Console.WriteLine(line + "nothing moved, so its detector is still untested");
         }
 
         // A camera that saw events, recorded no clips, and ignored a topic nothing recognises
@@ -321,6 +356,12 @@ public static class RunCommand
             void OnBusMotion(string reason) => recorder.ExternalMotion(reason);
             if (plan.PixelMotion) plan.Bus.Motion += OnBusMotion;
 
+            // The audit outlives the recorder, which is replaced on every restart, so it counts
+            // triggers as they happen rather than reading a total off an object that will be
+            // thrown away.
+            void OnOnvifTrigger() => plan.Audit?.RecordOnvif();
+            if (plan.Audit is not null) recorder.OnvifTriggered += OnOnvifTrigger;
+
             try
             {
                 await recorder.RunAsync(TimeSpan.MaxValue, ct);
@@ -328,9 +369,11 @@ public static class RunCommand
             finally
             {
                 if (plan.PixelMotion) plan.Bus.Motion -= OnBusMotion;
+                if (plan.Audit is not null) recorder.OnvifTriggered -= OnOnvifTrigger;
 
                 tally.Clips += recorder.Clips.Count;
                 tally.Events += recorder.EventsSeen;
+                tally.OnvifTriggers += recorder.OnvifTriggers;
                 tally.ClipBytes += recorder.Clips.Sum(c => c.Bytes);
 
                 foreach (var (topic, count) in recorder.NonTriggerTopics)
@@ -358,16 +401,35 @@ public static class RunCommand
             // motion. The detector consumes the frames already in hand, so enabling detection
             // adds no RTSP session and no camera password to any command line.
             PixelMotionDetector? detector = null;
-            Task analysis = Task.CompletedTask;
+            Task analysis = Task.CompletedTask, watch = Task.CompletedTask;
+
+            // An observer that has finished observing should stop costing anything. Its own
+            // token, so settling the question ends the FFmpeg subprocess without disturbing the
+            // substream recording it was reading from.
+            using var observing = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
             if (plan.PixelMotion)
             {
                 detector = new PixelMotionDetector(cam.View.Codec ?? "H264", config.PixelMotionFor(cam));
                 detector.Log += log;
-                detector.Motion += _ => plan.Bus.Raise("pixel");
+
+                detector.Motion += _ =>
+                {
+                    // Under audit the detector is an observer first: it witnesses, and only cuts
+                    // clips once the camera's own detector has been shown not to. Without an
+                    // audit it is the trigger, which is what a pinned mode asked for.
+                    if (plan.Audit is { } audit)
+                    {
+                        audit.RecordPixel(DateTimeOffset.UtcNow);
+                        if (!audit.PixelTriggersClips) return;
+                    }
+
+                    plan.Bus.Raise("pixel");
+                };
 
                 recorder.FrameReceived += detector.Push;
-                analysis = RunDetectorAsync(detector, log, ct);
+                analysis = RunDetectorAsync(detector, log, observing.Token);
+                watch = StopObservingWhenSettledAsync(plan, recorder, detector, observing, ct);
             }
 
             try
@@ -388,9 +450,66 @@ public static class RunCommand
 
                     detector.Dispose();
                     try { await analysis; } catch { }
+                    try { await watch; } catch { }
                 }
             }
         }, () => tally.ContinuousRestarts++);
+    }
+
+    /// <summary>
+    /// Waits until the audit has settled the question this observer was asked, then shuts it
+    /// down. Only one verdict ends observation - the camera's own detector fired - because the
+    /// other outcomes all leave the observer doing a job.
+    /// </summary>
+    private static async Task StopObservingWhenSettledAsync(
+        Plan plan, ContinuousRecorder recorder, PixelMotionDetector detector,
+        CancellationTokenSource observing, CancellationToken ct)
+    {
+        if (plan.Audit is not { } audit) return;
+
+        try
+        {
+            while (audit.StillObserving) await Task.Delay(AuditInterval, ct);
+        }
+        catch (OperationCanceledException) { return; }
+
+        recorder.FrameReceived -= detector.Push;
+        detector.Dispose();
+        observing.Cancel();
+    }
+
+    /// <summary>
+    /// Asks each audit, once a minute, whether it has anything to say yet. Cheap by
+    /// construction: an audit that has already reached a verdict answers null forever after, so
+    /// a finding is stated once rather than restated every minute until morning.
+    /// </summary>
+    private static async Task AuditLoopAsync(List<Plan> plans, int width, CancellationToken ct)
+    {
+        var audited = plans.Where(p => p.Audit is not null).ToList();
+        if (audited.Count == 0) return;
+
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(AuditInterval, ct);
+
+                foreach (var plan in audited)
+                {
+                    if (plan.Audit!.Assess(DateTimeOffset.UtcNow) is not { } finding) continue;
+
+                    var mark = finding.Verdict == TriggerVerdict.OnvifSilent ? "!" : " ";
+
+                    Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {plan.Cam.Id.PadRight(width)}  " +
+                                      $"audit{mark} {finding.Message}");
+
+                    if (finding.Verdict == TriggerVerdict.OnvifSilent)
+                        Console.WriteLine($"{new string(' ', width + 20)}" +
+                                          $"pin it with: config set {plan.Cam.Id} motionMode pixel");
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
     }
 
     /// <summary>

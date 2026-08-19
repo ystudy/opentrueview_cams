@@ -228,23 +228,32 @@ public sealed record CamWatchConfig
     public bool ContinuousEnabledFor(CameraConfig cam) =>
         cam.Tuning?.Continuous ?? Defaults.Continuous ?? true;
 
+    public string MotionModeFor(CameraConfig cam) =>
+        (cam.Tuning?.MotionMode ?? Defaults.MotionMode ?? "auto").ToLowerInvariant();
+
     /// <summary>
     /// Resolves where this camera's motion triggers come from. <c>auto</c> is answered from
     /// what the camera actually offers, which is the whole point: the fleet is not uniform and
     /// the config should not have to be edited camera by camera to say so.
     /// </summary>
+    /// <remarks>
+    /// Under <c>auto</c> the pixel detector runs even when the camera has an event service, but
+    /// as an <b>observer</b> - see <see cref="TriggerAudit"/>. "Has an event service" was never
+    /// evidence that a camera reports motion, and on this fleet it is wrong for four of fourteen.
+    /// So <c>auto</c> now checks rather than assumes, and this pair says which sources <i>run</i>;
+    /// whether the observer's findings reach the recorder is the audit's call.
+    /// </remarks>
     public (bool Onvif, bool Pixel) MotionSourcesFor(CameraConfig cam)
     {
-        var mode = (cam.Tuning?.MotionMode ?? Defaults.MotionMode ?? "auto").ToLowerInvariant();
         var hasEvents = cam.EventsUrl is not null;
 
-        return mode switch
+        return MotionModeFor(cam) switch
         {
             "off" => (false, false),
             "onvif" => (hasEvents, false),
             "pixel" => (false, true),
             "both" => (hasEvents, true),
-            _ => (hasEvents, !hasEvents)   // auto
+            _ => (hasEvents, true)   // auto: watch, and check the watcher
         };
     }
 

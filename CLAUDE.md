@@ -14,7 +14,7 @@ Two deliverables:
 Last updated **2026-08-19**. Everything below this section is the accumulated detail; this is
 the state of play.
 
-**Two projects.** `CamWatch.Probe` is the recorder and its CLI (30 files). `CamWatch.Web` is
+**Two projects.** `CamWatch.Probe` is the recorder and its CLI (31 files). `CamWatch.Web` is
 the settings page and live wall. About 9,300 lines total, zero NuGet dependencies.
 
 **Working and verified against the live fleet:**
@@ -28,7 +28,7 @@ the settings page and live wall. About 9,300 lines total, zero NuGet dependencie
 | Two-clock retention | clips 30 days, continuous 14 days, verified |
 | Live wall + settings UI | `dotnet run --project CamWatch.Web` → http://127.0.0.1:5087 |
 | **Live video on the wall** | **6 of 14 cameras, MSE over WebSocket, verified at 1.000x wall clock with zero dropped frames** |
-| Self-test | **34 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **47 checks, all passing** — `dotnet run -- selftest` |
 
 **Fleet state right now:**
 
@@ -36,15 +36,17 @@ the settings page and live wall. About 9,300 lines total, zero NuGet dependencie
   real recordings, safe to delete if unwanted.
 - **8 of 14 cameras are at a 1.0s keyframe interval.** Six refused: the four Reolinks and
   `.45` silently ignored the write, `.27` clamped to ~1.3s. Those six need their own web UI.
-- The four Reolinks are on `motionMode pixel`; everything else uses its own ONVIF events.
+- The four Reolinks are pinned to `motionMode pixel`; the other ten are `auto`, which now audits
+  each camera's own detector against pixel detection rather than trusting it.
 - **Blue Iris is still running, deliberately** — it is a development asset, not a conflict.
 
 **Next, in the order that makes sense:**
 
 1. ~~MSE live video for the H.264 cameras.~~ **Done 2026-08-19** — and it covers **six**
    cameras, not the four expected. See the live-video section.
-2. **Motion trigger auto-detection** (next-step 18) — notice a camera that has delivered zero
-   events for a long window and say so, instead of `auto` guessing from what it advertises.
+2. ~~Motion trigger auto-detection.~~ **Done 2026-08-19** — `auto` now audits the camera's own
+   detector against pixel detection and promotes the observer when the camera is shown to be
+   silent. See "Trigger source selection". What remains of next-step 18 is the ONNX tier.
 3. **Clip index + thumbnails** (next-step 13). The index is the product, not the files.
 4. Remaining settings pages: cameras add/remove, passwords, trigger topics, encoder controls.
 5. **A WebRTC relay** for the eight HEVC cameras, if their tiles are ever to move. Everything
@@ -528,9 +530,60 @@ configuration accepts writes and ignores them. `auto` cannot tell that apart fro
 detector, so it is set explicitly rather than guessed. Treat a Reolink's ONVIF surface as
 read-only and largely decorative; the RTSP stream is the only part of it that is real.
 
-`auto` still has the gap: it picks ONVIF whenever an event service exists. The honest fix is
-not to infer from what a camera advertises but to notice at runtime that a camera with clips
-enabled has delivered zero recordable events over a long window, and say so — next-step 18.
+**`auto` now checks rather than assumes** — built 2026-08-19 as `TriggerAudit`, and it is what
+closes next-step 18. It used to answer "does this camera have an event service" and treat yes as
+"this camera reports motion". That is wrong for four of fourteen here, and it produces the
+quietest failure the system has: a camera streaming perfectly, subscribed successfully,
+recording no clips at all, night after night, with nothing anywhere to say so. The Reolinks were
+found by hand.
+
+**The instrument is pixel detection, and that is the whole idea.** Counting zero events proves
+nothing on its own — a camera watching an empty corridor at 3am is *supposed* to report nothing.
+What separates a broken detector from a still scene is a second, independent opinion about
+whether anything moved, and we already have one running on the substream the continuous recorder
+is pulling anyway. So under `auto` the pixel detector runs as an **observer**: it witnesses and
+does not cut clips. Then:
+
+| Evidence | Verdict | What happens |
+|---|---|---|
+| The camera's own detector fires, ever | `OnvifWorks` | Immediately. The observer is **stood down** — nothing left to check. |
+| 3+ separate occasions of motion, none of them reported, after a 10-minute grace | `OnvifSilent` | The observer is **promoted to a trigger** for the rest of the run, and the run says what to pin. |
+| Nothing at all for 6 hours | `NothingMoved` | Said once. Not a fault — but that detector has still never been tested. |
+| Anything less | — | Keep watching, say nothing. |
+
+Occasions, not frames: the detector fires several times a second while something is moving, so
+one person crossing the view is one piece of evidence and not twelve.
+
+It is the same rule that already governs the codec, the dimensions and the keyframe interval on
+this fleet, applied one layer further out: **ONVIF is a statement of intent, and only something
+measured settles it.** The promotion is deliberate — recording nothing is a worse outcome than
+recording more than expected, and it is justified by measurement rather than by advertisement.
+It is deliberately **not** written back to `camwatch.json`: that is a standing decision about the
+site, so the run says loudly what to pin and leaves the pinning to whoever runs it.
+
+**What it costs, measured:** an observer is **~0.8% of one core** (four of them consumed 0.9 CPU
+seconds over 30 seconds of wall clock). Ten would be under a tenth of a core, which is why the
+observers start eagerly rather than being deferred until the grace period expires — the
+complexity of starting and stopping detectors inside the recording supervisor is not worth
+saving that.
+
+Two things to know when testing it: a `run --for <secs>` shorter than the 10-minute grace can
+never reach a verdict against a camera, by design; and the observer decodes **HEVC substreams
+too**, so the audit covers the whole fleet and not only the H.264 cameras.
+
+Verified on live hardware, `run cam-22 cam-26 --for 150`:
+
+- `.26`'s own detector fired at 76s → clip with 10.8s of pre-roll → at the next audit tick,
+  `audit  its own detector fired, so it is real - pixel observation stopped`. Summary:
+  `trigger audit: its own detector fired 8x - working`.
+- `.22` saw nothing move and reported nothing: `trigger audit: nothing moved, so its detector is
+  still untested` — which is the honest answer, not a clean bill of health.
+- `.32`, pinned to `pixel`, gets no audit at all and behaves exactly as before. A mode set by
+  hand is a decision already made.
+
+The decision rules are pinned by the self-test in both directions, because both ways of being
+wrong are expensive: condemn a working detector and the whole fleet runs pixel detection it does
+not need; acquit a dead one and that camera goes on recording nothing.
 
 ### Verified end to end on live hardware, 2026-08-19
 
@@ -794,9 +847,13 @@ argv, which is world-readable in the process list.
   segment**, not per run, or a recorder up for a month files everything under the day it
   started and retention-by-directory has nothing to work with. It prints the storage
   consequences of the plan before it starts, because that is the number the admin owns.
-- `SelfTest.cs` — 24 checks; should still become a real test project. Now covers the event
-  classifier both ways, config round-tripping, override precedence, DPAPI round-trip, and
-  retention's blast radius.
+- `TriggerAudit.cs` — decides at runtime whether a camera's own detector actually works, using
+  pixel detection as the instrument, and promotes the observer to a trigger when the camera is
+  shown to be silent. Pure and clock-injected, so the self-test can drive nine hours through it
+  in a millisecond. See "Trigger source selection".
+- `SelfTest.cs` — 47 checks; should still become a real test project. Now covers the event
+  classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
+  retention's blast radius, and the trigger audit's verdicts in both directions.
 
 `CamWatch.Web` is three files plus two pages, and it project-references the recorder so there is
 one implementation of everything, never two:
@@ -1273,11 +1330,18 @@ set every camera's TZ to the property's actual zone rather than the factory CST+
     **wire**, never from the ONVIF readback, or the page will confidently show a 1s GOP on a
     camera sending 4s.
 
-18. **Finish motion trigger selection.** `auto` cannot yet tell a camera that advertises a
-    motion topic from one that actually fires it, so the four Reolinks need `motionMode pixel`
-    set by hand. Detect silence at runtime and report it. Then the ONNX tier (YOLOX / NanoDet /
-    MobileNet-SSD under ONNX Runtime, per the licence constraints) to turn "something moved"
-    into "a person moved" - the pixel detector is the seam it plugs into.
+18. ~~Finish motion trigger selection.~~ **Done 2026-08-19** as `TriggerAudit`. `auto` can now
+    tell a camera that advertises a motion topic from one that actually fires it, because it
+    stops asking the camera and measures instead: the pixel detector runs as an observer, and a
+    camera that never reports motion the observer plainly saw is called out and overruled. The
+    four Reolinks no longer *need* `motionMode pixel` set by hand — the pin is now a way to skip
+    the audit, not the only way to get clips. See "Trigger source selection" for the rules, the
+    measured cost and the live verification.
+
+    **Still outstanding: the ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per
+    the licence constraints) to turn "something moved" into "a person moved". The pixel detector
+    is the seam it plugs into, and the audit is the second seam: the same "witness, then decide"
+    shape works for a classifier that says the moving thing was a cat.
 
 ## Operational cautions
 
