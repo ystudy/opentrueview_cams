@@ -8,7 +8,8 @@ namespace CamWatch.Probe;
 public sealed class RtspException(string message) : Exception(message);
 
 /// <summary>One RTP packet as it arrived, already stripped of its interleaving frame.</summary>
-public readonly record struct RtpPacket(int Channel, byte[] Payload, bool Marker, uint Timestamp, ushort Sequence);
+public readonly record struct RtpPacket(
+    int Channel, byte[] Payload, bool Marker, uint Timestamp, ushort Sequence, uint Ssrc = 0);
 
 public sealed record RtspResponse(int Status, string Reason, Dictionary<string, string> Headers, string Body)
 {
@@ -46,6 +47,7 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
     private CancellationTokenSource? _keepaliveCts;
     private Task? _keepaliveLoop;
     private string[] _publicMethods = [];
+    private uint? _source;
 
     /// <summary>Session timeout the camera asked for, from the SETUP response.</summary>
     public TimeSpan SessionTimeout => _sessionTimeout;
@@ -54,6 +56,17 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
     public string KeepaliveMethod { get; private set; } = "OPTIONS";
 
     public int KeepalivesSent { get; private set; }
+
+    /// <summary>The SSRC this session locked onto, once media has started arriving.</summary>
+    public uint? Source => _source;
+
+    /// <summary>
+    /// Packets discarded because they belonged to a different synchronisation source than the
+    /// one this session locked onto. Non-zero means the camera is multiplexing other sessions'
+    /// streams onto this connection - see ReadPacketsAsync. Worth surfacing rather than hiding,
+    /// because it is a sign that sessions are being left behind somewhere.
+    /// </summary>
+    public int ForeignPackets { get; private set; }
     public Uri Url { get; } = url;
     public string? SessionId => _session;
 
@@ -225,7 +238,28 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
 
             if (channel != 0 || length < 12) continue;   // channel 1 is RTCP; ignore it
 
-            if (ParseRtp(buf, channel) is { } packet) yield return packet;
+            if (ParseRtp(buf, channel) is not { } packet) continue;
+
+            // RFC 3550: an RTP session carries one synchronisation source, and every packet of
+            // one stream shares its SSRC and its timestamp base. Lock onto the first source seen
+            // and drop anything else.
+            //
+            // This is not theoretical tidiness. **Reolink sends every RTP stream it still has
+            // registered down the newest interleaved connection**, so after a few reconnects a
+            // single session delivers two, three or five interleaved copies of the same video,
+            // each with its own random timestamp base. Fed into one depacketiser they assemble
+            // into frames whose timestamps leap by hours between neighbours - which is exactly
+            // what a recorder bakes into a file as real timing. Measured on `.25` and `.32`:
+            // three SSRCs, identical frame sizes, three unrelated clocks.
+            //
+            // The failure is quiet and it is worst where it matters most: every reconnect is a
+            // transient the supervisor is designed to absorb, so the camera most likely to be
+            // corrupted is the one that has been dropping and recovering all night.
+            _source ??= packet.Ssrc;
+
+            if (packet.Ssrc != _source) { ForeignPackets++; continue; }
+
+            yield return packet;
         }
     }
 
@@ -242,6 +276,7 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
 
         var sequence = (ushort)((buf[2] << 8) | buf[3]);
         var timestamp = (uint)((buf[4] << 24) | (buf[5] << 16) | (buf[6] << 8) | buf[7]);
+        var ssrc = (uint)((buf[8] << 24) | (buf[9] << 16) | (buf[10] << 8) | buf[11]);
 
         var offset = 12 + csrcCount * 4;
         if (offset > buf.Length) return null;
@@ -254,7 +289,7 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
             if (offset > buf.Length) return null;
         }
 
-        return new RtpPacket(channel, buf[offset..], marker, timestamp, sequence);
+        return new RtpPacket(channel, buf[offset..], marker, timestamp, sequence, ssrc);
     }
 
     // ---------------------------------------------------------------- plumbing
@@ -291,8 +326,36 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
 
         await WriteRequestAsync(method, target, headers, ct);
 
-        var head = await ReadHeaderBlockAsync(stream, null, ct);
+        // Media can arrive *before* the reply, which is the mirror image of the case the packet
+        // reader already handles. Reolink starts pushing interleaved RTP for a session it still
+        // believes in as soon as the connection opens, so a DESCRIBE or PLAY reply arrives behind
+        // a wall of binary. Reading it as a status line yields "PLAY failed: 0" followed by a
+        // screenful of rubbish - a camera that is working perfectly, reported as broken.
+        var first = await SkipInterleavedAsync(stream, ct);
+
+        var head = await ReadHeaderBlockAsync(stream, first, ct);
         return await FinishResponseAsync(stream, head, ct);
+    }
+
+    /// <summary>
+    /// Consumes any interleaved media frames sitting in front of an RTSP reply and returns the
+    /// first byte that is not one. The packets are discarded: they belong to a session that is
+    /// not ours, and until PLAY returns there is nothing that could decode them anyway.
+    /// </summary>
+    private static async Task<byte> SkipInterleavedAsync(NetworkStream stream, CancellationToken ct)
+    {
+        while (true)
+        {
+            var b = await ReadByteAsync(stream, ct);
+            if (b != 0x24) return b;
+
+            await ReadByteAsync(stream, ct);                    // channel
+            var hi = await ReadByteAsync(stream, ct);
+            var lo = await ReadByteAsync(stream, ct);
+
+            var discard = new byte[(hi << 8) | lo];
+            await ReadExactlyAsync(stream, discard, ct);
+        }
     }
 
     /// <summary>

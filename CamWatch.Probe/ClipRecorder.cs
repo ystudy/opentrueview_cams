@@ -444,6 +444,13 @@ public sealed class ClipRecorder(
             }
 
             await client.TeardownAsync(CancellationToken.None);
+
+            // A camera replaying other sessions' streams onto ours is worth saying out loud. It
+            // is silent otherwise, and the frames it injects are the kind that end up in a file
+            // as real timing - see RtspClient.ReadPacketsAsync.
+            if (client.ForeignPackets > 0)
+                Log?.Invoke($"warning: dropped {client.ForeignPackets} RTP packets from other " +
+                            "sources - this camera is replaying stale sessions onto our connection");
         }
     }
 
