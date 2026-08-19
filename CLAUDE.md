@@ -15,7 +15,7 @@ Last updated **2026-08-19**. Everything below this section is the accumulated de
 the state of play.
 
 **Two projects.** `CamWatch.Probe` is the recorder and its CLI (30 files). `CamWatch.Web` is
-the settings page and live wall. About 8,900 lines total, zero NuGet dependencies.
+the settings page and live wall. About 9,300 lines total, zero NuGet dependencies.
 
 **Working and verified against the live fleet:**
 
@@ -27,12 +27,13 @@ the settings page and live wall. About 8,900 lines total, zero NuGet dependencie
 | Pixel motion detection | verified producing real clips on `.20` and `.25` |
 | Two-clock retention | clips 30 days, continuous 14 days, verified |
 | Live wall + settings UI | `dotnet run --project CamWatch.Web` → http://127.0.0.1:5087 |
+| **Live video on the wall** | **6 of 14 cameras, MSE over WebSocket, verified at 1.000x wall clock with zero dropped frames** |
 | Self-test | **34 checks, all passing** — `dotnet run -- selftest` |
 
 **Fleet state right now:**
 
-- Footage root is `V:\CamWatch`. It holds **~104 MB of test footage** from this session's
-  verification runs — real recordings, safe to delete if unwanted.
+- Footage root is `V:\CamWatch`. It holds **~105 MB of test footage** from verification runs —
+  real recordings, safe to delete if unwanted.
 - **8 of 14 cameras are at a 1.0s keyframe interval.** Six refused: the four Reolinks and
   `.45` silently ignored the write, `.27` clamped to ~1.3s. Those six need their own web UI.
 - The four Reolinks are on `motionMode pixel`; everything else uses its own ONVIF events.
@@ -40,20 +41,23 @@ the settings page and live wall. About 8,900 lines total, zero NuGet dependencie
 
 **Next, in the order that makes sense:**
 
-1. **MSE live video for the four H.264 Reolinks** (next-step 17). Every piece exists; it is
-   less bandwidth than their snapshot polling and needs no new dependency.
+1. ~~MSE live video for the H.264 cameras.~~ **Done 2026-08-19** — and it covers **six**
+   cameras, not the four expected. See the live-video section.
 2. **Motion trigger auto-detection** (next-step 18) — notice a camera that has delivered zero
    events for a long window and say so, instead of `auto` guessing from what it advertises.
 3. **Clip index + thumbnails** (next-step 13). The index is the product, not the files.
 4. Remaining settings pages: cameras add/remove, passwords, trigger topics, encoder controls.
+5. **A WebRTC relay** for the eight HEVC cameras, if their tiles are ever to move. Everything
+   else is done; this is the only remaining gap on the wall.
 
 **Two things to be careful about:**
 
-- **There is no version control.** ~8,900 lines and a fleet config live only on this disk, and
-  `camwatch-src.zip` is a stale snapshot. `git init` before the next substantial change.
 - **Nothing has been soak-tested beyond a couple of minutes.** Every verification run in this
   document was 25-150 seconds. The keepalive, the retention loop and the supervisor restart
   paths are all *designed* for the long run and none of them has actually had one.
+- **Reolink cameras leak RTSP sessions, and it corrupts anything that does not defend against
+  it.** Found 2026-08-19 and now handled in `RtspClient`, but it is the sharpest edge on this
+  fleet — see "Reolink replays stale sessions" below before touching the streaming path.
 
 ## Hard constraints
 
@@ -247,12 +251,17 @@ its current footage.
 Built 2026-08-19, at `/` in `CamWatch.Web` (settings moved to `/settings.html`). All 14 cameras
 on one page, tiles on the substream, click to expand onto the main stream.
 
-**It shows stills, not video, and that is a deliberate choice rather than a shortcut.** Ten of
-the fourteen cameras are HEVC on every profile, and browser H.265 playback rides on hardware
-decode this fleet's viewers may not have — the recorder already proved that by producing a
-valid HEVC file that FFmpeg decoded perfectly and Chromium refused. A snapshot comes from the
-camera's own JPEG encoder, so it works on **every** camera regardless of codec, needs no relay,
-no transcoding and no new dependency. Full-motion live view is still the WebRTC relay's job.
+**It is now video where the browser can decode the substream and stills everywhere else** — six
+cameras and eight, respectively. The stills half is described here; the video half is the next
+section. The two are not alternatives, they are layers: **every** tile starts on stills and only
+switches to video once a frame has actually been decoded, so a tile is never blank and a failure
+in the video path degrades rather than breaks.
+
+**Why stills remain the floor.** Ten of the fourteen cameras are HEVC on every profile, and
+browser H.265 playback rides on hardware decode this fleet's viewers may not have — the recorder
+already proved that by producing a valid HEVC file that FFmpeg decoded perfectly and Chromium
+refused. A snapshot comes from the camera's own JPEG encoder, so it works on **every** camera
+regardless of codec, needs no relay, no transcoding and no new dependency.
 
 Two things found while building it, both of which would have gone unnoticed:
 
@@ -317,6 +326,132 @@ Incidental: `.17`'s event service is again answering `ter:BlockedThreadUpperLimi
 subscriptions, exactly as documented. The backoff behaved (20s, then 40s) and **the continuous
 tier kept recording throughout** — which is the independent-supervision design doing its job.
 That camera most likely needs a power cycle.
+
+## Live video, without a relay and without transcoding
+
+Built 2026-08-19, `CamWatch.Web/LiveStream.cs` plus the MSE client in `index.html`. This is
+next-step 17's hybrid, and it is the recorder's own pipeline pointed at a socket instead of a
+file: `RtspClient` → `H264Depacketiser` → `Fmp4Writer` → WebSocket → MediaSource. **No new
+dependency, no relay process, no transcode anywhere** — the camera encodes and the browser
+decodes, exactly as the no-transcode rule requires.
+
+**It covers six cameras, not the four expected.** The plan said "the four Reolinks"; in fact
+`ProfilePicker` had already chosen H.264 *view* profiles for `.21` (1280x720) and `.24` (704x480)
+back at config time, because those genuinely are the best sub-720p streams those units offer.
+CLAUDE.md had recorded that six cameras *could* offer H.264 — what was not noticed is that the
+config already pinned it. **The capability was sitting in `camwatch.json` unused.** Worth a
+general lesson: before building a feature for a subset, read what the config already decided.
+
+Measured on the live fleet, all six playing at once for 25 seconds:
+
+| Camera | Stream | Timeline vs wall clock | fps | Dropped | Latency |
+|---|---|---|---|---|---|
+| `.21` | 1280x720 | **1.000x** | 20.1 | **0** | 0.09s |
+| `.24` | 704x480 | **1.000x** | 7.9 | **0** | 0.82s |
+| `.32` | 640x352 | **1.000x** | 7.0 | **0** | 1.48s |
+| `.20` | 640x352 | **1.000x** | 4.0 | **0** | 2.60s |
+| `.25` | 640x352 | **1.000x** | 4.0 | **0** | 2.41s |
+| `.31` | 640x352 | **1.000x** | 4.0 | **0** | 2.23s |
+
+Latency tracks the GOP: the Reolinks' substreams run a 4.0s keyframe interval (not the 2.5s the
+config records for their *main* stream) and a new viewer cannot start before one arrives.
+
+The pictures were checked against the camera's *own* JPEG through the stills path — two entirely
+independent routes off the same camera — and correlate **0.80-0.95**. That is a stronger check
+than a screenshot: it proves the video is the scene it claims to be, not merely that something
+decoded.
+
+Load went **down**. The wall's snapshot rate fell from ~8.7/sec to **4.4/sec** because six
+cameras stopped being polled, and `.32`'s video costs **161 kbps** — less than polling its
+snapshots did, with no JPEG encode asked of the camera at all.
+
+Four design points, each of which was paid for during the build:
+
+- **One RTSP session per camera, however many people are watching.** Verified: three viewers of
+  `.32` opened together each received byte-identical streams (296,434 bytes, 91 messages) within
+  30 ms of each other. This is not an optimisation — every camera already carries two sessions
+  from Blue Iris plus up to two from the recorder, and a session per browser tab is how a wall
+  left open on three screens starts costing recording frames.
+- **One frame is deliberately held back.** A sample's duration is only knowable once the *next*
+  frame's RTP timestamp arrives. `Fmp4Writer.WriteFragment` grew an optional `nextRtpTimestamp`
+  for this; without it a single-frame fragment falls back to a flat 25 fps and a 4 fps camera's
+  timeline runs six times too fast. The cost is one frame of latency and the gain is the 1.000x
+  column above.
+- **Stills underneath, always, and video only once a frame has decoded.** The lesson from the
+  recorder applies directly here: `canPlayType('...hvc1...')` returned **"probably"** on the very
+  host that then failed to decode. So the switch to video is driven by `timeupdate` actually
+  advancing, never by a capability query, and `video.onerror` puts the tile straight back on
+  stills.
+- **Refusals distinguish "not yet" from "never".** An HEVC camera is refused with `fatal: true`
+  and the page stops trying; a dropped session is not, and the page reconnects with backoff.
+  Verified: `.22`, `.26` and `.45` each close cleanly with
+  `"H265 cannot be decoded by the browser; showing stills."`
+
+Expanding a tile offers both, because neither wins outright: **video** is the substream moving at
+640x352, **still** is the main stream at 2560x1440 once a second. Motion is what you expand for
+most of the time; detail is what you expand for when you are trying to read something. The
+expanded viewer is a second subscriber on the *same* session, so it costs the camera nothing.
+
+### Reolink replays stale sessions, and it silently corrupts recordings
+
+This is the most important finding of the session, and it is **not** confined to the live path —
+it was a live bug in `RtspClient` that any recorder reconnect could hit.
+
+**What happens.** A Reolink that still believes in an earlier RTSP session sends that session's
+RTP down the *newest* interleaved TCP connection. Measured on `.25` and `.32`: one connection
+delivering **three** simultaneous RTP streams, identical frame sizes, three unrelated random
+timestamp bases, each advancing correctly at 4 fps. Earlier in the session `.20` was delivering
+**five**. The count grows with every connection that is not torn down cleanly.
+
+**Why it is dangerous.** Fed into one depacketiser they assemble into a plausible-looking frame
+sequence whose neighbours' timestamps differ by *hours* — observed sample durations of 950,485,683
+and 872,832,240 ticks, i.e. ~10,500 seconds each, between frames a quarter of a second apart. The
+recorder bakes RTP timestamps into the file as real timing, on purpose, so this lands in the MP4
+as truth. Nothing throws. Nothing looks broken until someone plays the clip.
+
+And it is worst exactly where it matters: **every reconnect is a transient the supervisor is
+designed to absorb**, so the camera most likely to be corrupted is the one that has been dropping
+and recovering all night.
+
+**Two fixes, both in the shared client:**
+
+1. **Lock onto one SSRC.** RFC 3550 says an RTP session carries one synchronisation source;
+   `RtspClient.ReadPacketsAsync` now takes the first SSRC it sees and drops the rest, counting
+   them in `ForeignPackets`. Both recorders report a non-zero count rather than swallowing it —
+   a camera doing this is a fact the operator should be told, not a detail to absorb silently.
+2. **Send TEARDOWN.** Closing the socket is not enough; the session stays registered and the
+   camera replays it onto the next connection. The recorders already did this; the new live path
+   did not, which is what created the mess that exposed the bug. *We were causing it.*
+
+**A third bug fell out of the same behaviour, and it is the more general one.** CLAUDE.md already
+recorded that "RTSP messages can arrive interleaved with media, so the reader must consume a whole
+message". **The mirror case is also real: media can arrive in front of an RTSP reply.** A Reolink
+pushes RTP for its stale session as soon as the connection opens, so `DESCRIBE` and `PLAY` were
+reading binary as a status line and reporting `PLAY failed: 0 <a screenful of rubbish>RTSP/1.0 200
+OK` — a camera answering **200 OK**, reported as broken. `SendOnceAsync` now skips any interleaved
+frames sitting in front of a reply. Treat the two directions as one rule: **on an interleaved
+connection, either kind of data can precede the other, and both readers must skip what they are
+not looking for.**
+
+Verified after the fixes: all six cameras play, `record` on `.20`'s substream wrote 88 frames and
+FFmpeg decoded **88 with no errors**, and the self-test still passes.
+
+### A status-line convenience took the whole wall down
+
+Found the same day, in code that predated all of this. `SnapshotProxy` measures service time per
+*variant* — `{id}|{main|sub}|{width}` — because a camera answers a 480 px substream tile and a
+full-size main-stream expansion at very different speeds. `PollIntervalsMs()` folded those keys
+back to `{id}` with `ToDictionary`, **which throws on a duplicate key**.
+
+So the first time anyone expanded a tile, that camera gained a second variant, and because the
+dictionary was rebuilt on *every* snapshot request, **every camera's snapshot began returning 500**
+— the entire wall went dark, not just the expanded tile. Replaced with
+`PollAfterMs(id, main, width)`, which answers for the exact request being served. The header is
+more honest too: `.17` now reports 200 ms for its substream and 655 ms for its main stream, a
+distinction the per-camera map could not express even when it was not throwing.
+
+Two general shapes worth keeping: *a nicety must not be able to break the picture*, and *an
+aggregation that discards a key is a bug waiting for the second key to arrive.*
 
 ## Motion detection for cameras that report none
 
@@ -542,9 +677,15 @@ argv, which is world-readable in the process list.
   that bite: a 401 on the first request is normal (the camera is announcing its scheme, not
   refusing), and RTSP messages can arrive *interleaved with media*, so the reader must consume
   a whole message when a frame does not begin with `$` or the next read lands mid-header.
+  **The mirror case is equally real and cost a session to find: media can arrive in front of an
+  RTSP *reply*, so `SendOnceAsync` skips interleaved frames before reading a status line.** One
+  rule, both directions.
   It also keeps the session alive: `GET_PARAMETER` (or `OPTIONS`) every half-timeout, on its
   own task, writes serialised behind a lock. **Dahua cameras drop the stream at ~83s without
   this**; Hikvision and Reolink do not, which is exactly why it is easy to miss.
+  Finally it **locks onto one SSRC** and counts what it drops in `ForeignPackets`, because
+  Reolink multiplexes stale sessions onto the newest connection and the result is a file with
+  hours of drift baked into it. See the live-video section; this is the sharpest edge here.
 - `Sdp.cs` — enough of RFC 4566 to get the codec, clock rate, control URL and out-of-band
   parameter sets. H.264 packs those into one `sprop-parameter-sets`; H.265 splits them across
   `sprop-vps` / `sprop-sps` / `sprop-pps`.
@@ -577,6 +718,10 @@ argv, which is world-readable in the process list.
     has to be built once to learn its own length before the offset can be filled in.
   - Sample durations come from **RTP timestamps**, not arrival times, or network jitter gets
     baked into the file as real timing.
+  - The *last* sample of a fragment has no successor to measure against, so it reuses the
+    previous interval — right to within a frame when recording, and wrong by 6x for a live
+    single-frame fragment, which is why `WriteFragment` takes an optional `nextRtpTimestamp`.
+    Recording never has that value; the live path holds a frame back precisely to have it.
 - `ClipRecorder.cs` — the recorder proper: ONVIF events on one task, RTSP frames on another,
   producing motion-triggered clips that begin before their own trigger. Design points:
   - **All clip state is mutated only on the frame loop.** The event task does nothing but
@@ -652,6 +797,16 @@ argv, which is world-readable in the process list.
 - `SelfTest.cs` — 24 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip, and
   retention's blast radius.
+
+`CamWatch.Web` is three files plus two pages, and it project-references the recorder so there is
+one implementation of everything, never two:
+
+- `Program.cs` — the endpoints. Loopback-bound on purpose (see item 16).
+- `SnapshotProxy.cs` — the stills path: per-camera pacing, a 900 ms cache, FFmpeg downscaling as
+  a subprocess, and snapshot URIs resolved at runtime so `.17`'s plaintext password never
+  reaches disk.
+- `LiveStream.cs` — the video path: one RTSP session per camera fanned out to N WebSocket
+  viewers as fragmented MP4. See the live-video section for what it cost to get right.
 
 ## Network notes
 
@@ -1079,28 +1234,23 @@ set every camera's TZ to the property's actual zone rather than the factory CST+
     Still to add: cameras add/remove, password entry, trigger topics and object classes, the
     `config tune` encoder controls, and a health view.
 
-17. **Web viewer — live wall done 2026-08-19 as stills** (see the live wall section). All 14
+17. **Web viewer — live wall done 2026-08-19, and the MSE half done the same day.** All 14
     cameras on one page, paced per camera, cached and downscaled server-side, click-to-expand
-    onto the main stream.
+    onto the main stream. See "The live wall" and "Live video, without a relay" above.
 
-    **Next, and the right answer to "why not real video": a hybrid, because the fleet splits
-    cleanly in two.**
+    ~~The hybrid: MSE where the substream is H.264, stills elsewhere.~~ **Done.** It landed on
+    **six** cameras rather than the four planned, because `.21` and `.24` already had H.264 view
+    profiles pinned in the config. Verified at 1.000x wall clock, zero dropped frames, and it
+    *reduced* the wall's load on the fleet. It also found the Reolink stale-session bug, which
+    was corrupting the recorder's timestamps too.
 
-    - **The four Reolinks have H.264 substreams**, and every piece needed to stream them
-      already exists — `RtspClient`, the depacketiser and `Fmp4Writer`. Pushing the init
-      segment and each fragment down a WebSocket into MediaSource gives genuine ~7 fps video at
-      **160 kbps, which is less bandwidth than polling their snapshots**, with zero JPEG encoding
-      asked of the camera and no transcoding anywhere. Strictly better than stills for those
-      four, and it needs no new dependency.
-    - **The other ten are HEVC on every profile.** MSE will not decode HEVC in most browsers —
-      proven on this very host, where Chromium refused a file FFmpeg decoded without error. They
-      need either MediaMTX (MIT) as an RTSP→WebRTC relay with a **substream-only** transcode
-      (640x360-704x480 is cheap enough to be plausible; transcoding their 4K main streams is
-      not), or they stay on stills.
-
-    So: MSE where the substream is H.264, stills elsewhere, and the wall picks per camera. The
-    no-transcode rule still holds for recording — any transcode here is on the *viewing* path
-    only, which CLAUDE.md anticipated from the start.
+    **What is left is only the HEVC half.** The other eight are HEVC on every profile and MSE
+    will not decode HEVC in most browsers — proven on this very host, where Chromium refused a
+    file FFmpeg decoded without error. They need either MediaMTX (MIT) as an RTSP→WebRTC relay
+    with a **substream-only** transcode (352x240-704x480 is cheap enough to be plausible;
+    transcoding their 4K main streams is not), or they stay on stills. The no-transcode rule
+    still holds for recording — any transcode there would be on the *viewing* path only, which
+    CLAUDE.md anticipated from the start.
 
     Also still outstanding: the clip archive browser, which wants the index in item 13 first.
 

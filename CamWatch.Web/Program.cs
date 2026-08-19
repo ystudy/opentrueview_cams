@@ -25,11 +25,13 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 });
 
 builder.Services.AddSingleton<CamWatch.Web.SnapshotProxy>();
+builder.Services.AddSingleton<CamWatch.Web.LiveStreamHub>();
 
 var app = builder.Build();
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
+app.UseWebSockets();
 
 // ---------------------------------------------------------------- live wall
 
@@ -58,10 +60,39 @@ app.MapGet("/api/cameras/{id}/snapshot", async (
     // Tell the caller how soon this camera will have something new. The wall schedules from
     // this rather than from a fixed rate, so a camera that answers in 27 ms is not held to the
     // pace of one that takes 638 ms.
-    if (proxy.PollIntervalsMs().TryGetValue(cam.Id, out var ms))
-        http.Response.Headers["X-Poll-After"] = ((int)ms).ToString();
+    http.Response.Headers["X-Poll-After"] =
+        ((int)proxy.PollAfterMs(cam.Id, main, width)).ToString();
 
     return Results.File(jpeg, "image/jpeg");
+});
+
+/// Real video, for the cameras whose substream a browser can decode. Everything else stays on
+/// stills - see LiveStreamHub for why the fleet splits in two here.
+app.Map("/api/cameras/{id}/live", async (
+    string id, CamWatch.Web.LiveStreamHub hub, HttpContext http, CancellationToken ct) =>
+{
+    if (!http.WebSockets.IsWebSocketRequest)
+        return Results.BadRequest(new { errors = new[] { "This endpoint speaks WebSocket." } });
+
+    if (!CamWatchConfig.Exists()) return Results.NotFound();
+
+    var cam = CamWatchConfig.Load().Find(id);
+    if (cam is null) return Results.NotFound();
+
+    using var socket = await http.WebSockets.AcceptWebSocketAsync();
+
+    // Refused after the upgrade rather than before it, so the page hears *why* on the socket it
+    // already has and can fall back to stills with an explanation instead of a blank tile.
+    if (!CamWatch.Web.LiveStreamHub.Supports(cam))
+    {
+        await CamWatch.Web.LiveStreamHub.CloseAsync(socket,
+            $"{cam.View?.Codec ?? "This camera"} cannot be decoded by the browser; showing stills.",
+            fatal: true);
+        return Results.Empty;
+    }
+
+    await hub.ServeAsync(cam, socket, ct);
+    return Results.Empty;
 });
 
 // ---------------------------------------------------------------- reading
@@ -97,6 +128,9 @@ app.MapGet("/api/settings", () =>
             record = c.Record is null ? null : new { c.Record.Width, c.Record.Height, c.Record.Codec, c.Record.Fps, gop = c.Record.GopSeconds },
             view = c.View is null ? null : new { c.View.Width, c.View.Height, c.View.Codec, c.View.Fps, gop = c.View.GopSeconds },
             continuous = config.ContinuousEnabledFor(c),
+            // Whether the wall should open a video tile for this camera or poll its snapshots.
+            // Decided here because "can a browser decode this" is fleet knowledge, not page logic.
+            live = CamWatch.Web.LiveStreamHub.Supports(c),
             tuning = c.Tuning,
             // Never the password itself - only how it is held.
             password = c.Password.Describe()

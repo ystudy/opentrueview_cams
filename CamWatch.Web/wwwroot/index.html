@@ -71,8 +71,9 @@
   .tile{position:relative;padding:0;border:1px solid var(--line);border-radius:7px;overflow:hidden;
         background:var(--tile);cursor:pointer;display:block;width:100%;aspect-ratio:16/9;
         font:inherit;color:inherit;text-align:left}
-  .tile img{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .25s}
-  .tile img.on{opacity:1}
+  .tile img,.tile video{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .25s}
+  .tile img.on,.tile video.on{opacity:1}
+  .tile img[hidden],.tile video[hidden]{display:none}
   .tile:hover{border-color:var(--confirmed)}
 
   .cap{position:absolute;left:0;right:0;bottom:0;padding:.45rem .6rem;
@@ -91,13 +92,20 @@
   .badge{position:absolute;top:.5rem;right:.5rem;font-family:"IBM Plex Mono",monospace;font-size:.62rem;
          letter-spacing:.05em;text-transform:uppercase;padding:.12rem .38rem;border-radius:3px;
          background:rgba(0,0,0,.6);color:#fff}
+  .badge.live{left:.5rem;right:auto;background:rgba(11,110,120,.85)}
+
+  /* The mode marker in the caption: 'video' where the browser can decode the substream,
+     'stills' everywhere else. Worth showing, because the two behave visibly differently. */
+  .mode{font-family:"IBM Plex Mono",monospace;font-size:.62rem;letter-spacing:.05em;
+        text-transform:uppercase;opacity:.75;flex:0 0 auto}
 
   /* ---- expanded ---- */
   dialog{border:none;padding:0;background:transparent;max-width:96vw;max-height:96vh}
   dialog::backdrop{background:rgba(8,12,16,.86)}
   .expanded{background:var(--tile);border-radius:8px;overflow:hidden;border:1px solid var(--line);
             display:flex;flex-direction:column}
-  .expanded img{max-width:92vw;max-height:80vh;display:block;object-fit:contain;background:#000}
+  .expanded img,.expanded video{max-width:92vw;max-height:80vh;display:block;object-fit:contain;background:#000}
+  .expanded img[hidden],.expanded video[hidden]{display:none}
   .ebar{display:flex;gap:1rem;align-items:center;padding:.7rem .9rem;background:var(--surface);flex-wrap:wrap}
   .ebar .nm{font-family:Saira,sans-serif;font-weight:600;font-size:1rem}
   .ebar .meta{font-family:"IBM Plex Mono",monospace;font-size:.72rem;color:var(--muted)}
@@ -145,26 +153,31 @@
 
   <dialog id="zoom">
     <div class="expanded">
-      <img id="zoomImg" alt="">
+      <img id="zoomImg" alt="" hidden>
+      <video id="zoomVideo" muted playsinline hidden></video>
       <div class="ebar">
         <span class="nm" id="zoomName"></span>
         <span class="meta" id="zoomMeta"></span>
         <span class="spacer"></span>
+        <button class="ghost" type="button" id="zoomMode" hidden></button>
         <button class="ghost" type="button" id="zoomClose">Close</button>
       </div>
     </div>
   </dialog>
 
   <footer>
-    <p>Still frames from each camera's own JPEG encoder, so every camera works regardless of codec.
-       Tiles show the substream; expanding one switches to the main stream.</p>
-    <p>Full-motion live video needs the WebRTC relay, which is not built yet.</p>
+    <p><b>Video</b> where the substream is H.264 — the camera's own bytes, remuxed to fragmented MP4
+       and pushed to the browser, which does the decoding. Nothing here transcodes.</p>
+    <p><b>Stills</b> everywhere else: ten of the fourteen cameras are HEVC on every profile, and
+       browser H.265 playback needs hardware decode this fleet's viewers may not have. Those tiles
+       poll the camera's own JPEG encoder, which works regardless of codec. Expanding one switches
+       to the main stream.</p>
   </footer>
 </div>
 
 <script>
 const $ = s => document.querySelector(s);
-let cameras = [], rate = 1000, tiles = new Map(), zoomTimer = null, zoomCam = null;
+let cameras = [], rate = 1000, tiles = new Map(), zoomTimer = null, zoomCam = null, zoomLive = null;
 
 async function boot() {
   let s;
@@ -193,30 +206,233 @@ function render() {
   $('#wall').innerHTML = cameras.map(c => `
     <button class="tile" data-id="${c.id}" title="${esc(c.name)} — click to expand">
       <img alt="${esc(c.name)} live view">
+      <video muted playsinline hidden></video>
       <div class="offline" hidden><b>no picture</b><span>retrying…</span></div>
       ${c.continuous ? '' : '<span class="badge">not recording</span>'}
       <div class="cap">
         <span class="dot wait"></span>
         <span class="nm">${esc(c.name)}</span>
+        <span class="mode"></span>
         <span class="cid">${c.id}</span>
       </div>
     </button>`).join('');
 
   document.querySelectorAll('.tile').forEach(t => {
     const id = t.dataset.id;
+    const cam = cameras.find(c => c.id === id);
     const state = {
+      id,
       el: t,
       img: t.querySelector('img'),
+      video: t.querySelector('video'),
       dot: t.querySelector('.dot'),
+      mode: t.querySelector('.mode'),
       offline: t.querySelector('.offline'),
       timer: null,
-      ok: false
+      ok: false,
+      // Whether the server says this camera's substream is something a browser can decode.
+      // A claim about the config, not proof - see startLive.
+      canLive: !!cam.live,
+      live: null,
+      showing: 'stills'
     };
     tiles.set(id, state);
 
     t.addEventListener('click', () => openZoom(id));
+
+    // Stills start immediately for *every* camera, including the ones that will get video.
+    // That is deliberate: it means a tile is never blank while a socket is being set up, and
+    // if the video path fails at any point there is already a working picture behind it.
     poll(id);
+    if (state.canLive) startLive(id);
   });
+}
+
+// ---------------------------------------------------------------- live video
+//
+// The fleet splits in two and so does this page. Four cameras are H.264 on their substream, and
+// for those the server remuxes the camera's own bytes into fragmented MP4 and pushes them down a
+// WebSocket into MediaSource - real video at ~7 fps for less bandwidth than polling their
+// snapshots costs, with no transcoding anywhere. The other ten are HEVC on every profile and stay
+// on stills until there is a relay that can serve them.
+//
+// The one rule that matters here was learned the hard way, and it is why stills run underneath:
+// `canPlayType('...hvc1...')` returned "probably" on the very host that then failed to decode the
+// file. **A capability query is not evidence.** Video is only believed once a frame has actually
+// been decoded and the clock has advanced; anything short of that falls back.
+
+function startLive(id) {
+  const t = tiles.get(id);
+  if (!t || !t.canLive || t.live) return;
+
+  t.live = attachLive(t.video, id, {
+    onPlaying: () => showVideo(t),
+    onFail: why => { t.canLive = false; t.note = why; showStills(t); }
+  });
+}
+
+function stopLive(t) {
+  if (!t.live) return;
+  t.live.stop();
+  t.live = null;
+  showStills(t);
+}
+
+function showVideo(t) {
+  if (t.showing === 'video') return;
+  t.showing = 'video';
+  clearTimeout(t.timer);              // the stills poll has done its job
+  t.img.hidden = true;
+  t.video.hidden = false;
+  t.video.classList.add('on');
+  t.offline.hidden = true;
+  t.dot.className = 'dot';
+  t.mode.textContent = 'video';
+  t.ok = true;
+  updateStatus();
+}
+
+function showStills(t) {
+  if (t.showing === 'stills') return;
+  t.showing = 'stills';
+  t.video.hidden = true;
+  t.video.classList.remove('on');
+  t.img.hidden = false;
+  t.mode.textContent = '';
+  poll(t.id);
+}
+
+/// Drives one <video> from one camera's live socket. Returns a handle with stop().
+function attachLive(video, id, { onPlaying, onFail }) {
+  const h = { queue: [], ws: null, ms: null, sb: null, backoff: 500, timer: null, stopped: false, playing: false };
+
+  h.stop = () => {
+    h.stopped = true;
+    clearTimeout(h.timer);
+    teardown();
+  };
+
+  if (!window.MediaSource) { onFail?.('this browser has no MediaSource'); return h; }
+
+  connect();
+  return h;
+
+  function connect() {
+    if (h.stopped) return;
+
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}/api/cameras/${encodeURIComponent(id)}/live`);
+    ws.binaryType = 'arraybuffer';
+    h.ws = ws;
+
+    ws.onmessage = ev => {
+      if (typeof ev.data === 'string') return control(JSON.parse(ev.data));
+      h.queue.push(new Uint8Array(ev.data));
+      pump();
+    };
+
+    // A closed socket is the normal end of a camera session - the recorder's own supervisor
+    // treats every failure here as transient, and so does this. The page is the retry.
+    ws.onclose = () => { if (h.ws === ws) again(); };
+    ws.onerror = () => {};
+  }
+
+  function control(msg) {
+    if (msg.type === 'error') {
+      // 'fatal' means the server has decided this camera can never be played here - a HEVC
+      // substream, say. Retrying that is just load on the camera for a picture that cannot work.
+      if (msg.fatal) { h.stopped = true; onFail?.(msg.message); }
+      h.note = msg.message;
+      return;
+    }
+
+    if (msg.type !== 'ready') return;
+    open(msg);
+  }
+
+  function open(msg) {
+    const type = `video/mp4; codecs="${msg.codec}"`;
+    const ms = new MediaSource();
+    h.ms = ms;
+    video.src = URL.createObjectURL(ms);
+
+    ms.addEventListener('sourceopen', () => {
+      if (h.ms !== ms) return;
+      URL.revokeObjectURL(video.src);
+
+      let sb;
+      try { sb = ms.addSourceBuffer(type); }
+      catch { h.stopped = true; onFail?.(`the browser refused ${msg.codec}`); teardown(); return; }
+
+      // 'segments', not 'sequence': the fragments carry their own decode times and are already
+      // in order, and letting the player re-stamp them is how a stream ends up drifting.
+      sb.mode = 'segments';
+      h.sb = sb;
+      sb.addEventListener('updateend', () => { chase(); pump(); });
+      pump();
+    }, { once: true });
+
+    // The real decode attempt. This, not isTypeSupported, is what decides whether the tile
+    // keeps its video.
+    video.onerror = () => { h.stopped = true; onFail?.('the browser could not decode this stream'); teardown(); };
+    video.ontimeupdate = () => {
+      if (h.playing || !video.currentTime) return;
+      h.playing = true;
+      h.backoff = 500;
+      onPlaying?.();
+    };
+  }
+
+  function pump() {
+    const sb = h.sb;
+    if (!sb || sb.updating || !h.queue.length) return;
+
+    try { sb.appendBuffer(h.queue.shift()); }
+    catch { again(); }
+  }
+
+  /// Stays at the live edge and keeps the buffer bounded.
+  function chase() {
+    const sb = h.sb;
+    if (!sb || sb.updating || !sb.buffered.length) return;
+
+    const start = sb.buffered.start(0);
+    const end = sb.buffered.end(sb.buffered.length - 1);
+
+    // Started, stalled, or came back from a hidden tab holding a stale position. Live view has
+    // no value in the past, so jump rather than play catch-up.
+    if (video.currentTime < start || video.currentTime < end - 3)
+      video.currentTime = Math.max(start, end - 0.4);
+
+    // Twenty seconds is plenty of slack, and without a cap a wall left open all day grows a
+    // buffer per tile until the tab is evicted.
+    if (end - start > 20) { try { sb.remove(start, end - 10); } catch {} }
+
+    if (video.paused) video.play().catch(() => {});
+  }
+
+  function again() {
+    teardown();
+    if (h.stopped || rate === 0 || document.hidden) return;
+
+    h.backoff = Math.min(h.backoff * 2, 15000);
+    clearTimeout(h.timer);
+    h.timer = setTimeout(connect, h.backoff);
+  }
+
+  function teardown() {
+    if (h.ws) { h.ws.onclose = h.ws.onmessage = null; try { h.ws.close(); } catch {} h.ws = null; }
+
+    h.sb = null;
+    h.ms = null;
+    h.queue = [];
+    h.playing = false;
+
+    video.onerror = video.ontimeupdate = null;
+    try { video.pause(); } catch {}
+    video.removeAttribute('src');
+    try { video.load(); } catch {}
+  }
 }
 
 // Chained, and paced by the camera rather than by a fixed rate. Each response carries
@@ -226,6 +442,10 @@ function render() {
 async function poll(id) {
   const t = tiles.get(id);
   if (!t) return;
+
+  // A tile showing decoded video has no use for snapshots, and asking for them anyway would
+  // cost the camera a 4K JPEG encode per second for a picture nobody is looking at.
+  if (t.showing === 'video') return;
 
   try {
     const res = await fetch(`/api/cameras/${encodeURIComponent(id)}/snapshot?w=480&t=${Date.now()}`);
@@ -266,7 +486,7 @@ function schedule(id) {
   if (!t) return;
 
   clearTimeout(t.timer);
-  if (rate === 0) return;
+  if (rate === 0 || t.showing === 'video') return;
 
   // 'rate' is the operator's ceiling; the camera's own pace is the floor. Whichever is slower.
   const delay = Math.max(rate, t.wait || 1000);
@@ -277,15 +497,28 @@ function updateStatus() {
   const all = [...tiles.values()];
   const live = all.filter(t => t.ok);
   const down = all.length - live.length;
-  const fps = live.reduce((a, t) => a + (t.fps || 0), 0);
+  const video = all.filter(t => t.showing === 'video').length;
+
+  // Only the polled tiles have a frames/sec figure worth quoting. The video tiles run at the
+  // camera's own frame rate and are not competing for the same budget.
+  const fps = live.filter(t => t.showing !== 'video').reduce((a, t) => a + (t.fps || 0), 0);
 
   $('#status').innerHTML = `<b>${live.length}</b> live` +
+    (video ? ` · <b>${video}</b> video` : '') +
     (down ? ` · <i>${down}</i> not answering` : '') +
-    (rate === 0 ? ' · paused' : ` · ${fps.toFixed(1)} frames/sec across the wall`);
+    (rate === 0 ? ' · paused' : ` · ${fps.toFixed(1)} snapshots/sec across the wall`);
 }
 
 // ---- expand ----
 
+// Expanding is where the two paths trade places, and neither one wins outright:
+//
+//   video  - the substream, moving, ~640x360. Motion is what you expand for most of the time.
+//   still  - the main stream, 2560x1440 or better, about one frame a second. Detail is what you
+//            expand for when you are trying to read something.
+//
+// So a camera that can do both is opened on video and gets a button to swap. A camera that
+// cannot only ever had the still.
 function openZoom(id) {
   const cam = cameras.find(c => c.id === id);
   if (!cam) return;
@@ -296,11 +529,42 @@ function openZoom(id) {
     ? `${cam.id} · ${cam.host} · main ${cam.record.width}×${cam.record.height} ${cam.record.codec}`
     : `${cam.id} · ${cam.host}`;
 
+  const t = tiles.get(id);
+  const canVideo = !!(t && t.canLive);
+
+  $('#zoomMode').hidden = !canVideo;
   $('#zoom').showModal();
-  pollZoom();
+  setZoomMode(canVideo ? 'video' : 'still');
 }
 
-// The expanded view pulls the main stream, which is the point of expanding: the substream is
+function setZoomMode(mode) {
+  const cam = cameras.find(c => c.id === zoomCam);
+  if (!cam) return;
+
+  stopZoomVideo();
+  clearTimeout(zoomTimer);
+
+  if (mode === 'video') {
+    $('#zoomMode').textContent = 'Main stream still';
+    $('#zoomMode').dataset.next = 'still';
+    $('#zoomImg').hidden = true;
+    $('#zoomVideo').hidden = false;
+
+    // A second viewer of the same camera, not a second RTSP session: the hub fans one session
+    // out, so expanding a tile costs the camera nothing it was not already paying.
+    zoomLive = attachLive($('#zoomVideo'), zoomCam, {
+      onFail: () => setZoomMode('still')
+    });
+  } else {
+    $('#zoomMode').textContent = 'Live video';
+    $('#zoomMode').dataset.next = 'video';
+    $('#zoomVideo').hidden = true;
+    $('#zoomImg').hidden = false;
+    pollZoom();
+  }
+}
+
+// The still path pulls the main stream, which is the point of expanding: the substream is
 // there to make sixteen tiles affordable, not to be looked at closely.
 function pollZoom() {
   if (!zoomCam) return;
@@ -308,7 +572,7 @@ function pollZoom() {
   const img = new Image();
   const again = () => {
     clearTimeout(zoomTimer);
-    if (zoomCam) zoomTimer = setTimeout(pollZoom, Math.max(rate, 1000));
+    if (zoomCam && $('#zoomImg').hidden === false) zoomTimer = setTimeout(pollZoom, Math.max(rate, 1000));
   };
 
   img.onload = () => { $('#zoomImg').src = img.src; again(); };
@@ -316,22 +580,36 @@ function pollZoom() {
   img.src = `/api/cameras/${encodeURIComponent(zoomCam)}/snapshot?main=true&t=${Date.now()}`;
 }
 
+function stopZoomVideo() {
+  if (!zoomLive) return;
+  zoomLive.stop();
+  zoomLive = null;
+}
+
 function closeZoom() {
   zoomCam = null;
   clearTimeout(zoomTimer);
+  stopZoomVideo();
   $('#zoomImg').removeAttribute('src');
   $('#zoom').close();
 }
 
 $('#zoomClose').addEventListener('click', closeZoom);
-$('#zoom').addEventListener('close', () => { zoomCam = null; clearTimeout(zoomTimer); });
+$('#zoomMode').addEventListener('click', e => setZoomMode(e.target.dataset.next));
+$('#zoom').addEventListener('close', () => { zoomCam = null; clearTimeout(zoomTimer); stopZoomVideo(); });
 $('#zoom').addEventListener('click', e => { if (e.target.id === 'zoom') closeZoom(); });
 
+// 'Paused' means paused for the cameras too, not just for the screen - the point of the control
+// is to take load off them. So it drops the video sockets as well as the snapshot timers.
 $('#rate').addEventListener('change', e => {
   rate = Number(e.target.value);
   updateStatus();
-  if (rate > 0) tiles.forEach((_, id) => schedule(id));
-  else tiles.forEach(t => clearTimeout(t.timer));
+
+  if (rate > 0) {
+    tiles.forEach((t, id) => { schedule(id); if (t.canLive && !t.live) startLive(id); });
+  } else {
+    tiles.forEach(t => { clearTimeout(t.timer); stopLive(t); });
+  }
 });
 
 $('#size').addEventListener('change', e => {
@@ -341,8 +619,11 @@ $('#size').addEventListener('change', e => {
 // Stop polling while the tab is hidden. Fourteen cameras being scraped once a second by a
 // forgotten background tab is real load on the cameras for nobody's benefit.
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) tiles.forEach(t => clearTimeout(t.timer));
-  else if (rate > 0) tiles.forEach((_, id) => poll(id));
+  if (document.hidden) {
+    tiles.forEach(t => { clearTimeout(t.timer); stopLive(t); });
+  } else if (rate > 0) {
+    tiles.forEach((t, id) => { poll(id); if (t.canLive) startLive(id); });
+  }
 });
 
 function esc(s) {

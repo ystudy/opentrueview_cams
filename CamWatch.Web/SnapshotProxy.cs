@@ -88,7 +88,7 @@ public sealed class SnapshotProxy
     /// </param>
     public async Task<byte[]?> GetAsync(CameraConfig cam, bool mainStream, int maxWidth, CancellationToken ct)
     {
-        var key = $"{cam.Id}|{(mainStream ? "main" : "sub")}|{maxWidth}";
+        var key = KeyFor(cam.Id, mainStream, maxWidth);
         var interval = IntervalFor(key);
 
         if (_images.TryGetValue(key, out var hit) && DateTimeOffset.UtcNow - hit.Taken < interval)
@@ -125,6 +125,15 @@ public sealed class SnapshotProxy
     }
 
     /// <summary>
+    /// A camera is measured per *variant*, not per camera. The same unit answers a 480 px
+    /// substream tile and a full-size main-stream expansion at wildly different speeds - `.26`
+    /// takes 638 ms for its 4K frame and a fraction of that once it is not being asked for one -
+    /// so one pace per camera would be the wrong number for whichever request it did not come from.
+    /// </summary>
+    private static string KeyFor(string id, bool mainStream, int maxWidth) =>
+        $"{id}|{(mainStream ? "main" : "sub")}|{maxWidth}";
+
+    /// <summary>
     /// What this camera has earned. Unmeasured cameras start at the ceiling and speed up once
     /// they have proved they can keep up, which is the safe direction to be wrong in.
     /// </summary>
@@ -136,11 +145,17 @@ public sealed class SnapshotProxy
         return wanted < FloorInterval ? FloorInterval : wanted > CeilingInterval ? CeilingInterval : wanted;
     }
 
-    /// <summary>What the wall is actually achieving per camera, for the status line.</summary>
-    public IReadOnlyDictionary<string, double> PollIntervalsMs() =>
-        _serviceTimes.ToDictionary(
-            p => p.Key.Split('|')[0],
-            p => Math.Round(IntervalFor(p.Key).TotalMilliseconds));
+    /// <summary>
+    /// How soon the caller should ask again for the picture it just received.
+    ///
+    /// Answered for the exact request that was served rather than for the camera as a whole. The
+    /// version of this that keyed by camera id had to fold several variants into one entry, and
+    /// `ToDictionary` throws on a duplicate key - so the first time anyone expanded a tile, that
+    /// camera gained a second variant and *every* snapshot request began failing with a 500. A
+    /// status-line nicety took the entire wall down, which is a poor trade at the best of times.
+    /// </summary>
+    public double PollAfterMs(string id, bool mainStream, int maxWidth) =>
+        Math.Round(IntervalFor(KeyFor(id, mainStream, maxWidth)).TotalMilliseconds);
 
     /// <summary>
     /// Scales a JPEG with FFmpeg, as a subprocess. Doing it here rather than in the browser is

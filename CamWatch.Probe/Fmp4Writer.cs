@@ -259,7 +259,19 @@ public sealed class Fmp4Writer
     /// Writes one moof+mdat. Sample durations come from the RTP timestamps rather than arrival
     /// times: arrival jitter would otherwise be baked into the file as real timing.
     /// </summary>
-    public void WriteFragment(IReadOnlyList<EncodedFrame> frames)
+    /// <param name="nextRtpTimestamp">
+    /// The timestamp of the frame that will follow this fragment, when the caller already holds
+    /// it. Only the last sample needs it; every other duration is measured against its own
+    /// successor inside the fragment.
+    ///
+    /// Recording to disk never has it - the next frame has not arrived when a fragment closes -
+    /// and guessing one frame per fragment costs nothing there. The live path does have it,
+    /// because it holds a frame back deliberately, and it needs the exact value: a fragment of a
+    /// <i>single</i> frame has no previous interval to reuse either, so without this it falls
+    /// back to a flat 25 fps and a 4 fps camera's timeline advances six times too fast for the
+    /// player to keep up with.
+    /// </param>
+    public void WriteFragment(IReadOnlyList<EncodedFrame> frames, uint? nextRtpTimestamp = null)
     {
         if (frames.Count == 0) return;
 
@@ -269,7 +281,7 @@ public sealed class Fmp4Writer
         {
             var duration = i + 1 < frames.Count
                 ? Delta(frames[i].RtpTimestamp, frames[i + 1].RtpTimestamp)
-                : 0;
+                : nextRtpTimestamp is { } next ? Delta(frames[i].RtpTimestamp, next) : 0;
 
             samples.Add((duration, AnnexBToLengthPrefixed(frames[i].Data), frames[i].IsKeyframe));
         }
