@@ -199,10 +199,8 @@ Pre-roll RAM is a non-issue: 16 cameras × 20s × 6 Mbps ≈ 229 MB.
 
 ## Paths
 
-**Running it.** There is no `.sln` or `.csproj` at the repo root, so `dotnet run` from
-`C:\Users\Camera\Desktop\CODE\CamWatch` fails with *"Couldn't find a project to run"*. That is
-a `dotnet` error, not a CamWatch one, and it is the first thing that catches everybody. Either
-`cd` into the project first, or use `--project` from anywhere:
+**Running it.** `CamWatch.slnx` at the repo root means `dotnet build` works from there. But
+`dotnet run` still needs to know *which* project, so either `cd` into one or use `--project`:
 
 ```
 cd C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe
@@ -213,7 +211,7 @@ dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <co
 
 | What | Where | Notes |
 |---|---|---|
-| Source | `C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe` | the only runnable project |
+| Source | `C:SERSCAMERADESKTOPCODECAMWATCH` | `CAMWATCH.SLNX` BUILDS BOTH PROJECTS |
 | Config | `C:\ProgramData\CamWatch\camwatch.json` | all 14 cameras, written 2026-08-19 |
 | Footage root | `C:\CamWatch\clips` | `storage.root`; change with `config set storage.root <path>` |
 | Motion clips | `{root}\{camera id}\{yyyy-MM-dd}\*.mp4` | kept `storage.retentionDays` (30) |
