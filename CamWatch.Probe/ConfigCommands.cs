@@ -723,136 +723,60 @@ public static class ConfigCommands
         var ignored = 0;
         var failed = 0;
 
+        var request = new TuneRequest
+        {
+            Substream = wantSub,
+            Fps = fps,
+            Gop = gop,
+            GopAuto = gopAuto,
+            Bitrate = bitrate,
+            Apply = apply,
+            Verify = flags.Has("verify")
+        };
+
         foreach (var cam in targets)
         {
             Console.WriteLine($"-- {cam.Display}");
 
-            var profile = wantSub ? cam.View : cam.Record;
+            // The same code the settings page tunes with. This is the third thing to be shared
+            // that way - probing, health and now the encoder - and for the same reason: a second
+            // implementation would eventually disagree about whether a camera had done what it
+            // was told, which is precisely the question this exists to answer.
+            var report = await CameraTuner.ApplyAsync(config, cam, request, ct);
 
-            if (profile is null)
+            if (report.Before is { } before) Console.WriteLine($"   now      {before}");
+
+            switch (report.Outcome)
             {
-                Console.WriteLine($"   no {(wantSub ? "sub" : "main")} stream configured - skipped");
-                continue;
+                case TuneOutcome.Planned:
+                    Console.WriteLine(report.Plan.Count == 0
+                        ? "   would    (already as requested)"
+                        : "   would    " + string.Join(", ", report.Plan));
+                    break;
+
+                case TuneOutcome.Applied:
+                    changed++;
+                    Console.WriteLine($"   readback {report.After}");
+                    if (report.Wire is { } w) Console.WriteLine($"   on wire  {w}");
+                    break;
+
+                case TuneOutcome.Ignored:
+                    ignored++;
+                    if (report.After is { } a) Console.WriteLine($"   readback {a}");
+                    if (report.Wire is { } w2) Console.WriteLine($"   on wire  {w2}");
+                    break;
+
+                case TuneOutcome.Failed:
+                    failed++;
+                    break;
             }
 
-            if (profile.EncoderToken is null)
-            {
-                Console.WriteLine("   no encoder token stored - run 'config rescan " + cam.Id + "' first");
-                continue;
-            }
+            if (report.Problem is { } p) Console.WriteLine($"   !        {p}");
+            if (report.Advice is { } advice) Console.WriteLine($"            {advice}");
 
-            // 'auto' resolves per camera, because the whole point is one second of that
-            // camera's frames, and the fleet runs anywhere from 4 to 20 fps.
-            var effectiveFps = fps ?? (int)Math.Round(profile.Fps);
-            var effectiveGop = gopAuto ? Math.Max(1, effectiveFps) : gop;
-
-            Console.WriteLine($"   now      {profile.Summary}");
-
-            if (!apply)
-            {
-                var plan = new List<string>();
-                if (effectiveGop is { } g && g != profile.GovLength)
-                    plan.Add($"GOP {profile.GovLength} -> {g} ({(profile.Fps > 0 ? g / profile.Fps : 0):0.0}s)");
-                if (fps is { } f && Math.Abs(f - profile.Fps) > 0.01) plan.Add($"fps {profile.Fps:0.#} -> {f}");
-                if (bitrate is { } b && b != profile.Bitrate) plan.Add($"bitrate {profile.Bitrate} -> {b} kbps");
-
-                Console.WriteLine(plan.Count == 0 ? "   would    (already as requested)" : "   would    " + string.Join(", ", plan));
-                continue;
-            }
-
-            var pass = cam.Password.Reveal(w => Console.WriteLine($"   password: {w}"));
-            if (pass is null) { Console.WriteLine("   skipped - no usable password"); failed++; continue; }
-
-            try
-            {
-                var url = cam.DeviceServiceUrl ?? await OnvifDevice.ResolveDeviceUrlAsync(cam.Host, ct);
-                var dev = new OnvifDevice(url, cam.Username, pass);
-                await dev.ResolveServicesAsync(ct);
-
-                var result = await dev.SetVideoEncoderAsync(profile.EncoderToken, fps, effectiveGop, bitrate, ct);
-                Console.WriteLine($"   wrote    {result}");
-
-                // Read it back rather than assume. Cameras clamp values they dislike - a
-                // keyframe interval below some floor, a bitrate above the sensor's ceiling -
-                // and accept the request while doing something else.
-                var after = ProfilePicker.Pick(await dev.GetProfilesAsync(ct));
-                var updated = wantSub ? after.View : after.Record;
-
-                if (updated is not null)
-                {
-                    var asRef = ProfilePicker.ToRef(updated);
-                    Console.WriteLine($"   readback {asRef.Summary}");
-
-                    // A camera that answers the SOAP call without a fault and then reports the
-                    // old value has not done what was asked. Reolink does exactly this. Counting
-                    // it as success would leave the config claiming a GOP the camera never took,
-                    // which is worse than an outright failure because nothing would look wrong.
-                    var honoured = effectiveGop is not { } want || asRef.GovLength == want;
-
-                    if (!honoured)
-                    {
-                        ignored++;
-                        Console.WriteLine($"   !        asked for GOP {effectiveGop}, camera still reports " +
-                                          $"{asRef.GovLength}. It accepted the request and did not apply it - " +
-                                          "change this one in the camera's own web UI.");
-                    }
-                    else
-                    {
-                        changed++;
-                    }
-
-                    // Store what the camera actually reports either way, so the config stays
-                    // an account of the fleet rather than of our intentions.
-                    Replace(config, wantSub ? cam with { View = asRef } : cam with { Record = asRef });
-
-                    // ONVIF agreeing is not proof. Two cameras on this fleet reported the new
-                    // keyframe interval while still emitting the old one, which a readback
-                    // cannot distinguish from success.
-                    if (honoured && flags.Has("verify") && asRef.Uri is { Length: > 0 })
-                    {
-                        Console.WriteLine("   verify   watching the stream...");
-
-                        try
-                        {
-                            var m = await GopProbe.MeasureAsync(
-                                new Uri(asRef.Uri), cam.Username, pass, TimeSpan.FromSeconds(20), ct);
-
-                            if (!m.IsUsable)
-                            {
-                                Console.WriteLine("   !        too few keyframes to measure - try a longer look");
-                            }
-                            else
-                            {
-                                var target = effectiveGop is { } g && m.Fps > 0 ? g / m.Fps : 0;
-                                var off = target > 0 && Math.Abs(m.AverageGop - target) > target * 0.15;
-
-                                Console.WriteLine($"   on wire  {m.AverageGop:0.00}s average keyframe spacing " +
-                                                  $"({m.Fps:0.#} fps, {m.Keyframes} keyframes)");
-
-                                if (off)
-                                {
-                                    ignored++;
-                                    changed--;
-                                    Console.WriteLine($"   !        ONVIF reports {asRef.GopSeconds:0.0}s but the " +
-                                                      $"stream is sending {m.AverageGop:0.00}s. The camera stored " +
-                                                      "the setting\n            without applying it - it may need a " +
-                                                      "reboot, or the change may only be possible in its web UI.");
-                                }
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            Console.WriteLine($"   !        could not verify on the wire: {ex.Message.Trim()}");
-                        }
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                Console.WriteLine($"   FAILED   {ex.Message.Trim()}");
-            }
+            Console.WriteLine();
         }
+
 
         if (apply)
         {

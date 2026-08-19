@@ -443,6 +443,54 @@ app.MapDelete("/api/cameras/{id}", (string id) =>
     });
 });
 
+/// Writes frame rate, keyframe interval and bitrate to the camera itself.
+///
+/// These are camera settings, not recorder settings, and the no-transcode rule forces that:
+/// without decoding there is no way to drop frames from an H.264 or H.265 stream. So there is
+/// nothing for CamWatch to do with a frame-rate preference except pass it on - and then check.
+///
+/// A dry run unless `apply` is set, because it changes the fleet and not just our own file. With
+/// `verify` it opens the stream afterwards and measures, which takes about twenty seconds and is
+/// the only way to catch a camera that reports the new value and keeps sending the old one.
+app.MapPost("/api/cameras/{id}/encoder", async (string id, EncoderUpdate update, CancellationToken ct) =>
+{
+    var config = CamWatchConfig.Load();
+    var cam = config.Find(id);
+    if (cam is null) return Results.NotFound(new { errors = new[] { $"No camera '{id}'." } });
+
+    var request = new TuneRequest
+    {
+        Substream = update.Substream,
+        Fps = update.Fps,
+        Gop = update.GopAuto ? null : update.Gop,
+        GopAuto = update.GopAuto,
+        Bitrate = update.Bitrate,
+        Apply = update.Apply,
+        Verify = update.Verify
+    };
+
+    if (request.Empty)
+        return Results.BadRequest(new { errors = new[] { "Nothing to change - set a frame rate, keyframe interval or bitrate." } });
+
+    var report = await CameraTuner.ApplyAsync(config, cam, request, ct);
+
+    // Saved only when something was written, and saved whatever the outcome: the config records
+    // what the camera reports, so a refusal is worth persisting too.
+    if (update.Apply && report.Outcome is not TuneOutcome.Skipped) config.Save();
+
+    return Results.Ok(new
+    {
+        report.Camera,
+        outcome = report.Outcome.ToString().ToLowerInvariant(),
+        report.Before,
+        report.After,
+        report.Plan,
+        report.Wire,
+        report.Problem,
+        report.Advice
+    });
+});
+
 app.Run();
 
 static object Estimate(CamWatchConfig config)
@@ -490,3 +538,6 @@ record CameraUpdate(
 record PasswordUpdate(string Password, bool MachineScope);
 
 record CameraAdd(string Host, string? Username, string? Password, string? Name, bool MachineScope);
+
+record EncoderUpdate(
+    bool Substream, int? Fps, int? Gop, bool GopAuto, int? Bitrate, bool Apply, bool Verify);

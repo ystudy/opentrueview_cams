@@ -14,7 +14,7 @@ Two deliverables:
 Last updated **2026-08-19**. Everything below this section is the accumulated detail; this is
 the state of play.
 
-**Two projects.** `CamWatch.Probe` is the recorder and its CLI (35 files). `CamWatch.Web` is
+**Two projects.** `CamWatch.Probe` is the recorder and its CLI (36 files). `CamWatch.Web` is
 the settings page and live wall. About 9,300 lines total, zero NuGet dependencies.
 
 **Working and verified against the live fleet:**
@@ -49,8 +49,8 @@ the settings page and live wall. About 9,300 lines total, zero NuGet dependencie
    silent. See "Trigger source selection". What remains of next-step 18 is the ONNX tier.
 3. ~~Clip index + thumbnails.~~ **Done 2026-08-19** - a file-based index beside the footage
    rather than the planned database, plus an archive browser at `/clips.html`.
-4. Remaining settings pages: trigger topics and the `config tune` encoder controls. Cameras
-   add/remove, passwords, motion mode and the health view are all done.
+4. Remaining settings page: trigger topics and object classes - the last CLI-only setting. The
+   encoder controls, cameras add/remove, passwords, motion mode and health are all done.
 5. **A WebRTC relay** for the eight HEVC cameras, if their tiles are ever to move. Everything
    else is done; this is the only remaining gap on the wall.
 
@@ -500,6 +500,44 @@ That ordering matters: the disagreement is reported *before* the plain "your GOP
 warning, because it is the more dangerous finding. A camera that is simply slow can be tuned; a
 camera that reports success and does nothing will silently keep a wrong pre-roll assumption in
 the config forever.
+
+### Encoder controls, and three layers of not believing a camera
+
+Done 2026-08-19. `CameraTuner` is the shared implementation — the third thing extracted this way
+after probing and health, for the same reason: a second implementation would eventually disagree
+about *whether a camera had done what it was told*, which is precisely the question this exists
+to answer.
+
+Frame rate, keyframe interval and bitrate are on the camera and not in `camwatch.json`, and the
+no-transcode rule forces that: without decoding there is no way to drop frames from an H.264 or
+H.265 stream, because every non-keyframe is a delta from its predecessor. So there is nothing for
+the recorder to do with a frame-rate preference except pass it on — and then check.
+
+**A camera can decline in three ways, and only the first is loud:**
+
+| | What happens | Who does it here |
+|---|---|---|
+| 1 | The SOAP call faults | rare |
+| 2 | It succeeds and the camera reports the **old** value | all four Reolinks — their encoder config is effectively read-only |
+| 3 | It succeeds, reports the **new** value, and keeps sending the old one | `.45` — reports 1.0s, emits 4.0s |
+
+Only opening the stream catches the third, which is why `verify` exists and why it costs twenty
+seconds. A readback cannot tell case 3 from success, and the config would then record a keyframe
+interval nothing honours — worse than an outright failure, because nothing would look wrong.
+
+Whatever happens, the config is updated to what the camera **reports**, so it stays an account of
+the fleet rather than of our intentions. And "accepted but ignored" is rendered as its own
+outcome — amber, not green and not red — because it is neither.
+
+Verified through both the CLI and the endpoint, using writes that are idempotent on this fleet:
+
+- `.22`, already at its target: `applied`, readback matches, and the wire says
+  `1.00s average keyframe spacing (6.1 fps, 20 keyframes)`.
+- `.32`, a Reolink: `ignored` — *"asked for GOP 6, the camera still reports 10"*, with the advice
+  to change it in the camera's own web UI. Exactly the documented behaviour.
+
+The page defaults to a dry run and the Apply confirmation says plainly that it changes the camera
+itself, not just CamWatch.
 
 ### Adding and removing cameras from the page
 
@@ -1002,6 +1040,8 @@ argv, which is world-readable in the process list.
 - `CameraProvision.cs` — probing a host and turning it into a camera entry, shared by `config add`
   and the settings page. Re-adding a configured camera refreshes it in place and keeps everything
   set by hand.
+- `CameraTuner.cs` — writing fps / keyframe interval / bitrate to a camera and then finding out
+  whether it did it. Shared by `config tune` and the settings page.
 - `CameraHealth.cs` — the one implementation of "is this camera working", shared by `config check`
   and the health page. Everything it reports is measured on the wire; nothing is read back from
   the camera's own settings.
@@ -1489,7 +1529,7 @@ set every camera's TZ to the property's actual zone rather than the factory CST+
     | Retention: clip days, continuous days, free floor | `StorageOptions` |
     | **Motion mode + pixel threshold** | done |
     | Triggers: object classes, topic overrides | `ObjectClasses`, `TriggerTopics` |
-    | Camera encoder: fps, GOP, bitrate | `config tune` — writes to the camera, needs `--verify` |
+    | Camera encoder: fps, GOP, bitrate | **done** - shares `CameraTuner` with `config tune`, verifies on the wire |
     | Health: reachable, codec agrees, GOP on wire | **done** - `/health.html`, shares `CameraHealth` with `config check` |
 
     Two things the page must get right, both learned the hard way above: a storage figure

@@ -244,9 +244,9 @@
         <p class="eyebrow">Cameras</p>
         <h2 id="camcount">Per-camera overrides</h2>
         <p class="hint">
-          Leave a field empty to inherit the site default. Frame rate, keyframe interval and
-          bitrate are not here &mdash; they live on the camera, and CamWatch never transcodes.
-          Use <code>config tune</code> or the camera's own web UI.
+          Leave a field empty to inherit the site default. Encoder settings are further down each
+          camera, under <b>On the camera</b> &mdash; they are written to the camera itself and then
+          checked against what it actually streams.
         </p>
       </div>
       <div class="cams" id="cams"></div>
@@ -439,6 +439,41 @@ function renderCameras() {
           <button class="ghost" data-remove>Remove</button>
         </div>
 
+        <div style="margin-top:.6rem;border-top:1px solid var(--line-soft);padding-top:.8rem;display:flex;flex-direction:column;gap:.7rem">
+          <div class="row" style="gap:.5rem">
+            <h3 style="margin:0">On the camera</h3>
+            <span class="inherit">${c.record ? `main ${c.record.width}×${c.record.height} ${c.record.codec} @ ${c.record.fps} fps, GOP ${c.record.gop.toFixed(1)}s` : 'no main stream'}</span>
+          </div>
+          <p class="hint" style="font-size:.78rem">
+            Frame rate, keyframe interval and bitrate live on the camera, not here &mdash; CamWatch
+            never transcodes, so there is nothing it could do with them except pass them on.
+            A short keyframe interval is what makes pre-roll accurate: a clip cannot start
+            mid&#8209;GOP, so the overshoot is up to one whole interval.
+          </p>
+          <div class="grid">
+            <label><span class="lab">Frame rate</span>
+              <input type="number" min="1" max="60" data-e="fps" placeholder="leave"></label>
+            <label><span class="lab">Keyframe interval</span>
+              <select data-e="gop">
+                <option value="">leave alone</option>
+                <option value="auto">auto — 1× frame rate</option>
+                <option value="frames">set in frames…</option>
+              </select></label>
+            <label><span class="lab">frames</span>
+              <input type="number" min="1" max="250" data-e="gopFrames" placeholder="—" disabled></label>
+            <label><span class="lab">Bitrate (kbps)</span>
+              <input type="number" min="64" max="32768" data-e="bitrate" placeholder="leave"></label>
+          </div>
+          <div class="row">
+            <label class="row" style="gap:.5rem"><input type="checkbox" data-e="substream"><span>substream instead</span></label>
+            <span style="flex:1 1 auto"></span>
+            <button class="ghost" data-preview>Preview</button>
+            <button class="ghost" data-apply>Apply &amp; verify</button>
+            <span class="hint" data-enc-state></span>
+          </div>
+          <div class="msgs" data-enc-msgs></div>
+        </div>
+
         <div class="row" style="margin-top:.6rem;border-top:1px solid var(--line-soft);padding-top:.6rem">
           <span class="lab" style="min-width:6rem">Password</span>
           <span class="inherit" data-held>${esc(c.password)}</span>
@@ -458,7 +493,84 @@ function renderCameras() {
     d.querySelector('[data-save]').addEventListener('click', () => saveCamera(d));
     d.querySelector('[data-passwd]').addEventListener('click', () => savePassword(d));
     d.querySelector('[data-remove]').addEventListener('click', () => removeCamera(d));
+    d.querySelector('[data-preview]').addEventListener('click', () => tune(d, false));
+    d.querySelector('[data-apply]').addEventListener('click', () => tune(d, true));
+
+    // The frames box is only meaningful when the interval is being set explicitly.
+    const gop = d.querySelector('[data-e="gop"]');
+    gop.addEventListener('change', () => {
+      d.querySelector('[data-e="gopFrames"]').disabled = gop.value !== 'frames';
+    });
   });
+}
+
+// Writing to the camera, then finding out whether it did it. Three ways a camera can decline,
+// and only the first is loud: the call can fault; it can succeed and report the old value; or it
+// can report the new value and keep sending the old one. The last needs the stream measuring,
+// which is what 'Apply & verify' spends its twenty seconds on.
+async function tune(d, apply) {
+  const e = k => d.querySelector(`[data-e="${k}"]`);
+  const msgs = d.querySelector('[data-enc-msgs]');
+  const state = d.querySelector('[data-enc-state]');
+  const num = el => el.value.trim() === '' ? null : Number(el.value);
+
+  const gopMode = e('gop').value;
+
+  const body = {
+    substream: e('substream').checked,
+    fps: num(e('fps')),
+    gop: gopMode === 'frames' ? num(e('gopFrames')) : null,
+    gopAuto: gopMode === 'auto',
+    bitrate: num(e('bitrate')),
+    apply,
+    verify: apply
+  };
+
+  if (apply && !confirm(`Write these settings to ${d.dataset.id}?\n\nThis changes the camera itself, ` +
+                        `not just CamWatch. The stream is then measured for about 20 seconds to check ` +
+                        `the camera actually did it.`)) return;
+
+  msgs.innerHTML = '';
+  state.textContent = apply ? 'writing, then watching the stream…' : 'checking…';
+  d.querySelectorAll('[data-preview],[data-apply]').forEach(b => b.disabled = true);
+
+  try {
+    const res = await fetch(`/api/cameras/${encodeURIComponent(d.dataset.id)}/encoder`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    const r = await res.json();
+
+    if (!res.ok) { msgs.innerHTML = msg('err', (r.errors || ['failed']).join('; ')); return; }
+
+    const lines = [];
+
+    if (r.outcome === 'planned') {
+      lines.push(msg(r.plan.length ? 'warn' : 'ok',
+        r.plan.length ? `<b>Would change:</b> ${esc(r.plan.join(', '))}` : 'Already as requested — nothing would change.'));
+    } else if (r.outcome === 'applied') {
+      lines.push(msg('ok', `<b>Applied.</b> ${esc(r.after || '')}` +
+        (r.wire ? `<br>On the wire: ${esc(r.wire)}` : '')));
+    } else if (r.outcome === 'ignored') {
+      // Not a failure and not a success: the camera said yes and did not do it. Naming that is
+      // the whole point, because the config would otherwise record a setting nothing honours.
+      lines.push(msg('warn', `<b>The camera did not apply it.</b> ${esc(r.problem || '')}` +
+        (r.wire ? `<br>On the wire: ${esc(r.wire)}` : '')));
+    } else {
+      lines.push(msg('err', `<b>${esc(r.outcome)}.</b> ${esc(r.problem || '')}`));
+    }
+
+    if (r.advice) lines.push(msg('warn', esc(r.advice)));
+    if (r.problem && r.outcome === 'applied') lines.push(msg('warn', esc(r.problem)));
+
+    msgs.innerHTML = lines.join('');
+
+    if (apply) await boot();
+  } catch {
+    msgs.innerHTML = msg('err', 'could not reach the service');
+  } finally {
+    state.textContent = '';
+    document.querySelectorAll('[data-preview],[data-apply]').forEach(b => b.disabled = false);
+  }
 }
 
 // Removing a camera forgets it; it does not delete anything. Retention already refuses to touch
