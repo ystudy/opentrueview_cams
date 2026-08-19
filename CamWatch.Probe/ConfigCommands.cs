@@ -1,4 +1,3 @@
-using System.Net;
 
 namespace CamWatch.Probe;
 
@@ -203,95 +202,27 @@ public static class ConfigCommands
     private static async Task<CameraConfig?> ProbeAndBuildAsync(
         CamWatchConfig config, string host, string user, string pass, Flags flags, CancellationToken ct)
     {
-        var url = await OnvifDevice.ResolveDeviceUrlAsync(host, ct);
-        var dev = new OnvifDevice(url, user, pass);
+        // The same code the settings page adds cameras with. A UI that built its own entries
+        // would eventually pick a different record profile than this does, and that failure
+        // surfaces months later as a camera that recorded the wrong stream.
+        var result = await CameraProvision.AddAsync(
+            config, host, user, pass, flags.Value("id"), flags.Value("name"), flags.Has("machine"), ct);
 
-        var info = await dev.GetDeviceInformationAsync(ct);
-        var model = info.GetValueOrDefault("Model", "").Trim();
-
-        // Reolink answers GetDeviceInformation with Manufacturer="Manufacturer" - the field
-        // name, not a value - which would otherwise become part of the camera's display name.
-        var vendor = info.GetValueOrDefault("Manufacturer", "").Trim();
-        if (vendor is "Manufacturer" or "N/A" or "Unknown") vendor = "";
-
-        await dev.ResolveServicesAsync(ct);
-        var profiles = await dev.GetProfilesAsync(ct);
-        var choice = ProfilePicker.Pick(profiles);
-
-        if (choice.Record is null)
+        if (result.Camera is not { } cam)
         {
-            Console.WriteLine("   no profile carried an RTSP URL - not added");
+            Console.WriteLine($"   {result.Failure} - not added");
             return null;
         }
 
-        var existing = config.Find(host);
-        var id = flags.Value("id") ?? existing?.Id ?? MakeId(config, host, vendor, existing);
-        var name = flags.Value("name") ?? existing?.Name
-                   ?? (model.Length > 0 ? $"{vendor} {model}".Trim() : host);
-
-        var cam = new CameraConfig
-        {
-            Id = id,
-            Name = name,
-            Host = host,
-            Enabled = existing?.Enabled ?? true,
-            DeviceServiceUrl = url,
-            EventsUrl = dev.EventsUrl,
-            Username = user,
-            // Keep the stored secret when re-probing an existing camera and no new password
-            // was typed - re-encrypting an unchanged password gains nothing and would lose an
-            // env-var reference the installer set up deliberately.
-            Password = existing is not null && existing.Password.Reveal() == pass
-                ? existing.Password
-                : Secret.Protect(pass, flags.Has("machine"), w => Console.WriteLine($"   warning: {w}")),
-            Record = ProfilePicker.ToRef(choice.Record),
-            View = choice.View is null ? null : ProfilePicker.ToRef(choice.View),
-            Tuning = existing?.Tuning,
-            ObjectClasses = existing?.ObjectClasses
-        };
-
-        var index = config.Cameras.FindIndex(c => string.Equals(c.Id, cam.Id, StringComparison.OrdinalIgnoreCase));
-        if (index >= 0) config.Cameras[index] = cam;
-        else config.Cameras.Add(cam);
-
-        Console.WriteLine($"   {(index >= 0 ? "updated" : "added")} '{cam.Id}'  {cam.Name}");
+        Console.WriteLine($"   {(result.Updated ? "updated" : "added")} '{cam.Id}'  {cam.Name}");
         Console.WriteLine($"   record   {cam.Record!.Name}: {cam.Record.Summary}");
         Console.WriteLine($"   view     {(cam.View is null ? "(none)" : $"{cam.View.Name}: {cam.View.Summary}")}");
-        Console.WriteLine($"   events   {dev.EventsUrl ?? "(none advertised - this camera cannot trigger clips)"}");
+        Console.WriteLine($"   events   {cam.EventsUrl ?? "(none advertised - this camera cannot trigger clips)"}");
         Console.WriteLine($"   password {cam.Password.Describe()}");
 
-        foreach (var note in choice.Notes) Console.WriteLine($"   note     {note}");
-
-        if (dev.EventsUrl is null)
-            Console.WriteLine("   note     with no event service, this camera needs the continuous substream " +
-                              "recording or the ONNX tier to capture anything");
+        foreach (var note in result.Notes) Console.WriteLine($"   note     {note}");
 
         return cam;
-    }
-
-    /// <summary>
-    /// Ids want to be short, stable and typeable, because they end up in commands, folder
-    /// names and eventually database rows. The last octet is the thing installers already use
-    /// to talk about these cameras, so lead with that.
-    /// </summary>
-    private static string MakeId(CamWatchConfig config, string host, string vendor, CameraConfig? existing)
-    {
-        if (existing is not null) return existing.Id;
-
-        var stem = IPAddress.TryParse(host, out var ip)
-            ? "cam-" + ip.ToString().Split('.')[^1]
-            : "cam-" + new string(host.Where(char.IsLetterOrDigit).Take(10).ToArray()).ToLowerInvariant();
-
-        if (config.Cameras.All(c => !string.Equals(c.Id, stem, StringComparison.OrdinalIgnoreCase)))
-            return stem;
-
-        var vendorSlug = new string(vendor.Where(char.IsLetterOrDigit).Take(6).ToArray()).ToLowerInvariant();
-        var candidate = vendorSlug.Length > 0 ? $"{stem}-{vendorSlug}" : stem;
-
-        for (var n = 2; config.Cameras.Any(c => string.Equals(c.Id, candidate, StringComparison.OrdinalIgnoreCase)); n++)
-            candidate = $"{stem}-{n}";
-
-        return candidate;
     }
 
     // ------------------------------------------------------------------ list / show

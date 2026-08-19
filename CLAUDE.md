@@ -14,7 +14,7 @@ Two deliverables:
 Last updated **2026-08-19**. Everything below this section is the accumulated detail; this is
 the state of play.
 
-**Two projects.** `CamWatch.Probe` is the recorder and its CLI (34 files). `CamWatch.Web` is
+**Two projects.** `CamWatch.Probe` is the recorder and its CLI (35 files). `CamWatch.Web` is
 the settings page and live wall. About 9,300 lines total, zero NuGet dependencies.
 
 **Working and verified against the live fleet:**
@@ -49,8 +49,8 @@ the settings page and live wall. About 9,300 lines total, zero NuGet dependencie
    silent. See "Trigger source selection". What remains of next-step 18 is the ONNX tier.
 3. ~~Clip index + thumbnails.~~ **Done 2026-08-19** - a file-based index beside the footage
    rather than the planned database, plus an archive browser at `/clips.html`.
-4. Remaining settings pages: **cameras add/remove**, trigger topics, encoder controls. Passwords,
-   motion mode and the health view are done - see "The health page".
+4. Remaining settings pages: trigger topics and the `config tune` encoder controls. Cameras
+   add/remove, passwords, motion mode and the health view are all done.
 5. **A WebRTC relay** for the eight HEVC cameras, if their tiles are ever to move. Everything
    else is done; this is the only remaining gap on the wall.
 
@@ -457,7 +457,7 @@ distinction the per-camera map could not express even when it was not throwing.
 Two general shapes worth keeping: *a nicety must not be able to break the picture*, and *an
 aggregation that discards a key is a bug waiting for the second key to arrive.*
 
-## The health page, and one implementation of "is this camera working"
+## The settings pages: health, cameras, and one implementation of each
 
 Built 2026-08-19. `/health.html` in the browser, `config check [camera] [--wire]` on the command
 line, and **both run the same code** — `CameraHealth.InspectAsync`. Two implementations of "is
@@ -500,6 +500,37 @@ That ordering matters: the disagreement is reported *before* the plain "your GOP
 warning, because it is the more dangerous finding. A camera that is simply slow can be tuned; a
 camera that reports success and does nothing will silently keep a wrong pre-roll assumption in
 the config forever.
+
+### Adding and removing cameras from the page
+
+Done 2026-08-19, and it closes the last gap that forced a fresh install to the command line.
+`CameraProvision.AddAsync` is the shared implementation, the same way `CameraHealth` is: a UI that
+built its own camera entries would eventually pick a different record profile than `config add`
+does, and *that* failure surfaces months later as a camera that recorded the wrong stream.
+
+One field an installer already knows — an IP — and everything else is read off the camera. The
+probe's findings are shown rather than folded away into a success tick, because they are the
+reason to probe rather than ask. Re-adding `.32` reported its real complaint:
+
+```
+record GOP is 1.7s, so pre-roll can overshoot by that much.
+Set the camera's I-frame interval to 6 (1x its frame rate) in its own web UI.
+```
+
+**Re-adding a configured camera refreshes it in place.** Verified on `.32`: same id, same name,
+`motionMode pixel` and its threshold both intact, password untouched, still fourteen cameras.
+That matters because re-probing is the correct response to changing a camera's settings, and it
+would be a nasty surprise if it silently reset the tuning.
+
+**Removing a camera does not delete its footage, and the confirmation says so.** Retention already
+refuses to touch a directory whose camera is not configured, and the two must agree — otherwise
+removing a camera either orphans footage nothing will ever expire, or deletes evidence as a side
+effect of tidying a list. Keeping it is the safe half of that. Verified end to end: `cam-32`
+removed, its six files still on disk, `retention` correctly reporting nothing to remove, then
+re-added and the whole config diffed back to byte-equivalent.
+
+Incidental: the gateway at `.1` answers ONVIF's path with a web page, so "this is not a camera"
+arrived as several hundred characters of HTML in a form field. Capped at 200.
 
 Two more things the settings page can now do, both of which had been CLI-only:
 
@@ -968,6 +999,9 @@ argv, which is world-readable in the process list.
   pixel detection as the instrument, and promotes the observer to a trigger when the camera is
   shown to be silent. Pure and clock-injected, so the self-test can drive nine hours through it
   in a millisecond. See "Trigger source selection".
+- `CameraProvision.cs` — probing a host and turning it into a camera entry, shared by `config add`
+  and the settings page. Re-adding a configured camera refreshes it in place and keeps everything
+  set by hand.
 - `CameraHealth.cs` — the one implementation of "is this camera working", shared by `config check`
   and the health page. Everything it reports is measured on the wire; nothing is read back from
   the camera's own settings.
@@ -1449,7 +1483,7 @@ set every camera's TZ to the property's actual zone rather than the factory CST+
 
     | Page | Backing |
     |---|---|
-    | Cameras: rename, enable/disable, **password** | done - add/remove still CLI-only |
+    | Cameras: **add, remove**, rename, enable/disable, password | done - shares `CameraProvision` with `config add` |
     | Per-camera recording: pre/post/merge, max clip | `RecordingOverrides`, per camera or site |
     | Continuous: on/off, segment length | `Tuning.Continuous`, `SegmentMinutes` |
     | Retention: clip days, continuous days, free floor | `StorageOptions` |

@@ -250,6 +250,31 @@
         </p>
       </div>
       <div class="cams" id="cams"></div>
+
+      <div class="panel">
+        <h3>Add a camera</h3>
+        <p class="hint">
+          One address is enough. Which profile records, which one feeds the wall, what the codec
+          really is and whether the keyframe interval will spoil pre-roll are all read off the
+          camera and written down &mdash; none of them is something you should have to know.
+          Adding an address that is already configured refreshes it and keeps its name and settings.
+        </p>
+        <div class="grid">
+          <label><span class="lab">Address</span>
+            <input type="text" id="a_host" placeholder="192.168.20.17" spellcheck="false" autocomplete="off"></label>
+          <label><span class="lab">Username</span>
+            <input type="text" id="a_user" value="admin" spellcheck="false" autocomplete="off"></label>
+          <label><span class="lab">Password</span>
+            <input type="password" id="a_pass" autocomplete="new-password" placeholder="blank if none"></label>
+          <label><span class="lab">Name (optional)</span>
+            <input type="text" id="a_name" placeholder="Front gate"></label>
+        </div>
+        <div class="msgs" id="addmsgs"></div>
+        <div class="row">
+          <button class="save" id="addCam">Probe and add</button>
+          <span id="addState" class="hint"></span>
+        </div>
+      </div>
     </section>
 
   </main>
@@ -407,7 +432,12 @@ function renderCameras() {
         </div>
         <p class="inherit">${c.view ? 'substream ' + c.view.width + '×' + c.view.height : 'no substream'}</p>
         <div class="msgs" data-msgs></div>
-        <div class="row"><button class="save" data-save>Save ${c.id}</button><span class="hint" data-state></span></div>
+        <div class="row">
+          <button class="save" data-save>Save ${c.id}</button>
+          <span class="hint" data-state></span>
+          <span style="flex:1 1 auto"></span>
+          <button class="ghost" data-remove>Remove</button>
+        </div>
 
         <div class="row" style="margin-top:.6rem;border-top:1px solid var(--line-soft);padding-top:.6rem">
           <span class="lab" style="min-width:6rem">Password</span>
@@ -427,7 +457,93 @@ function renderCameras() {
   document.querySelectorAll('details.cam').forEach(d => {
     d.querySelector('[data-save]').addEventListener('click', () => saveCamera(d));
     d.querySelector('[data-passwd]').addEventListener('click', () => savePassword(d));
+    d.querySelector('[data-remove]').addEventListener('click', () => removeCamera(d));
   });
+}
+
+// Removing a camera forgets it; it does not delete anything. Retention already refuses to touch
+// a directory whose camera is not configured, so the footage would simply stop being expired -
+// which is why the confirmation says so rather than leaving it to be discovered later.
+async function removeCamera(d) {
+  const id = d.dataset.id;
+  const msgs = d.querySelector('[data-msgs]');
+
+  if (!confirm(`Remove ${id} from CamWatch?\n\nRecording stops. Its footage stays on disk and ` +
+               `retention will no longer expire it — delete that folder by hand when you mean to.`))
+    return;
+
+  try {
+    const res = await fetch(`/api/cameras/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const body = await res.json();
+
+    if (!res.ok) { msgs.innerHTML = msg('err', (body.errors || ['failed']).join('; ')); return; }
+
+    await boot();
+
+    if (body.note) $('#addmsgs').innerHTML = msg('warn', `<b>${esc(id)} removed.</b> ${esc(body.note)} <code>${esc(body.folder)}</code>`);
+    else $('#addmsgs').innerHTML = msg('ok', `<b>${esc(id)} removed.</b>`);
+  } catch {
+    msgs.innerHTML = msg('err', 'could not reach the service');
+  }
+}
+
+async function addCamera() {
+  const host = $('#a_host').value.trim();
+  const msgs = $('#addmsgs');
+  const state = $('#addState');
+
+  if (!host) { msgs.innerHTML = msg('err', 'Give the camera\'s address.'); return; }
+
+  $('#addCam').disabled = true;
+  state.textContent = 'probing…';
+  msgs.innerHTML = '';
+
+  try {
+    const res = await fetch('/api/cameras', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        host,
+        username: $('#a_user').value.trim() || 'admin',
+        password: $('#a_pass').value,
+        name: $('#a_name').value.trim(),
+        machineScope: false
+      })
+    });
+
+    const body = await res.json();
+
+    if (!res.ok) {
+      msgs.innerHTML = (body.errors || ['failed']).map(e => msg('err', esc(e))).join('');
+      state.textContent = '';
+      return;
+    }
+
+    const c = body.camera;
+    const lines = [
+      msg('ok', `<b>${esc(c.id)}</b> ${body.updated ? 'refreshed' : 'added'} — ${esc(c.name)}<br>` +
+                `record ${esc(c.record || '—')}<br>view ${esc(c.view || '(none)')}<br>` +
+                `password ${esc(c.password)}`)
+    ];
+
+    // The probe's findings are the reason to probe rather than ask, so they are shown rather
+    // than folded away into a success tick.
+    for (const n of body.notes || []) lines.push(msg('warn', esc(n)));
+
+    msgs.innerHTML = lines.join('');
+    state.textContent = '';
+
+    $('#a_host').value = '';
+    $('#a_pass').value = '';
+    $('#a_name').value = '';
+
+    await boot();
+  } catch {
+    msgs.innerHTML = msg('err', 'could not reach the service');
+    state.textContent = '';
+  } finally {
+    $('#addCam').disabled = false;
+  }
 }
 
 // The password goes one way only. Nothing in /api/settings ever carries the value, so there is
@@ -499,6 +615,8 @@ async function post(url, body, msgEl, stateEl) {
   return true;
 }
 
+const msg = (kind, html) => '<div class="msg ' + kind + '">' + html + '</div>';
+
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c =>
     ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]);
@@ -532,6 +650,9 @@ $('#saveDefaults').addEventListener('click', async () => {
 
   if (ok) { S = await fetch('/api/settings').then(r => r.json()); renderEstimate(); renderCameras(); }
 });
+
+$('#addCam').addEventListener('click', addCamera);
+$('#a_host').addEventListener('keydown', e => { if (e.key === 'Enter') addCamera(); });
 
 boot();
 </script>

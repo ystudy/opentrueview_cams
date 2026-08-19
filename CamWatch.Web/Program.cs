@@ -354,6 +354,95 @@ app.MapPost("/api/cameras/{id}/password", (string id, PasswordUpdate update) =>
     return Results.Ok(new { saved = true, held = secret.Describe(), warnings });
 });
 
+/// Probes a host and adds it. One field an installer already knows - an IP - and everything else
+/// discovered: which profile records, which feeds the wall, what the codec really is, whether the
+/// keyframe interval will wreck pre-roll. Re-adding a configured camera refreshes it in place and
+/// keeps its id, its name and anything tuned by hand.
+app.MapPost("/api/cameras", async (CameraAdd add, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(add.Host))
+        return Results.BadRequest(new { errors = new[] { "Give the camera's address." } });
+
+    var config = CamWatchConfig.Exists() ? CamWatchConfig.Load() : new CamWatchConfig();
+
+    ProvisionResult result;
+
+    try
+    {
+        result = await CameraProvision.AddAsync(
+            config, add.Host.Trim(), add.Username ?? "admin", add.Password ?? "",
+            name: string.IsNullOrWhiteSpace(add.Name) ? null : add.Name.Trim(),
+            machineScope: add.MachineScope, ct: ct);
+    }
+    catch (Exception ex)
+    {
+        // Almost always a wrong login or a host that is not a camera, and the message from the
+        // probe says which. Reported rather than thrown, because this is a form.
+        //
+        // Trimmed, because a host that answers ONVIF's path with a web page - the gateway does
+        // exactly this - produces an error carrying several hundred characters of HTML. The
+        // first line is the part that tells the operator anything.
+        var why = ex.Message.Trim().ReplaceLineEndings(" ");
+        if (why.Length > 200) why = why[..197] + "...";
+
+        return Results.BadRequest(new { errors = new[] { why } });
+    }
+
+    if (result.Camera is not { } cam)
+        return Results.BadRequest(new { errors = new[] { result.Failure ?? "this host is not a usable camera" } });
+
+    var problems = config.Validate();
+    if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+
+    config.Save();
+
+    return Results.Ok(new
+    {
+        saved = true,
+        result.Updated,
+        camera = new
+        {
+            cam.Id,
+            cam.Name,
+            cam.Host,
+            record = cam.Record?.Summary,
+            view = cam.View?.Summary,
+            hasEvents = cam.EventsUrl is not null,
+            password = cam.Password.Describe()
+        },
+        result.Notes
+    });
+});
+
+/// Forgets a camera. Deliberately leaves its footage alone.
+///
+/// Retention already works this way - it will not touch a directory whose camera is not
+/// configured - and the two must agree, or removing a camera would either orphan footage that
+/// nothing will ever expire, or delete evidence as a side effect of tidying a list. Keeping it is
+/// the safe half of that: someone has to delete it on purpose.
+app.MapDelete("/api/cameras/{id}", (string id) =>
+{
+    var config = CamWatchConfig.Load();
+    var cam = config.Find(id);
+    if (cam is null) return Results.NotFound(new { errors = new[] { $"No camera '{id}'." } });
+
+    config.Cameras.RemoveAll(c => c.Id == cam.Id);
+    config.Save();
+
+    var folder = Path.Combine(config.Storage.Root, cam.Id);
+    var kept = Directory.Exists(folder);
+
+    return Results.Ok(new
+    {
+        removed = cam.Id,
+        footageKept = kept,
+        folder = kept ? folder : null,
+        note = kept
+            ? "Its footage is still on disk and retention will no longer expire it. Delete the folder by hand when you mean to."
+            : null
+    });
+});
+
 app.Run();
 
 static object Estimate(CamWatchConfig config)
@@ -399,3 +488,5 @@ record CameraUpdate(
 /// carries only how a password is held, never the value.
 /// </summary>
 record PasswordUpdate(string Password, bool MachineScope);
+
+record CameraAdd(string Host, string? Username, string? Password, string? Name, bool MachineScope);
