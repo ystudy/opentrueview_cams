@@ -566,6 +566,8 @@ public static class ConfigCommands
 
             case "clockmanual":
                 updated = cam with { ClockManual = clear ? null : Bool(value) }; break;
+            case "clockreadonly":
+                updated = cam with { ClockReadOnly = clear ? null : Bool(value) }; break;
 
             case "objectclasses":
                 updated = cam with
@@ -780,6 +782,7 @@ public static class ConfigCommands
 
         var applied = 0;
         var ignored = 0;
+        var readOnly = 0;
         var unreadable = 0;
         var adrift = 0;
 
@@ -813,6 +816,13 @@ public static class ConfigCommands
                     Console.WriteLine("    ok   already in step, on the right server, in the right zone");
                     break;
 
+                case ClockOutcome.ReadOnly:
+                    readOnly++;
+                    Console.WriteLine(report.Problem is null
+                        ? "    ok   in step; its clock cannot be set over ONVIF, and does not need to be"
+                        : $"    !    {report.Problem}");
+                    break;
+
                 case ClockOutcome.Failed or ClockOutcome.Skipped:
                     Console.WriteLine($"    !    {report.Problem}");
                     break;
@@ -836,7 +846,8 @@ public static class ConfigCommands
             return 0;
         }
 
-        Console.WriteLine($"  {applied} updated, {ignored} accepted-but-ignored.");
+        Console.WriteLine($"  {applied} updated, {ignored} accepted-but-ignored" +
+                          (readOnly > 0 ? $", {readOnly} with a clock that cannot be set from here." : "."));
 
         // The settings taking is not the same as the clocks being right, and only one of those is
         // worth anything. Same rule as the encoder: ONVIF is a statement of intent, and the only
@@ -850,6 +861,10 @@ public static class ConfigCommands
                               "  re-seeds anything more than " +
                               $"{ClockReading.Acceptable.TotalSeconds:0} s out, which is what a scheduled task is for.");
 
+        // A camera already known to discard clock writes is not a failure of this run, and must
+        // not be reported as one: a scheduled task that always exits non-zero is a failure signal
+        // nobody reads. An *unpinned* camera that ignored a write still is one - that is a fact
+        // about the fleet somebody has yet to write down.
         return ignored > 0 ? 1 : 0;
 
         // The factory strings run to fifty characters of transition rules that are identical on

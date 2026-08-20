@@ -73,6 +73,13 @@ public enum ClockOutcome
     /// <summary>Could not be attempted: no password, no ONVIF, no clock service.</summary>
     Skipped,
 
+    /// <summary>
+    /// This camera is known to discard clock writes, so none was attempted. Its drift is still
+    /// read and reported - a read-only clock that has wandered is something an operator needs
+    /// to know, even though the remedy is in the camera's own app.
+    /// </summary>
+    ReadOnly,
+
     Failed
 }
 
@@ -264,6 +271,18 @@ public static class CameraClock
         var wantDst = request.DaylightSavings ?? DaylightFlagFor(zone);
         var plan = new List<string>();
 
+        // Nothing to try on a camera that has been shown to discard clock writes. Reporting the
+        // drift is still worth doing - a read-only clock that has wandered is something an
+        // operator has to fix in the camera's own app, and silence would not tell them.
+        if (cam.ClockReadOnly == true)
+            return new ClockReport(cam.Id, cam.Name, ClockOutcome.ReadOnly)
+            {
+                Before = before,
+                After = before,
+                Problem = before.Aligned ? null : $"{before.DriftText} out, and its clock cannot be set over ONVIF",
+                Advice = before.Aligned ? null : "set it in the camera's own app"
+            };
+
         // Pinned on the camera once its NTP client has been caught setting the clock wrong.
         var manual = request.Manual || cam.ClockManual == true;
         var wantMode = manual ? "Manual" : "NTP";
@@ -390,6 +409,13 @@ public static class CameraClock
             }
         }
 
+        // A write that changed nothing at all - not the mode, not the zone, not even the clock -
+        // is a camera whose time cannot be set from here, and saying that once is worth more than
+        // reporting the same failed write for ever.
+        var movedNothing = !took
+            && after.Drift is { } moved && before.Drift is { } started
+            && (moved - started).Duration() < TimeSpan.FromSeconds(2);
+
         return new ClockReport(cam.Id, cam.Name, took ? ClockOutcome.Applied : ClockOutcome.Ignored)
         {
             Before = before,
@@ -398,7 +424,10 @@ public static class CameraClock
             Advice = took && !after.Aligned
                 ? "the settings took; the clock has not caught up yet. Re-run 'config time' in " +
                   "a few minutes - the drift closing is the only proof that matters"
-                : null,
+                : movedNothing
+                    ? "its clock did not move either, so it cannot be set from here. " +
+                      $"Pin it: config set {cam.Id} clockReadOnly true"
+                    : null,
             Problem = took ? null : "the camera accepted the write and reports the old settings"
         };
     }

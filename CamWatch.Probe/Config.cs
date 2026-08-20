@@ -68,6 +68,21 @@ public sealed record CameraConfig
     /// </summary>
     public bool? ClockManual { get; init; }
 
+    /// <summary>
+    /// Set when this camera has been observed to discard clock writes entirely - not the mode,
+    /// not the zone, not even the time itself. 'config time' then reads it and reports its
+    /// drift, and does not pretend it can do anything about it.
+    ///
+    /// The four Reolinks are all like this, which makes the clock the fourth thing they accept
+    /// and ignore after the encoder configuration, the motion topics and the time source. Their
+    /// clocks have to be set in Reolink's own app.
+    ///
+    /// Pinned rather than rediscovered for a reason a scheduled task makes obvious: without it
+    /// four cameras report a failed write on every single run, and a task that always exits
+    /// non-zero is a failure signal nobody reads.
+    /// </summary>
+    public bool? ClockReadOnly { get; init; }
+
     [JsonIgnore]
     public string Display => string.IsNullOrWhiteSpace(Name) ? Id : $"{Name} ({Id})";
 }

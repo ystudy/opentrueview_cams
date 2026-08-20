@@ -1901,11 +1901,19 @@ rediscovered - `config set cam-21 clockManual true` - because recomputing it wou
 three cameras to NTP, watching them jump seven hours, and switching them back, on every single run.
 Same rule as the record profile: discover it once, write it down.
 
-**4. The Reolinks refuse the mode change**, accept the write, and report the old value - the third
-time this fleet has done that, after the encoder configuration and the motion topics. Their clocks
-are seeded and within six seconds, and **they will drift**, because nothing on them can be told to
-keep time. Treat a Reolink's ONVIF surface as read-only and largely decorative; the RTSP stream is
-the only part of it that is real.
+**4. The Reolinks discard clock writes entirely** - not the mode, not the zone, not even the time
+itself. Seeding cam-31 by hand left it exactly where it was, at -5 s, having reported success. That
+makes the clock the **fourth** thing those units accept and ignore, after the encoder
+configuration, the motion topics and the time source. Their clocks have to be set in Reolink's own
+app; nothing here can touch them.
+
+They are pinned as `clockReadOnly`, and the reason that flag exists is a scheduled task. Without
+it, four cameras report a failed write on every single run and the command exits non-zero for ever
+- and **a task that always fails is a failure signal nobody reads**, which is the same argument
+this file already makes about marking a down ONVIF service red on the health page. With it, they
+are read, their drift is reported, and no write is attempted. They are currently within five
+seconds, apparently from some sync of their own; if that ever wanders, the tool will say so and the
+remedy is somebody opening the Reolink app.
 
 #### Two things that had to be built to get there
 
@@ -1928,6 +1936,11 @@ the trigger audit caught advertising motion it never reports.
 
 #### What still needs doing
 
+- **cam-30 reverts its NTP server to `time.google.com`** between runs, so every run writes
+  192.168.20.19 back onto it and reports one update. Its clock stays right, because that public
+  server works - but the point of pointing cameras at the NVR was to stop depending on egress from
+  an isolated VLAN, so the write is worth continuing to make. One SOAP call a run is the cost of
+  meaning it.
 - **The hand-set cameras drift.** `.21 .22 .45` and the four Reolinks are on Manual clocks now.
   Re-running `config time all --apply` re-seeds anything more than five seconds out, so this wants
   a scheduled task rather than a memory - and one that runs the built executable with
