@@ -14,25 +14,38 @@ Two deliverables:
 Last updated **2026-08-20**, at the end of the day that followed the first overnight soak.
 Everything below this section is the accumulated detail; this is the state of play.
 
-**The three things that landed today**, in order, each with its own section below: **legal hold**,
-then **user management** (the last High item on the backlog), then **export to MP4** (the top
-Medium one). Export found a recorder bug on the way — `cam-17`'s parameter sets were growing
-without bound — which is fixed in the last commit.
+**Twelve commits since the soak.** Three were features and each has its own section: **legal
+hold**, **user management** (the last High item on the backlog) and **export to MP4** (the top
+Medium one). The rest were findings, and two of them are faults the soak set up and this day's
+work walked into:
 
-**And one thing that needs a person at the property rather than a build:** three of the four
-Reolinks - `.20`, `.31`, `.32` - have stopped their own RTP clocks, which was producing footage
-nothing could play. The recorder now notices and supplies a clock, so the footage is usable, but
-**those three want power-cycling**. See "Three Reolinks stopped their own clocks"; `stream cam-20 20`
-says in twenty seconds whether a power cycle worked.
+- **`cam-17`'s parameter sets were growing without bound** — 6,600 copies of the same SPS by the
+  end of the soak, and files FFmpeg could not join. Found by exporting from it. Fixed.
+- **Three of the four Reolinks had stopped their own RTP clocks** — producing footage that held
+  every frame and no timing at all, which the recorder wrote and reported as success. Found while
+  verifying the first fix. Handled, and the recorder now says so loudly.
+
+**Read those two before writing any recorder code.** Both are the same shape and it is the shape
+this project keeps meeting: *a number nothing checked*. The frame counts were right, the byte
+counts were right, the logs said the run was healthy, and the footage was unusable.
+
+**One thing needs a person at the property rather than a build:** `.20`, `.31` and `.32` want
+**power-cycling**. The repair makes their footage playable, not their clocks correct.
+`stream cam-20 20` says in twenty seconds whether a power cycle took.
+
+**What is left to build is short**, and that is new. The next-step list below is down to one
+decision the site owns (how much footage to keep), two cameras that want tuning in their own web
+UIs, another overnight run, and **the ONNX tier** — which is now the only large feature still
+outstanding.
 
 **The git log is the other half of this document.** Each commit message explains why a change was
 made and what it cost to find out, at the same length as the sections below — `git log` is worth
 reading before starting. The night of 2026-08-19/20 is thirteen commits and most of them are
-findings rather than features: read them in order and the soak tells its own story. The four after
-it are today's.
+findings rather than features: read them in order and the soak tells its own story. The twelve
+after it are the day that followed.
 
 **Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
-recorder and its CLI (44 files, ~15,800 lines). `CamWatch.Web` is eight files, six pages and three
+recorder and its CLI (45 files, ~16,200 lines). `CamWatch.Web` is eight files, six pages and three
 shared scripts (~7,500 lines). **Zero NuGet dependencies**, and worth keeping that way — today's
 authentication and export both held that line, using `Rfc2898DeriveBytes`, ASP.NET's own cookie
 scheme and FFmpeg as a subprocess.
@@ -59,7 +72,7 @@ scheme and FFmpeg as a subprocess.
 | **Soaked** | **12 hours, whole fleet, 2026-08-19/20: clean shutdown, nothing leaked, 1,523 clips and 2,004 segments, 88.6 GB** |
 | **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass** |
 | **Who can sign in** | **viewer / operator / admin — cookie authentication, no new dependency, `users` on the CLI and an accounts panel on the settings page** |
-| Self-test | **234 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **238 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -89,6 +102,11 @@ would drift, and the one in the UI would be the one people believed.
   "The soak test"; it advertises a motion topic and has never been observed to fire one, which
   is the same fault as the Reolinks and the same shape as its encoder accepting settings it
   never applies.
+- **Three of the four Reolinks have stopped their own RTP clocks** — `.20`, `.31`, `.32`, measured
+  0 ticks over 21.79s while frames arrive at a perfect 4 fps. `.25` is the one still running.
+  The recorder supplies a clock for them and warns, so the footage is usable and slightly jittery;
+  they want power-cycling. This is a fleet fact, not a code state — check it with
+  `stream <camera> 20` before assuming either way.
 - **Blue Iris is still running, deliberately** — it is a development asset, not a conflict.
 
 **Everything on the old next-step list is done**, as of the soak: live video on all fourteen
@@ -126,9 +144,20 @@ being put on the property network even though it has authentication in front of 
    whose entire job is to say what a delete would cost was understating it. The space pass - the
    half that deletes footage which has *not* expired - had never run anywhere, and is now pinned
    four ways by the self-test. See "Retention, finally exercised".
-4. **Another overnight run**, to measure what the post-roll change bought and to give the 6-hour
-   quiet-window verdict something to say. The `measured` panel makes this a comparison rather than
-   an estimate.
+4. **Another overnight run, and it is now the most valuable thing on this list.** It was one
+   measurement when it was written; it is now the only way to confirm **four** changes that a
+   150-second test cannot see:
+   - what the post-roll cut from 30s to 10s actually bought, against the measured 189 GB/day. The
+     `measured` panel makes this a comparison rather than an estimate.
+   - that `cam-17`'s extradata **stays** at 114 bytes rather than climbing. The fault it replaces
+     grew quadratically with run length, so only a long run proves it stopped.
+   - that the RTP clock repair holds for a whole night on `.20`, `.31` and `.32`, and that the
+     32-bit timestamp wrap - which every camera reaches after about thirteen hours at 90 kHz -
+     passes through it without a stumble. The self-test pins the wrap synthetically, but **no run
+     on real hardware has ever lasted long enough to cross one**.
+   - the 6-hour quiet-window verdict, which still has nothing to say.
+
+   **Power-cycle the three Reolinks first**, or the run measures the repair rather than the fleet.
 5. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence rules)
    to turn "something moved" into "a person moved". `PixelMotionDetector` is the seam it plugs
    into and `TriggerAudit` is the pattern for deciding whether to believe it. The case for it is
@@ -1527,7 +1556,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **234 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **238 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1564,7 +1593,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <host> [user] [pass]  device info, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    234 checks + pre-roll accuracy table
+dotnet run -- selftest                    238 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP and the RTP clock
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
@@ -1798,7 +1827,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 234 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 238 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the

@@ -23,6 +23,7 @@ public static class SelfTest
         AWorkingRtpClockIsNeverTouched();
         AStoppedRtpClockIsCaughtAndReplaced();
         ASubstitutedClockContinuesFromWhereTheCameraLeftOff();
+        TheThirteenHourTimestampWrapIsNotAStoppedClock();
         ABriefStutterIsNotAStoppedClock();
 
         Console.WriteLine("\n== PreRollBuffer ==\n");
@@ -1987,6 +1988,42 @@ public static class SelfTest
 
         Check("and the substituted clock carries on from the camera's last real timestamp",
             all[^1].RtpTimestamp > lastReal, $"{all[^1].RtpTimestamp} vs {lastReal}");
+    }
+
+    /// <summary>
+    /// RTP timestamps are 32-bit and wrap after about thirteen hours at 90 kHz, so an overnight
+    /// run crosses one. Read as a signed number that looks like the clock jumping two billion
+    /// ticks backwards, which would condemn every camera on the fleet in the small hours - and
+    /// nothing had ever tested it, because no run had lasted long enough to find out.
+    /// </summary>
+    private static void TheThirteenHourTimestampWrapIsNotAStoppedClock()
+    {
+        var now = new DateTimeOffset(2026, 8, 20, 12, 0, 0, TimeSpan.Zero);
+        var repair = new RtpClockRepair(90000);
+
+        // Start close enough to the top that 40 frames at 4 fps carry it over.
+        var rtp = uint.MaxValue - 22_500u * 20;
+        var output = new List<EncodedFrame>();
+
+        for (var i = 0; i < 40; i++)
+        {
+            now += TimeSpan.FromMilliseconds(250);
+            rtp = unchecked(rtp + 22_500u);
+            output.Add(repair.Correct(new EncodedFrame([1], false, now, rtp)));
+        }
+
+        Check("a camera is not condemned for wrapping its 32-bit timestamp", !repair.Substituting);
+        Check("and no frame is re-timed because of it", repair.Substituted == 0);
+
+        // Wrapped, so the raw values are passed straight through - including the one that is
+        // numerically smaller than its predecessor. That is correct: the writer does the same
+        // unsigned arithmetic, and a clock this "corrected" would be wrong by thirteen hours.
+        Check("the wrap actually happened in this test",
+            output.Zip(output.Skip(1)).Any(p => p.Second.RtpTimestamp < p.First.RtpTimestamp));
+
+        Check("every step is one frame forward, read the way RTP means it",
+            output.Zip(output.Skip(1))
+                  .All(p => unchecked(p.Second.RtpTimestamp - p.First.RtpTimestamp) == 22_500u));
     }
 
     /// <summary>
