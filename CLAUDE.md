@@ -14,15 +14,16 @@ Two deliverables:
 Last updated **2026-08-20**, at the end of the day that followed the first overnight soak.
 Everything below this section is the accumulated detail; this is the state of play.
 
-**Twenty-one commits since the soak.** Twelve were features and each has its own section: **legal
-hold**, **user management** (the last High item on the backlog), **export to MP4** (the top Medium
-one), **HTTPS** — which was not on the backlog at all, and was the last technical reason the wall
-could not go on the property network — and **the event log**, which was the last item blocked on
-something else rather than on priority. Seven more came off the backlog in one afternoon after
-that: **a link to each camera's own web UI**, **machine state**, **the running order the wall shows**,
-**where the storage actually goes**, **a calendar on the review page**, **how this app is
-reachable**, and a fix for the first fault the event log caught — itself. The rest were findings,
-and two of them are faults the soak set up and this day's work walked into:
+**Twenty-three commits since the soak, and the backlog is now nearly empty.** Both High items are
+done (legal hold, user management), the top Medium one is done (export), and eight more came off
+the list in a single afternoon: **HTTPS**, **the event log**, **machine state**, **a link to each
+camera's own web UI**, **the running order the wall shows**, **where the storage actually goes**,
+**a calendar on the review page**, and **how this app is reachable**. Each has its own section
+below.
+
+**Read the next-step list before anything else — it is short now, and most of what is on it
+belongs to the site rather than to a build.** The rest were findings, and two of them are faults
+the soak set up and the day that followed walked into:
 
 - **`cam-17`'s parameter sets were growing without bound** — 6,600 copies of the same SPS by the
   end of the soak, and files FFmpeg could not join. Found by exporting from it. Fixed.
@@ -34,24 +35,23 @@ and two of them are faults the soak set up and this day's work walked into:
 this project keeps meeting: *a number nothing checked*. The frame counts were right, the byte
 counts were right, the logs said the run was healthy, and the footage was unusable.
 
-**One thing needs a person at the property rather than a build:** `.20`, `.31` and `.32` want
-**power-cycling**. The repair makes their footage playable, not their clocks correct.
-`stream cam-20 20` says in twenty seconds whether a power cycle took.
+**Three things need a person rather than a build**, and none of them is code:
 
-**What is left to build is short**, and that is new. The next-step list below is down to one
-decision the site owns (how much footage to keep), two cameras that want tuning in their own web
-UIs, another overnight run, and **the ONNX tier** — which is now the only large feature still
-outstanding.
+- `.20`, `.31` and `.32` want **power-cycling** — their RTP clocks have stopped. The repair makes
+  their footage playable, not their clocks correct. `stream cam-20 20` says in twenty seconds
+  whether a power cycle took.
+- **The storage policy is a decision**, and it now has measured numbers on both sides.
+- **`cam-25` is a quarter of this site's storage** and one `config set` away from not being.
 
 **The git log is the other half of this document.** Each commit message explains why a change was
 made and what it cost to find out, at the same length as the sections below — `git log` is worth
 reading before starting. The night of 2026-08-19/20 is thirteen commits and most of them are
-findings rather than features: read them in order and the soak tells its own story. The twelve
-after it are the day that followed.
+findings rather than features: read them in order and the soak tells its own story. The
+twenty-three after it are the day that followed.
 
 **Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
-recorder and its CLI (53 files, ~18,400 lines). `CamWatch.Web` is nine files, eight pages and three
-shared scripts (~8,500 lines). **Zero NuGet dependencies**, and worth keeping that way — today's
+recorder and its CLI (55 files, ~19,100 lines). `CamWatch.Web` is nine files, eight pages and three
+shared scripts (~9,000 lines). **Zero NuGet dependencies**, and worth keeping that way — today's
 authentication, export and HTTPS all held that line, using `Rfc2898DeriveBytes`, ASP.NET's own
 cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subprocess.
 
@@ -90,17 +90,23 @@ would drift, and the one in the UI would be the one people believed.
 
 **Fleet state right now:**
 
-- Footage root is `V:\CamWatch`. It holds **89 GB across 5,134 files** spanning two day folders,
+- Footage root is `V:\CamWatch`. It holds **95.2 GB across 5,134 files** spanning two day folders,
   almost all of it from the twelve-hour soak — real recordings of a real property, and the raw
   material for tuning anything about detection. Clip sidecars (`*.mp4.json`) and thumbnails
   (`*.mp4.jpg`) sit beside their clips, so deleting a day folder takes all three. The file count
   is up ~1,570 on the soak's own 3,563 purely because thumbnails are rendered on first view and
   kept — a day of browsing the archive is what that looks like. Nothing has expired yet: the
   oldest is one day old against a 30-day policy.
+- **`cam-25` is 24.6% of that**, on half the clips of the cameras below it — see next-step 2. It
+  is the largest single lever on this site's storage and it is our own detector, not the camera's.
 - **No accounts exist yet**, so `C:\ProgramData\CamWatch\users.json` does not exist and the web
   app runs open on loopback — which is the deliberate first-run state. It will refuse to start
   anywhere but loopback until somebody runs `users add <name> admin`. Nothing was created here on
   purpose: the first administrator's name and password are the site's to choose.
+- **`C:\ProgramData\CamWatch\web-cert.pfx` exists** — made 2026-08-20 while verifying HTTPS, and
+  the right artefact to have. `cert` prints its fingerprint. **`events.jsonl` holds exactly one
+  entry**, a `web-started` on loopback from that same verification; the log is otherwise empty
+  because nothing has yet been done to this site through an account.
 - **Post-roll is 10s as of 2026-08-20**, down from 30, which puts the shortest possible clip at
   40s (pre 10 + post 10 + merge 20). That is the first of several levers against the measured
   189 GB/day; the next run's `measured` panel will say what it bought.
@@ -125,20 +131,14 @@ settings page, and the soak itself. Two items were closed by being disproved rat
 the WebRTC relay (browsers here decode HEVC substreams directly) and the MariaDB clip index (the
 footage tree already is the index). The detail for each is in its own section below.
 
-**And both High items on the backlog are now done too** — legal hold and user management — along
-with the top Medium one, export. ~~The nearest thing to a gate now is HTTPS.~~ **Done 2026-08-20**
-— CamWatch makes its own certificate, and plain HTTP off loopback is refused rather than warned
-about. So **there is no longer a technical reason the wall cannot go on the property network**;
-what is left is a decision and two commands, and both belong to the site:
+**And there is no longer a technical reason the wall cannot go on the property network.** Both
+High backlog items are done, the top Medium one is done, and HTTPS — which was never on the
+backlog and turned out to be the last gate — is done. What remains on the list below is a decision
+the site owns, a camera setting the site owns, a job for somebody at the property, one long
+measurement, one large feature, and a wish-list.
 
-```
-users add <name> admin                         create the first administrator
-CamWatch.Web.exe --urls https://0.0.0.0:5443   and check the fingerprint with:  cert
-```
-
-What remains on the backlog is genuinely a wish-list rather than a blocker.
-
-**What is actually next, in the order that makes sense:**
+**What is actually next, in the order that makes sense. Items 1, 2 and 5 belong to the site;
+item 3 is a measurement; only 4 and 6 are code:**
 
 1. **Decide the storage policy, and the drill has now priced it in days.** The site writes
    **180-189 GB/day** and holds 30 days of clips, which wants 5.4 TB against 1.7 TB free.
@@ -168,13 +168,8 @@ What remains on the backlog is genuinely a wish-list rather than a blocker.
    0 or 1 frames of its night ones. So `config set cam-23 motionMode pixel` is now an alternative
    to a detection zone, priced from measurement - see "Telling a lamp from a person". Between them
    the two cameras are a large share of the night's storage.
-3. ~~Prove retention deletes.~~ **Done 2026-08-20** as `retention --drill`, and it found a real
-   bug on the way: a dry run under space pressure named one folder and stopped, so the command
-   whose entire job is to say what a delete would cost was understating it. The space pass - the
-   half that deletes footage which has *not* expired - had never run anywhere, and is now pinned
-   four ways by the self-test. See "Retention, finally exercised".
-4. **Another overnight run, and it is now the most valuable thing on this list.** It was one
-   measurement when it was written; it is now the only way to confirm **four** changes that a
+3. **Another overnight run, and it is now the most valuable buildable thing on this list.** It was
+   one measurement when it was written; it is now the only way to confirm **five** changes that a
    150-second test cannot see:
    - what the post-roll cut from 30s to 10s actually bought, against the measured 189 GB/day. The
      `measured` panel makes this a comparison rather than an estimate.
@@ -184,108 +179,49 @@ What remains on the backlog is genuinely a wish-list rather than a blocker.
      32-bit timestamp wrap - which every camera reaches after about thirteen hours at 90 kHz -
      passes through it without a stumble. The self-test pins the wrap synthetically, but **no run
      on real hardware has ever lasted long enough to cross one**.
+   - what `cam-25`'s threshold change is worth, if next-step 2 is taken first. The per-camera
+     storage split makes that a before-and-after rather than an argument.
    - the 6-hour quiet-window verdict, which still has nothing to say.
 
    **Power-cycle the three Reolinks first**, or the run measures the repair rather than the fleet.
-5. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence rules)
-   to turn "something moved" into "a person moved". `PixelMotionDetector` is the seam it plugs
-   into and `TriggerAudit` is the pattern for deciding whether to believe it. The case for it is
-   stronger after the soak: **eight of fourteen cameras cannot be relied on to report their own
-   motion**, so a person/vehicle gate built on camera-side classification would rest on six.
-6. ~~Partial-frame lighting suppression in `FrameDifferencer`.~~ **Done 2026-08-20**, designed
-   against the clips rather than guessed at, and the elegant theory it started from was wrong -
-   see "Telling a lamp from a person". The rule that survived the footage is: a change far larger
-   than any person, all of it moving one way, with the scene still on both sides of it. It costs
-   one frame of trigger latency against a ten-second pre-roll. **It saves this site nothing yet**,
-   because `.23`'s clips are cut by the camera's own detector and not by ours - which is exactly
-   what makes next-step 2 a decision now rather than a camera-UI errand.
-7. ~~Finish the time fix.~~ **Done 2026-08-20.** All fourteen cameras are now within six seconds
-   of this host, against three that were 3,130, 7,200 and 7,748 days out. What is left is a
-   consequence rather than a task: seven cameras keep their clocks by hand because their own NTP
-   clients are broken or read-only, so `config time all --apply` wants a scheduled task to re-seed
-   them. See "The clocks, fixed".
-8. ~~User management.~~ **Done 2026-08-20** - viewer / operator / admin, cookie authentication, no
-   new dependency. See "User management". What is left is a decision for the site rather than a
-   task: **the first real accounts have not been created here.** The web app still runs with none,
-   which is allowed on loopback and is the first-run state; the moment somebody wants the wall on
-   the leasing-office desktop, `users add <name> admin` is the first step and the app will not
-   start off loopback until it has been taken. ~~**HTTPS is the honest next gap.**~~ **Closed the
-   same day** - see next-step 11.
+   And `machine --watch` is now the sampler, so the run needs no throwaway harness this time.
 
-9. ~~Bound the parameter-set collection in `Depacketiser`.~~ **Done 2026-08-20** - parameter sets
-   are now keyed on the id they declare rather than on their bytes, with a hard ceiling behind
-   that. Verified against cam-17 on live hardware: **114 bytes of extradata, constant**, against
-   293,048 and climbing. See "Bounding the parameter sets". What is left is a consequence rather
-   than a task: **the footage already recorded is not rewritten**, so cam-17's existing segments
-   still cannot be joined by FFmpeg's concat demuxer and still need the export's MPEG-TS fallback.
-   That fallback stays regardless - it costs nothing when it is not needed.
+4. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence rules)
+   to turn "something moved" into "a person moved". **The only large feature still outstanding.**
+   `PixelMotionDetector` is the seam it plugs into and `TriggerAudit` is the pattern for deciding
+   whether to believe it. The case for it is stronger after the soak: **eight of fourteen cameras
+   cannot be relied on to report their own motion**, so a person/vehicle gate built on camera-side
+   classification would rest on six. It is also the only item here that needs something fetched
+   from outside — a model file — which is worth agreeing before starting rather than during.
 
-10. ~~Find out why the two Reolinks are recording frozen timestamps.~~ **Done 2026-08-20.** It is
-    **three** of the four - `.20`, `.31`, `.32` - and it is the cameras: their RTP clocks have
-    stopped dead, 0 ticks over 21.79 s while frames arrive at a perfect 4 fps. `stream` now reports
-    the RTP clock, which is what made it answerable in a minute, and `RtpClockRepair` gives the
-    recorder a usable clock and says loudly that it had to. Verified live: cam-20 went from *no
-    duration and 16 of 240 frames decoded* to **60.87 s, 240 of 240, zero errors**, with a healthy
-    camera in the same run untouched. See "Three Reolinks stopped their own clocks".
+5. **Put the wall on the property network, when the site wants it.** Nothing technical is in the
+   way any more. Two commands, and both belong to whoever runs the site:
 
-    **What is left is a job for somebody at the property, not a build: power-cycle `.20`, `.31`
-    and `.32`.** The repair makes their footage playable; it does not fix their clocks, and a
-    camera timing its own frames is always better than arrival time doing it. Re-run
-    `stream cam-20 20` afterwards - it will say in twenty seconds whether the power cycle worked.
+   ```
+   users add <name> admin                         create the first administrator
+   CamWatch.Web.exe --urls https://0.0.0.0:5443   then check the fingerprint with:  cert
+   ```
 
-11. ~~HTTPS.~~ **Done 2026-08-20** - CamWatch makes its own certificate the first time it is asked
-    to serve TLS, and plain HTTP off loopback is now a **refusal** rather than a warning, with
-    `--insecure-http` for the one legitimate case. Verified on this host end to end: the SHA-256
-    `cert` prints is byte-for-byte what OpenSSL reads off the live socket, it survives a restart,
-    a sign-in works over TLS and the session cookie comes back marked `Secure`. See "HTTPS, and
-    the one number that makes it worth anything" - including the bug that would have quietly
-    ruined it, where `::1` reads back out of a certificate expanded and would have caused a new
-    certificate, and a new fingerprint, on every single start-up.
+   `/machine.html` answers every question that stands in front of that decision, and its
+   "what would happen if I bound it here" box runs the real rules against a proposed binding.
 
-    **What is left is the site's decision rather than a task: nothing has actually been put on the
-    property network.** Two commands do it, and both are above.
+6. **What is left on the backlog is small.** Nearest the top: **mouse-wheel zoom**, **camera
+   stats** (MAC address and trigger counts — the only two things not already recorded somewhere),
+   **camera time on the footage**, and the two that are real work rather than plumbing —
+   **recording audio** and **hardware accelerated decoding**. Each has its reasoning and its
+   already-known constraints written down in "The backlog".
 
-12. ~~An event log.~~ **Done 2026-08-20** - `log` on the CLI and `/log.html` for administrators.
-    Sign-ins and refusals, accounts, holds with what a release undid, exports with whether they
-    were spliced, every change to the site, and every start of the web app with its binding. See
-    "The event log", including why the recorder's own work is deliberately not in it and why the
-    page is admin-only rather than operator.
-
-13. ~~Server and machine state.~~ **Done 2026-08-20** - `machine` and `/machine.html`. Its first
-    reading corrected a number in this file and then corrected itself: three connections per
-    camera looked like a session leak until `netstat` showed Blue Iris holds two RTSP *and* one
-    HTTP. See "What this machine is doing". Also two smaller ones off the backlog the same day:
-    the **event log** (item 12) and a **link to each camera's own web UI**.
-
-14. ~~Sort the cameras on the wall.~~ **Done 2026-08-20** - `config order`, and arrows on the
-    settings page. The backlog asked for "a position or group per camera"; the answer was neither,
-    because the list already had an order and the only thing missing was a way to change it. It
-    also found that `config list` had been re-sorting by id all along, which is exactly the
-    disagreement between surfaces the item was raised about. See the backlog entry.
-
-15. ~~Storage usage, graphed.~~ **Done 2026-08-20**, and it turned out not to be only a rendering:
-    the numbers existed per day and not per camera, and per camera is the half that can be acted
-    on. Its first run found `cam-25` at 24.6% of the fleet's storage - see next-step 2, which it
-    rewrote.
-
-16. ~~A calendar for finding a moment.~~ **Done 2026-08-20** - a month at a time on the review
-    page, empty days greyed rather than hidden. It found a hole on the way: the day picker asked a
-    continuous-only day list, so a day with clips and no substream was invisible there while the
-    archive listed it. See the backlog entry.
-
-17. ~~Webserver settings.~~ **Done 2026-08-20** as a panel on `/machine.html`, and the correction
-    is that it cannot be a settings page: a running server cannot move itself, so it reports and
-    hands over commands instead. Its preview had the one bug a preview must not have - it said
-    "it would start" for a URL Kestrel refuses. See the backlog entry.
+**Closed on 2026-08-20, and each has its own section below.** Listed so a fresh session does not
+re-raise them: retention proven to delete (`retention --drill`, which found a dry run that
+understated itself), partial-frame lighting suppression (designed against the clips; the elegant
+theory was wrong), the camera clocks (14 of 14 within six seconds, from three cameras up to 21
+years out), user management, the unbounded parameter-set collection on `cam-17`, the three
+Reolinks' stopped RTP clocks, HTTPS, the event log, machine state, the camera-UI link, the running
+order, the per-camera storage split, the review calendar, and the webserver panel. Four of those
+found a fault while being built, and each fault is written up next to the feature that exposed it.
 
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
-site gave them. That list is the product; the seventeen items above are the next moves.
-
-**What is left to build is now one large thing and a wish-list.** The only substantial feature
-outstanding is **the ONNX tier** (next-step 5). Everything else on the backlog is small; the
-nearest the top are **mouse-wheel zoom**, **camera stats** (MAC address and trigger counts, the two
-things not already recorded somewhere), **camera time on the footage**, and the two that are real
-work rather than plumbing - **recording audio** and **hardware accelerated decoding**.
+site gave them. That list is the product; the six items above are the next moves.
 
 **How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
 http://127.0.0.1:5087, which will offer to create the first administrator because none exists yet;
@@ -297,10 +233,11 @@ it against.
 point `CAMWATCH_CONFIG` at the copy and `config set storage.root` at a scratch folder, and the
 real recorder runs against the real cameras while writing nothing into `V:\CamWatch` and no
 accounts into `C:\ProgramData`. That is how today's live verification was done, and it is worth
-doing that way — the archive on `V:` is real footage of a real property. **`users.json` and
-`web-cert.pfx` follow the config**, so pointing `CAMWATCH_CONFIG` at a scratch copy also gives a
-scratch account store and a scratch certificate; `users --path` and `cert --path` say which files
-an invocation is really using, the same way `config path` does. The soak's own measurements are kept in [`soak-2026-08-19/`](soak-2026-08-19/README.md) —
+doing that way — the archive on `V:` is real footage of a real property. **`users.json`, `web-cert.pfx` and
+`events.jsonl` all follow the config**, so pointing `CAMWATCH_CONFIG` at a scratch copy also gives
+a scratch account store, a scratch certificate and a scratch event log; `users --path`,
+`cert --path` and `log --path` say which files an invocation is really using, the same way
+`config path` does. The soak's own measurements are kept in [`soak-2026-08-19/`](soak-2026-08-19/README.md) —
 a sample a minute, the run's log with the routine traffic stripped, and the closing per-camera
 tally — because the storage sizing, the audit's grace period and the Reolink packet flood are all
 argued from numbers in there.
@@ -1614,7 +1551,7 @@ over part of the view - is a separate and harder case, and is handled below.
 
 ### Telling a lamp from a person
 
-Built 2026-08-20, and it is next-step 6. `FrameDifferencer` has always suppressed whole-frame
+Built 2026-08-20, closing what was then next-step 6. `FrameDifferencer` has always suppressed whole-frame
 changes above 70% - the IR cut filter switching, headlights raking a wall - but cam-23's
 parking-deck light is a *partial*-frame change at 6.4-7.6% and slipped straight through, 23 clips
 an hour, all night. The soak's own note said this wanted designing against the clips rather than
