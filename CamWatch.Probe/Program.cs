@@ -23,6 +23,7 @@ try
         ["clips", ..] => Clips_(args),
         ["hold", ..] => Hold_(args),
         ["users", ..] => UserCommands.Run(args),
+        ["export", ..] => await ExportCommand.RunAsync(args, cts.Token),
         _ => Usage()
     };
 }
@@ -57,6 +58,7 @@ int Usage()
           retention --drill [days] [--disk gb]  run the policy against a backdated tree and watch it work
           clips [camera] [--days n] [--all]    browse the clip archive, newest first
           hold [clip-id] [reason]              stop retention deleting a clip  [--release] [--list]
+          export <clip-id|camera from to>    cut footage out to hand to somebody  [--write]
 
         Who can use the web app
         """);

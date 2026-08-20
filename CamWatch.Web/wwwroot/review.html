@@ -120,6 +120,7 @@
          display:flex;flex-direction:column;gap:.3rem}
 </style>
 <script src="/session.js"></script>
+<script src="/export.js"></script>
 </head>
 <body>
 <div class="wrap">
@@ -134,6 +135,16 @@
     <div class="controls">
       <label>Camera <select id="camera"></select></label>
       <label>Day <select id="date"></select></label>
+      <label data-needs="operator">Export
+        <select id="exportSpan">
+          <option value="60">±30s</option>
+          <option value="240" selected>±2m</option>
+          <option value="600">±5m</option>
+          <option value="1800">±15m</option>
+          <option value="3600">±30m</option>
+        </select>
+      </label>
+      <button type="button" id="exportGo" data-needs="operator">Export&hellip;</button>
       <a href="/"><button type="button">Live wall</button></a>
       <a href="/clips.html"><button type="button">Clips</button></a>
       <a href="/health.html"><button type="button">Health</button></a>
@@ -781,6 +792,41 @@ v.onerror = () => {
 
 $('#camera').addEventListener('change', loadDays);
 $('#date').addEventListener('change', loadDay);
+
+// ---------------------------------------------------------------- export
+//
+// A window around the playhead rather than a whole file, because this is the page where somebody
+// has just found the moment and the moment is rarely where a file happens to begin. It exports
+// whichever tier is on screen: the two are different pictures of the same time - 3840x2160 against
+// 352x240 - and which one is wanted is exactly the choice this page already makes.
+
+$('#exportGo')?.addEventListener('click', () => {
+  const at = position();
+
+  if (at === null) {
+    note('Put the playhead on the moment you want first.', true);
+    return;
+  }
+
+  const half = Number($('#exportSpan').value) * 500;   // the select is a full span in seconds
+  const from = new Date(at - half);
+  const to = new Date(at + half);
+
+  const codec = state.source === 'clip'
+    ? state.mainstream?.codec
+    : state.substream?.codec;
+
+  window.CamWatch.exportFootage(
+    {
+      camera: state.camera,
+      from: from.toISOString(),
+      to: to.toISOString(),
+      continuous: state.source !== 'clip'
+    },
+    `${state.camera} · ${from.toLocaleTimeString()} to ${to.toLocaleTimeString()} · ` +
+    (state.source === 'clip' ? 'motion clips, main stream' : 'continuous substream'),
+    codec);
+});
 
 loadCameras();
 </script>

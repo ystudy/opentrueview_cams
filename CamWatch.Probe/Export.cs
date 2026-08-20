@@ -1,0 +1,666 @@
+using System.Globalization;
+using System.Text;
+
+namespace CamWatch.Probe;
+
+/// <summary>Which tier an export is cut from. Never both - see <see cref="Export"/>.</summary>
+public enum ExportTier
+{
+    /// <summary>Motion clips off the main stream. The evidence.</summary>
+    Clips,
+
+    /// <summary>The continuous substream. What was recorded when no detector fired.</summary>
+    Continuous
+}
+
+public enum ExportMode
+{
+    /// <summary>Remux. No re-encode, so the pictures handed over are the camera's own.</summary>
+    Copy,
+
+    /// <summary>
+    /// Re-encode to H.264 for a recipient who cannot decode HEVC, which is ten of these fourteen
+    /// cameras. Opt-in, and recorded in the manifest, because it is no longer the original bytes.
+    /// </summary>
+    H264
+}
+
+/// <summary>One source file, and the slice of the requested window it covers.</summary>
+public sealed record ExportPiece(string Path, DateTimeOffset Started, double Seconds, long Bytes)
+{
+    public DateTimeOffset Ended => Started + TimeSpan.FromSeconds(Seconds);
+}
+
+/// <summary>Time inside the requested window that nothing was recorded for.</summary>
+public sealed record ExportGap(DateTimeOffset From, DateTimeOffset To)
+{
+    public double Seconds => (To - From).TotalSeconds;
+
+    public string Describe() =>
+        $"{From.LocalDateTime:HH:mm:ss} to {To.LocalDateTime:HH:mm:ss} " +
+        $"({Seconds:0.#}s with nothing recorded)";
+}
+
+/// <summary>
+/// What an export would contain, worked out without running anything. The page and the CLI both
+/// show this before doing the work, the same way <c>retention</c> and <c>config tune</c> do.
+/// </summary>
+public sealed record ExportPlan
+{
+    public string Camera { get; init; } = "";
+    public string CameraName { get; init; } = "";
+    public ExportTier Tier { get; init; }
+    public DateTimeOffset From { get; init; }
+    public DateTimeOffset To { get; init; }
+
+    public List<ExportPiece> Pieces { get; init; } = [];
+    public List<ExportGap> Gaps { get; init; } = [];
+
+    /// <summary>Problems that stop this being exported at all.</summary>
+    public List<string> Problems { get; init; } = [];
+
+    public long SourceBytes => Pieces.Sum(p => p.Bytes);
+
+    public bool Any => Pieces.Count > 0;
+
+    /// <summary>How much of the requested window is actually covered by footage.</summary>
+    public double CoveredSeconds => (To - From).TotalSeconds - Gaps.Sum(g => g.Seconds);
+}
+
+/// <summary>What was written.</summary>
+public sealed record ExportResult
+{
+    public string Path { get; init; } = "";
+    public string ManifestPath { get; init; } = "";
+    public long Bytes { get; init; }
+
+    /// <summary>Measured off the finished file, never assumed from the request.</summary>
+    public DateTimeOffset Starts { get; init; }
+
+    public double Seconds { get; init; }
+    public DateTimeOffset Ends => Starts + TimeSpan.FromSeconds(Seconds);
+
+    public ExportMode Mode { get; init; }
+    public ExportPlan Plan { get; init; } = new();
+    public string Manifest { get; init; } = "";
+}
+
+/// <summary>
+/// Cutting a piece of the archive out to hand to somebody - an insurer, a lawyer, the police.
+///
+/// <para><b>This is the other half of the legal hold.</b> The hold is what stops the original
+/// expiring; the export is what actually gets handed over. Neither is much use without the other,
+/// which is why they were built one after another.</para>
+///
+/// <para><b>It does not break the no-transcode rule.</b> That rule governs the <i>recording</i>
+/// path, and this is not on it: the default is a remux, the archive is never written to, and the
+/// original stays exactly where it was. The one place a re-encode is offered is
+/// <see cref="ExportMode.H264"/>, for a recipient who cannot decode HEVC - which is ten of the
+/// fourteen cameras here, and is a real problem rather than a hypothetical one. It is opt-in and
+/// it is stated on the manifest, because a re-encoded picture is no longer the camera's own.</para>
+///
+/// <para><b>One tier per export.</b> Clips and continuous are different pictures of the same
+/// moment - 3840x2160 against 352x240 - and splicing them into one file would put a resolution
+/// change mid-evidence and make the file's own provenance a thing somebody has to work out. The
+/// reviewer picks; the export says which.</para>
+/// </summary>
+public static class Export
+{
+    /// <summary>
+    /// A gap smaller than this is the seam between two consecutive segments rather than a fault:
+    /// the recorder closes a segment on a keyframe and opens the next one on the following frame,
+    /// so a fraction of a second between them is normal and is not worth refusing over.
+    /// </summary>
+    public static readonly TimeSpan SeamTolerance = TimeSpan.FromSeconds(1.5);
+
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    // ------------------------------------------------------------------ planning
+
+    /// <summary>
+    /// Works out what would be exported. Pure, apart from reading the footage tree, so the plan
+    /// can be shown before anybody commits to writing a file.
+    /// </summary>
+    public static ExportPlan Plan(
+        CamWatchConfig config, string cameraId, DateTimeOffset from, DateTimeOffset to, ExportTier tier)
+    {
+        var problems = new List<string>();
+
+        if (config.Find(cameraId) is not { } cam)
+            return new ExportPlan { Camera = cameraId, From = from, To = to, Tier = tier,
+                                    Problems = [$"No camera '{cameraId}'."] };
+
+        if (to <= from) problems.Add("The end of the window is not after its start.");
+
+        var pieces = new List<ExportPiece>();
+
+        // A window can straddle midnight, and both indexes are per local day - so walk every day
+        // the window touches rather than only the day it starts on. An export of 23:50 to 00:10
+        // that silently stopped at midnight would be the same class of lie as a closed-up gap.
+        for (var day = DateOnly.FromDateTime(from.LocalDateTime.Date);
+             day <= DateOnly.FromDateTime(to.LocalDateTime.Date);
+             day = day.AddDays(1))
+        {
+            if (tier == ExportTier.Continuous)
+            {
+                foreach (var segment in ContinuousIndex.Query(config, cam.Id, day))
+                    if (segment.Started < to && segment.Ended > from)
+                        pieces.Add(new ExportPiece(segment.Path, segment.Started, segment.Seconds, segment.Bytes));
+            }
+            else
+            {
+                foreach (var clip in ClipIndex.Query(config, cam.Id, day, day, limit: 0))
+                {
+                    if (clip.Recording)
+                    {
+                        // Still being written to. Its length is not known and its sidecar does not
+                        // exist yet, so exporting it would hand over a file that is a different
+                        // length by the time anybody opens it.
+                        problems.Add($"{Path.GetFileName(clip.Path)} is still recording - " +
+                                     "wait for it to close, or export the continuous tier instead.");
+                        continue;
+                    }
+
+                    if (clip.Started < to && clip.Ended > from)
+                        pieces.Add(new ExportPiece(clip.Path, clip.Started, clip.Seconds, clip.Bytes));
+                }
+            }
+        }
+
+        pieces.Sort((a, b) => a.Started.CompareTo(b.Started));
+
+        if (pieces.Count == 0)
+            problems.Add($"No {(tier == ExportTier.Continuous ? "continuous footage" : "clips")} " +
+                         $"for {cam.Id} between {from.LocalDateTime:yyyy-MM-dd HH:mm:ss} and " +
+                         $"{to.LocalDateTime:HH:mm:ss}.");
+
+        return new ExportPlan
+        {
+            Camera = cam.Id,
+            CameraName = cam.Name ?? cam.Id,
+            Tier = tier,
+            From = from,
+            To = to,
+            Pieces = pieces,
+            Gaps = GapsIn(pieces, from, to),
+            Problems = problems
+        };
+    }
+
+    /// <summary>The whole of one clip or one segment, which is the common case from the archive.</summary>
+    public static ExportPlan PlanFor(CamWatchConfig config, string id)
+    {
+        if (ClipIndex.Find(config, id) is { } clip)
+            return Plan(config, clip.Camera, clip.Started, clip.Ended, ExportTier.Clips);
+
+        if (ContinuousIndex.Find(config, id) is { } segment)
+            return Plan(config, segment.Camera, segment.Started, segment.Ended, ExportTier.Continuous);
+
+        return new ExportPlan { Problems = [$"No clip or segment with the id '{id}'."] };
+    }
+
+    /// <summary>
+    /// Time inside the window that no piece covers.
+    ///
+    /// <para>This is the part that matters most in an evidence file. Concatenation splices whatever
+    /// it is given into one continuous-looking stream, so six minutes when a camera was down
+    /// becomes an invisible cut that a viewer reads as six minutes of nothing happening. The
+    /// difference between <i>nothing happened</i> and <i>nothing was recorded</i> is the whole
+    /// difference between footage that exonerates and footage that misleads - the review page
+    /// already refuses to smooth it over, and an exported file has far less excuse, because
+    /// whoever ends up watching it will not have this system in front of them to ask.</para>
+    /// </summary>
+    public static List<ExportGap> GapsIn(List<ExportPiece> pieces, DateTimeOffset from, DateTimeOffset to)
+    {
+        var gaps = new List<ExportGap>();
+        if (pieces.Count == 0) return gaps;
+
+        var cursor = from;
+
+        foreach (var piece in pieces.OrderBy(p => p.Started))
+        {
+            if (piece.Started - cursor > SeamTolerance)
+                gaps.Add(new ExportGap(cursor, piece.Started));
+
+            if (piece.Ended > cursor) cursor = piece.Ended;
+        }
+
+        if (to - cursor > SeamTolerance) gaps.Add(new ExportGap(cursor, to));
+
+        return gaps;
+    }
+
+    // ------------------------------------------------------------------ writing
+
+    /// <summary>
+    /// Writes the export and its manifest.
+    ///
+    /// <para><paramref name="acknowledgeGaps"/> has to be true if the window has any. That is
+    /// deliberately a refusal rather than a warning: a spliced file cannot be un-handed-over, and
+    /// "a gap must never be silently closed up" is only true if it is impossible to do by
+    /// accident.</para>
+    /// </summary>
+    public static async Task<ExportResult> WriteAsync(
+        CamWatchConfig config, ExportPlan plan, string outputPath,
+        ExportMode mode = ExportMode.Copy, bool acknowledgeGaps = false,
+        string? by = null, string? reason = null, CancellationToken ct = default)
+    {
+        if (plan.Problems.Count > 0)
+            throw new InvalidOperationException(string.Join(" ", plan.Problems));
+
+        if (plan.Gaps.Count > 0 && !acknowledgeGaps)
+            throw new InvalidOperationException(
+                $"That window has {plan.Gaps.Count} gap(s) where nothing was recorded, so the export " +
+                "would splice footage from either side of them into one continuous-looking file:\n" +
+                string.Join("\n", plan.Gaps.Select(g => "    " + g.Describe())) +
+                "\n  Every gap is written into the manifest, but the file itself cannot show one - " +
+                "so this needs saying out loud before it is handed to anybody.");
+
+        outputPath = Path.GetFullPath(outputPath);
+
+        // The container is always MP4 - it is what the recorder writes and the only thing a remux
+        // can produce without re-encoding. A file called .avi holding an MP4 would be a small lie
+        // in a file that cannot afford any, so the name is corrected rather than the format.
+        if (!outputPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+            outputPath = Path.ChangeExtension(outputPath, ".mp4");
+
+        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+
+        // Where the cut starts, exactly. The first piece is the one containing the requested
+        // moment; the keyframe at or before that moment inside it is where the copy can begin
+        // without re-encoding. Landing *on* a keyframe rather than near one is what makes the
+        // manifest's start time exact rather than approximate - see FindKeyframeAtOrBefore.
+        var first = plan.Pieces[0];
+        var wanted = Math.Max(0, (plan.From - first.Started).TotalSeconds);
+
+        var cut = mode == ExportMode.Copy
+            ? await FindKeyframeAtOrBeforeAsync(first.Path, wanted, ct)
+            : wanted;
+
+        var starts = first.Started + TimeSpan.FromSeconds(cut);
+        var duration = (plan.To - starts).TotalSeconds;
+
+        // Copying cuts at packet boundaries, so asking for exactly the window comes up about a
+        // second and a half short on this fleet - measured, and constant regardless of length.
+        // Overshooting is the safe direction: a few extra seconds of context is nothing, and the
+        // end of an incident missing from an evidence file is not recoverable. The re-encode is
+        // frame accurate, precisely because it re-encodes, so it gets no slack.
+        var asked = mode == ExportMode.Copy ? duration + 4.0 : duration;
+
+        var list = Path.Combine(Path.GetTempPath(), $"camwatch-export-{Guid.NewGuid():N}.txt");
+
+        try
+        {
+            // The concat demuxer's own quoting: single quotes, and a literal one is escaped by
+            // closing, backslash-quoting it, and reopening.
+            await File.WriteAllTextAsync(list, string.Concat(
+                plan.Pieces.Select(p => $"file '{p.Path.Replace("\\", "/").Replace("'", @"'\''")}'\n")), ct);
+
+            // Cut first, to a temporary file beside the output.
+            //
+            // The manifest states how long the footage is, and that is not knowable until the cut
+            // exists: copying ends on a packet boundary, so the length comes out a second or two
+            // off whatever was asked for. Writing the manifest into the file in one pass therefore
+            // means embedding a duration that the file itself contradicts - which is precisely the
+            // fault this project already found in its own hvcC, where the container disagreed with
+            // the stream inside it and nothing complained for two months. Not worth repeating in a
+            // file whose entire purpose is to be believed.
+            //
+            // So: cut, measure, then remux with the true numbers. The second pass is a stream copy
+            // of an already-cut file rather than of the sources, so it is far cheaper than the
+            // first, and it is the same work either mode.
+            // -f mp4 is explicit because the staged name has no extension FFmpeg recognises.
+            var staged = outputPath + ".part";
+
+            var error = await CutAsync(list, staged, cut, asked, mode, ct);
+
+            // Measured off the cut rather than taken from the request, because the two are not the
+            // same number and the manifest has to state the one that is true.
+            //
+            // It is also the only honest test of whether the cut worked at all. FFmpeg can write a
+            // large file that no decoder will open - cam-17 does exactly this, see RemuxAsync - so
+            // "a file appeared" is not the same as "an export happened", and a length that cannot
+            // be read is a failure however many megabytes are sitting on disk.
+            var actual = await DurationAsync(staged, ct);
+
+            if (actual <= 0)
+            {
+                // Not a camera-specific workaround: it is retried this way for anything the
+                // concat demuxer will not read back, decided by attempting rather than by
+                // inspecting which camera it came from. That is the same rule this project already
+                // applies to every decode question.
+                await ViaTransportStreamAsync(plan, staged, cut, asked, mode, ct);
+                actual = await DurationAsync(staged, ct);
+            }
+
+            if (actual <= 0)
+                throw new InvalidOperationException(
+                    "The export was written but nothing can read it back, so it is not something to " +
+                    "hand to anybody. " + (error.Length > 0 ? error : "FFmpeg reported no error."));
+            var manifest = Manifest(plan, mode, by, reason, starts, actual);
+
+            // Arguments go in as a list rather than a command line, so nothing has to be quoted
+            // and a path with a space in it cannot break an export. It also has to be a list: the
+            // manifest is one argument and it is a page of prose.
+            //
+            // The tags travel with the file, which is the point - a manifest beside it is one
+            // email attachment away from being lost, and anything that can open an MP4 can read
+            // these.
+            var tagArgs = new List<string>
+            {
+                "-hide_banner", "-loglevel", "error", "-y", "-i", staged, "-c", "copy",
+                "-metadata", $"title={Title(plan, starts)}",
+                "-metadata", $"comment={manifest}",
+                "-metadata", $"creation_time={starts.UtcDateTime:yyyy-MM-ddTHH:mm:ssZ}",
+                "-movflags", "+faststart", outputPath
+            };
+
+            var tagError = await RunAsync("ffmpeg", tagArgs, ct);
+
+            if (!File.Exists(outputPath) || new FileInfo(outputPath).Length == 0)
+                throw new InvalidOperationException(
+                    $"FFmpeg could not write the manifest into the file. " +
+                    $"{(tagError.Length > 0 ? tagError : "No error was reported.")}");
+
+            var final = await DurationAsync(outputPath, ct);
+
+            // The remux must not have changed the footage. It is a stream copy, so it cannot -
+            // but this file is going to somebody who will be told it is a faithful copy, and
+            // "it cannot have" is the kind of confidence that hides a bug for two months.
+            //
+            // The zero check is not redundant with the one above: an unreadable file measures zero
+            // on both passes, and comparing them to each other would call that agreement. The
+            // first version of this did exactly that and passed a corrupt 12 MB export.
+            if (final <= 0 || Math.Abs(final - actual) > 0.05)
+                throw new InvalidOperationException(
+                    $"The export changed length while its manifest was written " +
+                    $"({actual:0.###}s then {final:0.###}s). Nothing was handed over.");
+
+            var manifestPath = outputPath + ".txt";
+            await File.WriteAllTextAsync(manifestPath, manifest, ct);
+
+            try { File.Delete(staged); } catch { }
+
+            return new ExportResult
+            {
+                Path = outputPath,
+                ManifestPath = manifestPath,
+                Bytes = new FileInfo(outputPath).Length,
+                Starts = starts,
+                Seconds = actual,
+                Mode = mode,
+                Plan = plan,
+                Manifest = manifest
+            };
+        }
+        finally
+        {
+            try { File.Delete(list); } catch { }
+        }
+    }
+
+    // ------------------------------------------------------------------ the manifest
+
+    /// <summary>
+    /// The wall clock of the last footage in the export. Only equal to start + duration when there
+    /// are no gaps; with gaps the file is shorter than the span it was drawn from, which is the
+    /// whole point of saying both numbers.
+    /// </summary>
+    public static DateTimeOffset LastMoment(ExportPlan plan) =>
+        plan.Pieces.Count == 0 ? plan.To
+            : plan.Pieces.Max(p => p.Ended) < plan.To ? plan.Pieces.Max(p => p.Ended) : plan.To;
+
+    public static string Title(ExportPlan plan, DateTimeOffset starts) =>
+        $"CamWatch {plan.Camera} {starts.LocalDateTime:yyyy-MM-dd HH:mm:ss}";
+
+    /// <summary>
+    /// What this file is, where it came from and what it does not contain - written for somebody
+    /// who has never seen this system and may be reading it in a year.
+    /// </summary>
+    public static string Manifest(
+        ExportPlan plan, ExportMode mode, string? by, string? reason,
+        DateTimeOffset starts, double seconds)
+    {
+        var text = new StringBuilder();
+        var ends = starts + TimeSpan.FromSeconds(seconds);
+
+        text.AppendLine("CamWatch export");
+        text.AppendLine("===============");
+        text.AppendLine();
+        text.AppendLine($"Camera            {plan.Camera}  ({plan.CameraName})");
+        text.AppendLine($"Tier              {(plan.Tier == ExportTier.Continuous
+            ? "continuous substream - recorded whether or not anything was detected"
+            : "motion clips off the main stream")}");
+        text.AppendLine();
+        text.AppendLine($"Requested         {plan.From.LocalDateTime:yyyy-MM-dd HH:mm:ss} to " +
+                        $"{plan.To.LocalDateTime:yyyy-MM-dd HH:mm:ss} ({(plan.To - plan.From).TotalSeconds:0.#}s)");
+
+        // A spliced file must never be described as a range. "Covers 03:36 to 03:45" reads as one
+        // continuous stretch of time, and for an export with gaps in it that is the exact false
+        // impression the gap list below exists to correct - stating it here and correcting it two
+        // paragraphs later would be worse than not stating it at all.
+        if (plan.Gaps.Count == 0)
+            text.AppendLine($"This file covers  {starts.LocalDateTime:yyyy-MM-dd HH:mm:ss} to " +
+                            $"{ends.LocalDateTime:yyyy-MM-dd HH:mm:ss} ({seconds:0.##}s), continuously");
+        else
+            text.AppendLine($"This file holds   {seconds:0.##}s of footage recorded between " +
+                            $"{starts.LocalDateTime:yyyy-MM-dd HH:mm:ss} and " +
+                            $"{LastMoment(plan).LocalDateTime:yyyy-MM-dd HH:mm:ss}, " +
+                            $"spliced across {plan.Gaps.Count} gap(s). It does NOT run continuously " +
+                            "- see below.");
+        text.AppendLine($"Time zone         {TimeZoneInfo.Local.StandardName} " +
+                        $"(UTC{starts.Offset.Hours:+00;-00}:{Math.Abs(starts.Offset.Minutes):00})");
+        text.AppendLine();
+
+        text.AppendLine(mode == ExportMode.Copy
+            ? "Processing        Copied, not re-encoded. Every picture in this file is exactly as\n" +
+              "                  the camera encoded it. The cut is on a keyframe, which is why the\n" +
+              "                  start time above may differ by a second or two from the request."
+            : "Processing        RE-ENCODED to H.264 from the camera's original H.265, for a player\n" +
+              "                  that cannot decode H.265. The pictures are no longer the camera's\n" +
+              "                  own bytes. Ask for the original if that matters.");
+        text.AppendLine();
+
+        if (by is { Length: > 0 }) text.AppendLine($"Exported by       {by}");
+        if (reason is { Length: > 0 }) text.AppendLine($"Reason            {reason}");
+        text.AppendLine($"Exported at       {DateTimeOffset.Now.LocalDateTime:yyyy-MM-dd HH:mm:ss}");
+        text.AppendLine();
+
+        if (plan.Gaps.Count > 0)
+        {
+            text.AppendLine("GAPS - TIME NOTHING WAS RECORDED");
+            text.AppendLine("--------------------------------");
+            text.AppendLine("The footage either side of each gap below runs together in this file with");
+            text.AppendLine("nothing to mark the join. These are periods no footage exists for, not");
+            text.AppendLine("periods in which nothing happened.");
+            text.AppendLine();
+            foreach (var gap in plan.Gaps) text.AppendLine($"  {gap.Describe()}");
+            text.AppendLine();
+            text.AppendLine($"  {plan.CoveredSeconds:0.#}s of the {(plan.To - plan.From).TotalSeconds:0.#}s " +
+                            "requested is actually covered by footage.");
+            text.AppendLine();
+        }
+        else
+        {
+            text.AppendLine("No gaps. The window requested is covered continuously by the files below.");
+            text.AppendLine();
+        }
+
+        text.AppendLine($"SOURCE FILES ({plan.Pieces.Count})");
+        text.AppendLine("------------");
+        foreach (var piece in plan.Pieces)
+            text.AppendLine($"  {piece.Started.LocalDateTime:yyyy-MM-dd HH:mm:ss}  " +
+                            $"{piece.Seconds,8:0.##}s  {piece.Bytes / 1024.0 / 1024:0.##} MB  " +
+                            $"{Path.GetFileName(piece.Path)}");
+
+        text.AppendLine();
+        text.AppendLine("Times are this recorder's own clock, which is what every trigger is stamped");
+        text.AppendLine("with. A clock burnt into the picture is the camera's, and may differ.");
+
+        return text.ToString();
+    }
+
+    // ------------------------------------------------------------------ ffmpeg
+
+    /// <summary>The ordinary cut: the concat demuxer straight onto the source files.</summary>
+    private static Task<string> CutAsync(
+        string list, string output, double cut, double asked, ExportMode mode, CancellationToken ct)
+    {
+        var args = new List<string>
+        {
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "concat", "-safe", "0", "-i", list,
+            "-ss", cut.ToString("0.###", Inv),
+            "-t", asked.ToString("0.###", Inv)
+        };
+
+        args.AddRange(mode == ExportMode.Copy
+            ? ["-c", "copy"]
+            : ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]);
+
+        args.AddRange(["-f", "mp4", output]);
+
+        return RunAsync("ffmpeg", args, ct);
+    }
+
+    /// <summary>
+    /// The fallback: every piece through MPEG-TS first, then joined.
+    ///
+    /// <para><b>Why this is needed at all.</b> FFmpeg's concat demuxer reads a file's parameter
+    /// sets to set the stream up, and on <c>cam-17</c> it gives up with <i>no start code is
+    /// found</i> and writes a large file no decoder will open. That camera is the one whose
+    /// recorded extradata has grown to <b>293 KB and rising</b>, against 24-211 bytes on every
+    /// other camera on this fleet - it is a recorder fault of its own, written up separately, and
+    /// this is not a fix for it. It is a way to hand somebody usable footage from a camera whose
+    /// files have that fault, which is a different thing and worth having either way.</para>
+    ///
+    /// <para>Elementary-stream in a transport stream carries its parameter sets inline, so the
+    /// join never depends on reading them out of a container. It is still a stream copy from end
+    /// to end: nothing is re-encoded, which is the property that matters.</para>
+    ///
+    /// <para>It costs one pass per source file, which is why it is a fallback and not the default:
+    /// thirteen of these fourteen cameras join correctly in one pass, and this route also leaves
+    /// duplicate DTS at the joins on cam-17 - harmless to decoders, and less harmless than a file
+    /// nothing can open.</para>
+    /// </summary>
+    private static async Task ViaTransportStreamAsync(
+        ExportPlan plan, string output, double cut, double asked, ExportMode mode, CancellationToken ct)
+    {
+        var scratch = Path.Combine(Path.GetTempPath(), $"camwatch-ts-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(scratch);
+
+        try
+        {
+            var list = Path.Combine(scratch, "list.txt");
+            var entries = new StringBuilder();
+
+            for (var i = 0; i < plan.Pieces.Count; i++)
+            {
+                var ts = Path.Combine(scratch, $"{i:D4}.ts");
+
+                // The bitstream filter is picked from the codec the piece actually is, not from
+                // what the config says it should be - the standing rule on this fleet.
+                var codec = await CodecAsync(plan.Pieces[i].Path, ct);
+                var filter = codec.Contains("hevc", StringComparison.OrdinalIgnoreCase) ||
+                             codec.Contains("h265", StringComparison.OrdinalIgnoreCase)
+                    ? "hevc_mp4toannexb"
+                    : "h264_mp4toannexb";
+
+                await RunAsync("ffmpeg",
+                [
+                    "-hide_banner", "-loglevel", "error", "-y",
+                    "-i", plan.Pieces[i].Path, "-c", "copy", "-bsf:v", filter,
+                    "-f", "mpegts", ts
+                ], ct);
+
+                if (File.Exists(ts) && new FileInfo(ts).Length > 0)
+                    entries.Append($"file '{ts.Replace("\\", "/").Replace("'", @"'\''")}'\n");
+            }
+
+            if (entries.Length == 0) return;
+
+            await File.WriteAllTextAsync(list, entries.ToString(), ct);
+            await CutAsync(list, output, cut, asked, mode, ct);
+        }
+        finally
+        {
+            try { Directory.Delete(scratch, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task<string> CodecAsync(string path, CancellationToken ct) =>
+        (await RunAsync("ffprobe",
+            ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name",
+             "-of", "csv=p=0", path], ct, wantStdout: true)).Trim();
+
+    /// <summary>
+    /// The keyframe at or before <paramref name="at"/> seconds into a file.
+    ///
+    /// <para>Copying cannot start anywhere else, and the difference between choosing the keyframe
+    /// yourself and letting FFmpeg's <c>-ss</c> snap to one is which direction it snaps: FFmpeg
+    /// goes <i>forward</i>, which drops footage that was asked for. This looks backwards, the same
+    /// way <see cref="PreRollBuffer"/> does, because for evidence a second too early costs
+    /// nothing and a second too late can cost the thing somebody is looking for.</para>
+    /// </summary>
+    public static async Task<double> FindKeyframeAtOrBeforeAsync(
+        string path, double at, CancellationToken ct = default)
+    {
+        if (at <= 0) return 0;
+
+        // Back far enough to contain a keyframe on any camera here: the longest interval measured
+        // on this fleet is 4.0s, on .45, and a margin that misses simply falls back to zero.
+        var window = Math.Max(0, at - 15);
+
+        var output = await RunAsync("ffprobe",
+        [
+            "-v", "error", "-select_streams", "v", "-skip_frame", "nokey",
+            "-show_entries", "frame=pts_time", "-of", "csv=p=0",
+            "-read_intervals", $"{window.ToString("0.###", Inv)}%{(at + 0.05).ToString("0.###", Inv)}",
+            path
+        ], ct, wantStdout: true);
+
+        var best = 0.0;
+
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            if (double.TryParse(line.Trim().TrimEnd(','), NumberStyles.Float, Inv, out var t)
+                && t <= at && t > best)
+                best = t;
+
+        return best;
+    }
+
+    private static async Task<double> DurationAsync(string path, CancellationToken ct)
+    {
+        var output = await RunAsync("ffprobe",
+            ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+            ct, wantStdout: true);
+
+        return double.TryParse(output.Trim(), NumberStyles.Float, Inv, out var seconds) ? seconds : 0;
+    }
+
+    private static async Task<string> RunAsync(
+        string exe, IEnumerable<string> args, CancellationToken ct, bool wantStdout = false)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(exe)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+
+        foreach (var arg in args) psi.ArgumentList.Add(arg);
+
+        using var p = System.Diagnostics.Process.Start(psi)
+            ?? throw new InvalidOperationException(
+                $"Could not start {exe}. It has to be on PATH - CamWatch runs it as a subprocess " +
+                "and never links it, which is what keeps its licence out of this product.");
+
+        var stdout = p.StandardOutput.ReadToEndAsync(ct);
+        var stderr = p.StandardError.ReadToEndAsync(ct);
+
+        await p.WaitForExitAsync(ct);
+
+        return wantStdout ? await stdout : (await stderr).Trim();
+    }
+}

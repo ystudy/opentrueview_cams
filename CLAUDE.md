@@ -40,11 +40,12 @@ shared player (~5,600 lines). **Zero NuGet dependencies**, and worth keeping tha
 | Health | `/health.html` and `config check --wire`; **14 of 14 healthy** |
 | **Clocks** | **14 of 14 within six seconds**, from three cameras 3,130-7,748 days out - `config time` |
 | **Legal hold** | **`hold <clip>` - retention will not delete it, by age or under space pressure** |
+| **Export** | **`export` and an Export button: one MP4 with its provenance written into it, and it refuses to close a gap up quietly** |
 | Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls, trigger topics - and the **measured** GB/day beside the predicted one |
 | **Soaked** | **12 hours, whole fleet, 2026-08-19/20: clean shutdown, nothing leaked, 1,523 clips and 2,004 segments, 88.6 GB** |
 | **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass** |
 | **Who can sign in** | **viewer / operator / admin — cookie authentication, no new dependency, `users` on the CLI and an accounts panel on the settings page** |
-| Self-test | **186 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **209 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -128,8 +129,16 @@ footage tree already is the index). The detail for each is in its own section be
    start off loopback until it has been taken. **HTTPS is the honest next gap** - off loopback the
    password and the cookie cross the network in the clear, and the app says so at start-up.
 
+9. **Bound the parameter-set collection in `Depacketiser`.** Found 2026-08-20 by exporting from
+   `.17`: it keeps every distinct VPS/SPS/PPS forever and prepends all of them to every keyframe,
+   so that camera is writing **5.5x** the bytes it should, growing, and its files cannot be joined
+   by FFmpeg at all. The remedy is to keep the most recent per type and id rather than every
+   distinct one. It is the recording path, so it wants its own change, its own verification against
+   both codecs, and ideally a run long enough to show the growth stopping. See "cam-17's parameter
+   sets grow without bound".
+
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
-site gave them. That list is the product; the eight items above are the next moves.
+site gave them. That list is the product; the nine items above are the next moves.
 
 **How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
 http://127.0.0.1:5087 for all six pages; `dotnet run --project CamWatch.Probe -- run` for the
@@ -161,6 +170,13 @@ argued from numbers in there.
   Found 2026-08-19 and handled in `RtspClient` by locking onto one SSRC and always
   sending TEARDOWN. It is the sharpest edge on this fleet — read "Reolink replays stale
   sessions" below before touching the streaming path.
+- **`.17` is writing 5.5x the footage it should, and growing.** Found 2026-08-20 while building
+  export. `Depacketiser.AddParameterSet` keeps every distinct parameter set it has ever seen and
+  prepends the lot to every keyframe, so a camera that varies one between keyframes accumulates
+  for the life of the process. That camera's extradata is **293 KB and climbing**, against 24-211
+  bytes everywhere else; its five-minute segments went from 1.49 MB to 8.24 MB in a day, and
+  FFmpeg's concat demuxer cannot read the files at all. **Unfixed** - it is on the recording path
+  and wants its own change. See "cam-17's parameter sets grow without bound".
 - **Six cameras still need their encoder set by hand**, in their own web UIs: the four Reolinks
   refuse ONVIF encoder writes outright, `.45` stores them without applying them, and `.27`
   clamps. `config tune --verify` and the health page's `--wire` check both name them correctly;
@@ -221,6 +237,11 @@ operator / admin, because the settings page can change the storage root and ente
 and the review page cannot.
 
 ### Medium
+
+~~**Export to MP4 for insurance or the police.**~~ **Done 2026-08-20 - see "Export".** All three
+things it had to get right were the right three, and the gap one turned out to be much the most
+important. It also found a recorder bug on `.17` - see "cam-17's parameter sets grow without
+bound". What follows is the case as it was made.
 
 **Export to MP4 for insurance or the police.** The recorder already writes fragmented MP4 that
 remuxes cleanly, and FFmpeg as a subprocess is permitted (linking is not), so a trim-and-remux
@@ -1469,7 +1490,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **186 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **209 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1491,6 +1512,7 @@ dotnet run -- retention [--apply]          what the retention policy would delet
 dotnet run -- retention --drill [days]     run the policy against a backdated tree and watch it work
 dotnet run -- clips [cam] [--days n]       browse the clip archive, newest first
 dotnet run -- hold [clip-id] [reason]     protect a clip from retention  [--release] [--list]
+dotnet run -- export <clip-id|cam from to>  cut footage out to hand over  [--write] [--h264]
 
 Who can use the web app
 dotnet run -- users                       who can sign in, and as what  [--path]
@@ -1712,6 +1734,10 @@ argv, which is world-readable in the process list.
 - `UserCommands.cs` - the `users` verb. The web app is the thing being protected, so it cannot be
   the only way to manage the protection: losing the last administrator has to be recoverable by
   somebody standing at the machine.
+- `Export.cs` - cutting a window or a clip out of the archive to hand to somebody, with a manifest
+  written beside the file and into it. Refuses to splice across a gap unless that is acknowledged,
+  cuts on the keyframe at or before the moment rather than after it, and reads its own output back
+  before calling it an export. `ExportCommand.cs` is the `export` verb.
 - `ClipIndex.cs` — the archive, read from the footage tree: a sidecar per clip where one exists
   and a reconstruction from the file where it does not. Also the only place a clip id from a URL
   is turned into a path, so the traversal guard lives here and is pinned by the self-test.
@@ -1727,7 +1753,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 186 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 209 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -1735,7 +1761,7 @@ argv, which is world-readable in the process list.
   sign-in throttle driven through an hour of lockout by an injected clock, the security stamp in
   both directions, and whether the web app may listen where it is being asked to.
 
-`CamWatch.Web` is seven files plus six pages, and it project-references the recorder so there is
+`CamWatch.Web` is eight files plus six pages, and it project-references the recorder so there is
 one implementation of everything, never two:
 
 - `Program.cs` — the endpoints. Loopback-bound by default, and every one of them declares which
@@ -1744,6 +1770,9 @@ one implementation of everything, never two:
   the static files, and the start-up check that no endpoint was left undecided.
 - `Sessions.cs` — signing in and out, first-run setup, changing your own password, and the
   account CRUD behind the settings page.
+- `Exports.cs` — planning an export and handing the file back as a download, shared with the
+  `export` verb through `Export`. Two at a time at most: an H.264 re-encode will use every core it
+  is given and the recorder is on this box.
 - `SnapshotProxy.cs` — the stills path: per-camera pacing, a 900 ms cache, FFmpeg downscaling as
   a subprocess, and snapshot URIs resolved at runtime so `.17`'s plaintext password never
   reaches disk.
@@ -1763,7 +1792,9 @@ first-run form and the choose-your-own-password form. Two shared scripts: `wwwro
 the transport — variable-speed playback both ways, frame stepping and the time-of-day scale — used
 by the review page and the clip player alike; `wwwroot/session.js` is loaded first by every page
 and puts the signed-in name in the header, removes the controls this role cannot use, and sends
-the browser back to sign in when a session ends mid-visit.
+the browser back to sign in when a session ends mid-visit; `wwwroot/export.js` is the export panel,
+shared by the clip player and the review timeline so the two cannot disagree about what an export
+contains.
 
 ## Network notes
 
@@ -3003,6 +3034,170 @@ and the hold records which account did it. `Hold.By` was written as "a note to a
 not a login" because when it was built there were no logins; there are now, and this is the whole
 point of having them - a year from now the question about protected evidence is who decided to
 protect it, and the answer should not be whatever somebody typed.
+
+## Export
+
+Built 2026-08-20, the top Medium item off the backlog, and the other half of the legal hold: the
+hold is what stops the original expiring, the export is what actually gets handed to an insurer, a
+lawyer or the police.
+
+```
+export <clip-id> [out.mp4]                    hand over one whole clip or segment
+export <camera> <from> <to> [out.mp4]         a window: "2026-08-20 14:20:00" "+20m"
+                                              [--continuous] [--h264] [--allow-gaps] [--write]
+                                              [--by <name>] [--reason <text>]
+```
+
+and an **Export…** button on the clip player, plus an export of a window around the playhead on
+the review page. Both are **operator** work: a viewer can already watch all of this, so the line is
+not about who may see the footage - it is that an export is the artefact that leaves the building.
+Shared implementation in `Export.cs`, the sixth thing extracted that way, for the usual reason.
+
+**A dry run by default**, like `retention` and `config tune`. What it prints before writing
+anything is the point of the whole feature.
+
+### The gap is the feature
+
+Concatenation splices whatever it is given into one continuous-looking stream. Six minutes a
+camera was down becomes an **invisible cut** that whoever ends up watching reads as six minutes in
+which nothing happened - and they will not have this system in front of them to ask. The review
+page already refuses to smooth that over; an exported file has far less excuse, because it travels.
+
+So the gaps are computed before anything is written, and **the export refuses unless they are
+acknowledged**:
+
+```
+$ export cam-23 "2026-08-20 03:36:00" "+40m" --write
+
+  ! 10 gap(s): 572.9s of 2400s requested is actually covered by footage
+
+      03:36:00 to 03:36:05 (5.8s with nothing recorded)
+      03:37:11 to 03:39:52 (161.7s with nothing recorded)
+      ...
+ERROR: That window has 10 gap(s) where nothing was recorded, so the export would splice
+footage from either side of them into one continuous-looking file
+```
+
+That is a real 40-minute window on this fleet, and it holds **9.5 minutes** of footage. `--write`
+alone will not produce it; `--allow-gaps` is required, and the page has a checkbox that says the
+same thing in words. A refusal rather than a warning, because a spliced file cannot be
+un-handed-over.
+
+**And a spliced file is never described as a range.** "Covers 03:36 to 03:45" reads as one
+continuous stretch, so a gapped export says instead:
+
+```
+This file holds   545.6s of footage recorded between 2026-08-20 03:36:05 and
+                  2026-08-20 04:11:46, spliced across 10 gap(s). It does NOT run
+                  continuously - see below.
+```
+
+A gapless one says `This file covers ... continuously`. Both are pinned by the self-test, in both
+directions.
+
+**The seam between two consecutive segments is not a gap.** The recorder closes a segment on a
+keyframe and opens the next on the following frame, so a fraction of a second between them is
+normal; anything under 1.5s is ignored. Without that every multi-segment export would need
+acknowledging, and an acknowledgement everybody clicks through protects nothing.
+
+### The manifest, and why it is written twice
+
+Every export carries a plain-text account of what it is - the camera, the tier, what was asked for,
+what the file actually contains, the time zone, whether it was re-encoded, who exported it and why,
+and every source file it was cut from. It is written **beside the file and into the file**, as an
+MP4 `comment` tag, because a manifest that is a separate attachment is one email away from being
+lost.
+
+**It takes two FFmpeg passes, and that is deliberate.** The manifest states how long the footage
+is, and that is not knowable until the cut exists - copying ends on a packet boundary, so the
+length comes out a second or two off whatever was asked for. Writing it in one pass means embedding
+a duration the file itself contradicts, which is *exactly* the fault this project already found in
+its own `hvcC`: a container disagreeing with the stream inside it, with nothing complaining for two
+months. Not a thing to repeat in a file whose whole purpose is to be believed. So: cut, measure,
+then remux with the true numbers. The second pass is a stream copy of an already-cut file rather
+than of the sources, so it is much the cheaper of the two.
+
+Verified: the embedded manifest, the sidecar and the file's own duration all read **1204.89s**.
+
+### Cutting early rather than late
+
+Copying cannot start anywhere but a keyframe, and FFmpeg's own `-ss` snaps **forwards** - which
+drops footage that was asked for. So the enclosing keyframe is found first, with `ffprobe
+-read_intervals` on the one segment containing the moment, and the cut is made exactly on it. Same
+rule `PreRollBuffer` has always followed, for the same reason: **a second early costs nothing and a
+second late can cost the thing somebody is looking for.**
+
+Measured on a 20-minute window: requested 00:10:00-00:30:00, produced 00:09:59-00:30:04. Early at
+both ends.
+
+The tail needs slack for the same reason. Copying comes up about 1.7s short on this fleet -
+measured, and constant regardless of length - so the cut asks for four seconds more than the window
+and the manifest reports what actually came back. The **re-encode gets no slack, because it is
+frame accurate** - which it is precisely *because* it re-encodes, and is the one thing that mode is
+better at.
+
+### The H.265 problem, which is the reason `--h264` exists
+
+Ten of fourteen cameras record H.265, and a 4K H.265 file is exactly what a recipient's machine
+will refuse - this project has had that failure written down since the first clip was recorded.
+`--h264` re-encodes, and it is the **only** re-encode anywhere in CamWatch.
+
+It does not break the no-transcode rule, and the reason is worth stating precisely: that rule
+governs the *recording* path. The archive is never written to, the original stays where it is, and
+the default is a straight remux. This is opt-in, and the manifest says so on its face:
+
+```
+Processing        RE-ENCODED to H.264 from the camera's original H.265, for a player
+                  that cannot decode H.265. The pictures are no longer the camera's
+                  own bytes. Ask for the original if that matters.
+```
+
+Measured: 62s of 4K HEVC re-encoded in **4.5s**, 28 MB → 57 MB. The page only offers it where it
+is the answer to something - it reads the camera's codec and says plainly that it is not needed on
+the four H.264 units.
+
+**One tier per export.** Clips and continuous are different pictures of the same moment -
+3840x2160 against 352x240 - and splicing them into one file would put a resolution change
+mid-evidence. The reviewer picks; the export says which.
+
+### cam-17's parameter sets grow without bound
+
+Found by exporting from it, and it is a **recorder** fault rather than an export one.
+
+`cam-17`'s exports came out as large files nothing could read: FFmpeg's concat demuxer gives up
+with *"no start code is found"*. Every other camera on the fleet is fine. The cause is in the
+recorded files themselves:
+
+| | extradata per segment |
+|---|---|
+| every other camera | **24 - 211 bytes** |
+| cam-17, 2026-08-19 | 166 bytes |
+| cam-17, 2026-08-20 | **293,048 → 296,176 → 299,350 → 302,386** and climbing |
+
+It grows by about 3 KB per five-minute segment. `Depacketiser.AddParameterSet` keeps **every
+distinct** VPS/SPS/PPS it has ever seen and prepends the whole collection to every keyframe, so a
+camera that varies a parameter set between keyframes - a PPS that moves with rate control would do
+it - accumulates for the life of the process.
+
+**What it costs is not theoretical:** cam-17's five-minute substream segments were **1.49 MB on
+2026-08-19 and 8.24 MB on 2026-08-20**, 5.5x, for the same picture. It is also unbounded memory,
+and it is why that camera's footage cannot be joined.
+
+This is exactly the class of fault the soak exists to find and a 150-second run never will. **Not
+fixed here** - it is on the recording path, which is the most safety-critical code in the project,
+and it wants its own change and its own verification. The remedy is to keep the most recent
+parameter set per type and id rather than every distinct one.
+
+Export works on all fourteen regardless: the cut is attempted the ordinary way, the result is
+**read back**, and anything that cannot be read is retried through MPEG-TS, which carries its
+parameter sets inline and never depends on reading them out of a container. Still a stream copy
+end to end. Decided by attempting rather than by inspecting which camera it came from, which is
+the rule this project already applies to every decode question.
+
+**And the check that catches it had to be got right twice.** The first version compared the
+duration before and after the metadata pass and called them equal - but an unreadable file measures
+**zero on both**, so it agreed with itself and passed a corrupt 12 MB export. A length that cannot
+be read is a failure however many megabytes are on disk.
 
 ## User management
 

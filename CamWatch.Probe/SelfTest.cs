@@ -90,6 +90,12 @@ public static class SelfTest
         WeakPasswordsAndAmbiguousNamesAreRefused();
         NamesThatDifferOnlyInCaseAreTheSameAccount();
 
+        Console.WriteLine("\n== Export ==\n");
+
+        AGapIsNeverClosedUpQuietly();
+        ASplicedExportIsNotDescribedAsARange();
+        AWindowCanBeTypedTheWayPeopleSayIt();
+
         Console.WriteLine("\n== Clip archive ==\n");
 
         TheArchiveListsClipsWithAndWithoutAnIndexEntry();
@@ -1859,6 +1865,142 @@ public static class SelfTest
         Check("adding 'VAL' replaces 'val' rather than shadowing it", users.Accounts.Count == 1);
         Check("and the second one is what is stored", users.Find("val")?.Role == UserRole.Admin);
         Check("removing by a different case still removes it", users.Without("VaL").Accounts.Count == 0);
+    }
+
+    // ------------------------------------------------------------------ export
+
+    private static ExportPiece Piece(string when, double seconds) =>
+        new("x.mp4", DateTimeOffset.Parse($"2026-08-20T{when}-07:00"), seconds, 1000);
+
+    /// <summary>
+    /// The one thing an evidence export must never do is close a gap up quietly. Concatenation
+    /// splices whatever it is given into one continuous-looking stream, so time nobody recorded
+    /// becomes an invisible cut that reads as time in which nothing happened.
+    /// </summary>
+    private static void AGapIsNeverClosedUpQuietly()
+    {
+        var from = DateTimeOffset.Parse("2026-08-20T10:00:00-07:00");
+        var to = DateTimeOffset.Parse("2026-08-20T10:20:00-07:00");
+
+        var continuous = new List<ExportPiece>
+        {
+            Piece("10:00:00", 300), Piece("10:05:00", 300),
+            Piece("10:10:00", 300), Piece("10:15:00", 300)
+        };
+
+        Check("segments that run end to end have no gaps",
+            Export.GapsIn(continuous, from, to).Count == 0);
+
+        var missing = new List<ExportPiece> { Piece("10:00:00", 300), Piece("10:12:00", 480) };
+        var gaps = Export.GapsIn(missing, from, to);
+
+        Check("a camera that was down shows up as a gap", gaps.Count == 1, $"{gaps.Count}");
+        Check("and it is the right seven minutes",
+            Math.Abs(gaps[0].Seconds - 420) < 0.01, $"{gaps[0].Seconds}s");
+
+        // The window's own edges count. Footage that starts late or stops early is time the
+        // export does not cover, and the requester asked for it.
+        var late = Export.GapsIn([Piece("10:05:00", 300)], from, to);
+
+        Check("footage starting after the window opens is a gap", late.Count == 2, $"{late.Count}");
+        Check("the first runs from the start of the window",
+            Math.Abs(late[0].Seconds - 300) < 0.01, $"{late[0].Seconds}s");
+        Check("and the last runs to the end of it",
+            Math.Abs(late[1].Seconds - 600) < 0.01, $"{late[1].Seconds}s");
+
+        // The recorder closes a segment on a keyframe and opens the next on the following frame,
+        // so a fraction of a second between them is the seam and not a fault. Refusing on those
+        // would mean every multi-segment export needed acknowledging, which would make the
+        // acknowledgement meaningless.
+        var seam = new List<ExportPiece> { Piece("10:00:00", 299.6), Piece("10:05:00", 300) };
+
+        Check("the seam between two segments is not reported as a gap",
+            Export.GapsIn(seam, from, DateTimeOffset.Parse("2026-08-20T10:10:00-07:00")).Count == 0);
+
+        // Overlapping pieces must not produce a negative or phantom gap.
+        var overlap = new List<ExportPiece> { Piece("10:00:00", 700), Piece("10:05:00", 900) };
+
+        Check("overlapping footage is not a gap",
+            Export.GapsIn(overlap, from, to).Count == 0);
+    }
+
+    /// <summary>
+    /// A spliced file is shorter than the span it was drawn from, and describing it as a range
+    /// would be the same false impression the gap list exists to correct.
+    /// </summary>
+    private static void ASplicedExportIsNotDescribedAsARange()
+    {
+        var from = DateTimeOffset.Parse("2026-08-20T10:00:00-07:00");
+        var to = DateTimeOffset.Parse("2026-08-20T10:40:00-07:00");
+
+        var plan = new ExportPlan
+        {
+            Camera = "cam-23", CameraName = "Deck", Tier = ExportTier.Clips,
+            From = from, To = to,
+            Pieces = [Piece("10:00:00", 60), Piece("10:30:00", 60)]
+        };
+
+        plan = plan with { Gaps = Export.GapsIn(plan.Pieces, from, to) };
+
+        Check("two clips half an hour apart leave gaps", plan.Gaps.Count == 2, $"{plan.Gaps.Count}");
+        Check("only the footage counts as covered",
+            Math.Abs(plan.CoveredSeconds - 120) < 0.01, $"{plan.CoveredSeconds}s");
+
+        var spliced = Export.Manifest(plan, ExportMode.Copy, "opal", "claim 114", from, 120);
+
+        Check("the manifest refuses to call a spliced file a range",
+            !spliced.Contains("This file covers") && spliced.Contains("does NOT run continuously"));
+
+        Check("and it says what the last footage in it is",
+            Export.LastMoment(plan) == DateTimeOffset.Parse("2026-08-20T10:31:00-07:00"),
+            Export.LastMoment(plan).ToString("HH:mm:ss"));
+
+        var whole = plan with { Pieces = [Piece("10:00:00", 2400)], Gaps = [] };
+        var clean = Export.Manifest(whole, ExportMode.Copy, "opal", null, from, 2400);
+
+        Check("a gapless one is described as a range, and says so",
+            clean.Contains("This file covers") && clean.Contains("continuously"));
+
+        Check("a re-encode says on its face that the pictures are not the camera's own",
+            Export.Manifest(whole, ExportMode.H264, "opal", null, from, 2400)
+                  .Contains("RE-ENCODED"));
+
+        Check("and a copy says the opposite",
+            clean.Contains("Copied, not re-encoded"));
+    }
+
+    /// <summary>
+    /// The window a person types. The overnight case is the one that matters: an incident at
+    /// 23:50 runs into the next morning, and a bare end time that landed on the same day would
+    /// silently produce a window that ends before it starts.
+    /// </summary>
+    private static void AWindowCanBeTypedTheWayPeopleSayIt()
+    {
+        var start = ExportCommand.When("2026-08-20 14:20:00");
+
+        Check("an absolute time parses", start is not null);
+        Check("and it is local", start?.LocalDateTime.Hour == 14, $"{start?.LocalDateTime:HH:mm}");
+
+        Check("+20m is twenty minutes later",
+            ExportCommand.When("+20m", start) == start!.Value.AddMinutes(20));
+        Check("+90s is ninety seconds later",
+            ExportCommand.When("+90s", start) == start!.Value.AddSeconds(90));
+        Check("+2h is two hours later",
+            ExportCommand.When("+2h", start) == start!.Value.AddHours(2));
+
+        var evening = ExportCommand.When("2026-08-20 23:50:00");
+
+        Check("a bare time after the start is the same evening",
+            ExportCommand.When("23:55", evening)?.LocalDateTime.Day == 20);
+
+        // The overnight case. 00:10 is not ten minutes before midnight on the 20th; it is the
+        // following morning, and that is exactly the window an overnight incident falls in.
+        Check("a bare time before the start is the next morning, not a negative window",
+            ExportCommand.When("00:10", evening)?.LocalDateTime.Day == 21,
+            ExportCommand.When("00:10", evening)?.LocalDateTime.ToString("dd HH:mm"));
+
+        Check("nonsense is refused rather than guessed at",
+            ExportCommand.When("sometime tuesday") is null);
     }
 
     private static void Check(string label, bool ok, string? detail = null)

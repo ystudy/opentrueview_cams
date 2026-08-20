@@ -71,6 +71,7 @@ app.UseWebSockets();
 app.UseAuthorization();
 
 app.MapSessionEndpoints();
+app.MapExportEndpoints();
 
 // ---------------------------------------------------------------- live wall
 

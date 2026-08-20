@@ -128,6 +128,7 @@
          display:flex;flex-direction:column;gap:.3rem}
 </style>
 <script src="/session.js"></script>
+<script src="/export.js"></script>
 </head>
 <body>
 <div class="wrap">
@@ -185,6 +186,7 @@
         <span class="meta2" id="playMeta"></span>
         <span class="spacer"></span>
         <button class="ghost" type="button" id="playHold" data-needs="operator"></button>
+        <button class="ghost" type="button" id="playExport" data-needs="operator">Export&hellip;</button>
         <a id="playReview"><button class="ghost" type="button">Open in review</button></a>
         <a id="playDownload" download><button class="ghost" type="button">Save a copy</button></a>
         <button class="ghost" type="button" id="playClose">Close</button>
@@ -489,6 +491,19 @@ function showHold(c) {
 
   button.textContent = c.held ? 'Release hold' : 'Hold for evidence';
 }
+
+// "Save a copy" hands over the file as it sits on disk. This is the other thing, and the
+// difference is worth the second button: an export carries a record of where it came from written
+// into the file, it can be re-encoded for a recipient whose machine cannot decode H.265 - which is
+// ten of these fourteen cameras - and it records who asked for it and why.
+$('#playExport')?.addEventListener('click', () => {
+  if (!current) return;
+
+  window.CamWatch.exportFootage(
+    { id: current.id },
+    `${current.camera} · ${new Date(current.started).toLocaleString()}`,
+    current.codec);
+});
 
 $('#playHold')?.addEventListener('click', async () => {
   if (!current) return;
