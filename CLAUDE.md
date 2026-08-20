@@ -1933,11 +1933,13 @@ what has actually been observed and what has not yet had time to happen.*
   the pixel observers on cameras whose own detectors had proved themselves. CPU 68% of one core to
   23% for the same reason. Handles (≈615), threads (38) and TCP connections (37) flat.
 - **A one-second burst of decode noise at startup**, 277 messages across 4 of 14 cameras:
-  `non-existing PPS 0 referenced`, `PPS id out of range: 0`. The pixel observer starts feeding
-  FFmpeg the moment frames arrive rather than waiting for the first keyframe, so the decoder sees
-  a mid-GOP fragment referencing parameter sets it has not been given. Harmless — the differencer
-  has a warmup anyway and detection begins a second later — but it is noise in the log at exactly
-  the moment an operator is watching, and holding frames until the first keyframe would remove it.
+  `non-existing PPS 0 referenced`, `PPS id out of range: 0`. The pixel observer was feeding FFmpeg
+  the moment frames arrived rather than waiting for the first keyframe, so the decoder saw a
+  mid-GOP fragment referencing parameter sets it had never been given. Harmless — the differencer
+  has a warmup anyway — but it is noise at exactly the moment an operator is watching the log to
+  see whether the thing started properly. **Fixed the same night**: `PixelMotionDetector.Push`
+  drops everything before the first keyframe. Re-run against the same four cameras, **274 messages
+  became 0** and all four detectors still started.
 
 **Write rate:** 2.7 GB in the first 17 minutes, i.e. **~8.8 GB/hour**, against a continuous-tier
 floor of 3.1 Mbps (~1.4 GB/hour). The difference is motion clips off the main streams in daylight;

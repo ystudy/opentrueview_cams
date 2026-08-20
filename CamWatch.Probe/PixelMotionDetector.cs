@@ -104,12 +104,29 @@ public sealed class PixelMotionDetector : IDisposable
         });
     }
 
+    /// <summary>Whether a keyframe has arrived yet. Nothing before one is worth decoding.</summary>
+    private bool _started;
+
     /// <summary>
     /// Hands one encoded frame to the detector. Safe to call from the frame loop: it never
     /// blocks, and drops rather than waits.
+    ///
+    /// <para><b>Nothing is fed before the first keyframe.</b> A detector started mid-GOP hands
+    /// FFmpeg delta frames that reference parameter sets and a picture it has never seen, and
+    /// FFmpeg says so - loudly. The first soak opened with 277 lines of
+    /// <c>non-existing PPS 0 referenced</c> and <c>PPS id out of range</c> across four cameras in
+    /// its first second, which is precisely the moment an operator is watching the log to see
+    /// whether the thing started properly. The frames were never going to decode; the only
+    /// question was whether we asked for them.</para>
     /// </summary>
     public void Push(EncodedFrame frame)
     {
+        if (!_started)
+        {
+            if (!frame.IsKeyframe) return;
+            _started = true;
+        }
+
         if (!_inbound.Writer.TryWrite(frame.Data)) FramesDropped++;
     }
 
