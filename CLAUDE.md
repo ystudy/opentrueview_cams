@@ -14,16 +14,28 @@ Two deliverables:
 Last updated **2026-08-21**. Everything below this section is the accumulated detail; this is the
 state of play.
 
-**Twenty-eight commits since the soak, and the backlog is now nearly empty.** Both High items are
-done (legal hold, user management), the top Medium one is done (export), and twelve more came off
+**Twenty-nine commits since the soak, and the backlog is down to two items.** Both High items are
+done (legal hold, user management), the top Medium one is done (export), and thirteen more came off
 the list: **HTTPS**, **the event log**, **machine state**, **a link to each
 camera's own web UI**, **the running order the wall shows**, **where the storage actually goes**,
 **a calendar on the review page**, **how this app is reachable**, **mouse-wheel zoom**, **every
-camera's MAC address**, and — 2026-08-21 — **camera time on the footage** and **hardware
-accelerated decoding**. Each has its own section below.
+camera's MAC address**, and — 2026-08-21 — **camera time on the footage**, **hardware accelerated
+decoding** and **trigger counts**. Each has its own section below.
 
 **What is left that is code is two things: recording audio and the ONNX tier.** Everything else on
 the list belongs to the site or is a measurement.
+
+**2026-08-21 found three fleet facts nothing had reported before**, all from `triggers` and
+`config check` rather than from new hardware:
+
+- **Twelve of fourteen cameras have a burnt-in clock an hour behind** their own correct UTC. Only
+  `cam-17` and `cam-31` read right. The review page and the clip player now say so against the
+  footage itself.
+- **More than half this archive was cut by CamWatch's own detector, not by the cameras** — 859
+  clips of 1,523. That is the trigger audit's promotion, measured for the first time.
+- **`cam-45` is recording its main stream continuously** — 7.5 clips an hour at a mean of eight
+  minutes each, which is sixty minutes of footage per hour. It never showed in the storage split
+  because its clips are only 18 MB. Same mechanism as `cam-25`, and the same decision.
 
 **Hardware decoding is closed by being disproved, which is the third item to go that way** after
 the WebRTC relay and the MariaDB clip index. On this host **software decoding is the fastest of the
@@ -95,7 +107,7 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **366 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **375 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -177,7 +189,7 @@ item 3 is a measurement; only 4 and 6 are code:**
    safety net. **What fits at the measured rate is 8 days of clips today, 20 after Blue Iris
    retires.** Still a decision, not a task, but now one with numbers on both sides. See
    "Retention, finally exercised".
-2. **Three cameras want work, and `.25` is the one worth doing first.** It was found the same day
+2. **Four cameras want work, and `.25` is the one worth doing first.** It was found the same day
    by the per-camera storage split and it is the largest single lever on this site's storage:
    **`.25` is 24.6% of the fleet's footage** on half the clips of the cameras below it, because its
    scene sits exactly on the detection threshold — median score 0.24% against a 0.25% trigger, 343
@@ -196,6 +208,14 @@ item 3 is a measurement; only 4 and 6 are code:**
    0 or 1 frames of its night ones. So `config set cam-23 motionMode pixel` is now an alternative
    to a detection zone, priced from measurement - see "Telling a lamp from a person". Between them
    the two cameras are a large share of the night's storage.
+
+   And a fourth, found 2026-08-21 by `triggers`: **`.45` is recording its main stream continuously**
+   - 7.5 clips an hour at a mean of 8m02s, which is sixty minutes of footage per hour. It hid from
+   the storage split because at 1920x1080 and 4 fps its clips are only 18 MB, so it is a fifteenth
+   of `.25`'s bill while recording twice as constantly. Same mechanism, measured the same way: 295
+   bursts in 605 seconds against a 0.25% threshold its scene never exceeds by much. It is already on
+   `motionMode pixel` by the audit's own finding, so like `.25` this is entirely our detector and
+   entirely the site's decision. See "What has been cutting the clips".
 3. **Another overnight run, and it is now the most valuable buildable thing on this list.** It was
    one measurement when it was written; it is now the only way to confirm **five** changes that a
    150-second test cannot see:
@@ -233,12 +253,12 @@ item 3 is a measurement; only 4 and 6 are code:**
    `/machine.html` answers every question that stands in front of that decision, and its
    "what would happen if I bound it here" box runs the real rules against a proposed binding.
 
-6. **What is left on the backlog is small.** Camera time and hardware decoding both came off it on
-   2026-08-21 — the second by being disproved. What remains is **recording audio**, which is real
-   work and a real legal exposure, and **trigger counts**, the last fragment of the camera-stats
-   line, which wants re-scoping before building: most of what that asked for is now a query over
-   the clip sidecars, and the only genuinely missing number would cost a write on the recorder's
-   hot path. Each has its reasoning and its already-known constraints written down in "The backlog".
+6. **The backlog is down to one item that is code: recording audio.** Camera time, hardware
+   decoding and trigger counts all came off it on 2026-08-21 - the second by being disproved and
+   the third by being re-scoped to what the sidecars can honestly answer. Audio is real work and a
+   real legal exposure: off by default and per-camera opt-in, because several states are two-party
+   consent. Technically it is a second RTP track through the depacketiser and a second track in
+   `Fmp4Writer`, and G.711 itself is trivial. Its reasoning is in "The backlog".
 
 **Closed on 2026-08-20, and each has its own section below.** Listed so a fresh session does not
 re-raise them: retention proven to delete (`retention --drill`, which found a dry run that
@@ -247,12 +267,13 @@ theory was wrong), the camera clocks (14 of 14 within six seconds, from three ca
 years out), user management, the unbounded parameter-set collection on `cam-17`, the three
 Reolinks' stopped RTP clocks, HTTPS, the event log, machine state, the camera-UI link, the running
 order, the per-camera storage split, the review calendar, the webserver panel, mouse-wheel zoom,
-and every camera's MAC address. **And on 2026-08-21, camera time on the footage** — which found
+and every camera's MAC address. **And on 2026-08-21: camera time on the footage** — which found
 that the health page had been reporting `clock ok` about the wrong number on twelve of fourteen
-cameras.
+cameras — **hardware accelerated decoding**, closed by being disproved, and **trigger counts**,
+re-scoped to what the sidecars can honestly answer.
 
-**Eight of those found a fault while being built**, and each is written up next to the feature
-that exposed it. They are worth reading together, because they are one habit rather than eight
+**Ten of those found a fault while being built**, and each is written up next to the feature
+that exposed it. They are worth reading together, because they are one habit rather than ten
 accidents — every one was found by *using* the thing rather than by reading it, and most were
 invisible from the writing side:
 
@@ -266,6 +287,8 @@ invisible from the writing side:
 | typing nonsense into the binding preview | *"it would start"* for a URL Kestrel refuses |
 | looking for a MAC across four vendors | a namespace split that reads as a fleet-wide refusal |
 | reading a camera's own clock beside its overlay | twelve cameras passing a clock check about the wrong number |
+| timing five decoders without counting frames | the two fastest produced no picture at all |
+| summarising what cut the clips | a camera reporting motion under a topic nobody had recorded |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away.
@@ -802,6 +825,14 @@ other exception, and it is the tool whose whole purpose is asking a camera what 
 what it reports needs authentication, and this fleet's credentials are in DPAPI precisely so
 nobody has to know them, so without it `probe` quietly reported less than it could. `probe cam-22`
 now works.
+
+~~**Trigger counts are not done, and are worth re-scoping before they are.**~~ **Re-scoped and
+built 2026-08-21 as `triggers` — see "What has been cutting the clips".** The re-scoping was the
+right call and the paragraph below was the whole design: it is a query over the sidecars, the
+merged-trigger number is still deliberately absent, and the command says so on every run rather
+than printing a number under a name it does not deserve. It found `cam-27` reporting motion under a
+topic this file had never recorded, and `cam-45` recording its main stream continuously. What
+follows is the case as it was made.
 
 **Trigger counts are not done, and are worth re-scoping before they are.** The per-camera storage
 split added the same day already reports clips per camera, and every clip's sidecar records which
@@ -1468,6 +1499,14 @@ their detectors are switched off or unconfigured in their own web UIs, which is 
 camera and not for `camwatch.json`. That took one click per camera to establish and would have
 taken an evening of guessing without it.
 
+**The fleet uses two topic names, not one, and that was not noticed until 2026-08-21.** Everything
+written down here says `RuleEngine/CellMotionDetector/Motion`. `triggers` over the archive found
+that **`cam-27` reports under `VideoSource/MotionAlarm`** and is the only camera that does — 56 of
+its clips were cut by it. The classifier already recognises it, so nothing was broken; what matters
+is that **two Hikvision-family units use two different names**, which is exactly the situation
+`triggerTopics` exists for and exactly the thing nobody thinks to check on a new install. Worth
+reading the topic column of `triggers` after adding any camera.
+
 Object classes sit next to it as a plain comma-separated field. On this fleet it is close to
 decorative — one camera of fourteen classifies anything — but it is per-camera precisely because
 of that.
@@ -1976,7 +2015,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **366 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **375 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1999,6 +2038,7 @@ dotnet run -- run [cam...] [--for secs]    record the fleet: motion clips + cont
 dotnet run -- retention [--apply]          what the retention policy would delete
 dotnet run -- retention --drill [days]     run the policy against a backdated tree and watch it work
 dotnet run -- clips [cam] [--days n]       browse the clip archive, newest first
+dotnet run -- triggers [cam] [--days n]    what has been cutting the clips, per camera
 dotnet run -- hold [clip-id] [reason]     protect a clip from retention  [--release] [--list]
 dotnet run -- export <clip-id|cam from to>  cut footage out to hand over  [--write] [--h264]
 
@@ -2024,7 +2064,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    366 checks + pre-roll accuracy table
+dotnet run -- selftest                    375 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP and the RTP clock
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
@@ -2291,6 +2331,11 @@ argv, which is world-readable in the process list.
 - `ClipIndex.cs` — the archive, read from the footage tree: a sidecar per clip where one exists
   and a reconstruction from the file where it does not. Also the only place a clip id from a URL
   is turned into a path, so the traversal guard lives here and is pinned by the self-test.
+- `TriggerStats.cs` - what has been cutting the clips, per camera, off those same sidecars. Counts
+  clips cut rather than triggers raised and says so on every run, because a trigger arriving while
+  a clip is open extends it - so the honest number is the one it can get and the missing one is
+  named rather than approximated. A clip with no sidecar is its own column and never folded into
+  either side.
 - `RetentionDrill.cs` - a tree of backdated day folders shaped like the real fleet, swept once
   per simulated day by the real `Retention.Sweep`. Footage is written at one byte per megabyte,
   so forty-five days of operation costs a few MB and a second. It is the only evidence retention
@@ -2309,7 +2354,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 366 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 375 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -4454,6 +4499,92 @@ further self-test runs leave it absent, which is the check now pinned.
   the owner plus Administrators. Making it append-only or signed is a different feature with a
   different threat model, and on a single-tenant NVR the honest description is a record of what
   happened, not a chain of custody.
+
+## What has been cutting the clips
+
+Built 2026-08-21, the last fragment of the camera-stats backlog line - and the notes were right
+that it wanted re-scoping first. `TriggerStats.cs` and `triggers [camera] [--days n]`.
+
+**It is a query over the sidecars, not a counter on the recorder.** By the time this came up, most
+of what the line asked for already existed on disk: the per-camera storage split reports clips per
+camera and every clip's sidecar records what fired. So nothing new is written and nothing is added
+to the path that is also assembling frames for fourteen cameras at once.
+
+**And it counts clips cut, not triggers raised**, which it says on every run:
+
+```
+  These are clips cut, not triggers raised. Motion arriving while a clip is already open
+  extends it rather than starting a new one, so one person crossing a lot is one clip and
+  not the fifty triggers behind it.
+```
+
+That is the genuinely missing number and it is deliberately still missing: counting merged triggers
+means a write on the recorder's hot path, and it is worth somebody wanting it before it is added.
+Printing it under the name "trigger counts" without saying so would be the same fault as a topic
+string assembled for a person and then matched on by a machine.
+
+### It found three things in its first run, over three days of the live archive
+
+```
+  camera    clips  per hour   its own    pixel   none   mean clip   mean size
+  cam-21      182      15.4         0      182      -       1m21s     68.6 MB
+  cam-26      209      14.6       207        0      2       1m34s     43.4 MB
+  cam-22      147      12.7         4      143      -       1m08s     44.3 MB
+  cam-23      163      11.2       160        0      3       1m35s     43.8 MB
+  cam-45       88       7.5         0       88      -       8m02s     18.2 MB
+  cam-25      104       5.4         0      102      2       6m51s    210.5 MB
+  ...
+       859  pixel   CamWatch's own differencer
+       608  RuleEngine/CellMotionDetector/Motion
+        56  VideoSource/MotionAlarm
+```
+
+**1. More than half this archive was cut by CamWatch's own detector, not by the cameras.** 859
+clips of 1,523. Four of those cameras are the Reolinks, pinned by hand; the rest - `.17`, `.21`,
+`.22`, `.45` - are the trigger audit's promotions, and **this is the first measurement of what that
+promotion actually did.** The soak established that eight of fourteen detectors cannot be relied
+on; this says what that cost in footage.
+
+**`cam-22`'s 4 against 143 is the recant, in numbers.** Its own detector was condemned at 16:32,
+fired at 16:35, and the audit withdrew the verdict but left pixel detection running for the rest of
+the run - which is exactly what four camera-cut clips and a hundred and forty-three pixel-cut ones
+look like from the archive.
+
+**2. `cam-27` reports motion under a topic this file has never mentioned.** Everything written down
+here says `RuleEngine/CellMotionDetector/Motion`. `cam-27` - a Hikvision DS-2CD2385FWD-I - is the
+only camera on the fleet using **`VideoSource/MotionAlarm`**, and it accounts for all 56. The
+classifier already recognises it, so nothing is broken; what is worth knowing is that **two cameras
+of the same vendor family use two different topic names**, which is precisely the situation
+`triggerTopics` exists for and precisely the thing nobody would think to check on a new install.
+
+**3. `cam-45` is recording its main stream continuously**, and nothing had noticed because it is a
+cheap camera. 88 clips over 11.7 hours at a mean of **8m02s** - 7.5 clips an hour times eight
+minutes is sixty minutes of main-stream footage per hour. It never appeared in the storage split
+because at 1920x1080 and 4 fps its clips are only 18 MB, so it is a fifteenth of `cam-25`'s bill
+while recording twice as continuously.
+
+The mechanism is the one already documented for `cam-25`, and `motion --file` over its own footage
+confirms it: **median 0.07% against a 0.25% threshold, but 295 bursts in 605 seconds** - one every
+two seconds, far inside the 10 s post-roll plus 20 s merge, so every clip runs into the next until
+it hits the ten-minute cap. Its scores top out at 0.52%, so this is a scene of continuous
+low-amplitude movement rather than a scene with events in it.
+
+**So the "three cameras want work" item now has a fourth, and `.45` is the cheapest to fix**: it is
+already on `motionMode pixel` by the audit's own finding, so like `cam-25` this is entirely
+CamWatch's detector and entirely the site's decision. Not applied here, for the same reason: raising
+a threshold on a live security camera trades storage for the chance of missing something.
+
+### Two things it had to get right
+
+**The denominator is measured from the clips, never assumed.** Clips per hour divided by hours
+since midnight assumes the recorder started at midnight - which is the exact mistake `StorageUsage`
+made and which understated this site's write rate by three times. The span here is first clip to
+last clip's end, which assumes nothing, and is floored so one clip cannot report an infinite rate.
+
+**A clip with no sidecar is neither side.** Every clip written before the sidecar existed is in that
+state, and so is one whose recorder died. It gets its own column rather than being folded into
+either, and the pixel share is computed over what is known - because a total that quietly absorbs
+the unknown is how a fleet gets described from part of its data. Nine self-test checks, 366 to 375.
 
 ## Decoding for review, measured
 

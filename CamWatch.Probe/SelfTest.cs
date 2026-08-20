@@ -82,6 +82,10 @@ public static class SelfTest
 
         AFastAnswerThatIsNotAPictureIsNotAnAnswer();
 
+        Console.WriteLine("\n== What cut the clips ==\n");
+
+        WhatCutTheClipsIsNotWhatTriggeredThem();
+
         Console.WriteLine("\n== Retention ==\n");
 
         RetentionOnlyTouchesDatedCameraFolders();
@@ -1395,6 +1399,80 @@ public static class SelfTest
         Check("years out reads as years, not as seconds",
             At(TimeSpan.FromDays(-3130)).DriftText == "-3130 days",
             At(TimeSpan.FromDays(-3130)).DriftText);
+    }
+
+    /// <summary>
+    /// What cut the clips, summarised off the sidecars. The two ways this could quietly lie are a
+    /// denominator that assumes the recorder ran all day, and an unknown folded into a known.
+    /// </summary>
+    private static void WhatCutTheClipsIsNotWhatTriggeredThem()
+    {
+        Check("an unrecognised topic still came from the camera",
+            TriggerStats.Classify("VideoSource/MotionAlarm") == TriggerSource.Camera);
+
+        Check("our own differencer is named",
+            TriggerStats.Classify("pixel") == TriggerSource.Pixel);
+
+        // Not folded into either side. Every clip written before the sidecar existed is in this
+        // state, and a total that absorbs the unknown describes a fleet from part of its data.
+        Check("a clip with no sidecar is neither, and says so",
+            TriggerStats.Classify(null) == TriggerSource.Unrecorded
+            && TriggerStats.Classify("") == TriggerSource.Unrecorded);
+
+        var day = new DateTimeOffset(2026, 8, 20, 0, 0, 0, TimeSpan.Zero);
+
+        ClipEntry C(string camera, double hour, string? trigger, double seconds = 60) => new()
+        {
+            Camera = camera, Started = day.AddHours(hour), Seconds = seconds, Bytes = 1_000_000,
+            Trigger = trigger
+        };
+
+        var config = new CamWatchConfig
+        {
+            Cameras =
+            [
+                new CameraConfig { Id = "cam-22", Name = "hik", Host = "192.168.20.22" },
+                new CameraConfig { Id = "cam-32", Name = "reo", Host = "192.168.20.32" }
+            ]
+        };
+
+        // The shape the live archive actually produced on cam-22: four clips from the camera's own
+        // detector and the rest from the observer the audit promoted.
+        var clips = new List<ClipEntry>
+        {
+            C("cam-22", 0, "RuleEngine/CellMotionDetector/Motion"),
+            C("cam-22", 1, "pixel"), C("cam-22", 2, "pixel"), C("cam-22", 3, "pixel"),
+            C("cam-22", 4, null),
+            C("cam-32", 1, "pixel")
+        };
+
+        var rows = TriggerStats.Summarise(config, clips);
+        var hik = rows.First(r => r.Camera == "cam-22");
+
+        Check("the split between the camera's detector and ours is reported, not merged",
+            hik is { Clips: 5, ByCamera: 1, ByPixel: 3, Unrecorded: 1 },
+            $"{hik.ByCamera}/{hik.ByPixel}/{hik.Unrecorded} of {hik.Clips}");
+
+        Check("and the share our detector cut is of what is known, not of everything",
+            Math.Abs(hik.PixelShare - 0.75) < 0.001, $"{hik.PixelShare:P0}");
+
+        // The denominator. StorageUsage got this wrong once by dividing today's footage by the
+        // hours since midnight, which understated this site's write rate three times over - so
+        // the span is measured from the clips themselves and assumes nothing about when the
+        // recorder started.
+        Check("clips per hour is measured over the clips' own extent",
+            Math.Abs(hik.SpanHours - (4 + 60 / 3600.0)) < 0.01, $"{hik.SpanHours:0.00} h");
+
+        Check("a single clip cannot divide by zero and report an infinite rate",
+            TriggerStats.SpanHoursOf([C("cam-32", 3, "pixel", 1)]) >= 0.1);
+
+        Check("a camera with no clips is absent rather than a row of zeroes",
+            rows.Count == 2 && rows.All(r => r.Clips > 0));
+
+        var hours = TriggerStats.ByHour(clips);
+
+        Check("the hour-by-hour shape is the local hour a clip started in",
+            hours.Sum() == clips.Count && hours[clips[0].Started.LocalDateTime.Hour] > 0);
     }
 
     /// <summary>

@@ -21,6 +21,7 @@ try
         ["retention", ..] when args.Contains("--drill") => Drill_(args),
         ["retention", ..] => Retention_(args.Contains("--apply")),
         ["clips", ..] => Clips_(args),
+        ["triggers", ..] => Triggers_(args),
         ["hold", ..] => Hold_(args),
         ["users", ..] => UserCommands.Run(args),
         ["cert", ..] => CertCommand.Run(args),
@@ -60,6 +61,7 @@ int Usage()
           retention [--apply]                  show what the retention policy would delete (or do it)
           retention --drill [days] [--disk gb]  run the policy against a backdated tree and watch it work
           clips [camera] [--days n] [--all]    browse the clip archive, newest first
+          triggers [camera] [--days n]        what has been cutting the clips, per camera
           hold [clip-id] [reason]              stop retention deleting a clip  [--release] [--list]
           export <clip-id|camera from to>    cut footage out to hand to somebody  [--write]
 
@@ -154,6 +156,100 @@ int Clips_(string[] args)
         c.Seconds <= 0 ? "?" : c.Seconds >= 60
             ? $"{(int)(c.Seconds / 60)}m{c.Seconds % 60:00}s"
             : $"{c.Seconds:0.0}s";
+}
+
+/// <summary>
+/// What has been cutting this site's clips, per camera. A query over the sidecars rather than a
+/// counter on the recorder - see <see cref="TriggerStats"/> for why that is the whole of what the
+/// "trigger counts" backlog line should be, and what it deliberately still cannot answer.
+/// </summary>
+int Triggers_(string[] args)
+{
+    var config = CamWatchConfig.Load();
+
+    var camera = args.Length > 1 && !args[1].StartsWith('-') ? args[1] : null;
+    var days = SecondsArg(args, Array.IndexOf(args, "--days") + 1) ?? 7;
+
+    if (camera is not null && config.Find(camera) is null)
+    {
+        Console.Error.WriteLine($"No camera '{camera}'. Try 'config list'.");
+        return 1;
+    }
+
+    var from = DateOnly.FromDateTime(DateTime.Now.AddDays(-days + 1));
+
+    // Unlimited: this is a summary, and a summary computed from the newest two hundred clips
+    // would silently describe the busiest camera's afternoon as the whole fleet's week.
+    var clips = ClipIndex.Query(config, camera is null ? null : config.Find(camera)!.Id, from, limit: 0);
+
+    Console.WriteLine($"{config.Storage.Root}   {(camera is null ? "all cameras" : camera)}, " +
+                      $"last {days} day(s)\n");
+
+    if (clips.Count == 0)
+    {
+        Console.WriteLine("  no clips");
+        return 0;
+    }
+
+    var rows = TriggerStats.Summarise(config, clips);
+
+    Console.WriteLine("  camera    clips  per hour   its own    pixel   none   mean clip   mean size");
+    Console.WriteLine("  --------  -----  --------  --------  -------  -----  ----------  ----------");
+
+    foreach (var r in rows)
+        Console.WriteLine(
+            $"  {r.Camera,-8}  {r.Clips,5}  {r.PerHour,8:0.0}  {r.ByCamera,8}  {r.ByPixel,7}  " +
+            $"{(r.Unrecorded > 0 ? r.Unrecorded.ToString() : "-"),5}  " +
+            $"{Mins(r.MeanSeconds),10}  {r.MeanBytes / 1024.0 / 1024,7:0.0} MB");
+
+    Console.WriteLine($"\n  {TriggerStats.Caveat}");
+
+    // The topics, and the reason they are worth printing: a camera reporting a name the classifier
+    // does not recognise records nothing at all, and after the fact this is the only place that
+    // would show. `config set <cam> triggerTopics <fragment>` is the fix.
+    var topics = rows.SelectMany(r => r.Topics)
+        .GroupBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
+        .Select(g => (Name: g.Key, Count: g.Sum(t => t.Count)))
+        .OrderByDescending(t => t.Count)
+        .ToList();
+
+    if (topics.Count > 0)
+    {
+        Console.WriteLine("\n  what cut them\n");
+
+        foreach (var (name, count) in topics)
+            Console.WriteLine($"    {count,6}  {name}" +
+                              (name == "pixel" ? "   CamWatch's own differencer" : ""));
+    }
+
+    // Per hour of the day, for one camera. This is the shape that found dusk during the soak -
+    // the fleet wrote twice its usual clips between 19:40 and 21:00, and no total showed it.
+    if (camera is not null)
+    {
+        var hours = TriggerStats.ByHour(clips);
+        var most = Math.Max(1, hours.Max());
+
+        Console.WriteLine("\n  by hour of the day\n");
+
+        for (var h = 0; h < 24; h++)
+        {
+            if (hours[h] == 0) continue;
+
+            Console.WriteLine($"    {h:00}:00  {hours[h],4}  " +
+                              new string('#', Math.Max(1, hours[h] * 40 / most)));
+        }
+    }
+    else
+    {
+        Console.WriteLine("\n  Name one camera for its hour-by-hour shape, which is where a light on a " +
+                          "timer\n  or a detector set too sensitively shows up.");
+    }
+
+    Console.WriteLine();
+    return 0;
+
+    static string Mins(double seconds) =>
+        seconds >= 60 ? $"{(int)(seconds / 60)}m{seconds % 60:00}s" : $"{seconds:0.0}s";
 }
 
 int Retention_(bool apply)
