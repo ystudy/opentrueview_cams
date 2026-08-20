@@ -14,12 +14,14 @@ Two deliverables:
 Last updated **2026-08-20**, at the end of the day that followed the first overnight soak.
 Everything below this section is the accumulated detail; this is the state of play.
 
-**Fourteen commits since the soak.** Five were features and each has its own section: **legal
+**Seventeen commits since the soak.** Eight were features and each has its own section: **legal
 hold**, **user management** (the last High item on the backlog), **export to MP4** (the top Medium
 one), **HTTPS** — which was not on the backlog at all, and was the last technical reason the wall
 could not go on the property network — and **the event log**, which was the last item blocked on
-something else rather than on priority. The rest were findings, and two of them are faults the
-soak set up and this day's work walked into:
+something else rather than on priority. Three more came off the backlog in one afternoon after
+that: **a link to each camera's own web UI**, **machine state**, and a fix for the first fault the
+event log caught — itself. The rest were findings, and two of them are faults the soak set up and
+this day's work walked into:
 
 - **`cam-17`'s parameter sets were growing without bound** — 6,600 copies of the same SPS by the
   end of the soak, and files FFmpeg could not join. Found by exporting from it. Fixed.
@@ -47,8 +49,8 @@ findings rather than features: read them in order and the soak tells its own sto
 after it are the day that followed.
 
 **Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
-recorder and its CLI (51 files, ~17,700 lines). `CamWatch.Web` is eight files, seven pages and three
-shared scripts (~8,000 lines). **Zero NuGet dependencies**, and worth keeping that way — today's
+recorder and its CLI (53 files, ~18,400 lines). `CamWatch.Web` is nine files, eight pages and three
+shared scripts (~8,500 lines). **Zero NuGet dependencies**, and worth keeping that way — today's
 authentication, export and HTTPS all held that line, using `Rfc2898DeriveBytes`, ASP.NET's own
 cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subprocess.
 
@@ -76,7 +78,8 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **Who can sign in** | **viewer / operator / admin — cookie authentication, no new dependency, `users` on the CLI and an accounts panel on the settings page** |
 | **HTTPS** | **`--urls https://...` and the certificate makes itself — fingerprint verified against the live socket, and plain HTTP off loopback is now refused** |
 | **What was done, and by whom** | **`log` and `/log.html` — sign-ins, holds, exports, and every change to the site; a run of refused sign-ins is called out rather than left to be spotted** |
-| Self-test | **286 checks, all passing** — `dotnet run -- selftest` |
+| **What the host is doing** | **`machine` and `/machine.html` — CPU, memory, handles, threads, ffmpeg and RTSP sessions per camera, sampled every 10s and kept for an hour** |
+| Self-test | **296 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -234,8 +237,20 @@ What remains on the backlog is genuinely a wish-list rather than a blocker.
     "The event log", including why the recorder's own work is deliberately not in it and why the
     page is admin-only rather than operator.
 
+13. ~~Server and machine state.~~ **Done 2026-08-20** - `machine` and `/machine.html`. Its first
+    reading corrected a number in this file and then corrected itself: three connections per
+    camera looked like a session leak until `netstat` showed Blue Iris holds two RTSP *and* one
+    HTTP. See "What this machine is doing". Also two smaller ones off the backlog the same day:
+    the **event log** (item 12) and a **link to each camera's own web UI**.
+
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
-site gave them. That list is the product; the twelve items above are the next moves.
+site gave them. That list is the product; the thirteen items above are the next moves.
+
+**What is left to build is now one large thing and a wish-list.** The only substantial feature
+outstanding is **the ONNX tier** (next-step 5). Everything else on the backlog is small, and the
+three items nearest the top of it are: **sort the cameras on the wall**, **storage usage graphed**
+(which `StorageUsage` and `retention --drill` already have all the numbers for), and **a calendar
+for finding a moment** on the review page.
 
 **How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
 http://127.0.0.1:5087, which will offer to create the first administrator because none exists yet;
@@ -380,6 +395,14 @@ to zooming the *timeline* about the cursor, so wheel-over-video and wheel-over-t
 told apart. Worth knowing that zooming a substream tile is close to pointless - five cameras have
 nothing better than 352x240 - so zoom should pull the main stream, which is exactly the trade the
 two-tier design exists to make.
+
+~~**Server and machine state: CPU, GPU, RAM, disk, connections.**~~ **Done 2026-08-20 - see "What
+this machine is doing".** The prediction below was right on both counts: it was mostly a promotion,
+and the connection count was the number worth watching. It was also right in a way that cost
+nothing to find and would have cost the feature: *"flat at 37 today"* is a **total**, and the first
+per-camera reading showed three per camera and looked exactly like a leak until `netstat` showed
+the third was HTTP. GPU is the one thing not reported, and there is an answer for that rather than
+an omission. What follows is the case as it was made.
 
 **Server and machine state: CPU, GPU, RAM, disk, connections.** Most of this already exists as
 throwaway code: the soak sampled working set, handles, threads, TCP connections and CPU once a
@@ -1584,6 +1607,13 @@ will bite:
    but **the wall now adds a fifth session per camera** while it is open, since every tile is
    live video rather than six of them, so the margin is thinner than it was. One session per
    camera however many people are watching, which is what makes that affordable at all.
+
+   **Confirmed by measurement 2026-08-20**, and with one correction worth carrying: Blue Iris
+   holds **two RTSP sessions plus one HTTP** per camera, so a raw connection count reads *three*
+   on a perfectly healthy camera. `machine` splits the two, because the RTSP column is the only
+   one a session leak shows up in. Measured now, with the recorder stopped: 2 RTSP on twelve
+   cameras, **1 on `.26` and `.27`** — which independently reproduces point 3 below, that `.26`
+   has no substream configured in Blue Iris and `.27` has no path at all.
 2. **It is a working reference for storage.** ~3.15 TB of footage for 14 cameras across the
    two drives, with the "New" folder capped at ~1.7 TB / **15 days** before it moves to the
    archive. That independently corroborates CamWatch's 14-day continuous default, and the
@@ -1627,7 +1657,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **286 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **296 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1665,13 +1695,14 @@ dotnet run -- cert --new [name...]        replace it - everyone who trusted the 
 
 What was done to this site
 dotnet run -- log [--days n]               sign-ins, holds, exports, and every change  [--who] [--did]
+dotnet run -- machine [--watch]              what this host is doing, and what CamWatch costs it
 
 Inspecting one camera (no config needed)
 dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked across VLANs)
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <host> [user] [pass]  device info, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    286 checks + pre-roll accuracy table
+dotnet run -- selftest                    296 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP and the RTP clock
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
@@ -1907,6 +1938,11 @@ argv, which is world-readable in the process list.
   else. Two shortcuts it deliberately refuses: reusing a stored URL, which on `.17` would carry a
   live credential into an href; and reusing the ONVIF port, which on the four Reolinks is 8000
   and is not where their UI is.
+- `MachineState.cs` - what this host is doing and what CamWatch costs it: both processes, the
+  ffmpeg count, physical memory by P/Invoke, the volumes, and established connections split per
+  camera into RTSP and everything else. That split is the feature: a raw count of three per camera
+  is what healthy looks like here, and a panel that called it a leak would be switched off.
+  `MachineCommand.cs` is the `machine` verb, and `--watch` is the soak's sampler.
 - `Export.cs` - cutting a window or a clip out of the archive to hand to somebody, with a manifest
   written beside the file and into it. Refuses to splice across a gap unless that is acknowledged,
   cuts on the keyframe at or before the moment rather than after it, and reads its own output back
@@ -1926,7 +1962,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 286 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 296 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -1936,7 +1972,8 @@ argv, which is world-readable in the process list.
   certificate - which it verifies by generating one and reading it back, the only way the
   fingerprint-instability bug could have been caught.
   The event log is pinned four ways, including that it cannot break the thing it is logging and
-  that no password reaches the file.
+  that no password reaches the file. The machine panel's one judgement is pinned in both
+  directions, including that a healthy fleet does not look like a leak.
 
 `CamWatch.Web` is eight files plus six pages, and it project-references the recorder so there is
 one implementation of everything, never two:
@@ -1965,11 +2002,15 @@ one implementation of everything, never two:
 - `FrameServer.cs` — the review path: runs of JPEG frames rendered out of recorded footage for
   the cameras this browser cannot decode. A run rather than a frame, because the seek and the
   process launch are the cost and the decoding is not. See the review section.
+- `MachineMonitor.cs` — samples the host every ten seconds and keeps an hour of it, whether or
+  not anybody has the page open. That is the difference between a monitor and a readout:
+  everything the soak established about this system is a statement about a trend, and a panel
+  that only watched while somebody was looking could never answer "was it doing that an hour ago".
 
-Seven pages: the wall at `/`, the archive at `/clips.html`, review at `/review.html`, health at
+Eight pages: the wall at `/`, the archive at `/clips.html`, review at `/review.html`, health at
 `/health.html`, settings at `/settings.html`, sign-in at `/login.html` - which is also the
-first-run form and the choose-your-own-password form - and **the event log at `/log.html`**,
-which is administrators only. Two shared scripts: `wwwroot/review.js` is
+first-run form and the choose-your-own-password form - the event log at `/log.html`, and
+**machine state at `/machine.html`**. The last two are administrators only. Two shared scripts: `wwwroot/review.js` is
 the transport — variable-speed playback both ways, frame stepping and the time-of-day scale — used
 by the review page and the clip player alike; `wwwroot/session.js` is loaded first by every page
 and puts the signed-in name in the header, removes the controls this role cannot use, and sends
@@ -4057,6 +4098,106 @@ further self-test runs leave it absent, which is the check now pinned.
   the owner plus Administrators. Making it append-only or signed is a different feature with a
   different threat model, and on a single-tenant NVR the honest description is a record of what
   happened, not a chain of custody.
+
+## What this machine is doing
+
+Built 2026-08-20. `machine` on the CLI, `/machine.html` for administrators, `MachineState.cs` and
+`MachineMonitor.cs`. This is the Medium backlog item, and the notes were right that it is **mostly
+a promotion rather than a new measurement** — the soak's sampler measured working set, private
+bytes, handles, threads, established connections and CPU once a minute for twelve hours, and every
+conclusion this project has about whether the recorder is healthy came out of that one CSV. It was
+throwaway harness code. `soak-2026-08-19/samples.csv` is the shape this follows.
+
+```
+machine                      what this host is doing, right now
+machine --watch [--every n]  the soak's sampler, as a command
+```
+
+### The first reading corrected a number in this file, and then corrected itself
+
+The panel's very first run against the live fleet showed **three connections on twelve of the
+fourteen cameras** and two on `.26` and `.27`. This file has recorded since 2026-08-19 that "every
+camera already carries two RTSP sessions from Blue Iris", so three looked like a session leak — and
+the concern rule as first written would have flagged all twelve.
+
+`netstat -ano` settles it in one command: Blue Iris holds **two on 554 and one on 80**. The
+documented number was right about RTSP; the third connection is HTTP, which is ONVIF and the
+snapshot path and is not a session at all.
+
+So connections are **split on the port**, and it is the difference between a panel that works and
+one that gets switched off:
+
+```
+  camera      host              rtsp  other
+  cam-22      192.168.20.22        2      1
+  cam-26      192.168.20.26        1      1
+```
+
+**A concern is raised on RTSP alone, above six.** The legitimate maximum is five — two from Blue
+Iris, up to two from `run`, one more while the wall is open — and the ceiling has headroom over
+that on purpose: an alarm that fires on a busy afternoon is an alarm nobody reads by the time it
+means something. Pinned by the self-test in all four directions, including that twelve HTTP
+connections to one camera is the snapshot path doing its job and not a leak.
+
+Incidental corroboration worth noting: `.26` and `.27` carry **one** RTSP session where everything
+else carries two, which independently reproduces what this file recorded from reading Blue Iris's
+own configuration — `.26` has no substream configured there and `.27` has no path at all.
+
+### Four things it reports that are not obvious
+
+**1. Both processes, because they are different questions.** The web app restarts whenever
+somebody restarts it; the recorder runs for months and is the one whose handle count means
+anything. A panel that sampled only itself would report the healthy half. And the row for the
+process doing the sampling is **marked as such** — `machine` on the command line is itself a
+`CamWatch.Probe`, so without that the reader sees a row claiming the recorder has been up for no
+time at all.
+
+**2. FFmpeg is counted, not listed.** It is the only thing on this box that decodes anything —
+thumbnails, the review page's frame server, the pixel detectors — and they come and go by the
+second, so a list would be stale before it rendered. How many are running is the answer to "why is
+this machine busy" more often than anything else here.
+
+**3. CPU is a rate, so the first sample has nothing to be a rate against**, and it reports **null
+rather than zero**. "Not measured yet" and "idle" are different, and a page that draws them alike
+says a busy recorder is asleep for its first second. There is a quarter-second floor under the
+division too, or two samples taken back to back report a number in the thousands.
+
+**4. GPU is not reported, and that is an answer rather than an omission.** Nothing in CamWatch uses
+one: the recording path never decodes by design, the pixel detector runs at 160x90 for 0.8% of a
+core, and the only real decoding is FFmpeg as a subprocess. Reporting an idle adapter's name would
+be decoration. The backlog item that would change this is **hardware accelerated decoding**, whose
+whole case is `FrameServer` at 377 ms for a single 4K frame — if that is ever built, the ffmpeg
+count on this panel is where its effect would show.
+
+### Sampled whether or not anybody is looking
+
+`MachineMonitor` runs on a ten-second timer in the web app and keeps an hour — 360 points of nine
+numbers, which is nothing. That is deliberate and it is the whole difference between a monitor and
+a readout: **everything the soak established is a statement about a trend**, and if the page
+sampled only while somebody had it open, the answer to *"was it doing that an hour ago"* would
+always be "nobody knows". The tiles carry sparklines because flat-or-climbing is the only question
+being asked of those numbers.
+
+Longer than an hour belongs to `machine --watch`, or to a real time-series store if this ever needs
+one — and the honest position is that a fourteen-camera property does not.
+
+**Admin only**, for the same reason `/api/volumes` is: it describes the machine rather than the
+footage, and it names every process and every established connection on it.
+
+### Measured on this host
+
+```
+  MPMS-CAM   Microsoft Windows 10.0.26200
+    24 processors, memory 11.7 GB of 63.8 GB used
+
+    time      cpu%    working   private  handles  threads  ffmpeg  conns  free GB
+    13:42:36    0.4%    112 MB    46 MB      860       55       0     52     1648
+    13:42:56    0.0%    116 MB    48 MB      863       56       0     52     1648
+    13:43:00    1.2%    115 MB    48 MB      864       56       0     52     1648
+```
+
+Flat handles, flat threads, flat connections — the same shape the soak reported over twelve hours,
+now visible in thirty seconds and without a harness.
 
 ## Operational cautions
 

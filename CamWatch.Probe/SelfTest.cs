@@ -101,6 +101,11 @@ public static class SelfTest
         WeakPasswordsAndAmbiguousNamesAreRefused();
         NamesThatDifferOnlyInCaseAreTheSameAccount();
 
+        Console.WriteLine("\n== Machine state ==\n");
+
+        AHealthyFleetDoesNotLookLikeALeak();
+        CpuIsARateAndTheFirstSampleHasNothingToRateAgainst();
+
         Console.WriteLine("\n== The event log ==\n");
 
         WhatWasDoneAndByWhomSurvivesTheRoundTrip();
@@ -1931,6 +1936,86 @@ public static class SelfTest
 
         Check("and a camera with no host has no link",
             CameraWeb.UrlFor(new CameraConfig { Id = "cam-1" }) is null);
+    }
+
+    // ------------------------------------------------------------------ machine state
+
+    /// <summary>
+    /// The panel's judgement about connections, which is the only thing on it that decides
+    /// anything rather than reporting it.
+    ///
+    /// <para>The first version counted every established connection per camera and would have
+    /// been wrong on its first reading against the live fleet: Blue Iris holds two RTSP sessions
+    /// per camera <i>and</i> one HTTP, so twelve of the fourteen sit at three connections while
+    /// perfectly healthy. A panel that raised a concern about that would have been switched off
+    /// within a week, and the leak it exists to catch would then go unseen. Split on the port,
+    /// because RTSP is what a leak is made of.</para>
+    /// </summary>
+    private static void AHealthyFleetDoesNotLookLikeALeak()
+    {
+        // Exactly what this fleet reads today: Blue Iris on two RTSP plus an HTTP connection.
+        var healthy = Sample([new CameraConnections("cam-22", "192.168.20.22", Rtsp: 2, Http: 1)]);
+
+        Check("three connections with two RTSP is what healthy looks like here",
+            healthy.Concerns.Count == 0);
+
+        Check("and the total is still reported, because it is what somebody is looking at",
+            healthy.Connections.ByCamera[0].Count == 3);
+
+        // Two from Blue Iris, two from `run`, one from the wall. The ceiling has headroom over
+        // the worst legitimate case on purpose - an alarm that fires on a busy afternoon is an
+        // alarm nobody reads by the time it means something.
+        var busy = Sample([new CameraConnections("cam-22", "192.168.20.22", Rtsp: 5, Http: 1)]);
+
+        Check("everything CamWatch and Blue Iris can legitimately hold at once is not a concern",
+            busy.Concerns.Count == 0);
+
+        var leaking = Sample([new CameraConnections("cam-32", "192.168.20.32", Rtsp: 9, Http: 1)]);
+
+        Check("nine RTSP sessions on one camera is",
+            leaking.Concerns.Any(c => c.Contains("cam-32") && c.Contains("RTSP")));
+
+        // A camera answering a lot of HTTP is the snapshot path doing its job, or somebody with
+        // its web UI open. It is not a leak and must not read as one.
+        var chatty = Sample([new CameraConnections("cam-26", "192.168.20.26", Rtsp: 2, Http: 12)]);
+
+        Check("but a pile of HTTP connections is the snapshot path, not a leak",
+            chatty.Concerns.Count == 0);
+
+        static MachineSample Sample(List<CameraConnections> cameras) => new(
+            DateTimeOffset.Now, "test", "test", 1, TimeSpan.Zero,
+            new MemorySample(64L * 1024 * 1024 * 1024, 32L * 1024 * 1024 * 1024),
+            [], 0, 0,
+            new ConnectionSample(cameras.Sum(c => c.Count), cameras, 0),
+            [new VolumeInfo("V:\\", "Vid1", 4_000_000_000_000, 1_600_000_000_000, false, "NTFS")],
+            "V:\\");
+    }
+
+    /// <summary>
+    /// CPU is a rate between two readings, so the first sample of a session has nothing to be a
+    /// rate against. It reports null rather than zero, because "not measured yet" and "idle" are
+    /// different and a page that draws them alike says a busy recorder is asleep.
+    /// </summary>
+    private static void CpuIsARateAndTheFirstSampleHasNothingToRateAgainst()
+    {
+        var sampler = new MachineSampler();
+
+        var first = sampler.Sample();
+        Check("this process is found by name", first.Processes.Any(p => p.Self));
+        Check("and the first sample reports no CPU rather than zero",
+            first.Processes.All(p => p.CpuPercent is null));
+
+        // Enough elapsed time to clear the quarter-second floor, which exists so two samples
+        // taken back to back cannot divide by very nearly nothing and report thousands.
+        Thread.Sleep(350);
+
+        var second = sampler.Sample();
+        Check("the second reports a rate", second.Processes.Any(p => p.Self && p.CpuPercent is not null));
+        Check("and it is a plausible one, not a division by nearly nothing",
+            second.Processes.Where(p => p.Self).All(p => p.CpuPercent is >= 0 and < 100 * 64));
+
+        Check("memory is read off the machine rather than off the heap",
+            first.Memory.TotalBytes > 0 && first.Memory.AvailableBytes < first.Memory.TotalBytes);
     }
 
     // ------------------------------------------------------------------ the event log

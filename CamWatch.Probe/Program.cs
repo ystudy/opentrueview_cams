@@ -25,6 +25,7 @@ try
         ["users", ..] => UserCommands.Run(args),
         ["cert", ..] => CertCommand.Run(args),
         ["log", ..] => LogCommand.Run(args),
+        ["machine", ..] => await MachineCommand.RunAsync(args, cts.Token),
         ["export", ..] => await ExportCommand.RunAsync(args, cts.Token),
         _ => Usage()
     };
@@ -68,6 +69,7 @@ int Usage()
     UserCommands.Usage();
     CertCommand.Usage();
     LogCommand.Usage();
+    MachineCommand.Usage();
 
     Console.WriteLine("""
 

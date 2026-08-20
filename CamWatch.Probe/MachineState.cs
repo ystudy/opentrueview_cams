@@ -1,0 +1,342 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+
+namespace CamWatch.Probe;
+
+/// <summary>One CamWatch process, as the machine sees it.</summary>
+public sealed record ProcessSample(
+    string Name,
+    int Pid,
+    long WorkingSetBytes,
+    long PrivateBytes,
+    int Handles,
+    int Threads,
+    double CpuSeconds,
+    DateTimeOffset? Started)
+{
+    /// <summary>
+    /// Share of one core since the previous sample, or null on the first one. Null rather than
+    /// zero: "not measured yet" and "idle" are different, and a page that draws them the same way
+    /// says a busy recorder is asleep for the first second after it opens.
+    /// </summary>
+    public double? CpuPercent { get; init; }
+
+    /// <summary>
+    /// Whether this is the process doing the sampling. Worth saying: `machine` on the command line
+    /// is itself a CamWatch.Probe, so without this the reader sees a row claiming the recorder has
+    /// been up for no time at all and is using 33 MB.
+    /// </summary>
+    public bool Self { get; init; }
+
+    public TimeSpan? Uptime => Started is { } s ? DateTimeOffset.Now - s : null;
+}
+
+/// <summary>Established TCP connections, split the way an RTSP session leak would show up.</summary>
+public sealed record ConnectionSample(int Established, List<CameraConnections> ByCamera, int Other);
+
+/// <param name="Rtsp">Connections to 554 or 8554 - the ones that carry video, and the ones a leak is made of.</param>
+/// <param name="Http">Everything else to that camera: ONVIF, the snapshot path, its own web UI.</param>
+public sealed record CameraConnections(string Camera, string Host, int Rtsp, int Http)
+{
+    public int Count => Rtsp + Http;
+}
+
+public sealed record MemorySample(long TotalBytes, long AvailableBytes)
+{
+    public long UsedBytes => TotalBytes - AvailableBytes;
+    public double UsedPercent => TotalBytes > 0 ? 100.0 * UsedBytes / TotalBytes : 0;
+}
+
+public sealed record MachineSample(
+    DateTimeOffset At,
+    string HostName,
+    string Os,
+    int Processors,
+    TimeSpan HostUptime,
+    MemorySample Memory,
+    List<ProcessSample> Processes,
+    int FfmpegCount,
+    double FfmpegCpuSeconds,
+    ConnectionSample Connections,
+    List<VolumeInfo> Volumes,
+    string? FootageVolume)
+{
+    public double? CpuPercent => Processes.Any(p => p.CpuPercent is not null)
+        ? Processes.Sum(p => p.CpuPercent ?? 0)
+        : null;
+
+    /// <summary>Things worth a person's attention. Empty is the normal state and says so.</summary>
+    public List<string> Concerns
+    {
+        get
+        {
+            var concerns = new List<string>();
+
+            if (Memory.TotalBytes > 0 && Memory.UsedPercent > 92)
+                concerns.Add($"memory is {Memory.UsedPercent:0}% used - the recorder holds a pre-roll " +
+                             "buffer per camera and is the first thing that will suffer");
+
+            foreach (var volume in Volumes.Where(v => v.FreeBytes < 20L * 1024 * 1024 * 1024))
+                concerns.Add($"{volume.Name} has {volume.FreeBytes / 1024.0 / 1024 / 1024:0.0} GB free");
+
+            // The number this whole panel exists for, and it counts RTSP only.
+            //
+            // The first version counted every connection and would have been wrong on day one:
+            // Blue Iris holds two RTSP sessions per camera *and* an HTTP one, so twelve of the
+            // fourteen show three connections while sitting perfectly healthy. A panel that
+            // shouted about that would have been turned off within a week. What a leak is made of
+            // is RTSP: two from Blue Iris, up to two from `run`, one more while the wall is open.
+            foreach (var camera in Connections.ByCamera.Where(c => c.Rtsp > 6))
+                concerns.Add($"{camera.Camera} is carrying {camera.Rtsp} RTSP sessions from this host - " +
+                             "more than the recorder, the wall and Blue Iris together should need");
+
+            return concerns;
+        }
+    }
+}
+
+/// <summary>
+/// What this machine is doing, and what CamWatch is costing it.
+///
+/// <para><b>This is mostly a promotion rather than a new measurement.</b> The soak on
+/// 2026-08-19 sampled working set, private bytes, handles, threads, established connections and
+/// CPU once a minute for twelve hours, and everything it established about this system - that
+/// nothing leaks, that memory ends below where it starts, that the connection count never moved
+/// off 37 - came out of that one CSV. It was throwaway harness code, and the numbers it produced
+/// are the numbers an operator wants on any ordinary day. <c>soak-2026-08-19/samples.csv</c> is
+/// the shape this follows.</para>
+///
+/// <para><b>The connection count is the number worth watching</b>, and it is split per camera
+/// here rather than left as a total. A total of 37 is meaningless without knowing that fourteen
+/// cameras carry two or three each; the same total with nine on one camera is an RTSP session
+/// leak, and a leak is the failure this fleet punishes - the Reolinks replay stale sessions onto
+/// the newest connection, which the recorder now defends against but should never have to.</para>
+///
+/// <para><b>Both processes, because they are different questions.</b> The web app restarts
+/// whenever somebody restarts it; the recorder runs for months and is the one whose handle count
+/// means something. Sampling only ourselves would report the healthy half.</para>
+/// </summary>
+public sealed class MachineSampler
+{
+    /// <summary>The process names CamWatch runs under. Matched without extension, as Windows reports them.</summary>
+    private static readonly string[] Ours = ["CamWatch.Probe", "CamWatch.Web"];
+
+    private readonly Dictionary<int, (double CpuSeconds, DateTimeOffset At)> _previous = new();
+    private readonly Lock _gate = new();
+
+    /// <summary>
+    /// Take a sample. CPU percent is measured against the previous call, so the first sample of a
+    /// session reports null rather than a number derived from process start - a recorder that has
+    /// been up for a month would otherwise report its lifetime average as its current load.
+    /// </summary>
+    public MachineSample Sample(CamWatchConfig? config = null)
+    {
+        var now = DateTimeOffset.Now;
+        var processes = new List<ProcessSample>();
+        var ffmpegCount = 0;
+        var ffmpegCpu = 0.0;
+
+        foreach (var process in Snapshot())
+        {
+            using (process)
+            {
+                try
+                {
+                    // FFmpeg is counted rather than listed. It is the only thing on this box that
+                    // decodes anything - thumbnails, the review page's frame server, the pixel
+                    // detectors - and they come and go by the second, so a list of them would be
+                    // stale before it rendered. How many are running is the useful fact, and it is
+                    // the answer to "why is this machine busy" more often than anything else here.
+                    if (process.ProcessName.Equals("ffmpeg", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ffmpegCount++;
+                        try { ffmpegCpu += process.TotalProcessorTime.TotalSeconds; } catch { }
+                        continue;
+                    }
+
+                    if (!Ours.Contains(process.ProcessName, StringComparer.OrdinalIgnoreCase)) continue;
+
+                    processes.Add(Measure(process, now));
+                }
+                catch
+                {
+                    // A process that exits while it is being read throws on every property. It is
+                    // gone; that is the answer, not an error.
+                }
+            }
+        }
+
+        return new MachineSample(
+            now,
+            Environment.MachineName,
+            RuntimeInformation.OSDescription,
+            Environment.ProcessorCount,
+            TimeSpan.FromMilliseconds(Environment.TickCount64),
+            PhysicalMemory(),
+            processes.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToList(),
+            ffmpegCount,
+            ffmpegCpu,
+            Connections(config),
+            StorageTarget.Volumes(),
+            FootageVolume(config));
+    }
+
+    private static IEnumerable<Process> Snapshot()
+    {
+        try { return Process.GetProcesses(); }
+        catch { return []; }
+    }
+
+    private ProcessSample Measure(Process process, DateTimeOffset now)
+    {
+        var cpuSeconds = process.TotalProcessorTime.TotalSeconds;
+
+        DateTimeOffset? started = null;
+        try { started = process.StartTime; } catch { /* a process we may not query that far */ }
+
+        double? percent = null;
+
+        lock (_gate)
+        {
+            if (_previous.TryGetValue(process.Id, out var last))
+            {
+                var elapsed = (now - last.At).TotalSeconds;
+
+                // A sample taken immediately after another divides by very nearly nothing and
+                // reports a number in the thousands. Below a quarter second, say nothing.
+                if (elapsed >= 0.25)
+                    percent = Math.Max(0, 100.0 * (cpuSeconds - last.CpuSeconds) / elapsed);
+            }
+
+            _previous[process.Id] = (cpuSeconds, now);
+        }
+
+        return new ProcessSample(
+            process.ProcessName,
+            process.Id,
+            process.WorkingSet64,
+            process.PrivateMemorySize64,
+            SafeHandles(process),
+            process.Threads.Count,
+            cpuSeconds,
+            started)
+        {
+            CpuPercent = percent,
+            Self = process.Id == Environment.ProcessId
+        };
+    }
+
+    private static int SafeHandles(Process process)
+    {
+        try { return process.HandleCount; }
+        catch { return 0; }
+    }
+
+    /// <summary>
+    /// Established TCP connections, attributed to a camera where the far end is one.
+    ///
+    /// <para>Read from the machine's own table rather than counted in <see cref="RtspClient"/>,
+    /// deliberately: a leak is by definition a session <i>we</i> have lost track of, so a counter
+    /// kept by the code that opens them cannot see it. Blue Iris's connections are on this list
+    /// too, and that is correct - the question an operator has is how much this fleet is carrying,
+    /// not how much of it is ours.</para>
+    /// </summary>
+    private static ConnectionSample Connections(CamWatchConfig? config)
+    {
+        IPEndPoint[] remote;
+
+        try
+        {
+            remote = IPGlobalProperties.GetIPGlobalProperties()
+                .GetActiveTcpConnections()
+                .Where(c => c.State == TcpState.Established)
+                .Select(c => c.RemoteEndPoint)
+                .ToArray();
+        }
+        catch
+        {
+            return new ConnectionSample(0, [], 0);
+        }
+
+        var byCamera = new List<CameraConnections>();
+        var attributed = 0;
+
+        foreach (var camera in config?.Cameras ?? [])
+        {
+            if (!IPAddress.TryParse(camera.Host, out var address)) continue;
+
+            var mine = remote.Where(e => e.Address.Equals(address)).ToList();
+            if (mine.Count == 0) continue;
+
+            attributed += mine.Count;
+
+            var rtsp = mine.Count(e => e.Port is 554 or 8554);
+            byCamera.Add(new CameraConnections(camera.Id, camera.Host, rtsp, mine.Count - rtsp));
+        }
+
+        return new ConnectionSample(
+            remote.Length,
+            byCamera.OrderByDescending(c => c.Rtsp).ThenByDescending(c => c.Count)
+                .ThenBy(c => c.Camera, StringComparer.OrdinalIgnoreCase).ToList(),
+            remote.Length - attributed);
+    }
+
+    private static string? FootageVolume(CamWatchConfig? config)
+    {
+        try { return config is null ? null : Path.GetPathRoot(Path.GetFullPath(config.Storage.Root)); }
+        catch { return null; }
+    }
+
+    // ------------------------------------------------------------------ physical memory
+
+    /// <summary>
+    /// How much RAM this machine has and how much of it is free.
+    ///
+    /// <para>By P/Invoke rather than by adding <c>System.Management</c>, for the same reason
+    /// <see cref="Secret"/> reaches DPAPI that way: it is about twenty lines and it holds the
+    /// zero-NuGet line. There is no managed API for available physical memory - the GC's own
+    /// figures describe the heap and the process, not the box.</para>
+    /// </summary>
+    private static MemorySample PhysicalMemory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                var status = new MemoryStatusEx { dwLength = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+
+                if (GlobalMemoryStatusEx(ref status))
+                    return new MemorySample((long)status.ullTotalPhys, (long)status.ullAvailPhys);
+            }
+            catch
+            {
+                // Reported as unknown below rather than thrown: a machine panel that will not
+                // render because one row is unavailable is worse than one missing a row.
+            }
+        }
+
+        return new MemorySample(0, 0);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryStatusEx
+    {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+
+    [SupportedOSPlatform("windows")]
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx buffer);
+}

@@ -81,6 +81,7 @@ builder.Services.AddSingleton<CamWatch.Web.SnapshotProxy>();
 builder.Services.AddSingleton<CamWatch.Web.LiveStreamHub>();
 builder.Services.AddSingleton<CamWatch.Web.ClipArchive>();
 builder.Services.AddSingleton<CamWatch.Web.FrameServer>();
+builder.Services.AddSingleton<CamWatch.Web.MachineMonitor>();
 builder.Services.AddCamWatchAuth();
 
 var app = builder.Build();
@@ -112,6 +113,10 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseWebSockets();
 app.UseAuthorization();
+
+// Started here rather than lazily on the first request, so the trend is populated whether or not
+// anybody has opened the page - which is the entire difference between a monitor and a readout.
+app.Services.GetRequiredService<CamWatch.Web.MachineMonitor>();
 
 app.MapSessionEndpoints();
 app.MapExportEndpoints();
@@ -513,10 +518,57 @@ app.MapGet("/api/settings", (HttpContext http) =>
 
 /// Every drive on the host with its size and free space. Admin, because it describes the machine
 /// rather than the footage, and because it is only ever used to choose a storage root.
-/// Every drive on the host with its size and free space. Admin, because it describes the machine
-/// rather than the footage, and because it is only ever used to choose a storage root.
 app.MapGet("/api/volumes", () => Results.Ok(StorageTarget.Volumes()))
    .RequireAuthorization(CamWatch.Web.Auth.Admin);
+
+/// What this host is doing, and what CamWatch costs it. Admin for the same reason /api/volumes is:
+/// it describes the machine rather than the footage, and it names every process and every
+/// established connection on it.
+app.MapGet("/api/machine", (CamWatch.Web.MachineMonitor monitor) =>
+{
+    var s = monitor.Latest();
+
+    return Results.Ok(new
+    {
+        s.At,
+        s.HostName,
+        s.Os,
+        s.Processors,
+        uptimeSeconds = s.HostUptime.TotalSeconds,
+        memory = new { s.Memory.TotalBytes, s.Memory.AvailableBytes, s.Memory.UsedBytes, s.Memory.UsedPercent },
+        cpuPercent = s.CpuPercent,
+        processes = s.Processes.Select(p => new
+        {
+            p.Name,
+            p.Pid,
+            p.WorkingSetBytes,
+            p.PrivateBytes,
+            p.Handles,
+            p.Threads,
+            p.CpuPercent,
+            p.Self,
+            uptimeSeconds = p.Uptime?.TotalSeconds
+        }),
+        ffmpeg = new { count = s.FfmpegCount, cpuSeconds = s.FfmpegCpuSeconds },
+        connections = new
+        {
+            s.Connections.Established,
+            s.Connections.Other,
+            byCamera = s.Connections.ByCamera.Select(c => new { c.Camera, c.Host, c.Rtsp, c.Http })
+        },
+        volumes = s.Volumes.Select(v => new
+        {
+            v.Name, v.Label, v.TotalBytes, v.FreeBytes, v.IsSystemDrive,
+            footage = string.Equals(v.Name, s.FootageVolume, StringComparison.OrdinalIgnoreCase)
+        }),
+        s.Concerns,
+
+        // An hour, sampled whether or not anybody was looking - which is the difference between
+        // a monitor and a readout, and the only way the "nothing leaks" question has an answer.
+        history = monitor.History(),
+        intervalSeconds = CamWatch.Web.MachineMonitor.Interval.TotalSeconds
+    });
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
 // Live feedback while the operator is still typing a path, so the page can say "that is the
 // system drive" before Save rather than after.
