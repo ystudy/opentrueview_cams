@@ -81,17 +81,31 @@ public static class Retention
         // Continuous footage expires first and on its own shorter clock. Doing this before the
         // day sweep means a day that is past the substream cutoff but not the clip cutoff loses
         // the bulk and keeps the evidence, which is the entire point of separating the two.
+        var heldBack = 0;
+
         foreach (var folder in folders.Where(f => f.IsContinuous && f.Date < continuousCutoff).ToList())
         {
-            if (!Delete(folder, dryRun, notes)) continue;
-            removed++; continuousExpired++; freed += folder.Bytes;
+            var result = Delete(folder, dryRun, notes);
+            if (!result.Attempted) continue;
+
+            freed += result.Freed;
             folders.Remove(folder);
+
+            if (!result.Gone) { heldBack++; continue; }
+
+            removed++; continuousExpired++;
         }
 
         foreach (var folder in folders.Where(f => !f.IsContinuous && f.Date < clipCutoff).ToList())
         {
-            if (!Delete(folder, dryRun, notes)) continue;
-            removed++; daysExpired++; freed += folder.Bytes;
+            var result = Delete(folder, dryRun, notes);
+            if (!result.Attempted) continue;
+
+            freed += result.Freed;
+
+            if (!result.Gone) { folders.Remove(folder); heldBack++; continue; }
+
+            removed++; daysExpired++;
 
             // Deleting the day folder takes any surviving continuous subfolder with it.
             folders.RemoveAll(f => f.Date == folder.Date && f.CameraId == folder.CameraId);
@@ -106,6 +120,9 @@ public static class Retention
 
         if (removed > 0)
             notes.Add($"reclaimed {freed / 1024.0 / 1024 / 1024:0.00} GB by age");
+
+        if (heldBack > 0)
+            notes.Add($"{heldBack} folder(s) kept because they hold footage on legal hold");
 
         // Space pass. Continuous footage goes first regardless of age, because it is the
         // expendable tier - a day with no incident is worth less than the clips that recorded
@@ -134,20 +151,33 @@ public static class Retention
             if (victim is null)
             {
                 notes.Add($"free space is under the {config.Storage.MinFreeGb} GB floor and there is nothing " +
-                          "older than today left to delete - the disk is too small for this fleet, " +
-                          "or something else is filling it");
+                          (heldBack > 0
+                              ? "left to delete that is not on legal hold - the hold is doing its " +
+                                "job, and this volume is not big enough to honour it"
+                              : "older than today left to delete - the disk is too small for this fleet, " +
+                                "or something else is filling it"));
                 break;
             }
 
-            if (!Delete(victim, dryRun, notes)) break;
+            var result = Delete(victim, dryRun, notes);
+            if (!result.Attempted) break;
 
             folders.Remove(victim);
-            if (!victim.IsContinuous)
-                folders.RemoveAll(f => f.Date == victim.Date && f.CameraId == victim.CameraId);
 
-            removed++;
-            freed += victim.Bytes;
-            wouldFree += victim.Bytes;
+            if (result.Gone)
+            {
+                if (!victim.IsContinuous)
+                    folders.RemoveAll(f => f.Date == victim.Date && f.CameraId == victim.CameraId);
+
+                removed++;
+            }
+            else if (result.Kept > 0)
+            {
+                heldBack++;
+            }
+
+            freed += result.Freed;
+            wouldFree += result.Freed;
         }
 
         if (removed > overAge)
@@ -217,23 +247,102 @@ public static class Retention
         return (bytes, files);
     }
 
-    private static bool Delete(TierFolder folder, bool dryRun, List<string> notes)
+    /// <summary>
+    /// What one attempt to remove a folder actually achieved. <c>Gone</c> is false when a legal
+    /// hold kept the directory alive, which the space pass has to know: a folder that freed
+    /// nothing must not be counted as progress, or the loop would believe it was getting
+    /// somewhere and stop looking for a folder that would actually help.
+    /// </summary>
+    private readonly record struct Removal(bool Attempted, bool Gone, long Freed, int Kept);
+
+    private static Removal Delete(TierFolder folder, bool dryRun, List<string> notes)
     {
+        var protectedPaths = Holds.ProtectedPathsUnder(folder.Path);
+
+        if (protectedPaths.Count > 0)
+            return DeleteAround(folder, protectedPaths, dryRun, notes);
+
         if (dryRun)
         {
             notes.Add($"would delete {folder.Label} ({folder.Files} files, {folder.Bytes / 1024.0 / 1024:0.0} MB)");
-            return true;
+            return new Removal(true, true, folder.Bytes, 0);
         }
 
         try
         {
             Directory.Delete(folder.Path, recursive: true);
-            return true;
+            return new Removal(true, true, folder.Bytes, 0);
         }
         catch (Exception ex)
         {
             notes.Add($"could not delete {folder.Label}: {ex.Message}");
-            return false;
+            return new Removal(true, false, 0, 0);
+        }
+    }
+
+    /// <summary>
+    /// The slow path, and it only ever runs for the handful of folders that contain a legal hold.
+    /// Everything whose path starts with a protected one stays - the clip, its sidecar, its
+    /// thumbnail and the marker itself - and the directory stays with them, because a clip whose
+    /// index entry was swept away is an evidence file nobody can find.
+    /// </summary>
+    private static Removal DeleteAround(
+        TierFolder folder, List<string> protectedPaths, bool dryRun, List<string> notes)
+    {
+        long freed = 0;
+        var kept = 0;
+        var removed = 0;
+
+        foreach (var file in Directory.EnumerateFiles(folder.Path, "*", SearchOption.AllDirectories))
+        {
+            if (protectedPaths.Any(p => file.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
+            {
+                kept++;
+                continue;
+            }
+
+            long bytes;
+            try { bytes = new FileInfo(file).Length; } catch { bytes = 0; }
+
+            if (dryRun) { freed += bytes; removed++; continue; }
+
+            try
+            {
+                File.Delete(file);
+                freed += bytes;
+                removed++;
+            }
+            catch (Exception ex)
+            {
+                notes.Add($"could not delete {Path.GetFileName(file)} in {folder.Label}: {ex.Message}");
+            }
+        }
+
+        notes.Add($"{(dryRun ? "would keep" : "kept")} {kept} held file(s) in {folder.Label}" +
+                  (removed > 0 ? $", removing the other {removed}" : " and removed nothing else"));
+
+        if (!dryRun) TidyEmptyDirectories(folder.Path);
+
+        return new Removal(true, false, freed, kept);
+    }
+
+    /// <summary>
+    /// Removes subdirectories left empty by the per-file pass, but never the folder itself: a day
+    /// that still holds evidence has to stay where the archive expects to find it.
+    /// </summary>
+    private static void TidyEmptyDirectories(string root)
+    {
+        foreach (var dir in Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories)
+                     .OrderByDescending(d => d.Length))
+        {
+            try
+            {
+                if (!Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir);
+            }
+            catch
+            {
+                // Something is still in it, or something else has it open. Not worth failing over.
+            }
         }
     }
 

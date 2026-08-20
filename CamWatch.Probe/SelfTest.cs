@@ -72,6 +72,10 @@ public static class SelfTest
         ContinuousExpiresBeforeClips();
         TheSpacePassShedsTheSubstreamTierFirst();
         AFortnightOfOperationSettlesAtTheWrittenPolicy();
+        ALegalHoldOutlivesTheRetentionPolicy();
+        ALegalHoldAlsoBeatsTheSpacePass();
+        AHoldWorksOnTheSubstreamTierToo();
+        AHoldFailsTowardsKeepingTheFootage();
 
         Console.WriteLine("\n== Clip archive ==\n");
 
@@ -1332,6 +1336,207 @@ public static class SelfTest
         Check("years out reads as years, not as seconds",
             At(TimeSpan.FromDays(-3130)).DriftText == "-3130 days",
             At(TimeSpan.FromDays(-3130)).DriftText);
+    }
+
+
+    /// <summary>
+    /// A legal hold has to beat the calendar. The clip's companions go with it - a clip whose
+    /// sidecar and thumbnail were swept away is an evidence file nobody can find - and everything
+    /// else in that day folder still goes, because a hold protects footage rather than freezing a
+    /// whole day of the archive.
+    /// </summary>
+    private static void ALegalHoldOutlivesTheRetentionPolicy()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new CamWatchConfig
+            {
+                Storage = new StorageOptions { Root = root, RetentionDays = 30, MinFreeGb = 0 },
+                Cameras = { new CameraConfig { Id = "cam-22", Host = "192.168.20.22" } }
+            };
+
+            var day = Path.Combine(root, "cam-22", DateTime.Today.AddDays(-90).ToString("yyyy-MM-dd"));
+            Directory.CreateDirectory(day);
+
+            var held = Path.Combine(day, "evidence.mp4");
+            var ordinary = Path.Combine(day, "ordinary.mp4");
+
+            foreach (var file in new[] { held, ordinary })
+            {
+                File.WriteAllBytes(file, new byte[1024]);
+                File.WriteAllText(file + ".json", "{}");
+                File.WriteAllBytes(file + ".jpg", new byte[64]);
+            }
+
+            Holds.Place(held, "claim 2026-114");
+
+            Retention.Sweep(config);
+
+            Check("footage on legal hold survives its own expiry", File.Exists(held));
+
+            Check("and so do its index entry and its thumbnail",
+                File.Exists(held + ".json") && File.Exists(held + ".jpg"));
+
+            Check("the day folder is kept rather than deleted whole", Directory.Exists(day));
+
+            Check("but everything else in it still expires",
+                !File.Exists(ordinary) && !File.Exists(ordinary + ".json") && !File.Exists(ordinary + ".jpg"));
+
+            // Releasing has to actually release, or a hold placed by mistake is permanent.
+            Check("the hold can be released", Holds.Release(held));
+
+            Retention.Sweep(config);
+
+            Check("and then the day expires like any other", !Directory.Exists(day));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// The half that actually matters on this site. Age expiry is the easy case; the space pass
+    /// deletes footage that has <i>not</i> expired, and per <c>retention --drill</c> it is the
+    /// policy in force here from day nine onwards. A hold that only survived the calendar would
+    /// protect nothing at all.
+    /// </summary>
+    private static void ALegalHoldAlsoBeatsTheSpacePass()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new CamWatchConfig
+            {
+                // Nothing here is near expiry: anything deleted was deleted for space.
+                Storage = new StorageOptions
+                {
+                    Root = root, RetentionDays = 30, ContinuousRetentionDays = 14, MinFreeGb = 20
+                },
+                Cameras = { new CameraConfig { Id = "cam-22", Host = "192.168.20.22" } }
+            };
+
+            string Day(int daysAgo) =>
+                Path.Combine(root, "cam-22", DateTime.Today.AddDays(-daysAgo).ToString("yyyy-MM-dd"));
+
+            foreach (var daysAgo in new[] { 1, 2, 3 })
+            {
+                Directory.CreateDirectory(Day(daysAgo));
+                File.WriteAllBytes(Path.Combine(Day(daysAgo), "clip.mp4"), new byte[10]);
+            }
+
+            // The oldest day is the one the space pass would take first, so hold that one.
+            var protectedClip = Path.Combine(Day(3), "clip.mp4");
+            Holds.Place(protectedClip, "claim 2026-114");
+
+            const long Gb = 1024L * 1024 * 1024;
+            var env = new SweepEnvironment(
+                () => DateTime.Today,
+                (_, notionallyFreed) =>
+                    (32 - (RetentionDrill.DirectoryBytes(root) - notionallyFreed)) * Gb);
+
+            var result = Retention.Sweep(config, dryRun: false, env);
+
+            Check("the space pass skips past held footage to take the next-oldest day",
+                File.Exists(protectedClip) && !Directory.Exists(Day(2)));
+
+            Check("and says the hold is why that folder is still there",
+                result.Notes.Any(n => n.Contains("legal hold")),
+                string.Join(" | ", result.Notes));
+
+            // The dangerous failure is not deleting the wrong thing, it is never finishing: a
+            // folder that frees no bytes must not be counted as progress or picked twice.
+            Check("a folder that frees nothing does not stall the sweep", Directory.Exists(Day(3)));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// A hold on the substream tier, which is the one retention treats as expendable. The safety
+    /// net is exactly where an incident lives when no detector fired on it, so it has to be
+    /// holdable too - and the continuous folder is swept on its own shorter clock and deleted
+    /// first under space pressure, so it is the easiest place to lose something.
+    /// </summary>
+    private static void AHoldWorksOnTheSubstreamTierToo()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new CamWatchConfig
+            {
+                Storage = new StorageOptions
+                {
+                    Root = root, RetentionDays = 30, ContinuousRetentionDays = 7, MinFreeGb = 0
+                },
+                Cameras = { new CameraConfig { Id = "cam-22", Host = "192.168.20.22" } }
+            };
+
+            var day = Path.Combine(root, "cam-22", DateTime.Today.AddDays(-20).ToString("yyyy-MM-dd"));
+            var continuous = Path.Combine(day, CamWatchConfig.ContinuousFolder);
+            Directory.CreateDirectory(continuous);
+
+            var kept = Path.Combine(continuous, "cont-kept.mp4");
+            var swept = Path.Combine(continuous, "cont-swept.mp4");
+
+            File.WriteAllBytes(kept, new byte[2048]);
+            File.WriteAllBytes(swept, new byte[2048]);
+            File.WriteAllBytes(Path.Combine(day, "clip.mp4"), new byte[1024]);
+
+            Holds.Place(kept, "the incident nothing triggered on");
+
+            Retention.Sweep(config);
+
+            Check("a held segment survives the substream cutoff", File.Exists(kept));
+            Check("the rest of that day's substream footage still goes", !File.Exists(swept));
+            Check("and the clips from the same day are untouched",
+                File.Exists(Path.Combine(day, "clip.mp4")));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Holding is idempotent and a broken marker still protects. Both matter for the same reason:
+    /// the failure mode of a legal hold is footage disappearing, so every ambiguous case has to
+    /// resolve towards keeping it.
+    /// </summary>
+    private static void AHoldFailsTowardsKeepingTheFootage()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            Directory.CreateDirectory(root);
+            var clip = Path.Combine(root, "evidence.mp4");
+            File.WriteAllBytes(clip, new byte[16]);
+
+            var first = Holds.Place(clip, "claim 2026-114");
+            var second = Holds.Place(clip, "someone else looking at it later");
+
+            Check("re-holding keeps the original note rather than overwriting it",
+                second.Reason == first.Reason && second.Placed == first.Placed, second.Reason);
+
+            File.WriteAllText(Holds.MarkerFor(clip), "this is not json");
+
+            Check("a marker that will not parse still means do not delete",
+                Holds.IsHeld(clip) && Holds.ProtectedPathsUnder(root).Count == 1);
+
+            Check("and it is reported rather than silently dropped",
+                Holds.Read(Holds.MarkerFor(clip))?.Reason?.Contains("unreadable") == true);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
     }
 
     private static void Check(string label, bool ok, string? detail = null)

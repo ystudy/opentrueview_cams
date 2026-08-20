@@ -39,10 +39,11 @@ shared player (~5,600 lines). **Zero NuGet dependencies**, and worth keeping tha
 | **Reviewing footage** | **`/review.html`: a day timeline over both tiers, slow motion and slow reverse, frame stepping, a time-of-day clock — and it works on all 14 cameras** |
 | Health | `/health.html` and `config check --wire`; **14 of 14 healthy** |
 | **Clocks** | **14 of 14 within six seconds**, from three cameras 3,130-7,748 days out - `config time` |
+| **Legal hold** | **`hold <clip>` - retention will not delete it, by age or under space pressure** |
 | Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls, trigger topics - and the **measured** GB/day beside the predicted one |
 | **Soaked** | **12 hours, whole fleet, 2026-08-19/20: clean shutdown, nothing leaked, 1,523 clips and 2,004 segments, 88.6 GB** |
 | **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass** |
-| Self-test | **114 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **129 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -175,6 +176,10 @@ already shapes it, because on this project most of the work in any feature turns
 something already written down somewhere in this file.
 
 ### High
+
+~~**Legal hold: mark a clip undeletable.**~~ **Done 2026-08-20 - see "Legal hold".** The design
+decision below went the second way: held footage stays where it is and retention takes a per-file
+path for the few folders that contain a hold. What follows is the reasoning as it stood.
 
 **Legal hold: mark a clip undeletable.** Protects footage that matters for a future claim, and it
 is the legitimate exception to the standing rule that holding more than the written policy is a
@@ -1441,7 +1446,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **114 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **129 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1462,6 +1467,7 @@ dotnet run -- run [cam...] [--for secs]    record the fleet: motion clips + cont
 dotnet run -- retention [--apply]          what the retention policy would delete
 dotnet run -- retention --drill [days]     run the policy against a backdated tree and watch it work
 dotnet run -- clips [cam] [--days n]       browse the clip archive, newest first
+dotnet run -- hold [clip-id] [reason]     protect a clip from retention  [--release] [--list]
 
 Inspecting one camera (no config needed)
 dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked across VLANs)
@@ -1663,6 +1669,9 @@ argv, which is world-readable in the process list.
 - `CameraHealth.cs` — the one implementation of "is this camera working", shared by `config check`
   and the health page. Everything it reports is measured on the wire; nothing is read back from
   the camera's own settings.
+- `Holds.cs` - legal hold: a `<file>.hold` marker beside the footage, carrying who kept it and
+  why. Retention honours it in both the age sweep and the space pass, and the clip's sidecar and
+  thumbnail are protected with it. Held footage deliberately does not move.
 - `ClipIndex.cs` — the archive, read from the footage tree: a sidecar per clip where one exists
   and a reconstruction from the file where it does not. Also the only place a clip id from a URL
   is turned into a path, so the traversal guard lives here and is pinned by the self-test.
@@ -1678,7 +1687,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 114 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 129 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, and the
@@ -2872,6 +2881,72 @@ is the decision next-step 1 has been waiting on, now stated in days rather than 
 folder dated exactly thirty days ago contains footage between 30 and 31 days old; expiring it that
 morning would bin evidence a few hours early. Retention errs by under a day in the direction that
 can be undone.
+
+## Legal hold
+
+Built 2026-08-20, the first item off the backlog. Footage retention must not delete, whatever the
+policy says and however full the disk gets.
+
+```
+hold <clip-id> [reason]        protect a clip or a segment from retention
+hold --release <clip-id>       let it expire normally again
+hold --list                    everything currently protected
+```
+
+and a **Hold for evidence** button on the clip player, with a `held` badge on the card. Both read
+and write the same thing, because the thing is a file.
+
+**The hold is a `<file>.hold` marker beside the footage**, not a flag in a database, and it
+inherits everything that decision already bought the archive: it is deleted when the footage is
+deliberately deleted, it survives a copy to another disk, it needs no service running, and it is
+visible to anyone who opens the folder. It carries who placed it, when, and why - a note for
+whoever finds it in a year rather than a field anything parses.
+
+**Held footage does not move, and that was the design decision.** The tempting implementation is
+to shift a held clip into a separate folder, because retention deletes **whole directories** and
+one held file inside a day folder ends that property - and that property is what the entire storage
+design rests on ("expiry is a directory listing, not a walk of every file's timestamp across
+several terabytes"). It was rejected anyway: **an evidence file that changes path because somebody
+flagged it invalidates every reference already made to it** - an export, a case note, a URL in an
+email. So `Retention` takes a slower per-file path for the few day folders that contain a hold, and
+keeps the directory-delete fast path for every other day of the year.
+
+**A hold has to beat the space pass, not just the calendar**, and on this site that is the whole
+point. Age expiry is the easy half. `retention --drill` says this volume fills on day nine and
+everything after that is deleted *early* by the space pass - so a hold that only survived the age
+sweep would protect precisely nothing here. Both halves are pinned by the self-test, now **129
+checks**, along with the three things that are easy to get wrong:
+
+- **The companions go with it.** A held clip's sidecar and thumbnail are protected too, because a
+  clip whose index entry was swept away is an evidence file nobody can find. Anything whose path
+  starts with the protected one stays, which carries them without needing to know their names.
+- **Everything else in that day still expires.** A hold protects footage, not a whole day of the
+  archive.
+- **A folder that frees nothing must not count as progress.** The space pass loop deletes until it
+  is above the floor; a held folder that yields no bytes has to be dropped from the candidate list
+  rather than counted, or the sweep would believe it was getting somewhere and stop looking for a
+  folder that would actually help. When only held footage is left it says so plainly: *"nothing
+  left to delete that is not on legal hold - the hold is doing its job, and this volume is not big
+  enough to honour it."*
+
+**Every ambiguous case resolves towards keeping the footage**, because that is the only failure
+mode that matters. Re-holding something already held leaves the original note alone - the first
+answer to "how long has this been protected" is the one that counts. A marker that will not parse
+still means do not delete, and reports itself as `(unreadable note)` rather than being ignored.
+
+**The substream tier can be held too.** It is the expendable tier by design and the first thing the
+space pass takes, which makes it the easiest place to lose something - and it is exactly where an
+incident lives when no detector fired on it. That is what the safety net is for.
+
+Verified end to end against the live archive: a clip on `V:` held from the command line showed
+`held` on its card and *Release hold* on its player without a reload, released from the browser and
+the marker vanished from disk, re-placed from the CLI and the page agreed again. One store, two
+front ends, no synchronisation - which is the same reason the archive is the footage tree.
+
+**What it does not do yet:** nothing stops a hold being placed or released by anyone who can reach
+the page, because the page has no authentication at all. That is user management, the other High
+item on the backlog, and a legal hold is a good argument for doing it next: a protection anyone can
+quietly remove is not much of a protection.
 
 ## Operational cautions
 

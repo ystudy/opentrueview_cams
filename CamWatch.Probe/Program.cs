@@ -21,6 +21,7 @@ try
         ["retention", ..] when args.Contains("--drill") => Drill_(args),
         ["retention", ..] => Retention_(args.Contains("--apply")),
         ["clips", ..] => Clips_(args),
+        ["hold", ..] => Hold_(args),
         _ => Usage()
     };
 }
@@ -54,6 +55,7 @@ int Usage()
           retention [--apply]                  show what the retention policy would delete (or do it)
           retention --drill [days] [--disk gb]  run the policy against a backdated tree and watch it work
           clips [camera] [--days n] [--all]    browse the clip archive, newest first
+          hold [clip-id] [reason]              stop retention deleting a clip  [--release] [--list]
 
         Inspecting one camera (no config needed)
           discover [seconds]                   find ONVIF cameras via multicast (no credentials needed)
@@ -288,6 +290,76 @@ int Drill_(string[] args)
     }
 
     static double Gb(long bytes) => bytes / 1024.0 / 1024 / 1024;
+}
+
+
+/// <summary>
+/// Legal hold: footage retention must not touch, whatever the policy says and however full the
+/// disk gets. The id is the same handle the archive and the review timeline already use, so a
+/// clip can be found in one place and protected from another.
+/// </summary>
+int Hold_(string[] args)
+{
+    var config = CamWatchConfig.Load();
+    var ids = args.Skip(1).Where(a => !a.StartsWith('-')).ToList();
+
+    if (args.Contains("--list") || ids.Count == 0)
+    {
+        var held = Holds.List(config);
+
+        if (held.Count == 0)
+        {
+            Console.WriteLine("Nothing is on legal hold.\n");
+            Console.WriteLine("  hold <clip-id> [reason]     protect one clip or segment from retention");
+            Console.WriteLine("  hold --release <clip-id>    let it expire normally again");
+            Console.WriteLine("\nClip ids come from 'clips'; segment ids from the review timeline.");
+            return 0;
+        }
+
+        Console.WriteLine($"{held.Count} item(s) on legal hold, " +
+                          $"{held.Sum(h => h.Bytes) / 1024.0 / 1024 / 1024:0.00} GB:\n");
+
+        foreach (var hold in held)
+            Console.WriteLine($"  {hold.Id}\n      {hold.Summary}");
+
+        Console.WriteLine("\nRetention will keep the day folders these sit in, and delete the rest of");
+        Console.WriteLine("their contents as normal.");
+        return 0;
+    }
+
+    var release = args.Contains("--release");
+    var reason = string.Join(' ', args.Skip(1).Where(a => !a.StartsWith('-')).Skip(1));
+
+    var failed = 0;
+
+    foreach (var id in release ? ids : ids.Take(1))
+    {
+        if (Holds.PathFor(config, id) is not { } path)
+        {
+            Console.Error.WriteLine($"No clip or segment with the id '{id}'.");
+            Console.Error.WriteLine("Ids look like cam-22/2026-08-19/192_168_20_22-20260819-134345.mp4");
+            failed++;
+            continue;
+        }
+
+        if (release)
+        {
+            Console.WriteLine(Holds.Release(path)
+                ? $"Released {id}. It expires on the normal policy from now on."
+                : $"{id} was not on hold.");
+            continue;
+        }
+
+        var hold = Holds.Place(path, reason is { Length: > 0 } ? reason : null);
+
+        Console.WriteLine($"Held {id}");
+        Console.WriteLine($"  {hold.Summary}");
+        Console.WriteLine($"  marker  {Path.GetFileName(Holds.MarkerFor(path))}");
+        Console.WriteLine("\nRetention will now keep this file, its index entry and its thumbnail, and");
+        Console.WriteLine("will keep the day folder they sit in rather than deleting it whole.");
+    }
+
+    return failed > 0 ? 1 : 0;
 }
 
 int? SecondsArg(string[] a, int index) =>

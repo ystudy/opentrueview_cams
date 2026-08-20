@@ -154,7 +154,7 @@ app.MapGet("/api/clips", (string? camera, string? from, string? to, int limit = 
         {
             c.Id, c.Camera, c.Started, c.Seconds, c.Bytes, c.Frames,
             c.Width, c.Height, c.Codec, c.Trigger, c.TriggerAt,
-            indexed = c.FromSidecar, c.Recording
+            indexed = c.FromSidecar, c.Recording, c.Held
         }),
         cameras = config.Cameras.Where(c => c.Enabled).Select(c => new { c.Id, c.Name })
     });
@@ -165,6 +165,26 @@ app.MapGet("/api/clips", (string? camera, string? from, string? to, int limit = 
 
 // The clip id contains slashes - it is {camera}/{date}/{file} - so it travels as a query
 // parameter rather than in the path. A catch-all route segment cannot be followed by anything.
+// Legal hold. A POST rather than a GET because it changes what retention will do, and it is the
+// one thing on this page that can outlive the person who clicked it.
+app.MapPost("/api/clips/hold", (string id, bool release = false, string? reason = null) =>
+{
+    var config = CamWatchConfig.Load();
+
+    // Both ids are validated by their own index against the config and the date format, so a
+    // path from a URL never reaches the filesystem unexamined.
+    if (Holds.PathFor(config, id) is not { } path) return Results.NotFound();
+
+    if (release)
+    {
+        Holds.Release(path);
+        return Results.Ok(new { id, held = false });
+    }
+
+    var hold = Holds.Place(path, reason);
+    return Results.Ok(new { id, held = true, placed = hold.Placed, hold.Reason, hold.By });
+});
+
 app.MapGet("/api/clips/thumb", async (
     string id, CamWatch.Web.ClipArchive archive, HttpContext http, CancellationToken ct) =>
 {

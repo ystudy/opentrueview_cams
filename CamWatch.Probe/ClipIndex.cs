@@ -53,6 +53,13 @@ public sealed record ClipEntry
     /// </summary>
     [JsonIgnore] public bool Recording { get; init; }
 
+    /// <summary>
+    /// On legal hold: retention will not delete this, whatever the policy says and however full
+    /// the disk gets. Read from the tree like everything else here - the marker sits beside the
+    /// clip, so it survives a copy to another disk and cannot drift from the footage.
+    /// </summary>
+    [JsonIgnore] public bool Held { get; init; }
+
     [JsonIgnore] public DateTimeOffset Ended => Started + TimeSpan.FromSeconds(Seconds);
 }
 
@@ -188,6 +195,7 @@ public static class ClipIndex
         if (!info.Exists) return null;
 
         var id = $"{camera}/{day}/{info.Name}";
+        var held = Holds.IsHeld(path);
         var sidecar = SidecarFor(path);
 
         if (File.Exists(sidecar))
@@ -201,6 +209,7 @@ public static class ClipIndex
                         Path = path,
                         Id = id,
                         FromSidecar = true,
+                        Held = held,
 
                         // The file on disk is the authority for its own size. A sidecar written
                         // before the last fragment was flushed would otherwise under-report it.
@@ -210,7 +219,7 @@ public static class ClipIndex
             catch (JsonException) { /* fall through and read what the file itself can tell us */ }
         }
 
-        return FromFile(info, camera, day, id);
+        return FromFile(info, camera, day, id) with { Held = held };
     }
 
     /// <summary>

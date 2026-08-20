@@ -88,6 +88,7 @@
   .thin{color:var(--signal)}
   /* A clip still being written. Not a warning - it is the archive working, and it is the one
      card on the page whose picture and length will change if you wait. */
+  .held{color:#b9812f;font-weight:600}
   .live{color:var(--confirmed);font-weight:600}
   .live::before{content:"● ";animation:pulse 2s ease-in-out infinite}
   @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
@@ -182,6 +183,7 @@
         <span class="nm" id="playName"></span>
         <span class="meta2" id="playMeta"></span>
         <span class="spacer"></span>
+        <button class="ghost" type="button" id="playHold"></button>
         <a id="playReview"><button class="ghost" type="button">Open in review</button></a>
         <a id="playDownload" download><button class="ghost" type="button">Save a copy</button></a>
         <button class="ghost" type="button" id="playClose">Close</button>
@@ -280,6 +282,7 @@ function render() {
               <span class="facts">${(c.bytes / 1048576).toFixed(1)} MB${
                   c.width ? ` · ${c.width}×${c.height}` : ''}${
                   c.trigger ? ` · ${esc(c.trigger)}` : ''}${
+                  c.held ? ' · <span class="held">held</span>' : ''}${
                   c.recording ? ' · <span class="live">recording now</span>'
                               : c.indexed ? '' : ' · <span class="thin">no index entry</span>'}</span>
             </span>
@@ -386,6 +389,8 @@ function open(id) {
     (c.width ? ` · ${c.width}×${c.height} ${c.codec ?? ''}` : '') +
     (c.frames ? ` · ${c.frames} frames` : '');
 
+  showHold(c);
+
   const url = `/api/clips/video?id=${encodeURIComponent(c.id)}`;
   $('#playDownload').href = url;
   $('#playDownload').setAttribute('download', c.id.split('/').pop());
@@ -467,6 +472,43 @@ $('#from').value = iso(weekAgo);
 $('#to').value = iso(today);
 
 load();
+// ---------------------------------------------------------------- legal hold
+//
+// The one control on this page that outlives the person who clicks it: a held clip is one
+// retention will not delete, whatever the policy says and however full the disk gets. It is
+// deliberately a plain toggle with the reason typed in - the reason is a note to whoever finds
+// this in a year, not a field anything parses.
+
+function showHold(c) {
+  const button = $('#playHold');
+  button.textContent = c.held ? 'Release hold' : 'Hold for evidence';
+}
+
+$('#playHold').addEventListener('click', async () => {
+  if (!current) return;
+
+  const holding = !current.held;
+  let reason = null;
+
+  if (holding) {
+    reason = prompt('Why is this being kept? (a claim number, a case, a name)', '');
+    if (reason === null) return;
+  }
+
+  const query = new URLSearchParams({ id: current.id });
+  if (!holding) query.set('release', 'true');
+  if (reason) query.set('reason', reason);
+
+  const response = await fetch(`/api/clips/hold?${query}`, { method: 'POST' });
+  if (!response.ok) { alert('Could not change the hold on that clip.'); return; }
+
+  // Update the copy the listing is drawn from, so the card and the button agree without a
+  // reload - the archive is read from the tree and a refetch would be a whole directory walk.
+  current.held = holding;
+  showHold(current);
+  render();
+});
+
 </script>
 </body>
 </html>
