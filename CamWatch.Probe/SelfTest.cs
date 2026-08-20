@@ -85,6 +85,7 @@ public static class SelfTest
         Console.WriteLine("\n== What cut the clips ==\n");
 
         WhatCutTheClipsIsNotWhatTriggeredThem();
+        TheSdpCarriesMoreThanTheVideoTrack();
 
         Console.WriteLine("\n== Retention ==\n");
 
@@ -1399,6 +1400,54 @@ public static class SelfTest
         Check("years out reads as years, not as seconds",
             At(TimeSpan.FromDays(-3130)).DriftText == "-3130 days",
             At(TimeSpan.FromDays(-3130)).DriftText);
+    }
+
+    /// <summary>
+    /// The SDP carries more than the video track, and the audio backlog item turns on what is
+    /// actually in it. Driven from a real body off this fleet rather than a made-up one.
+    /// </summary>
+    private static void TheSdpCarriesMoreThanTheVideoTrack()
+    {
+        // cam-23's own SDP, trimmed. Note the audio line: static payload type 0, which RFC 3551
+        // defines as PCMU at 8000 Hz - and a rtpmap declaring 16000. The camera wins.
+        var body = """
+            v=0
+            o=- 2208988800 2208988800 IN IP4 192.168.20.23
+            s=Media Presentation
+            c=IN IP4 0.0.0.0
+            t=0 0
+            m=video 0 RTP/AVP 98
+            a=control:trackID=0
+            a=rtpmap:98 H265/90000
+            m=audio 0 RTP/AVP 0
+            a=control:trackID=1
+            a=rtpmap:0 PCMU/16000
+            m=application 0 RTP/AVP 107
+            a=control:trackID=4
+            a=rtpmap:107 vnd.onvif.metadata/90000
+            """;
+
+        var media = Sdp.Parse(body);
+
+        Check("every media section is parsed, not only the video one",
+            media.Count == 3, $"{media.Count} section(s)");
+
+        var audio = media.FirstOrDefault(m => m.Kind == "audio");
+
+        Check("the audio track is found with its control URL",
+            audio is { Codec: "PCMU", Control: "trackID=1" });
+
+        // The trap, and it is the same shape as Media1 reporting an H.265 encoder as H264: a
+        // static mapping the camera contradicts. Anything taking 8000 Hz from payload type 0
+        // would write this camera's audio at half speed and nothing would complain.
+        Check("a clock rate is read from the camera's rtpmap, not from the payload type's definition",
+            audio is { PayloadType: 0, ClockRate: 16000 }, $"{audio?.ClockRate} Hz");
+
+        Check("and the metadata track is neither video nor audio",
+            media.Any(m => m.Kind == "application" && m.Codec == "vnd.onvif.metadata"));
+
+        Check("a stream with only video parses to one section",
+            Sdp.Parse("m=video 0 RTP/AVP 96\na=rtpmap:96 H264/90000\n") is { Count: 1 });
     }
 
     /// <summary>

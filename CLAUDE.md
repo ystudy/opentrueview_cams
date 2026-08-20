@@ -107,7 +107,7 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **375 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **380 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -419,12 +419,57 @@ the fourteen cameras. That last one is the only place a transcode could be justi
 decision rather than a detail. Pairs with the legal hold: the export is what gets handed over, the
 hold is what stops the original expiring.
 
+**Record audio. The last item on this list that is code, and it was surveyed on 2026-08-21 before
+being started — which changed its shape considerably.** The case as it stood is below; what the
+fleet actually offers is underneath it, and it is not what this paragraph assumed.
+
 **Record audio.** The Dahua units already return fully populated G.711 `AudioEncoderConfiguration`,
 so audio is live on them whether or not it is recorded. **Off by default and per-camera opt-in** -
 several states are two-party consent and it is a larger legal exposure than video, which is already
 written into the operational cautions. Technically it is a second RTP track through the
 depacketiser and a second track in `Fmp4Writer`'s `moov`/`moof`, which is real work; G.711 itself
 is trivial and carries no codec-licensing question.
+
+### What the cameras actually offer, asked on the wire
+
+`Sdp.Parse` has always read every media section and everything above it has always taken the video
+one and dropped the rest. `stream` now reports what else was there, which is the same standing rule
+this fleet has enforced four times already: **ONVIF is a statement of intent and the SDP is what is
+about to arrive.** Surveyed 2026-08-21, substream unless noted:
+
+| Camera | audio offered | |
+|---|---|---|
+| `.24 .26 .29 .30` | **PCMA 8000** | G.711 A-law, as the paragraph above assumed |
+| `.17` | **PCMU 8000** | G.711 µ-law |
+| `.23` | **PCMU 16000** | see below |
+| `.20 .25 .31 .32` | **MPEG4-GENERIC 16000** | AAC. Not G.711 at all |
+| `.22` | **none on the substream, PCMU 8000 on the main stream** | |
+| `.21 .27 .45` | **none on either stream** | |
+
+**Three things follow that the backlog line did not know:**
+
+**1. It is three codecs, not one.** The four Reolinks send **AAC**, which needs RFC 3640 AU headers
+in the depacketiser and an `mp4a`/`esds` sample entry rather than G.711's `ulaw`/`alaw` — and AAC
+is patent-encumbered where G.711 is not. Remuxing it is still only remuxing, so it stays inside the
+no-transcode rule, but "G.711 is trivial and carries no codec-licensing question" is true of ten
+cameras and not of four.
+
+**2. Three cameras have no audio track at all**, on either stream — `.21 .27 .45` — and `.22` has
+one only on the main stream. So *which tier* is recorded decides whether there is any audio, per
+camera: the continuous substream tier would be silent on `.22` while its clips carried sound. That
+is a per-camera, per-tier fact and it has to be discovered rather than configured.
+
+**3. `cam-23` declares payload type 0 at 16000 Hz**, and payload type 0 is defined by RFC 3551 as
+PCMU at **8000**. The camera's own `rtpmap` wins, and anything taking the rate from the static
+payload type would write that camera's audio at half speed with nothing complaining — the same
+shape as Media1 reporting an H.265 encoder as `H264`, and the same remedy. `Sdp` already reads the
+declared rate; the self-test now pins it from cam-23's own SDP body, along with the metadata track
+being neither video nor audio.
+
+Also worth knowing before starting: **every one of these cameras also offers
+`application vnd.onvif.metadata`**, which is where a camera-side detector's bounding boxes travel.
+Nothing here reads it, and it is a separate feature from audio — but it is the same second-track
+plumbing, so whoever builds one should look at the other first.
 
 ~~**Hardware accelerated decoding.**~~ **Answered 2026-08-21 - see "Decoding for review, measured".
 The answer on this host is no, and the deliverable is the measurement that says so.** The case
@@ -2015,7 +2060,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **375 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **380 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -2064,8 +2109,9 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    375 checks + pre-roll accuracy table
-dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP and the RTP clock
+dotnet run -- selftest                    380 checks + pre-roll accuracy table
+dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP, the RTP clock
+                                            and every media section the camera offered
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
 ```
@@ -2354,7 +2400,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 375 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 380 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -2615,6 +2661,13 @@ exposure — but note the camera is listening whether or not we record it.
 Audio note: the Dahua units return fully populated `AudioEncoderConfiguration` (G.711),
 i.e. audio is live on them. Given the two-party-consent exposure, audio should be switched
 off per-camera rather than merely ignored by the recorder.
+
+**Surveyed on the wire 2026-08-21**, because the ONVIF configuration is not the question - what
+the camera puts in its SDP is. Ten of the fourteen offer an audio track, in **three different
+codecs**, and three offer none at all. `stream <camera>` now names every media section the camera
+offered. See "Record audio" in the backlog for the table and for the three things it changes about
+that item - the sharpest being `cam-23` declaring RTP payload type 0 at 16000 Hz when the standard
+defines it as 8000.
 
 ### Clock drift was real, and fatal to multi-angle review until 2026-08-20
 

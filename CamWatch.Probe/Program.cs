@@ -795,6 +795,19 @@ async Task<int> StreamAsync(string target, int seconds, bool keepalive)
     Console.WriteLine($"  control     {video.Control ?? "(session)"}");
     Console.WriteLine($"  sdp params  {video.ParameterSets.Count} set(s) out of band");
 
+    // Everything else the camera offered on this stream, which until 2026-08-21 was parsed and
+    // then silently dropped. It matters for one question in particular: audio is a backlog item
+    // and a two-party-consent exposure, and whether these cameras actually *offer* an audio track
+    // on RTSP is not answerable from the ONVIF AudioEncoderConfiguration - which several of them
+    // populate fully while sending no audio media section at all. Same standing rule as the
+    // codec: ONVIF is a statement of intent and the SDP is what is about to arrive.
+    foreach (var other in media.Where(m => !m.IsVideo))
+        Console.WriteLine($"  also offers {other.Kind} {other.Codec ?? "?"} @ {other.ClockRate} Hz  " +
+                          $"(payload type {other.PayloadType}) - not recorded");
+
+    if (media.Count == 1)
+        Console.WriteLine("  also offers nothing else - video only on this stream");
+
     DepacketiserBase depack = video.Codec?.ToUpperInvariant() switch
     {
         "H264" => new H264Depacketiser(),
