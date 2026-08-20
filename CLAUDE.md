@@ -11,15 +11,19 @@ Two deliverables:
 
 ## Where things stand — read this first
 
-Last updated **2026-08-20**, at the end of the day that followed the first overnight soak.
-Everything below this section is the accumulated detail; this is the state of play.
+Last updated **2026-08-21**. Everything below this section is the accumulated detail; this is the
+state of play.
 
-**Twenty-six commits since the soak, and the backlog is now nearly empty.** Both High items are
-done (legal hold, user management), the top Medium one is done (export), and ten more came off the
-list in one afternoon: **HTTPS**, **the event log**, **machine state**, **a link to each
+**Twenty-seven commits since the soak, and the backlog is now nearly empty.** Both High items are
+done (legal hold, user management), the top Medium one is done (export), and eleven more came off
+the list: **HTTPS**, **the event log**, **machine state**, **a link to each
 camera's own web UI**, **the running order the wall shows**, **where the storage actually goes**,
-**a calendar on the review page**, **how this app is reachable**, **mouse-wheel zoom** and **every
-camera's MAC address**. Each has its own section below.
+**a calendar on the review page**, **how this app is reachable**, **mouse-wheel zoom**, **every
+camera's MAC address**, and — 2026-08-21 — **camera time on the footage**. Each has its own section
+below.
+
+**What is left that is code is three things: recording audio, hardware-accelerated decoding, and
+the ONNX tier.** Everything else on the list belongs to the site or is a measurement.
 
 **Read the next-step list before anything else — it is short now, and most of what is on it
 belongs to the site rather than to a build.** The rest were findings, and two of them are faults
@@ -84,7 +88,8 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **Where the storage goes** | **per camera on `config check` and the settings page — which found that `cam-25` alone is 24.6% of it** |
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
-| Self-test | **341 checks, all passing** — `dotnet run -- selftest` |
+| **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
+| Self-test | **356 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -215,8 +220,8 @@ item 3 is a measurement; only 4 and 6 are code:**
    `/machine.html` answers every question that stands in front of that decision, and its
    "what would happen if I bound it here" box runs the real rules against a proposed binding.
 
-6. **What is left on the backlog is small.** Nearest the top: **camera time on the footage**, and
-   the two that are real work rather than plumbing — **recording audio** and **hardware
+6. **What is left on the backlog is small, and camera time came off it on 2026-08-21.** What
+   remains is the two that are real work rather than plumbing — **recording audio** and **hardware
    accelerated decoding**. **Trigger counts** are the last fragment of the camera-stats line and
    want re-scoping before building: most of what that asked for is now a query over the clip
    sidecars, and the only genuinely missing number would cost a write on the recorder's hot path.
@@ -229,10 +234,12 @@ theory was wrong), the camera clocks (14 of 14 within six seconds, from three ca
 years out), user management, the unbounded parameter-set collection on `cam-17`, the three
 Reolinks' stopped RTP clocks, HTTPS, the event log, machine state, the camera-UI link, the running
 order, the per-camera storage split, the review calendar, the webserver panel, mouse-wheel zoom,
-and every camera's MAC address.
+and every camera's MAC address. **And on 2026-08-21, camera time on the footage** — which found
+that the health page had been reporting `clock ok` about the wrong number on twelve of fourteen
+cameras.
 
-**Seven of those found a fault while being built**, and each is written up next to the feature
-that exposed it. They are worth reading together, because they are one habit rather than seven
+**Eight of those found a fault while being built**, and each is written up next to the feature
+that exposed it. They are worth reading together, because they are one habit rather than eight
 accidents — every one was found by *using* the thing rather than by reading it, and most were
 invisible from the writing side:
 
@@ -245,6 +252,7 @@ invisible from the writing side:
 | the machine panel's first reading | a "session leak" that was Blue Iris's HTTP connection |
 | typing nonsense into the binding preview | *"it would start"* for a URL Kestrel refuses |
 | looking for a MAC across four vendors | a namespace split that reads as a fleet-wide refusal |
+| reading a camera's own clock beside its overlay | twelve cameras passing a clock check about the wrong number |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away.
@@ -264,9 +272,12 @@ real recorder runs against the real cameras while writing nothing into `V:\CamWa
 accounts into `C:\ProgramData`. That is how today's live verification was done, and it is worth
 doing that way — the archive on `V:` is real footage of a real property. **`users.json`, `web-cert.pfx` and
 `events.jsonl` all follow the config**, so pointing `CAMWATCH_CONFIG` at a scratch copy also gives
-a scratch account store, a scratch certificate and a scratch event log; `users --path`,
-`cert --path` and `log --path` say which files an invocation is really using, the same way
-`config path` does. The soak's own measurements are kept in [`soak-2026-08-19/`](soak-2026-08-19/README.md) —
+a scratch account store, a scratch certificate, a scratch event log and a scratch clock history;
+`users --path`, `cert --path` and `log --path` say which files an invocation is really using, the
+same way `config path` does. **`CAMWATCH_CONFIG` aims the web app too**, which is the only way to
+exercise the pages without creating an account on the live site — that first administrator is the
+site's to choose, and it is still not created. Set the variable in the environment that launches
+`CamWatch.Web` and the sign-in page names the account store it read, which is how to check it took. The soak's own measurements are kept in [`soak-2026-08-19/`](soak-2026-08-19/README.md) —
 a sample a minute, the run's log with the routine traffic stripped, and the closing per-camera
 tally — because the storage sizing, the audit's grace period and the Reolink packet flood are all
 argued from numbers in there.
@@ -494,6 +505,12 @@ minute for twelve hours, and `soak-2026-08-19/` holds both the sampler's output 
 should take. Disk is already `StorageUsage` and `Retention.FreeBytes`. This is mostly promoting a
 test harness into the product. The connection count is the number worth watching: it is what would
 betray an RTSP session leak, and it is flat at 37 today.
+
+~~**Server time or camera time on the footage.**~~ **Done 2026-08-21 - see "Camera time on the
+footage".** Both caveats below were the whole of the work, and the second one turned out to need a
+file rather than a reading: `ClockReading` measures drift *now*, and the question is always about a
+moment that has passed. It also found that the health page had been reporting success about the
+wrong number on twelve of fourteen cameras. What follows is the case as it was made.
 
 **Server time or camera time on the footage.** Directly on top of the clock work. CamWatch stamps
 every trigger with **our** clock on purpose, because a camera 3,130 days out would ask
@@ -935,6 +952,7 @@ dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <co
 | Accounts | `C:\ProgramData\CamWatch\users.json` | beside whichever config is in force; `users --path` prints it. **None created yet on this site** |
 | Web certificate | `C:\ProgramData\CamWatch\web-cert.pfx` | beside the config, same as accounts; `cert` prints its fingerprint. Machine-scope DPAPI, owner + Administrators only. **Made 2026-08-20 on this host** |
 | Event log | `C:\ProgramData\CamWatch\events.jsonl` | beside the config, not under the footage root - the root moving is one of the things it records. Bounded at 4 MB plus one rollover |
+| Clock readings | `C:\ProgramData\CamWatch\clocks.jsonl` | beside the config too. Every reading any command has taken of a camera's clock, so footage can be placed against the clock that camera had *then*. Written by `config check` and the health page; 2 MB plus one rollover |
 | Footage root | `V:\CamWatch` | `storage.root`; change on the settings page or with `config set storage.root <path>` |
 | Motion clips | `{root}\{camera id}\{yyyy-MM-dd}\*.mp4` | kept `storage.retentionDays` (30) |
 | Continuous | `{root}\{camera id}\{yyyy-MM-dd}\continuous\cont-*.mp4` | kept `storage.continuousRetentionDays` (14) |
@@ -1938,7 +1956,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **341 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **356 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1954,6 +1972,7 @@ dotnet run -- config rescan [cam|all]      re-read profiles after changing camer
 dotnet run -- config tune <cam|all> --gop auto [--apply]   write fps/GOP/bitrate to the camera
 dotnet run -- config check [cam] [--wire]  validate, then actually connect to every camera
 dotnet run -- config time [cam|all] [--apply]  read every camera's clock; point them at NTP
+dotnet run -- config time <cam> --history      every reading ever taken of it  [--at <moment>]
 
 Recording
 dotnet run -- run [cam...] [--for secs]    record the fleet: motion clips + continuous substream
@@ -1984,7 +2003,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    341 checks + pre-roll accuracy table
+dotnet run -- selftest                    356 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP and the RTP clock
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
@@ -2187,6 +2206,11 @@ argv, which is world-readable in the process list.
   page. Probes the NTP server over SNTP before pointing anything at it, seeds a badly wrong clock
   by hand before handing it to NTP, compares time zones by meaning rather than by spelling, and
   falls back to a hand-set clock on the three cameras whose own NTP client makes things worse.
+- `ClockHistory.cs` - every reading ever taken of a camera's clock, so footage can be placed
+  against the clock that camera had *then* rather than the one it has now. Never interpolates: a
+  correction is a step, and averaging across it invents a drift the camera never had. Records the
+  camera's **face** separately from its UTC drift, because on this fleet those differ by an hour
+  and only one of them is burnt into the picture.
 - `CameraHealth.cs` — the one implementation of "is this camera working", shared by `config check`
   and the health page. Everything it reports is measured on the wire; nothing is read back from
   the camera's own settings.
@@ -2259,7 +2283,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 341 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 356 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -2270,7 +2294,9 @@ argv, which is world-readable in the process list.
   fingerprint-instability bug could have been caught.
   The event log is pinned four ways, including that it cannot break the thing it is logging and
   that no password reaches the file. The machine panel's one judgement is pinned in both
-  directions, including that a healthy fleet does not look like a leak.
+  directions, including that a healthy fleet does not look like a leak. The clock history is
+  pinned in fourteen, the sharpest being that a correction is never averaged across and that a
+  moment falling inside one is flagged rather than answered confidently.
 
 `CamWatch.Web` is eight files plus six pages, and it project-references the recorder so there is
 one implementation of everything, never two:
@@ -2308,8 +2334,9 @@ Eight pages: the wall at `/`, the archive at `/clips.html`, review at `/review.h
 `/health.html`, settings at `/settings.html`, sign-in at `/login.html` - which is also the
 first-run form and the choose-your-own-password form - the event log at `/log.html`, and
 **machine state at `/machine.html`**. The last two are administrators only. Four shared scripts: `wwwroot/review.js` is
-the transport — variable-speed playback both ways, frame stepping and the time-of-day scale — used
-by the review page and the clip player alike; `wwwroot/session.js` is loaded first by every page
+the transport — variable-speed playback both ways, frame stepping and the time-of-day scale, and
+since 2026-08-21 `CW.CameraTime`, which reconciles that clock with the one the camera burnt into
+the picture — used by the review page and the clip player alike; `wwwroot/session.js` is loaded first by every page
 and puts the signed-in name in the header, removes the controls this role cannot use, and sends
 the browser back to sign in when a session ends mid-visit; `wwwroot/export.js` is the export panel,
 shared by the clip player and the review timeline so the two cannot disagree about what an export
@@ -2682,8 +2709,11 @@ the trigger audit caught advertising motion it never reports.
   a scheduled task rather than a memory - and one that runs the built executable with
   `CAMWATCH_CONFIG` pinned, not `dotnet run`. See "Paths".
 - **On-screen time is an hour behind** on everything using the zone rules, until DST ends in
-  November. `cam-27` is stranger still - its UTC is right and its face reads +6 h. Both are
-  cosmetic against UTC and both are in the camera's own firmware.
+  November. Cosmetic against UTC, and in the camera's own firmware. **Measured across the fleet
+  2026-08-21: twelve of fourteen, with `cam-17` and `cam-31` the exceptions** - and the readout on
+  the review page and the clip player now says so against the footage itself. See "Camera time on
+  the footage". The `cam-27` reads-+6h note that stood here is retired: it now reads −1.0 h like
+  the rest.
 - **`config check` and `/health.html` now carry a clock row**, because a camera years out streams
   perfectly, records perfectly and passes every other check on the page. It is a warning and not a
   failure, since nothing CamWatch writes is wrong because of it.
@@ -4398,6 +4428,133 @@ further self-test runs leave it absent, which is the check now pinned.
   the owner plus Administrators. Making it append-only or signed is a different feature with a
   different threat model, and on a single-tenant NVR the honest description is a record of what
   happened, not a chain of custody.
+
+## Camera time on the footage
+
+Built 2026-08-21, the item that was nearest the top of the backlog. `ClockHistory.cs` in the
+recorder, `/api/clock/{id}` in the web app, and `CW.CameraTime` in `wwwroot/review.js` - so the
+review page and the clip player carry the same line and cannot disagree about what a camera's
+overlay read.
+
+**The problem is one number against another.** The page says `00:02:24`. The picture underneath it
+has `23:02:23` burnt into the corner by the camera. Somebody reconstructing an incident has to
+decide which to believe, and until this commit nothing in CamWatch said a word about it.
+
+```
+config time <camera> --history [--days n] [--at "2026-08-20 03:36:00"]
+```
+
+### A reading is about the instant it was taken, and footage outlives it
+
+This is the whole design and it is why there is a file rather than a call. `CameraClock.ReadAsync`
+answers what a camera's clock says **now**. Three cameras here were 3,130, 7,200 and 7,748 days out
+until 2026-08-20, so a clip recorded the day before carries an overlay reading 2018 or 2005 while
+the camera today is within a second. Putting today's *"under 1 s"* beside that footage would not be
+an approximation - it would be a straightforward lie about evidence.
+
+So every reading is written down when it is taken. **The health page is what gives the history its
+resolution**: it reads all fourteen clocks on every load, and `config check` shares that code, so
+the file fills up as a side effect of ordinary use rather than needing a job of its own. Repeats
+are coalesced to one an hour; **a reading that has moved is never coalesced, whatever the
+interval**, because the step is the entire point of the file and one recorded an hour late puts an
+hour of footage on the wrong side of it.
+
+**It never interpolates.** A clock that is corrected does not slide from 7,748 days out to nothing;
+it steps, in one SOAP call, at a moment nobody recorded to the second. Averaging across that step
+invents a drift the camera never had for every moment in between. The answer is always the
+**nearest** reading, and when the two readings either side of a moment disagree by more than five
+seconds the estimate says so instead of choosing:
+
+```
+    the clock was corrected around this time - this is the nearer reading, but which side
+    of the correction this moment fell on was not recorded
+```
+
+### The face and the UTC drift are different numbers, and only one of them is on the picture
+
+The first version recorded UTC drift alone, which is what `ClockReading.Drift` has always been.
+Against this fleet that would have been worse than nothing: it declares thirteen of fourteen
+cameras in step, and twelve of them have an overlay an hour away from it.
+
+| | answers |
+|---|---|
+| **UTC drift** | do two cameras' footage of one incident line up |
+| **the face** - camera local wall clock against ours | why the overlay says something else |
+
+Both are stored per sample. The readout shows **the face**, because that is the number a reviewer
+can see; the CLI prints both. The cause is already written up under "The clocks, fixed" - this
+firmware applies a zone string that carries the transition rules **and** the ONVIF daylight-saving
+flag on top of it, so the face double-counts while UTC stays right.
+
+### What it found, measured across the whole fleet
+
+```
+  cam-17  under 1 s     cam-24  -60.0 min     cam-30  -60.0 min
+  cam-20  -60.0 min     cam-26  -60.0 min     cam-31    -2.9 s
+  cam-21  -60.0 min     cam-27  -60.0 min     cam-32  -60.1 min
+  cam-22  -60.0 min     cam-29  -60.0 min     cam-45  -60.0 min
+  cam-23  -60.0 min     cam-25  -60.0 min
+```
+
+**Twelve of fourteen cameras have a burnt-in clock an hour behind. Two do not: `cam-17` and
+`cam-31`.** That is a fleet fact this system could not previously state at all, and it is the
+answer to a question somebody will ask the first time they read a timestamp off a still.
+
+It also **corrects a note in this file**: `cam-27` was recorded on 2026-08-20 as *"stranger still -
+its UTC is right and its face reads +6 h"*. Measured 2026-08-21 it reads −1.0 h like the rest of
+the fleet. Either it was misread or it settled; either way the +6 h claim is retired.
+
+`cam-31` being right is worth a second look, because it is one of the four Reolinks whose clock
+writes are discarded entirely. Nothing here set it. Its own app did, and it happens to be correct -
+which is the same reason its UTC is within three seconds.
+
+### The health page reported success on all of it
+
+`config check` and `/health.html` have carried a clock row since 2026-08-20 and it read
+`clock ok NTP, under 1 s` on every one of those twelve cameras. True, and about the wrong number.
+The row now says both:
+
+```
+  clock      ok    NTP, under 1 s - but its own screen reads -1.0 h
+                   recording and review are unaffected; the burnt-in overlay is not
+```
+
+Still `ok` rather than a warning, and deliberately: nothing CamWatch records is wrong because of
+it, and marking twelve of fourteen cameras amber would train people to ignore amber - the same
+argument this file already makes about a down ONVIF service. The advice line is one short clause
+for the same reason, because twelve cameras say it in a row.
+
+### Three things the readout had to get right
+
+**1. The timeline stays on our clock, always.** It is tempting to offer camera time as a second
+time base for the whole page, and it would be wrong. The archive is *filed* by our clock - that is
+what the day folders mean and what every clip and segment boundary is measured in - so re-basing
+the axis onto a camera that was 7,748 days out would put the footage somewhere the footage is not.
+What a reviewer needs is to reconcile one visible number with another, and that is a line of text
+next to the clock rather than a coordinate system.
+
+**2. Silence is not an answer.** An absent line reads as agreement. So a camera with no readings
+says `camera clock: not recorded for this moment` in the same place a camera with readings says
+what it read, and the confidence sits in the tooltip - *"nearest reading is 12.2 h away"*.
+
+**3. Changing camera clears the line before it asks for the new one.** The lookup is debounced by
+250 ms so that scrubbing across a day costs one request rather than one per minute crossed. Without
+an explicit clear, that quarter second leaves `on camera: 17:13:44 · −7200 days` sitting under a
+different camera's picture. A stale line here is a claim about evidence, so it goes the moment it
+stops being about what is on screen. Verified: hidden at 150 ms, correct at 600 ms.
+
+Answered server-side and never by asking the camera, for the reason at the top - and because an
+ONVIF call on a path the playhead walks would be both slow and certainly the wrong answer. Cached
+per camera per minute, which is as fine as a step function ever needs to be. Verified on the live
+archive through both surfaces: the review page on `cam-23` at `00:02:24` reads
+`on camera: 23:02:23 · −60 min`, and `cam-17` on the same page reads `camera clock agrees`.
+
+**Twenty-nine self-test checks**, 341 to 356, including that footage from before a correction is
+placed on the clock the camera had then, that the correction itself is never averaged across, that
+a moment inside one is flagged rather than answered, that a clock which has moved is written
+immediately rather than on the next hour, that a face which moves while UTC does not is also
+written - which is what November will do to most of this fleet - and that an unwritable history
+refuses quietly rather than breaking the health check that was writing it.
 
 ## What this machine is doing
 

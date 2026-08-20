@@ -225,6 +225,48 @@ app.MapGet("/api/health/{id}", async (string id, HttpContext http, CancellationT
     });
 }).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 
+// ---------------------------------------------------------------- camera time
+
+/// What a camera's own clock read at a moment of recorded footage.
+///
+/// This is answered from `ClockHistory`, never by asking the camera - the camera can only say what
+/// its clock reads now, and the question is always about a moment that has already passed. On this
+/// fleet the difference is decades: a clip recorded on 2026-08-19 from cam-23 carries a burnt-in
+/// overlay reading 2006, and that camera's clock is correct today.
+///
+/// It reads a file and never touches the fleet, so it is a viewer's call - the same viewer who can
+/// already see the footage this describes. Deliberately does not go and take a fresh reading: doing
+/// so would put an ONVIF call on a path the review page walks as the playhead moves, and the fresh
+/// reading would be the one answer that is certainly not the one being asked for.
+app.MapGet("/api/clock/{id}", (string id, long at) =>
+{
+    if (!CamWatchConfig.Exists()) return Results.NotFound();
+
+    var config = CamWatchConfig.Load();
+    if (config.Find(id) is not { } cam) return Results.NotFound();
+
+    var moment = DateTimeOffset.FromUnixTimeMilliseconds(at).ToLocalTime();
+    var estimate = ClockHistory.EstimateAt(cam.Id, moment);
+
+    return Results.Ok(new
+    {
+        camera = cam.Id,
+        known = estimate.Known,
+        // Milliseconds, signed, camera minus us. The page adds it to the moment rather than
+        // being handed a formatted string, so that one place formats a time of day and it is the
+        // same place that formats every other one on that page.
+        driftMs = estimate.Drift?.TotalMilliseconds,
+        // What the camera's own screen read - the number burnt into the picture, which is not the
+        // same as its UTC offset and on this fleet differs from it by an hour. That is the one the
+        // readout shows, because it is the one a reviewer can see.
+        faceMs = estimate.Face?.TotalMilliseconds,
+        estimate.Confidence,
+        measuredAt = estimate.From?.At,
+        mode = estimate.From?.Mode,
+        estimate.Corrected
+    });
+}).RequireAuthorization(CamWatch.Web.Auth.Viewer);
+
 // ---------------------------------------------------------------- clip archive
 
 /// The listing. A directory walk over day folders, so a request for one day never opens another.

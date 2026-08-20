@@ -123,6 +123,9 @@
            display:flex;flex-direction:column;line-height:1.25;text-align:right}
   .readout .big{font-size:1.3rem;font-weight:600;letter-spacing:-.01em}
   .readout .sub{font-size:.7rem;color:var(--muted)}
+  /* The camera's own clock, when it disagrees with ours. Amber rather than red: a camera an hour
+     out is something to know while reading the overlay, not a fault in the footage. */
+  .readout .camtime.off{color:var(--signal)}
 
   .scalewrap{padding:.35rem .7rem .7rem;background:var(--surface-2);border-top:1px solid var(--line-soft)}
   canvas{width:100%;height:64px;display:block;cursor:crosshair;touch-action:none}
@@ -315,6 +318,10 @@ const state = {
 };
 
 const v = $('#video');
+
+// The camera's own clock, as an annotation on the moment. The timeline stays on ours - see the
+// note on CW.CameraTime for why that is a decision rather than a limitation.
+const camTime = new CW.CameraTime($('#clock').parentElement);
 const img = $('#frames');
 
 // ---------------------------------------------------------------- the two players
@@ -634,13 +641,14 @@ function paint() {
 
   $('#stall').hidden = !(state.mode === 'frames' && frames.stalled && frames.playing);
 
-  if (at === null) { scale.position = null; scale.draw(); return; }
+  if (at === null) { scale.position = null; scale.draw(); camTime.clear(); return; }
 
   scale.position = at;
   if (p.playing) scale.follow(at);
   scale.draw();
 
   $('#clock').textContent = CW.clock(at);
+  camTime.show(state.camera, at);
 
   const tier = state.source === 'clip' ? 'motion clip, main stream' : 'continuous substream';
   const rate = state.mode === 'frames'

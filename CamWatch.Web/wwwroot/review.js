@@ -620,3 +620,127 @@ CW.bindKeys = (transport, extra = {}) => {
     e.preventDefault();
   });
 };
+
+// ---------------------------------------------------------------- the camera's own clock
+
+/// What the camera's own clock read at the moment being watched - the number burnt into the
+/// picture, which on this fleet is not the number in the readout above it.
+///
+/// Three things about this are decisions rather than details:
+///
+/// 1. THE TIMELINE STAYS ON OUR CLOCK, ALWAYS. This is an annotation on a moment, never a second
+///    coordinate system. The archive is filed by our clock - that is what the day folders mean and
+///    what every clip and segment boundary is measured in - so re-basing the axis onto a camera
+///    that was 7,748 days out would put the footage somewhere the footage is not. What a reviewer
+///    actually needs is to reconcile one number they can see with another, and that is a line of
+///    text next to the clock.
+///
+/// 2. IT IS ANSWERED FROM RECORDED READINGS, NOT BY ASKING THE CAMERA. A camera can only say what
+///    its clock reads now, and the question is always about a moment that has passed. Three
+///    cameras here were between 3,130 and 7,748 days out until they were fixed, so "now" is the
+///    one answer that is certainly wrong for yesterday's footage.
+///
+/// 3. SILENCE IS NOT AN ANSWER. An absent line reads as agreement, so a camera with no readings
+///    says so in the same place a camera with readings says what it read. That is the whole point
+///    of putting it here rather than behind a button.
+CW.CameraTime = class {
+  /// @param host  the .readout element to append the line to
+  constructor(host) {
+    this.el = document.createElement('span');
+    this.el.className = 'sub camtime';
+    this.el.hidden = true;
+    host.appendChild(this.el);
+
+    this.for = null;
+    this.cache = new Map();   // `${camera}|${minute}` -> answer or null while in flight
+    this.shown = null;
+    this.timer = 0;
+  }
+
+  clear() { this.el.hidden = true; this.shown = null; }
+
+  /// Call as often as the playhead moves; it does its own rationing.
+  show(camera, at) {
+    if (!camera || !isFinite(at)) return this.clear();
+
+    // Changing camera clears first and asks second. Without this the previous camera's answer -
+    // "on camera: 17:13:44 · -7200 days" - stays under the picture for the quarter second the
+    // fetch is debounced by, next to footage from a camera whose clock is fine. A stale line here
+    // is a claim about evidence, so it goes the moment it stops being about what is on screen.
+    if (camera !== this.for) { this.clear(); this.for = camera; }
+
+    // A minute, not ten. Drift is a step function - the nearest recorded reading, never an
+    // interpolation - so within a minute the answer cannot change except across a correction,
+    // and a correction is exactly the moment worth being right about.
+    const key = `${camera}|${Math.floor(at / 60000)}`;
+    const known = this.cache.get(key);
+
+    if (known !== undefined) {
+      if (known !== null) this.render(known, at);
+      return;
+    }
+
+    // Scrubbing sweeps hours in a second. Debounced so a drag costs one request when it stops
+    // rather than one per minute it crossed on the way.
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.fetch(key, camera, at), 250);
+  }
+
+  async fetch(key, camera, at) {
+    this.cache.set(key, null);
+
+    try {
+      const r = await fetch(`/api/clock/${encodeURIComponent(camera)}?at=${Math.round(at)}`);
+      if (!r.ok) { this.cache.set(key, { known: false, confidence: 'this camera is not configured' }); return; }
+
+      const answer = await r.json();
+      this.cache.set(key, answer);
+      this.render(answer, at);
+    } catch {
+      // A readout that cannot be fetched must not leave the last camera's answer on screen next
+      // to a different camera's picture.
+      this.cache.delete(key);
+      this.clear();
+    }
+  }
+
+  render(answer, at) {
+    this.el.hidden = false;
+    this.el.title = answer.confidence || '';
+
+    if (!answer.known) {
+      this.el.textContent = 'camera clock: not recorded for this moment';
+      this.el.classList.remove('off');
+      return;
+    }
+
+    // The face, not the UTC drift. What is burnt into the picture is the camera's local wall
+    // clock, and this fleet's overlays are an hour behind their own correct UTC because the ONVIF
+    // daylight-saving flag double-counts against a zone string that already carries the rules.
+    // A readout built on UTC would declare a camera in step and be an hour from the overlay next
+    // to it, which is the one way this line could be worse than not existing.
+    const off = answer.faceMs ?? answer.driftMs;
+    const seconds = Math.abs(off) / 1000;
+
+    if (seconds < 60) {
+      this.el.textContent = `camera clock agrees (${CW.driftText(off)})`;
+      this.el.classList.remove('off');
+      return;
+    }
+
+    this.el.textContent = `on camera: ${CW.clock(at + off, false)} · ${CW.driftText(off)}`;
+    this.el.classList.add('off');
+  }
+};
+
+/// Signed, and in the largest unit that still means something. Rendered here rather than on the
+/// server so that one place on this page formats a time and the same place formats every offset
+/// from it - the server hands over milliseconds.
+CW.driftText = ms => {
+  const s = Math.abs(ms) / 1000, sign = ms < 0 ? '−' : '+';
+  if (s < 1) return 'under 1s';
+  if (s < 120) return `${sign}${s.toFixed(1)}s`;
+  if (s < 7200) return `${sign}${(s / 60).toFixed(0)} min`;
+  if (s < 172800) return `${sign}${(s / 3600).toFixed(1)} h`;
+  return `${sign}${(s / 86400).toFixed(0)} days`;
+};

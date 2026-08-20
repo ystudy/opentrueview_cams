@@ -75,6 +75,8 @@ public static class SelfTest
         TheTimeZoneStringIsWestPositive();
         ZonesAreComparedByMeaningNotBySpelling();
         DriftIsJudgedAgainstWhatReviewNeeds();
+        AClockIsPlacedAgainstTheReadingsAroundIt();
+        AnUnchangedClockIsNotWrittenDownTwice();
 
         Console.WriteLine("\n== Retention ==\n");
 
@@ -1389,6 +1391,127 @@ public static class SelfTest
         Check("years out reads as years, not as seconds",
             At(TimeSpan.FromDays(-3130)).DriftText == "-3130 days",
             At(TimeSpan.FromDays(-3130)).DriftText);
+    }
+
+    /// <summary>
+    /// A reading is about the instant it was taken; footage outlives it. The whole of this is the
+    /// difference between placing a clip against the clock the camera had <i>then</i> and placing
+    /// it against the one it has now, and on this fleet that difference has been twenty-one years.
+    /// </summary>
+    private static void AClockIsPlacedAgainstTheReadingsAroundIt()
+    {
+        var day = new DateTimeOffset(2026, 8, 19, 0, 0, 0, TimeSpan.Zero);
+
+        ClockSample S(double hours, double driftSeconds, double? face = null) => new()
+        {
+            At = day.AddHours(hours), Camera = "cam-23", Drift = driftSeconds, Face = face, Mode = "Manual"
+        };
+
+        // The shape of the real thing: years out all through the 19th, corrected on the 20th.
+        var wrong = TimeSpan.FromDays(-7200).TotalSeconds;
+        var history = new List<ClockSample> { S(2, wrong), S(14, wrong), S(30, wrong), S(31, -1) };
+
+        var duringTheSoak = ClockHistory.EstimateAt(history, day.AddHours(22));
+
+        Check("footage from before a correction is placed on the clock the camera had then",
+            duringTheSoak.Drift is { } d && Math.Abs(d.TotalDays + 7200) < 1,
+            duringTheSoak.Drift?.TotalDays.ToString("0"));
+
+        Check("and the correction itself is never averaged across",
+            ClockHistory.EstimateAt(history, day.AddHours(36)).Drift is { TotalSeconds: -1 });
+
+        // Between the last wrong reading and the first right one there is no recorded answer, and
+        // saying "7,200 days" there with confidence would be the one lie this feature must not
+        // tell. The nearest reading is still offered - it is the best available - but labelled.
+        var acrossTheStep = ClockHistory.EstimateAt(history, day.AddHours(30.5));
+
+        Check("a moment inside a correction is flagged rather than answered confidently",
+            acrossTheStep.Corrected && acrossTheStep.Known);
+
+        Check("and a moment nowhere near one is not",
+            !duringTheSoak.Corrected && !ClockHistory.EstimateAt(history, day.AddHours(36)).Corrected);
+
+        Check("a camera with no readings says so instead of claiming agreement",
+            !ClockHistory.EstimateAt([], day).Known);
+
+        // Before every reading, not between two of them. The nearest is the only honest answer and
+        // the gap is what says how much it is worth.
+        var beforeAnything = ClockHistory.EstimateAt(history, day.AddHours(-48));
+
+        Check("a moment older than every reading takes the oldest, and says how far off it is",
+            beforeAnything.Drift is { } b && Math.Abs(b.TotalDays + 7200) < 1
+                && beforeAnything.Gap.TotalHours > 49,
+            $"gap {beforeAnything.Gap.TotalHours:0} h");
+
+        // The face is what is burnt into the picture and the drift is what lines two cameras up.
+        // A camera whose UTC is right and whose zone is wrong has to report the hour, or the
+        // readout declares it in step an hour away from the overlay beside it.
+        var zoneWrong = new List<ClockSample> { S(10, 0.4, face: -3600) };
+        var faced = ClockHistory.EstimateAt(zoneWrong, day.AddHours(10));
+
+        Check("the camera's face is reported separately from its UTC",
+            faced.Face is { TotalHours: -1 } && faced.Drift is { TotalSeconds: < 1 },
+            $"face {faced.Face?.TotalHours:0.0} h, drift {faced.Drift?.TotalSeconds:0.0} s");
+    }
+
+    /// <summary>
+    /// The history is written by whatever happens to read a clock - and on this site that is the
+    /// health page, on every load. Without coalescing it would be fourteen identical lines a
+    /// minute; with the wrong coalescing it would miss the one entry that matters.
+    /// </summary>
+    private static void AnUnchangedClockIsNotWrittenDownTwice()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "camwatch-clocks-" + Guid.NewGuid().ToString("N") + ".jsonl");
+
+        try
+        {
+            ClockReading Reading(TimeSpan drift, TimeSpan? face = null) =>
+                new(DateTimeOffset.UtcNow.Add(drift), drift, "NTP", "PST8PDT", false, null)
+                {
+                    CameraLocal = face is { } f ? DateTimeOffset.Now.Add(f) : null
+                };
+
+            var first = ClockHistory.Record("cam-22", Reading(TimeSpan.FromSeconds(1)), path);
+            var repeat = ClockHistory.Record("cam-22", Reading(TimeSpan.FromSeconds(2)), path);
+
+            Check("the first reading of a camera is always kept", first is not null);
+            Check("a clock that has not moved is not written down again", repeat is null);
+
+            // The step is the entire point of the file, so it goes in whatever the interval. A
+            // correction recorded an hour late is an hour of footage placed on the wrong side of it.
+            var moved = ClockHistory.Record("cam-22", Reading(TimeSpan.FromDays(-7200)), path);
+
+            Check("a clock that has moved is written immediately, not on the next hour",
+                moved is not null);
+
+            // A zone change moves the overlay without moving UTC by a millisecond - which is
+            // exactly what November will do to most of this fleet.
+            var zoned = ClockHistory.Record("cam-22",
+                Reading(TimeSpan.FromDays(-7200), face: TimeSpan.FromHours(-1)), path);
+
+            Check("and so is a clock whose face moved while its UTC did not", zoned is not null);
+
+            Check("a camera that would not say has nothing recorded about it",
+                ClockHistory.Record("cam-22", ClockReading.Unknown, path) is null);
+
+            var read = ClockHistory.Read("cam-22", path: path);
+
+            Check("what was written reads back, oldest first",
+                read.Count == 3 && read[0].At <= read[1].At && read[1].At <= read[2].At,
+                $"{read.Count} samples");
+
+            Check("and another camera's readings are not in it",
+                ClockHistory.Read("cam-31", path: path).Count == 0);
+
+            // Same rule as the event log: a history that cannot be written must not be able to
+            // break the health check that was writing it.
+            Check("an unwritable history refuses quietly rather than throwing",
+                ClockHistory.Record("cam-22", Reading(TimeSpan.Zero), Path.GetTempPath()) is null);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { }
+        }
     }
 
 

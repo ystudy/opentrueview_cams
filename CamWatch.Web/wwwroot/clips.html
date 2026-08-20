@@ -119,6 +119,9 @@
                  display:flex;flex-direction:column;line-height:1.2;text-align:right}
   .tbar .readout .big{font-size:1.15rem;font-weight:600}
   .tbar .readout .sub{font-size:.68rem;color:var(--muted)}
+  /* The camera's own clock, when it disagrees with ours. Amber rather than red: a camera an hour
+     out is something to know while reading the overlay, not a fault in the footage. */
+  .tbar .readout .camtime.off{color:var(--signal)}
   .scalewrap{padding:.3rem .7rem .6rem;background:var(--surface-2);border-top:1px solid var(--line-soft)}
   canvas{width:100%;height:56px;display:block;cursor:crosshair;touch-action:none}
   .hint{font-family:"IBM Plex Mono",monospace;font-size:.66rem;color:var(--muted);padding-top:.15rem}
@@ -327,6 +330,10 @@ function cameraName(id) {
 
 const video = $('#video');
 
+// The camera's own clock, as an annotation on the moment - see CW.CameraTime. The same component
+// as the review page, so the two cannot disagree about what a camera's overlay read.
+const camTime = new CW.CameraTime($('#clock').parentElement);
+
 const transport = new CW.Transport(video, {
   onTick: () => paintPlayer(),
   onState: () => paintPlayer()
@@ -377,6 +384,7 @@ function paintPlayer() {
   scale.draw();
 
   $('#clock').textContent = CW.clock(at);
+  camTime.show(current.camera, at);
   $('#sub').textContent =
     `${transport.direction < 0 ? '◀' : '▶'} ${transport.rate === 1 ? '1x' : transport.rate + 'x'} · ` +
     (transport.fps ? `${transport.fps.toFixed(1)} fps` : 'measuring…') +
@@ -460,6 +468,7 @@ function close() {
   video.removeAttribute('src');
   video.load();
   current = null;
+  camTime.clear();
   $('#play').close();
 }
 

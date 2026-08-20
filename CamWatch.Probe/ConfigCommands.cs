@@ -71,6 +71,9 @@ public static class ConfigCommands
                                                 server  [--server host] [--tz POSIX-TZ]
                                                 --manual sets the clock by hand instead, for
                                                 cameras whose own NTP client is broken
+          config time <camera> --history        every reading ever taken of that clock, which is
+                                                what places footage against the camera's own time
+                                                [--days n] [--at "yyyy-MM-dd HH:mm:ss"]
         """);
 
     // ------------------------------------------------------------------ init / path
@@ -787,6 +790,8 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
         if (targets.Count == 0) return NotFound(config, which);
 
+        if (flags.Has("history")) return History(targets, flags);
+
         var apply = flags.Has("apply");
         var manual = flags.Has("manual");
         var zone = flags.Value("tz") ?? CameraClock.PosixTimeZone(TimeZoneInfo.Local);
@@ -863,6 +868,12 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         {
             var report = await CameraClock.ApplyAsync(config, cam, request, ct);
             var before = report.Before;
+
+            // Both sides of an apply, and in order. A correction is a step, and the pair of
+            // readings either side of it is exactly what tells a reviewer months later that the
+            // footage before it and the footage after it are on different clocks.
+            ClockHistory.Record(cam.Id, before);
+            if (report.After.Reachable) ClockHistory.Record(cam.Id, report.After);
 
             Console.WriteLine($"  {cam.Id,-8}  {cam.Host,-15}  {before.Mode,-7}  {before.DriftText,-11}  " +
                               $"{LocalText(before),-11}  {Short(before.TimeZone)}");
@@ -951,6 +962,97 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         static string LocalText(ClockReading r) => r.LocalDrift is { } d
             ? d.Duration() < TimeSpan.FromSeconds(60) ? "right" : $"{d.TotalHours:+0.0;-0.0} h"
             : "-";
+    }
+
+    /// <summary>
+    /// Every reading ever taken of these cameras' clocks, and - with --at - what that means for
+    /// footage from a particular moment.
+    ///
+    /// <para>This exists because a clock reading is only ever about the instant it was taken, and
+    /// footage outlives it. Three cameras on this fleet were years out until 2026-08-20; a clip
+    /// from the day before carries an overlay reading 2018, and today's "under 1 s" says nothing
+    /// whatsoever about it.</para>
+    /// </summary>
+    private static int History(List<CameraConfig> targets, Flags flags)
+    {
+        var days = ParseFlagInt(flags, "days");
+        var at = flags.Value("at") is { Length: > 0 } text
+            ? DateTimeOffset.TryParse(text, out var parsed) ? parsed : (DateTimeOffset?)null
+            : null;
+
+        if (flags.Value("at") is { Length: > 0 } given && at is null)
+        {
+            Console.Error.WriteLine($"Could not read \"{given}\" as a date and time. " +
+                                    "Try  --at \"2026-08-19 22:14:00\"");
+            return 1;
+        }
+
+        Console.WriteLine($"Clock readings   {ClockHistory.ResolvePath()}\n");
+
+        var any = false;
+
+        foreach (var cam in targets)
+        {
+            var samples = ClockHistory.Read(cam.Id, days);
+
+            Console.WriteLine($"  {cam.Id}  {cam.Name}");
+
+            if (samples.Count == 0)
+            {
+                Console.WriteLine("    no readings recorded yet - 'config time' and 'config check' both write one\n");
+                continue;
+            }
+
+            any = true;
+
+            Console.WriteLine("    taken                 mode     UTC drift    on its face");
+
+            foreach (var s in samples)
+                Console.WriteLine($"    {s.At:yyyy-MM-dd HH:mm:ss}  {s.Mode,-7}  {DriftText(s.DriftSpan),11}" +
+                                  $"  {(s.FaceSpan is { } f ? DriftText(f) : "-"),11}");
+
+            if (at is { } moment)
+            {
+                var estimate = ClockHistory.EstimateAt(samples, moment);
+
+                Console.WriteLine();
+
+                if (!estimate.Known)
+                    Console.WriteLine($"    at {moment:yyyy-MM-dd HH:mm:ss} nothing is recorded about this camera's clock");
+                else
+                {
+                    // The face first, because it is the number somebody is holding this command up
+                    // against: the one burnt into the picture they are looking at.
+                    if (estimate.Face is { } face)
+                        Console.WriteLine($"    footage from {moment:yyyy-MM-dd HH:mm:ss} carries an overlay reading " +
+                                          $"{moment.Add(face):yyyy-MM-dd HH:mm:ss}  ({DriftText(face)})");
+
+                    Console.WriteLine($"    against other cameras it was {DriftText(estimate.Drift!.Value)} out on UTC");
+                }
+
+                Console.WriteLine($"    {estimate.Confidence}");
+            }
+
+            Console.WriteLine();
+        }
+
+        if (!any)
+            Console.WriteLine("  Nothing recorded yet. Every 'config check' and every load of the health page\n" +
+                              "  writes one reading per camera, coalesced to one an hour while it does not move.");
+
+        return 0;
+
+        // Same vocabulary as ClockReading.DriftText, which is deliberately not reused: that one
+        // renders a live reading and this one renders a stored sample, and they are the same
+        // sentence only because this fleet has not yet made them differ.
+        static string DriftText(TimeSpan d) => d.Duration() switch
+        {
+            { TotalSeconds: < 1 } => "under 1 s",
+            { TotalMinutes: < 2 } => $"{d.TotalSeconds:+0.0;-0.0} s",
+            { TotalHours: < 2 } => $"{d.TotalMinutes:+0.0;-0.0} min",
+            { TotalDays: < 2 } => $"{d.TotalHours:+0.0;-0.0} h",
+            _ => $"{d.TotalDays:+0;-0} days"
+        };
     }
 
     private static async Task<int> TuneAsync(string which, Flags flags, CancellationToken ct)

@@ -135,19 +135,46 @@ public static class CameraHealth
         var url = cam.DeviceServiceUrl ?? OnvifDevice.DeviceUrlFor(cam.Host);
         var clock = await CameraClock.ReadAsync(url, cam.Username, pass, ct);
 
+        // Every reading is worth keeping, because a reading is only ever about the moment it was
+        // taken and footage outlives it by weeks. This is the most frequent reader of a camera
+        // clock on the site - the health page calls it on every load - which makes it the one that
+        // gives the history its resolution. ClockHistory coalesces the repeats.
+        ClockHistory.Record(cam.Id, clock);
+
         if (!clock.Reachable)
         {
             checks.Add(new HealthCheck("clock", HealthState.Warn, "the camera did not report one"));
             return;
         }
 
-        checks.Add(clock.Aligned
-            ? new HealthCheck("clock", HealthState.Ok, $"{clock.Mode}, {clock.DriftText}")
-            : new HealthCheck("clock", HealthState.Warn,
+        if (!clock.Aligned)
+        {
+            checks.Add(new HealthCheck("clock", HealthState.Warn,
                 $"{clock.DriftText} out of step with this host ({clock.Mode})")
             {
                 Advice = $"config time {cam.Id} --apply"
             });
+            return;
+        }
+
+        // UTC being right is not the same as the picture being right, and a row that reported only
+        // the first would call this whole fleet correct while twelve of fourteen overlays read an
+        // hour behind. The firmware here applies a zone string that already carries the transition
+        // rules *and* the ONVIF daylight-saving flag on top of it, so the face double-counts. It is
+        // cosmetic against UTC - nothing CamWatch records is wrong because of it - but it is what
+        // somebody reading a timestamp off the footage will believe.
+        var face = clock.LocalDrift;
+
+        if (face is { } f && f.Duration() > TimeSpan.FromMinutes(1))
+            checks.Add(new HealthCheck("clock", HealthState.Ok,
+                $"{clock.Mode}, {clock.DriftText} - but its own screen reads {f.TotalHours:+0.0;-0.0} h")
+            {
+                // Short on purpose. Twelve of the fourteen cameras here say this, and a sentence
+                // repeated down a whole fleet check is a sentence nobody finishes reading.
+                Advice = "recording and review are unaffected; the burnt-in overlay is not"
+            });
+        else
+            checks.Add(new HealthCheck("clock", HealthState.Ok, $"{clock.Mode}, {clock.DriftText}"));
     }
 
     private static async Task CheckOnvifAsync(
