@@ -188,7 +188,7 @@ app.Map("/api/cameras/{id}/live", async (
 /// Inspects one camera. One at a time on purpose: each check opens a real connection to a camera
 /// that is also recording, and a page that fires fourteen of these at once is a burst of load on
 /// the fleet for a screen nobody is watching yet. The page walks the list itself.
-app.MapGet("/api/health/{id}", async (string id, bool wire, HttpContext http, CancellationToken ct) =>
+app.MapGet("/api/health/{id}", async (string id, HttpContext http, CancellationToken ct, bool wire = false) =>
 {
     if (!CamWatchConfig.Exists()) return Results.NotFound();
 
