@@ -16,6 +16,7 @@ public static class SelfTest
         Console.WriteLine("== Bitstream ==\n");
 
         EmulationPreventionIsUndoneBeforeFieldsAreRead();
+        AVaryingParameterSetDoesNotAccumulate();
 
         Console.WriteLine("\n== PreRollBuffer ==\n");
 
@@ -1865,6 +1866,101 @@ public static class SelfTest
         Check("adding 'VAL' replaces 'val' rather than shadowing it", users.Accounts.Count == 1);
         Check("and the second one is what is stored", users.Find("val")?.Role == UserRole.Admin);
         Check("removing by a different case still removes it", users.Without("VaL").Accounts.Count == 0);
+    }
+
+    // ------------------------------------------------------------------ parameter sets
+
+    /// <summary>
+    /// The real SPS <c>cam-17</c> sends, taken off a recorded segment. The first 41 bytes are
+    /// constant; the last three vary every time and are a trailer a decoder ignores.
+    /// </summary>
+    private static byte[] Cam17Sps(int nth)
+    {
+        const string common =
+            "4201010160000003000003000003000003005aa00200807858dae49326b96700800001f48000271a04";
+
+        // The observed tails, in the order they came off the wire.
+        var tails = new[] { "", "c91b03", "c9a003", "4cf503", "c8c103", "72f503", "44ec03", "ad9b03" };
+
+        return Convert.FromHexString(common + tails[nth % tails.Length]);
+    }
+
+    /// <summary>
+    /// A camera that varies its parameter sets must not make the recorder grow for ever.
+    ///
+    /// <para>This is the fault that buried <c>cam-17</c>: every SPS looked new because they differ
+    /// by two trailing bytes, the collection was kept whole, and the whole of it was prepended to
+    /// every keyframe. Growth is quadratic in run length, so a short test cannot see it - which is
+    /// why this drives an hour's worth of keyframes through it rather than a handful.</para>
+    /// </summary>
+    private static void AVaryingParameterSetDoesNotAccumulate()
+    {
+        Check("cam-17's SPS all carry the same id",
+            Enumerable.Range(0, 8).Select(n => SpsReader.ParameterSetId(Cam17Sps(n), hevc: true))
+                      .Distinct().Count() == 1,
+            $"{SpsReader.ParameterSetId(Cam17Sps(0), hevc: true)}");
+
+        Check("even though no two of them are the same bytes",
+            Enumerable.Range(0, 8).Select(n => Convert.ToHexString(Cam17Sps(n))).Distinct().Count() == 8);
+
+        var d = new H265Depacketiser();
+
+        // 3600 keyframes is an hour at one a second, which is what this fleet's GOP is tuned to.
+        for (var i = 0; i < 3600; i++) d.SeedParameterSets([Cam17Sps(i)]);
+
+        Check("an hour of them leaves exactly one SPS, not thousands",
+            d.ParameterSets.Count == 1, $"{d.ParameterSets.Count}");
+
+        Check("and it is the most recent one",
+            d.ParameterSets[0].AsSpan().SequenceEqual(Cam17Sps(3599)));
+
+        // The ordinary case must be untouched: distinct parameter sets are still all kept.
+        var normal = new H265Depacketiser();
+        normal.SeedParameterSets([
+            Convert.FromHexString("40010c01ffff016000000300000300000300005dac59"),   // VPS
+            Cam17Sps(0),                                                             // SPS
+            Convert.FromHexString("4401c0f2f03c90")                                  // PPS
+        ]);
+
+        Check("a VPS, an SPS and a PPS are three different things and all are kept",
+            normal.ParameterSets.Count == 3, $"{normal.ParameterSets.Count}");
+
+        // Repeating them, as every camera does on every keyframe, must change nothing.
+        for (var i = 0; i < 100; i++)
+            normal.SeedParameterSets([
+                Convert.FromHexString("40010c01ffff016000000300000300000300005dac59"),
+                Cam17Sps(i),
+                Convert.FromHexString("4401c0f2f03c90")
+            ]);
+
+        Check("repeating them on every keyframe still leaves three",
+            normal.ParameterSets.Count == 3, $"{normal.ParameterSets.Count}");
+
+        // H.264 is the other half of the fleet and must behave the same way.
+        // cam-20's real parameter sets, off a recorded segment.
+        var avc = new H264Depacketiser();
+        var avcSps = Convert.FromHexString("6742001ef405016c80");
+        var avcPps = Convert.FromHexString("68ce3c80");
+
+        for (var i = 0; i < 500; i++) avc.SeedParameterSets([avcSps, avcPps]);
+
+        Check("H.264 keeps one SPS and one PPS however often they repeat",
+            avc.ParameterSets.Count == 2, $"{avc.ParameterSets.Count}");
+
+        // A parameter set whose id cannot be read is kept rather than dropped - losing one costs
+        // footage. That is the right call and it is also a way back to unbounded growth, so the
+        // ceiling is what stops it. Two-byte PPS NALs are too short for an id to be read out of.
+        var junk = new H265Depacketiser();
+        for (var i = 0; i < 256; i++) junk.SeedParameterSets([Convert.FromHexString($"44{i:x2}")]);
+
+        Check("a parameter set whose id will not parse is still kept",
+            junk.ParameterSets.Count > 1, $"{junk.ParameterSets.Count}");
+
+        Check("but the collection is capped rather than growing without bound",
+            junk.ParameterSets.Count == 32, $"{junk.ParameterSets.Count}");
+
+        Check("and it is the most recent ones that survive",
+            junk.ParameterSets[^1].AsSpan().SequenceEqual(Convert.FromHexString("44ff")));
     }
 
     // ------------------------------------------------------------------ export

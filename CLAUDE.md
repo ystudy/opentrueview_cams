@@ -45,7 +45,7 @@ shared player (~5,600 lines). **Zero NuGet dependencies**, and worth keeping tha
 | **Soaked** | **12 hours, whole fleet, 2026-08-19/20: clean shutdown, nothing leaked, 1,523 clips and 2,004 segments, 88.6 GB** |
 | **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass** |
 | **Who can sign in** | **viewer / operator / admin — cookie authentication, no new dependency, `users` on the CLI and an accounts panel on the settings page** |
-| Self-test | **209 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **219 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -129,16 +129,25 @@ footage tree already is the index). The detail for each is in its own section be
    start off loopback until it has been taken. **HTTPS is the honest next gap** - off loopback the
    password and the cookie cross the network in the clear, and the app says so at start-up.
 
-9. **Bound the parameter-set collection in `Depacketiser`.** Found 2026-08-20 by exporting from
-   `.17`: it keeps every distinct VPS/SPS/PPS forever and prepends all of them to every keyframe,
-   so that camera is writing **5.5x** the bytes it should, growing, and its files cannot be joined
-   by FFmpeg at all. The remedy is to keep the most recent per type and id rather than every
-   distinct one. It is the recording path, so it wants its own change, its own verification against
-   both codecs, and ideally a run long enough to show the growth stopping. See "cam-17's parameter
-   sets grow without bound".
+9. ~~Bound the parameter-set collection in `Depacketiser`.~~ **Done 2026-08-20** - parameter sets
+   are now keyed on the id they declare rather than on their bytes, with a hard ceiling behind
+   that. Verified against cam-17 on live hardware: **114 bytes of extradata, constant**, against
+   293,048 and climbing. See "Bounding the parameter sets". What is left is a consequence rather
+   than a task: **the footage already recorded is not rewritten**, so cam-17's existing segments
+   still cannot be joined by FFmpeg's concat demuxer and still need the export's MPEG-TS fallback.
+   That fallback stays regardless - it costs nothing when it is not needed.
+
+10. **Find out why the two Reolinks are recording frozen timestamps**, and do it before the next
+    overnight run. Every packet in a fresh `cam-20` or `cam-32` segment carries `pts 0`, so a
+    decoder gets 16 frames out of 128 and the file has no duration - while the soak's files from
+    the same cameras are correct. It is not the parameter-set change (proven by A/B), not the
+    other twelve cameras, and not the stale-session replay. A night of footage with no timing in
+    it is a night nobody can review. `stream <rtsp-url>` against one of them answers in twenty
+    seconds whether the camera or the recorder is at fault. See "Open: the two Reolinks are
+    currently recording frozen timestamps".
 
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
-site gave them. That list is the product; the nine items above are the next moves.
+site gave them. That list is the product; the ten items above are the next moves.
 
 **How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
 http://127.0.0.1:5087 for all six pages; `dotnet run --project CamWatch.Probe -- run` for the
@@ -170,13 +179,6 @@ argued from numbers in there.
   Found 2026-08-19 and handled in `RtspClient` by locking onto one SSRC and always
   sending TEARDOWN. It is the sharpest edge on this fleet — read "Reolink replays stale
   sessions" below before touching the streaming path.
-- **`.17` is writing 5.5x the footage it should, and growing.** Found 2026-08-20 while building
-  export. `Depacketiser.AddParameterSet` keeps every distinct parameter set it has ever seen and
-  prepends the lot to every keyframe, so a camera that varies one between keyframes accumulates
-  for the life of the process. That camera's extradata is **293 KB and climbing**, against 24-211
-  bytes everywhere else; its five-minute segments went from 1.49 MB to 8.24 MB in a day, and
-  FFmpeg's concat demuxer cannot read the files at all. **Unfixed** - it is on the recording path
-  and wants its own change. See "cam-17's parameter sets grow without bound".
 - **Six cameras still need their encoder set by hand**, in their own web UIs: the four Reolinks
   refuse ONVIF encoder writes outright, `.45` stores them without applying them, and `.27`
   clamps. `config tune --verify` and the health page's `--wire` check both name them correctly;
@@ -1490,7 +1492,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **209 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **219 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1596,6 +1598,10 @@ argv, which is world-readable in the process list.
   Access units are closed on an RTP **timestamp change** as well as on the marker bit: per
   RFC 3550 all packets of one access unit share a timestamp, so that is definitive, whereas
   the marker is only a claim.
+  **Parameter sets are keyed on the id they declare, not on their bytes**, and replaced rather
+  than collected - `cam-17` varies two trailing bytes of its SPS and the old rule kept every one
+  of them for the life of the process. There is a hard ceiling of 32 behind that, for the next
+  camera rather than this one. See "Bounding the parameter sets".
 - `Mp4Box.cs` — box construction. Everything in MP4 is length + 4CC + payload; the only trap
   is that *which* boxes are FullBoxes (a version byte and 3 flag bytes before the payload) is
   per-box in the spec and not guessable, and getting one wrong shifts every later field by 4.
@@ -1753,7 +1759,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 209 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 219 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -3162,7 +3168,9 @@ mid-evidence. The reviewer picks; the export says which.
 
 ### cam-17's parameter sets grow without bound
 
-Found by exporting from it, and it is a **recorder** fault rather than an export one.
+**Fixed 2026-08-20, in the commit after this one - see "Bounding the parameter sets".** What
+follows is the diagnosis as export found it, because every number in it is the argument for the
+fix. Found by exporting from cam-17, and it is a **recorder** fault rather than an export one.
 
 `cam-17`'s exports came out as large files nothing could read: FFmpeg's concat demuxer gives up
 with *"no start code is found"*. Every other camera on the fleet is fine. The cause is in the
@@ -3174,25 +3182,118 @@ recorded files themselves:
 | cam-17, 2026-08-19 | 166 bytes |
 | cam-17, 2026-08-20 | **293,048 → 296,176 → 299,350 → 302,386** and climbing |
 
-It grows by about 3 KB per five-minute segment. `Depacketiser.AddParameterSet` keeps **every
-distinct** VPS/SPS/PPS it has ever seen and prepends the whole collection to every keyframe, so a
-camera that varies a parameter set between keyframes - a PPS that moves with rate control would do
-it - accumulates for the life of the process.
+It grows by about 3 KB per five-minute segment. `Depacketiser.AddParameterSet` kept **every
+byte-wise distinct** VPS/SPS/PPS it had ever seen, and cam-17 emits an SPS with **two varying
+trailing bytes** - a proprietary trailer a decoder ignores - so every one of them looked new. Taken
+off the wire, the constant part is 41 bytes and the tail differs every time:
 
-**What it costs is not theoretical:** cam-17's five-minute substream segments were **1.49 MB on
-2026-08-19 and 8.24 MB on 2026-08-20**, 5.5x, for the same picture. It is also unbounded memory,
-and it is why that camera's footage cannot be joined.
+```
+4201010160000003000003000003000003005aa00200807858dae49326b96700800001f48000271a04
+...271a04 c91b03      ...271a04 c9a003      ...271a04 4cf503      ...271a04 c8c103
+```
 
-This is exactly the class of fault the soak exists to find and a 150-second run never will. **Not
-fixed here** - it is on the recording path, which is the most safety-critical code in the project,
-and it wants its own change and its own verification. The remedy is to keep the most recent
-parameter set per type and id rather than every distinct one.
+By the end of the soak that camera's `hvcC` held roughly **6,600 copies of the same SPS**. Growth
+is quadratic in run length, which is why a 150-second test can never see it and a twelve-hour one
+buries the camera.
+
+**A correction, because the first write-up of this overstated it.** It said cam-17 was writing
+5.5x the footage it should, from segments of 1.49 MB on 2026-08-19 against 8.24 MB on 2026-08-20.
+That comparison was wrong: **the first file is 45 seconds long and the second is five minutes.**
+Per second they are 0.27 and 0.22 Mbps, and keyframes measure 43.8 KB before and 48.6 KB during -
+so **the recorded frames were never bloated at all.** cam-17 sends its parameter sets in-band with
+its keyframes, so the prepend path in `Emit` never fired for it; the collection only ever reached
+disk through the init segment.
+
+What it actually cost, measured:
+
+| | |
+|---|---|
+| Disk | **293 KB per segment init and climbing**, against 114 bytes now - about 84 MB a day on that one camera |
+| Memory | thousands of small arrays, **unbounded**, for the life of the recorder process |
+| **Footage** | **cam-17's files cannot be read by FFmpeg's concat demuxer at all** |
+
+The third is the one that matters, and it is what blocked the export. The others are modest. The
+lesson is not about the size: it is that a per-camera buffer with no ceiling will eventually find
+the one camera on the fleet that fills it.
 
 Export works on all fourteen regardless: the cut is attempted the ordinary way, the result is
 **read back**, and anything that cannot be read is retried through MPEG-TS, which carries its
 parameter sets inline and never depends on reading them out of a container. Still a stream copy
 end to end. Decided by attempting rather than by inspecting which camera it came from, which is
 the rule this project already applies to every decode question.
+
+### Bounding the parameter sets
+
+Fixed 2026-08-20, the commit after export. **A parameter set is now identified by the id it
+declares, not by its bytes.**
+
+`SpsReader.ParameterSetId` reads `vps_video_parameter_set_id`, `sps_seq_parameter_set_id` or
+`pps_pic_parameter_set_id` out of the NAL, for both codecs - the bit reader and the
+profile_tier_level skip it needs were already there for the dimension parsing.
+`Depacketiser.AddParameterSet` then keys on `(NAL type, id)` and **replaces** rather than appends,
+so a camera repeating the same SPS with a different trailer overwrites it instead of collecting it.
+
+Three things it has to get right, and each is a direction to fail in:
+
+- **An id that will not parse means keep it, never drop it.** Losing a parameter set costs
+  footage; keeping a spare costs bytes, and only one of those is recoverable. Such a set is stored
+  under a key of its own so two of them cannot silently replace each other.
+- **Which means the unparseable path is a way back to unbounded growth**, so there is a hard
+  ceiling of 32 sets, oldest evicted. Far above the three or four a real stream uses. It is a
+  backstop against the *next* camera, not against this one.
+- **Replacing means the init segment carries whichever set was current when the segment opened.**
+  For a trailer a decoder ignores that is exactly right. A camera that genuinely changed its SPS
+  mid-segment would be changing picture size, which is a larger problem than this one and which
+  the keyframe-aligned segment cut already breaks on.
+
+**Verified on live hardware**, four minutes of cam-17 through the real recorder into an isolated
+footage root:
+
+| | before | after |
+|---|---|---|
+| extradata per segment | 293,048 → 302,386, climbing | **114 bytes, constant across four segments** |
+| bitrate | 0.22 Mbps | 0.36 Mbps (same picture, different scene) |
+| mean keyframe | 48.6 KB | 42.6 KB |
+
+Pinned by the self-test using cam-17's **own SPS bytes**, taken off a recorded segment: an hour of
+keyframes at one a second leaves exactly one SPS rather than 3,600, a VPS/SPS/PPS trio stays three
+however often it repeats, H.264 behaves the same way, and the ceiling holds against sets whose id
+cannot be read. 209 checks to 219.
+
+**The footage already on disk is not rewritten.** Same call as the malformed `hvcC` in August: an
+evidence archive is not a thing to rewrite to fix a field, and those files still play. They still
+cannot be *joined* by FFmpeg's concat demuxer, which is why export keeps its MPEG-TS fallback.
+
+### Open: the two Reolinks are currently recording frozen timestamps
+
+Noticed 2026-08-20 while verifying the above, **not caused by it**, and not yet explained. Recording
+it here because it is the kind of thing that is invisible until somebody needs the footage.
+
+Recording `cam-20` and `cam-32` right now produces segments in which **every packet carries
+`pts 0.000000`**. The recorder believes it is fine - *"wrote cont-...mp4 - 0.5m, 128 frames"*, and
+128 frames in 30 s is exactly cam-20's 4 fps - but ffprobe reports no duration and a decoder gets
+16 frames out of 128 samples. The soak's own files from the same cameras are **correct**: pts
+advancing 0.303, 0.455, 0.758, and 1,232 frames decoded from 301 s.
+
+What is established:
+
+- **It is not the parameter-set change.** Proven by A/B: the same camera, recorded with that change
+  stashed, produces the identical fault. This is on `master` as it stands and predates today.
+- **It is the two Reolinks, not the fleet.** `cam-22` (Hikvision, H.265) and `cam-45` (HS, H.265)
+  in the same run have proper timestamps and durations.
+- **It is not the stale-session replay.** `ForeignPackets` is zero in these runs, so the SSRC lock
+  is not dropping anything and is not locked onto a stale source.
+
+What is not established is the cause. Sample durations come from RTP timestamps by design - network
+jitter must never be baked into a file as real timing - so a camera whose RTP clock has stopped
+advancing would land exactly here. The plausible trigger is this machine's own testing: the live
+wall opened and closed sessions to all fourteen cameras repeatedly today, and these units are
+already documented as the ones that mishandle session state.
+
+**Worth checking before the next overnight run**, because a night of footage with no timing in it
+is a night of footage nobody can review. The cheap first step is `stream <rtsp-url>` against a
+Reolink, which reports frame timing off the wire and will say in twenty seconds whether the camera
+or the recorder is the one at fault; a power cycle of the two units is the second.
 
 **And the check that catches it had to be got right twice.** The first version compared the
 duration before and after the metadata pass and called them equal - but an unreadable file measures

@@ -121,6 +121,74 @@ public static class SpsReader
 
     public static SpsInfo? Read(byte[] sps, bool hevc) => hevc ? ReadHevc(sps) : ReadAvc(sps);
 
+    /// <summary>
+    /// The id a parameter set declares, so a later one can replace the same one rather than being
+    /// collected alongside it.
+    ///
+    /// <para>This exists because of <c>cam-17</c>, which emits an SPS carrying two varying trailing
+    /// bytes - a proprietary trailer a decoder ignores. Compared byte for byte every one of those
+    /// is a new parameter set, and the recorder was keeping them all: 477,750 SPS NALs in a single
+    /// five-minute segment near the end of a twelve-hour run, and files no decoder could open. The
+    /// id is what says they are all the same SPS.</para>
+    ///
+    /// <para>Null when it cannot be read, which the caller has to treat as "keep it" rather than
+    /// "discard it" - losing a parameter set costs footage, and keeping a spare costs bytes.</para>
+    /// </summary>
+    public static int? ParameterSetId(byte[] nal, bool hevc)
+    {
+        try
+        {
+            if (hevc)
+            {
+                if (nal.Length < 3) return null;
+                var type = (nal[0] >> 1) & 0x3F;
+                var r = new BitReader(nal, skipHeaderBytes: 2);
+
+                switch (type)
+                {
+                    case 32:                        // VPS
+                        return (int)r.U(4);         // vps_video_parameter_set_id
+
+                    case 33:                        // SPS
+                        r.U(4);                     // sps_video_parameter_set_id
+                        var maxSubLayersMinus1 = (int)r.U(3);
+                        r.U1();                     // sps_temporal_id_nesting_flag
+                        SkipProfileTierLevel(r, maxSubLayersMinus1);
+                        return (int)r.Ue();         // sps_seq_parameter_set_id
+
+                    case 34:                        // PPS
+                        return (int)r.Ue();         // pps_pic_parameter_set_id
+
+                    default: return null;
+                }
+            }
+
+            if (nal.Length < 2) return null;
+            var avcType = nal[0] & 0x1F;
+            var a = new BitReader(nal, skipHeaderBytes: 1);
+
+            switch (avcType)
+            {
+                case 7:                             // SPS
+                    a.U(8);                         // profile_idc
+                    a.U(8);                         // constraint flags + reserved
+                    a.U(8);                         // level_idc
+                    return (int)a.Ue();             // seq_parameter_set_id
+
+                case 8:                             // PPS
+                    return (int)a.Ue();             // pic_parameter_set_id
+
+                default: return null;
+            }
+        }
+        catch
+        {
+            // A parameter set this cannot parse is still a parameter set. Saying so honestly is
+            // the caller's cue to keep it rather than to drop it.
+            return null;
+        }
+    }
+
     // ------------------------------------------------------------------ H.264
 
     private static SpsInfo? ReadAvc(byte[] sps)
@@ -256,7 +324,7 @@ public static class SpsReader
     /// always use a single sub-layer, but skipping this wrongly silently corrupts the width
     /// and height that follow.
     /// </summary>
-    private static void SkipProfileTierLevel(BitReader r, int maxSubLayersMinus1)
+    internal static void SkipProfileTierLevel(BitReader r, int maxSubLayersMinus1)
     {
         r.U(8);                     // profile_space, tier_flag, profile_idc
         for (var i = 0; i < 4; i++) r.U(8);      // profile_compatibility_flags

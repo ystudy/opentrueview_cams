@@ -34,6 +34,10 @@ public sealed class H265Depacketiser : DepacketiserBase
         return t is NalVps or NalSps or NalPps;
     }
 
+    protected override bool IsHevc => true;
+
+    protected override int NalType(byte[] nal) => nal.Length > 0 ? TypeOf(nal[0]) : -1;
+
     protected override void Split(ReadOnlySpan<byte> payload, List<byte[]> output)
     {
         if (payload.Length < 2) return;

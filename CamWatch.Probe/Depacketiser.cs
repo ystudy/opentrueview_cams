@@ -33,6 +33,7 @@ public abstract class DepacketiserBase : IDepacketiser
 
     private readonly List<byte[]> _pending = [];
     private readonly List<byte[]> _paramSets = [];
+    private readonly List<long> _paramKeys = [];
     private readonly MemoryStream _fragment = new();
 
     private bool _fragmentActive;
@@ -116,11 +117,82 @@ public abstract class DepacketiserBase : IDepacketiser
         return new EncodedFrame(data, isKey, when, timestamp);
     }
 
+    /// <summary>Whether this codec's NALs are HEVC, for the id parser.</summary>
+    protected abstract bool IsHevc { get; }
+
+    /// <summary>The NAL type, used with the parameter set id to tell one from another.</summary>
+    protected abstract int NalType(byte[] nal);
+
+    /// <summary>
+    /// A hard ceiling on the collection, whatever any camera does. Far above the three or four a
+    /// real stream uses, and low enough that nothing here can grow without bound again.
+    /// </summary>
+    private const int MaxParameterSets = 32;
+
+    /// <summary>
+    /// Remembers a parameter set, replacing the one it supersedes.
+    ///
+    /// <para><b>Keyed on what the parameter set says it is, not on its bytes.</b> This used to keep
+    /// every byte-wise distinct set, on the reasoning that cameras repeat the same ones on every
+    /// keyframe and duplicates should be dropped. That is true of thirteen of the fourteen cameras
+    /// here. <c>cam-17</c> emits an SPS with two varying trailing bytes - a proprietary trailer a
+    /// decoder ignores - so every single one looked new, the collection grew for the life of the
+    /// process, and the whole of it was prepended to every keyframe. Measured on that camera:
+    /// <b>477,750 SPS NALs in one five-minute segment</b> against 5,925 actual pictures, segments
+    /// that grew from 1.49 MB to 8.24 MB in a day, and files FFmpeg could not read at all. Growth
+    /// is quadratic in run length, so a 150-second test can never show it and a twelve-hour one
+    /// buries the camera.</para>
+    ///
+    /// <para>Replacing rather than accumulating means the init segment carries whichever set was
+    /// current when the segment opened. For a trailer a decoder ignores that is exactly right. For
+    /// a camera that genuinely changed its SPS mid-segment it would matter - but a real change of
+    /// that kind is a change of picture size, which is a bigger problem than this and which the
+    /// keyframe-aligned segment cut already breaks on.</para>
+    ///
+    /// <para>An unparseable id keeps the set rather than discarding it: losing a parameter set
+    /// costs footage, keeping a spare costs bytes, and only one of those is recoverable.</para>
+    /// </summary>
     private void AddParameterSet(byte[] nal)
     {
-        // Cameras repeat their parameter sets on every keyframe; only keep distinct ones.
-        if (_paramSets.Any(p => p.AsSpan().SequenceEqual(nal))) return;
+        var key = Key(nal);
+
+        for (var i = 0; i < _paramSets.Count; i++)
+        {
+            if (_paramKeys[i] != key) continue;
+
+            // Same parameter set, byte-identical: the ordinary case, on every keyframe.
+            if (_paramSets[i].AsSpan().SequenceEqual(nal)) return;
+
+            _paramSets[i] = nal;
+            return;
+        }
+
+        // An id this cannot read is stored under a key of its own, so two unparseable sets do not
+        // silently replace one another.
+        if (_paramSets.Count >= MaxParameterSets)
+        {
+            _paramSets.RemoveAt(0);
+            _paramKeys.RemoveAt(0);
+        }
+
         _paramSets.Add(nal);
+        _paramKeys.Add(key);
+    }
+
+    /// <summary>
+    /// Identity of a parameter set: its NAL type and the id it declares. Where the id will not
+    /// parse, the bytes stand in for it, which keeps the old behaviour for that one set without
+    /// letting it grow past the ceiling above.
+    /// </summary>
+    private long Key(byte[] nal)
+    {
+        var type = NalType(nal);
+
+        if (SpsReader.ParameterSetId(nal, IsHevc) is { } id) return ((long)type << 32) | (uint)id;
+
+        var hash = new System.HashCode();
+        hash.AddBytes(nal);
+        return ((long)type << 32) | (uint)hash.ToHashCode() | 0x8000_0000L;
     }
 
     // --- fragment reassembly helpers, used by both codecs ---
