@@ -104,6 +104,7 @@ public static class EventLog
     public const string CameraRemoved = "camera-removed";
     public const string CameraPasswordSet = "camera-password-set";
     public const string CameraTuned = "camera-tuned";
+    public const string CamerasReordered = "cameras-reordered";
 
     public const string WebStarted = "web-started";
     public const string CertificateReplaced = "certificate-replaced";

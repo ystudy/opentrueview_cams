@@ -68,6 +68,7 @@ public static class SelfTest
         ConfigSurvivesARoundTrip();
         OverridesBeatDefaultsAndDefaultsBeatNothing();
         SecretsRoundTrip();
+        OneListIsTheOrderEverySurfaceShows();
 
         Console.WriteLine("\n== Camera clocks ==\n");
 
@@ -1936,6 +1937,53 @@ public static class SelfTest
 
         Check("and a camera with no host has no link",
             CameraWeb.UrlFor(new CameraConfig { Id = "cam-1" }) is null);
+    }
+
+    /// <summary>
+    /// The running order, which every surface reads from one list.
+    ///
+    /// <para>There is no position field on purpose - the list already had an order and every page
+    /// already rendered it, so the only thing missing was a way to change it. A second source of
+    /// truth about the same thing is a second source of truth that eventually disagrees, most
+    /// obviously after a camera is removed.</para>
+    /// </summary>
+    private static void OneListIsTheOrderEverySurfaceShows()
+    {
+        var config = new CamWatchConfig
+        {
+            Cameras = new[] { "a", "b", "c", "d" }
+                .Select(id => new CameraConfig { Id = id, Host = "10.0.0.1" }).ToList()
+        };
+
+        Check("a full order is taken as given",
+            Ids(config.Reorder(["d", "c", "b", "a"])) == "d,c,b,a");
+
+        // A caller moving one camera should not have to enumerate the fleet correctly to do it -
+        // a caller that had to would eventually drop one, and dropping one silently loses a
+        // camera from every page at once.
+        Check("a partial order is a prefix, and the rest keep their places",
+            Ids(config.Reorder(["c"])) == "c,a,b,d");
+
+        Check("an id that is not configured is ignored rather than refused",
+            Ids(config.Reorder(["z", "b"])) == "b,a,c,d");
+
+        // A repeat would otherwise duplicate the camera, which is then saved twice and recorded
+        // from twice - two recorders on one camera, from a typo in a request body.
+        Check("a repeated id does not duplicate a camera",
+            Ids(config.Reorder(["b", "b", "a"])) == "b,a,c,d" && config.Reorder(["b", "b"]).Cameras.Count == 4);
+
+        Check("moving to the front", Ids(config.MoveCamera(config.Cameras[2], 1)) == "c,a,b,d");
+        Check("moving to the end", Ids(config.MoveCamera(config.Cameras[0], 4)) == "b,c,d,a");
+        Check("moving one place", Ids(config.MoveCamera(config.Cameras[0], 2)) == "b,a,c,d");
+
+        // Off either end is clamped rather than thrown: this arrives from a text field and from a
+        // command line, and refusing 0 or 99 would be a worse answer than "first" and "last".
+        Check("a position off the front is clamped", Ids(config.MoveCamera(config.Cameras[3], -5)) == "d,a,b,c");
+        Check("and off the end", Ids(config.MoveCamera(config.Cameras[0], 99)) == "b,c,d,a");
+
+        Check("nothing is lost or gained by any of it", config.MoveCamera(config.Cameras[0], 3).Cameras.Count == 4);
+
+        static string Ids(CamWatchConfig c) => string.Join(',', c.Cameras.Select(x => x.Id));
     }
 
     // ------------------------------------------------------------------ machine state

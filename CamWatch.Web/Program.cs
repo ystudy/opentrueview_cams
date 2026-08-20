@@ -862,6 +862,33 @@ app.MapPost("/api/cameras", async (CameraAdd add, HttpContext http, Cancellation
     });
 }).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
+/// The order every surface shows the fleet in.
+///
+/// One list, moved rather than numbered - see CamWatchConfig.Cameras for why there is no position
+/// field. Takes the ids in the order wanted; anything left out keeps its relative place after
+/// them, so a page that sends only the two rows it swapped is as valid as one that sends all
+/// fourteen, and a stale page naming a camera somebody has just removed reorders the rest instead
+/// of failing.
+app.MapPost("/api/cameras/order", (CameraOrder order, HttpContext http) =>
+{
+    var config = CamWatchConfig.Load();
+    if (order.Ids is not { Length: > 0 })
+        return Results.BadRequest(new { errors = new[] { "Give the camera ids in the order you want." } });
+
+    var before = config.Cameras.Select(c => c.Id).ToList();
+    var updated = config.Reorder(order.Ids);
+    var after = updated.Cameras.Select(c => c.Id).ToList();
+
+    if (before.SequenceEqual(after)) return Results.Ok(new { saved = false, order = after });
+
+    updated.Save();
+
+    EventLog.Write(EventLog.CamerasReordered, CamWatch.Web.Auth.ActorOf(http), null,
+        string.Join(", ", after));
+
+    return Results.Ok(new { saved = true, order = after });
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
+
 /// Forgets a camera. Deliberately leaves its footage alone.
 ///
 /// Retention already works this way - it will not touch a directory whose camera is not
@@ -1069,6 +1096,9 @@ record CameraUpdate(
 record PasswordUpdate(string Password, bool MachineScope);
 
 record CameraAdd(string Host, string? Username, string? Password, string? Name, bool MachineScope);
+
+/// The fleet in the order it should be shown. A partial list is a prefix - see the endpoint.
+record CameraOrder(string[]? Ids);
 
 record EncoderUpdate(
     bool Substream, int? Fps, int? Gop, bool GopAuto, int? Bitrate, bool Apply, bool Verify);

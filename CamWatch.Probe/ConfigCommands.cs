@@ -31,6 +31,7 @@ public static class ConfigCommands
             "disable" => SetEnabled(Need(rest, 2, "camera"), false),
             "passwd" => Passwd(Need(rest, 2, "camera"), Opt(rest, 3), flags),
             "set" => Set(rest.Skip(2).ToList()),
+            "order" => Order(rest.Skip(2).ToList()),
             "rescan" => await RescanAsync(Opt(rest, 2) ?? "all", ct),
             "tune" => await TuneAsync(Opt(rest, 2) ?? "all", flags, ct),
             "check" => await CheckAsync(Opt(rest, 2), flags, ct),
@@ -57,6 +58,7 @@ public static class ConfigCommands
           config set <camera> <key> <value>     per-camera setting, e.g. gate preRoll 15
           config passwd <camera> [pass]         re-enter a camera's password  [--machine]
           config enable|disable <camera>        take a camera in or out of service
+          config order <camera> <n>             move a camera in the running order the pages use
           config remove <camera>                forget a camera
           config rescan [camera|all]            re-read profiles after changing camera settings
           config tune <camera|all> [--gop auto] [--fps N] [--bitrate N] [--stream main|sub]
@@ -243,12 +245,18 @@ public static class ConfigCommands
         }
 
         Console.WriteLine($"{config.Cameras.Count} camera(s) in {CamWatchConfig.ResolvePath()}\n");
-        Console.WriteLine($"  {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-22} {"SUB (continuous)",-20} EVENTS");
+Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-22} {"SUB (continuous)",-20} EVENTS");
 
         double contMbps = 0;
 
-        foreach (var c in config.Cameras.OrderBy(c => c.Id))
+        // Not sorted. The list order *is* the display order, everywhere - see CamWatchConfig.Cameras.
+        // This line used to order by id, which made the CLI disagree with all five other surfaces
+        // the moment anybody renamed a camera or reached cam-10.
+        var position = 0;
+
+        foreach (var c in config.Cameras)
         {
+            position++;
             var mark = c.Enabled ? " " : "-";
             var rec = c.Record is null ? "(none)" : $"{c.Record.Width}x{c.Record.Height} {c.Record.Codec}";
 
@@ -261,7 +269,7 @@ public static class ConfigCommands
 
             if (c.Enabled && on && c.View is not null) contMbps += EstimateMbps(c.View);
 
-            Console.WriteLine($"{mark} {c.Id,-14} {Trim(c.Name, 24),-24} {c.Host,-16} {rec,-22} {view,-20} {ev}");
+            Console.WriteLine($"{mark}{position,2} {c.Id,-14} {Trim(c.Name, 24),-24} {c.Host,-16} {rec,-22} {view,-20} {ev}");
         }
 
         var disabled = config.Cameras.Count(c => !c.Enabled);
@@ -383,6 +391,60 @@ public static class ConfigCommands
 
         Console.WriteLine($"Removed '{cam.Id}' ({cam.Host}).");
         Console.WriteLine("Its recorded clips were left alone - delete them from disk if that is what you meant.");
+        return 0;
+    }
+
+    /// <summary>
+    /// Moves a camera in the running order.
+    ///
+    /// <para>The order the fleet appears in was, until now, the order it was added - which for a
+    /// property is an accident of the installer's afternoon rather than anything a person would
+    /// choose. The wall, the archive, the review picker and the health page all read the same
+    /// list, so moving one entry moves it everywhere; that is the whole point, and it is why the
+    /// order lives in the config rather than in a page.</para>
+    /// </summary>
+    private static int Order(List<string> words)
+    {
+        var config = CamWatchConfig.Load();
+
+        if (words.Count == 0)
+        {
+            Console.WriteLine($"\nThe running order in {CamWatchConfig.ResolvePath()}:\n");
+
+            var n = 0;
+            foreach (var c in config.Cameras)
+                Console.WriteLine($"  {++n,2}  {c.Id,-14}  {Trim(c.Name, 30)}");
+
+            Console.WriteLine("""
+
+                  This is the order the wall, the archive, the review picker and the health page
+                  all show. To change it:
+
+                    config order <camera> <n>      put that camera at position n
+
+                """);
+            return 0;
+        }
+
+        if (config.Find(words[0]) is not { } camera) return NotFound(config, words[0]);
+
+        if (words.Count < 2 || !int.TryParse(words[1], out var position))
+        {
+            Console.Error.WriteLine($"Where to? 'config order {camera.Id} 1' puts it first, " +
+                                    $"'config order {camera.Id} {config.Cameras.Count}' puts it last.");
+            return 2;
+        }
+
+        var was = config.Cameras.IndexOf(camera) + 1;
+        config.MoveCamera(camera, position).Save();
+
+        var now = CamWatchConfig.Load().Cameras.FindIndex(c => c.Id == camera.Id) + 1;
+
+        Console.WriteLine(was == now
+            ? $"'{camera.Id}' was already at {now}."
+            : $"'{camera.Id}' moved from {was} to {now} of {config.Cameras.Count}.");
+
+        Console.WriteLine("The wall, the archive, the review picker and the health page all follow this.");
         return 0;
     }
 

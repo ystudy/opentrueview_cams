@@ -208,7 +208,59 @@ public sealed record CamWatchConfig
         SegmentMinutes = 5
     };
 
+    /// <summary>
+    /// The fleet, <b>in the order it should be shown in</b>.
+    ///
+    /// <para>There is deliberately no separate position field. The list already had an order -
+    /// the order cameras were added - and every surface already rendered them that way; the only
+    /// thing missing was a way to change it, so <see cref="Reorder"/> moves entries rather than
+    /// numbering them. A position field would be a second source of truth about the same thing,
+    /// and the two would eventually disagree after a remove.</para>
+    ///
+    /// <para>The corollary is that <b>nothing may re-sort this</b>. A sort that lives in one
+    /// page's JavaScript is a sort order that disagrees with the other five surfaces, which is the
+    /// failure this was asked to fix. <c>config list</c> was doing exactly that - ordering by id -
+    /// and stopped on 2026-08-20.</para>
+    /// </summary>
     public List<CameraConfig> Cameras { get; init; } = [];
+
+    /// <summary>
+    /// Puts the named cameras at the front, in the order given, and keeps everything else in the
+    /// order it already had.
+    ///
+    /// <para>Takes a partial list on purpose. The settings page sends every id, but a command
+    /// line moving one camera sends one, and a caller that had to enumerate the whole fleet
+    /// correctly in order to move a single entry would be a caller that eventually drops one.
+    /// Ids not configured are ignored rather than refused, for the same reason: a stale page
+    /// posting a camera somebody has just removed should reorder the rest, not fail.</para>
+    /// </summary>
+    public CamWatchConfig Reorder(IEnumerable<string> ids)
+    {
+        var wanted = new List<CameraConfig>();
+
+        foreach (var id in ids)
+        {
+            var camera = Find(id);
+
+            // Distinct on identity: an id repeated in the request must not duplicate a camera,
+            // which would then be saved twice and recorded from twice.
+            if (camera is not null && !wanted.Contains(camera)) wanted.Add(camera);
+        }
+
+        wanted.AddRange(Cameras.Where(c => !wanted.Contains(c)));
+
+        return this with { Cameras = wanted };
+    }
+
+    /// <summary>Moves one camera to a 1-based position, leaving the relative order of the rest alone.</summary>
+    public CamWatchConfig MoveCamera(CameraConfig camera, int position)
+    {
+        var rest = Cameras.Where(c => c != camera).ToList();
+        var at = Math.Clamp(position - 1, 0, rest.Count);
+
+        rest.Insert(at, camera);
+        return this with { Cameras = rest };
+    }
 
     // ------------------------------------------------------------------ resolution
 

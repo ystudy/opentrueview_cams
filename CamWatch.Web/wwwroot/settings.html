@@ -132,6 +132,11 @@
   details.cam summary{padding:.75rem 1rem;cursor:pointer;display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;
                       list-style:none}
   details.cam summary::-webkit-details-marker{display:none}
+  .movers{display:flex;flex-direction:column;gap:1px}
+  button.move{font:inherit;font-size:.62rem;line-height:1;padding:.12rem .3rem;cursor:pointer;
+              border:1px solid var(--line);background:var(--surface-2);color:var(--muted);border-radius:3px}
+  button.move:hover:not(:disabled){color:var(--confirmed);border-color:var(--confirmed)}
+  button.move:disabled{opacity:.3;cursor:default}
   .cid{font-family:"IBM Plex Mono",monospace;font-weight:600;font-size:.85rem;min-width:5rem}
   .cname{flex:1 1 12ch;font-size:.88rem}
   .cmeta{font-family:"IBM Plex Mono",monospace;font-size:.72rem;color:var(--muted)}
@@ -300,6 +305,13 @@
           camera, under <b>On the camera</b> &mdash; they are written to the camera itself and then
           checked against what it actually streams.
         </p>
+        <p class="hint">
+          The <b>&uarr; &darr;</b> arrows set the running order, and it is not a preference of this
+          page: the wall, the archive, the review picker, the health page and <code>config list</code>
+          all show the fleet in this one order. Until now it was the order cameras were added, which
+          is an accident of the installer's afternoon.
+        </p>
+        <div id="ordermsg"></div>
       </div>
       <div class="cams" id="cams"></div>
 
@@ -554,14 +566,52 @@ function renderEstimate() {
     </table>`;
 }
 
+/// Moves a camera one place, and saves the whole order.
+///
+/// The list order *is* the display order everywhere — the wall, the archive, the review picker,
+/// the health page and `config list` all read the same list — so this is not a preference of this
+/// page. It sends the complete order rather than "swap these two" so that a page which is one
+/// change behind cannot reorder around a camera somebody has just removed.
+async function move(id, direction) {
+  const ids = S.cameras.map(c => c.id);
+  const at = ids.indexOf(id);
+  const to = direction === 'up' ? at - 1 : at + 1;
+  if (at < 0 || to < 0 || to >= ids.length) return;
+
+  [ids[at], ids[to]] = [ids[to], ids[at]];
+
+  const r = await fetch('/api/cameras/order', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids })
+  });
+
+  const note = $('#ordermsg');
+
+  if (!r.ok) {
+    note.innerHTML = msg('err', 'Could not save the order.');
+    return;
+  }
+
+  // Re-read rather than reorder the local copy, so what is on screen is what was actually
+  // stored - the same rule the rest of this page follows after every save.
+  await boot();
+
+  note.innerHTML = msg('ok', `Moved <b>${esc(id)}</b>. The wall, the archive, the review picker ` +
+                             `and the health page all follow this.`);
+  setTimeout(() => note.innerHTML = '', 4000);
+}
+
 function renderCameras() {
   $('#camcount').textContent = `Per-camera overrides · ${S.cameras.length} cameras`;
 
-  $('#cams').innerHTML = S.cameras.map(c => {
+  $('#cams').innerHTML = S.cameras.map((c, i) => {
     const t = c.tuning || {};
     const rec = c.record ? `${c.record.width}×${c.record.height} ${c.record.codec}` : 'no stream';
     return `<details class="cam" data-id="${c.id}">
       <summary>
+        <span class="movers">
+          <button class="move" data-move="up"   title="Move up"   ${i === 0 ? "disabled" : ""}>&uarr;</button>
+          <button class="move" data-move="down" title="Move down" ${i === S.cameras.length - 1 ? "disabled" : ""}>&darr;</button>
+        </span>
         <span class="cid">${c.id}</span>
         <span class="cname">${esc(c.name)}</span>
         <span class="cmeta">${rec}</span>
@@ -671,6 +721,10 @@ function renderCameras() {
   }).join('');
 
   document.querySelectorAll('details.cam').forEach(d => {
+    // On the summary row, so clicking one must not also toggle the panel open.
+    for (const b of d.querySelectorAll('.move'))
+      b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); move(d.dataset.id, b.dataset.move); });
+
     d.querySelector('[data-save]').addEventListener('click', () => saveCamera(d));
     d.querySelector('[data-passwd]').addEventListener('click', () => savePassword(d));
     d.querySelector('[data-remove]').addEventListener('click', () => removeCamera(d));

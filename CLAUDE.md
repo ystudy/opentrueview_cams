@@ -14,14 +14,14 @@ Two deliverables:
 Last updated **2026-08-20**, at the end of the day that followed the first overnight soak.
 Everything below this section is the accumulated detail; this is the state of play.
 
-**Seventeen commits since the soak.** Eight were features and each has its own section: **legal
+**Eighteen commits since the soak.** Nine were features and each has its own section: **legal
 hold**, **user management** (the last High item on the backlog), **export to MP4** (the top Medium
 one), **HTTPS** — which was not on the backlog at all, and was the last technical reason the wall
 could not go on the property network — and **the event log**, which was the last item blocked on
-something else rather than on priority. Three more came off the backlog in one afternoon after
-that: **a link to each camera's own web UI**, **machine state**, and a fix for the first fault the
-event log caught — itself. The rest were findings, and two of them are faults the soak set up and
-this day's work walked into:
+something else rather than on priority. Four more came off the backlog in one afternoon after that:
+**a link to each camera's own web UI**, **machine state**, **the running order the wall shows**,
+and a fix for the first fault the event log caught — itself. The rest were findings, and two of
+them are faults the soak set up and this day's work walked into:
 
 - **`cam-17`'s parameter sets were growing without bound** — 6,600 copies of the same SPS by the
   end of the soak, and files FFmpeg could not join. Found by exporting from it. Fixed.
@@ -79,7 +79,8 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **HTTPS** | **`--urls https://...` and the certificate makes itself — fingerprint verified against the live socket, and plain HTTP off loopback is now refused** |
 | **What was done, and by whom** | **`log` and `/log.html` — sign-ins, holds, exports, and every change to the site; a run of refused sign-ins is called out rather than left to be spotted** |
 | **What the host is doing** | **`machine` and `/machine.html` — CPU, memory, handles, threads, ffmpeg and RTSP sessions per camera, sampled every 10s and kept for an hour** |
-| Self-test | **296 checks, all passing** — `dotnet run -- selftest` |
+| **The running order** | **`config order` and arrows on the settings page — one list, and the wall, archive, review picker, health page and CLI all follow it** |
+| Self-test | **306 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -243,14 +244,19 @@ What remains on the backlog is genuinely a wish-list rather than a blocker.
     HTTP. See "What this machine is doing". Also two smaller ones off the backlog the same day:
     the **event log** (item 12) and a **link to each camera's own web UI**.
 
+14. ~~Sort the cameras on the wall.~~ **Done 2026-08-20** - `config order`, and arrows on the
+    settings page. The backlog asked for "a position or group per camera"; the answer was neither,
+    because the list already had an order and the only thing missing was a way to change it. It
+    also found that `config list` had been re-sorting by id all along, which is exactly the
+    disagreement between surfaces the item was raised about. See the backlog entry.
+
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
-site gave them. That list is the product; the thirteen items above are the next moves.
+site gave them. That list is the product; the fourteen items above are the next moves.
 
 **What is left to build is now one large thing and a wish-list.** The only substantial feature
-outstanding is **the ONNX tier** (next-step 5). Everything else on the backlog is small, and the
-three items nearest the top of it are: **sort the cameras on the wall**, **storage usage graphed**
-(which `StorageUsage` and `retention --drill` already have all the numbers for), and **a calendar
-for finding a moment** on the review page.
+outstanding is **the ONNX tier** (next-step 5). Everything else on the backlog is small; the two
+nearest the top are **storage usage graphed** - which `StorageUsage` and `retention --drill`
+already have every number for - and **a calendar for finding a moment** on the review page.
 
 **How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
 http://127.0.0.1:5087, which will offer to create the first administrator because none exists yet;
@@ -385,10 +391,43 @@ so hardware acceleration would cost more in setup than it saves; and `FrameServe
 runs of frames out of 4K HEVC for review and measures **377 ms for a single frame** at 960 px.
 That second one is the whole of the case.
 
+~~**Sort the cameras on the wall.**~~ **Done 2026-08-20.** `config order <camera> <n>`, and up/down
+arrows on the settings page. What follows is the case as it was made, and the answer to the
+"position or group" question it poses turned out to be **neither**.
+
 **Sort the cameras on the wall.** Currently the order is whatever order they are in
 `camwatch.json`, which is the order they were added. Wants a position or group per camera in the
 config so the wall, the review page and the archive all agree - a sort order that lives only in one
 page's JavaScript is a sort order that disagrees with the others.
+
+**There is no position field, and adding one would have been the mistake.** The list already had
+an order - the order cameras were added - and every surface already rendered them that way. The
+only thing missing was a way to *change* it. So `CamWatchConfig.Reorder` and `MoveCamera` move
+entries in the list, and the list order **is** the display order, everywhere:
+
+```
+$ config order cam-32 1
+'cam-32' moved from 14 to 1 of 14.
+The wall, the archive, the review picker and the health page all follow this.
+```
+
+A position field would be a second source of truth about the same thing, and the two would
+disagree the first time a camera was removed. The corollary is a rule with teeth: **nothing may
+re-sort that list.** One thing was — `config list` ordered by id, so the CLI already disagreed with
+the other five surfaces, invisibly on this fleet because `cam-17 … cam-45` happen to sort the same
+way and visibly the moment anybody renames one or reaches `cam-10`. It stopped, and now prints the
+position number instead.
+
+**Verified on all five surfaces at once**: moving `cam-32` up three places from the settings page
+changed `/api/settings` (the wall), `/api/clips` (the archive's camera list), the review picker,
+the health page and `config list` — because all five read the same list and none of them sorts it.
+Ten self-test checks, including the two ways a reorder request can be malformed: a **partial** list
+is a prefix rather than a truncation, so a caller moving one camera need not enumerate the fleet
+correctly, and a **repeated** id does not duplicate a camera — which would otherwise be saved twice
+and recorded from twice, two recorders on one camera from a typo in a request body.
+
+Still open, and deliberately not built: **grouping**. Fourteen tiles is a page; forty would want
+headers, and that is a different feature with a layout question in it rather than an ordering one.
 
 **Mouse-wheel zoom.** Note the precedent and the conflict: `/review.html` already binds the wheel
 to zooming the *timeline* about the cursor, so wheel-over-video and wheel-over-timeline have to be
@@ -1657,7 +1696,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **296 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **306 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1667,6 +1706,7 @@ dotnet run -- config add <host> [u] [p]    probe a camera and add it  [--name] [
 dotnet run -- config add-subnet 192.168.20 scan a /24 and add everything that answers
 dotnet run -- config list | show <cam>     what is configured
 dotnet run -- config set <key> <value>     site setting; three words for a per-camera one
+dotnet run -- config order <cam> <n>       move a camera in the order every page shows
 dotnet run -- config passwd <cam>          re-enter a password  [--machine] [--env VAR]
 dotnet run -- config rescan [cam|all]      re-read profiles after changing camera settings
 dotnet run -- config tune <cam|all> --gop auto [--apply]   write fps/GOP/bitrate to the camera
@@ -1702,7 +1742,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <host> [user] [pass]  device info, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    296 checks + pre-roll accuracy table
+dotnet run -- selftest                    306 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP and the RTP clock
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
@@ -1835,6 +1875,9 @@ argv, which is world-readable in the process list.
   to the value that happens to equal the default", and `ClipOptionsFor` is the single place
   the camera-override → site-default → built-in fallback precedence lives. Saves via temp
   file + `File.Replace`, so a crash mid-save cannot leave the site with no camera list.
+  **The camera list's order is the display order**, on every surface — `Reorder` and `MoveCamera`
+  move entries rather than numbering them, and nothing anywhere may re-sort it. See "Sort the
+  cameras on the wall" in the backlog.
 - `Secret.cs` — camera passwords, encrypted with **DPAPI reached by P/Invoke** rather than
   the `System.Security.Cryptography.ProtectedData` package, to hold the zero-NuGet line. It
   is about forty lines. Three encodings: `dpapi-user` (default), `dpapi-machine` (for a
@@ -1962,7 +2005,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 296 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 306 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
