@@ -14,15 +14,15 @@ Two deliverables:
 Last updated **2026-08-20**, at the end of the day that followed the first overnight soak.
 Everything below this section is the accumulated detail; this is the state of play.
 
-**Nineteen commits since the soak.** Ten were features and each has its own section: **legal
+**Twenty commits since the soak.** Eleven were features and each has its own section: **legal
 hold**, **user management** (the last High item on the backlog), **export to MP4** (the top Medium
 one), **HTTPS** — which was not on the backlog at all, and was the last technical reason the wall
 could not go on the property network — and **the event log**, which was the last item blocked on
-something else rather than on priority. Five more came off the backlog in one afternoon after that:
+something else rather than on priority. Six more came off the backlog in one afternoon after that:
 **a link to each camera's own web UI**, **machine state**, **the running order the wall shows**,
-**where the storage actually goes**, and a fix for the first fault the event log caught — itself.
-The rest were findings, and two of them are faults the soak set up and this day's work walked
-into:
+**where the storage actually goes**, **a calendar on the review page**, and a fix for the first
+fault the event log caught — itself. The rest were findings, and two of them are faults the soak
+set up and this day's work walked into:
 
 - **`cam-17`'s parameter sets were growing without bound** — 6,600 copies of the same SPS by the
   end of the soak, and files FFmpeg could not join. Found by exporting from it. Fixed.
@@ -82,7 +82,7 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **What the host is doing** | **`machine` and `/machine.html` — CPU, memory, handles, threads, ffmpeg and RTSP sessions per camera, sampled every 10s and kept for an hour** |
 | **The running order** | **`config order` and arrows on the settings page — one list, and the wall, archive, review picker, health page and CLI all follow it** |
 | **Where the storage goes** | **per camera on `config check` and the settings page — which found that `cam-25` alone is 24.6% of it** |
-| Self-test | **306 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **314 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -268,14 +268,18 @@ What remains on the backlog is genuinely a wish-list rather than a blocker.
     on. Its first run found `cam-25` at 24.6% of the fleet's storage - see next-step 2, which it
     rewrote.
 
+16. ~~A calendar for finding a moment.~~ **Done 2026-08-20** - a month at a time on the review
+    page, empty days greyed rather than hidden. It found a hole on the way: the day picker asked a
+    continuous-only day list, so a day with clips and no substream was invisible there while the
+    archive listed it. See the backlog entry.
+
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
-site gave them. That list is the product; the fifteen items above are the next moves.
+site gave them. That list is the product; the sixteen items above are the next moves.
 
 **What is left to build is now one large thing and a wish-list.** The only substantial feature
 outstanding is **the ONNX tier** (next-step 5). Everything else on the backlog is small; the
-nearest the top are **a calendar for finding a moment** on the review page, **webserver settings**,
-**mouse-wheel zoom** and **camera stats** (MAC address and trigger counts, the two things not
-already recorded somewhere).
+nearest the top are **webserver settings**, **mouse-wheel zoom**, **camera stats** (MAC address and
+trigger counts, the two things not already recorded somewhere) and **camera time on the footage**.
 
 **How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
 http://127.0.0.1:5087, which will offer to create the first administrator because none exists yet;
@@ -588,10 +592,49 @@ two reasons, and only the first was predicted:
 Verified on the page: fourteen links, every one built from its host, none containing `@`,
 `password` or a credential.
 
+~~**A calendar for finding a moment.**~~ **Done 2026-08-20**, and it found a real hole while it was
+being built. What follows is the case as it was made.
+
 **A calendar for finding a moment.** `/review.html` has the day timeline; what is missing is
 navigation *between* days. `ClipIndex` and `ContinuousIndex` already know exactly which days have
 footage and which have gaps, so a calendar that greys out the empty days is reading data that is
 already there.
+
+**A month at a time, empty days greyed rather than hidden.** The dropdown answers *"which day"*;
+the calendar answers *"which days is there anything at all"*, which is the question somebody has
+when they know roughly when something happened and not exactly. Empty days stay visible because
+**"there is nothing on the 14th" is itself an answer**, and on this site it is the answer retention
+will increasingly be giving. The calendar opens on the month being looked at rather than on today,
+since a reviewer has usually arrived from a clip weeks back.
+
+Each day is marked with what it has: **clips and substream**, **substream only** — the ordinary
+shape of a quiet day and the whole reason the safety net exists — or **clips only**.
+
+### The hole it found
+
+That last mark is not decorative. The day picker asked `ContinuousIndex.DaysWithFootage`, which by
+its name and by its implementation knows only about the **substream** tier. So a day with motion
+clips and no continuous segments — exactly what a day looks like when the safety net was off for
+that camera — **was absent from the picker entirely**, and its clips were unreachable from the
+review page, while `/clips.html` listed them perfectly well.
+
+That is the sharpest possible version of the failure this page exists to prevent: *footage that
+exists and cannot be found*. `FootageCalendar` walks both tiers, and `DaysWithFootage` was
+**deleted rather than left beside it** — a narrower answer under a name that reads like the right
+one is a trap for whoever reaches for it next.
+
+Two smaller things it now gets right, both pinned by the self-test:
+
+- **An empty day folder is not a day with footage.** They exist — the recorder creates the
+  directory when it opens a file, and a run stopped in its first second leaves one behind. Offering
+  it in a picker is offering an empty page.
+- **The sidecar and the thumbnail are not clips.** A clip has `.mp4.json` and `.mp4.jpg` beside it,
+  and a day that counted those would claim three times its footage. The check writes all three and
+  expects the count to be one.
+
+Verified against the live archive: fourteen cameras, two days each, and `cam-31` and `cam-32`
+correctly show 2026-08-20 as **substream only** — 50 segments, no clips, which is what those two
+quiet Reolinks actually did.
 
 **Camera stats: bitrate, triggers, fps, resolution, codec, IP, MAC, name.** Most of it is already
 pinned in `camwatch.json` - codec, resolution, frame rate, GOP and bitrate are all recorded per
@@ -1764,7 +1807,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **306 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **314 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1810,7 +1853,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <host> [user] [pass]  device info, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    306 checks + pre-roll accuracy table
+dotnet run -- selftest                    314 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP and the RTP clock
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
@@ -2075,7 +2118,11 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 306 checks; should still become a real test project. Now covers the event
+- `FootageCalendar.cs` - which days a camera has footage for, and which tier. Replaced a
+  continuous-only day list that made a day with clips and no substream invisible in the review
+  page's picker - footage that exists and cannot be found, which is the one thing that page is for.
+  The old method was deleted rather than left beside it.
+- `SelfTest.cs` — 314 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the

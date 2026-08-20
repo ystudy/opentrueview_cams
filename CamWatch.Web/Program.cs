@@ -338,17 +338,33 @@ app.MapGet("/api/clips/video", (string id) =>
 // because that is exactly one directory on disk.
 
 /// Which days this camera has continuous footage for, so the page never offers an empty day.
-app.MapGet("/api/continuous/days", (string camera) =>
+/// Which days this camera has footage for, and what kind.
+///
+/// Replaced /api/continuous/days, which knew only about the substream tier - so a day with motion
+/// clips and no continuous segments was invisible in the day picker and its clips unreachable from
+/// the review page, even though the archive listed them. Footage that exists and cannot be found
+/// is the one thing this page exists to prevent.
+app.MapGet("/api/footage/days", (string camera) =>
 {
     if (!CamWatchConfig.Exists()) return Results.NotFound();
 
     var config = CamWatchConfig.Load();
     if (config.Find(camera) is not { } cam) return Results.NotFound(new { errors = new[] { $"No camera '{camera}'." } });
 
+    var days = FootageCalendar.For(config, cam.Id);
+
     return Results.Ok(new
     {
         camera = cam.Id,
-        days = ContinuousIndex.DaysWithFootage(config, cam.Id).Select(d => d.ToString("yyyy-MM-dd"))
+        days = days.Select(d => new
+        {
+            day = d.Day.ToString("yyyy-MM-dd"),
+            d.Clips,
+            d.Segments,
+            gb = Math.Round(d.Bytes / 1e9, 2),
+            d.ClipsOnly,
+            d.ContinuousOnly
+        })
     });
 }).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 

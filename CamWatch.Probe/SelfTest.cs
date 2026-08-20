@@ -131,6 +131,7 @@ public static class SelfTest
 
         TheArchiveListsClipsWithAndWithoutAnIndexEntry();
         TheTimelineMeasuresSegmentsAndKeepsTheGaps();
+        ADayWithClipsAndNoSubstreamIsStillADayWithFootage();
         StorageIsMeasuredAgainstRecordingTimeNotTheCalendar();
 
         Console.WriteLine("\n== Pre-roll accuracy vs keyframe interval ==\n");
@@ -959,7 +960,7 @@ public static class SelfTest
                 $"{(segments[2].Started - segments[1].Ended).TotalMinutes:0.#} minutes");
 
             Check("the day is offered because it has footage",
-                ContinuousIndex.DaysWithFootage(config, "cam-32").Contains(day));
+                FootageCalendar.For(config, "cam-32").Any(d => d.Day == day));
 
             Check("a segment is addressable by a stable id",
                 ContinuousIndex.Find(config, segments[0].Id)?.Path == segments[0].Path, segments[0].Id);
@@ -1984,6 +1985,88 @@ public static class SelfTest
         Check("nothing is lost or gained by any of it", config.MoveCamera(config.Cameras[0], 3).Cameras.Count == 4);
 
         static string Ids(CamWatchConfig c) => string.Join(',', c.Cameras.Select(x => x.Id));
+    }
+
+    /// <summary>
+    /// Which days a camera has footage for, which is what the review page's day picker offers.
+    ///
+    /// <para>The picker used to ask a continuous-only day list, which knew
+    /// only about the substream tier - so a day with motion clips and no continuous segments was
+    /// <b>absent from the picker entirely</b> and its clips unreachable from the review page,
+    /// while the archive listed them perfectly well. Footage that exists and cannot be found is
+    /// the one failure this page exists to prevent, so the clips-only day is the check that
+    /// matters most here.</para>
+    /// </summary>
+    private static void ADayWithClipsAndNoSubstreamIsStillADayWithFootage()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new CamWatchConfig
+            {
+                Storage = new StorageOptions { Root = root },
+                Cameras = [new CameraConfig { Id = "cam-1", Host = "10.0.0.1" }]
+            };
+
+            Both("2026-08-19", clips: 4, segments: 12);   // an ordinary day
+            Day("2026-08-18", clips: 3, segments: 0);     // clips, and the safety net was off
+            Day("2026-08-17", clips: 0, segments: 9);     // quiet: the net ran and nothing fired
+            Day("2026-08-16", clips: 0, segments: 0);     // a folder the recorder opened and left
+
+            var days = FootageCalendar.For(config, "cam-1");
+
+            Check("every day that has anything is offered", days.Count == 3);
+            Check("newest first, which is how the picker reads", days[0].Day.Day == 19);
+
+            Check("a day with clips and no substream is not invisible",
+                days.Any(d => d.Day.Day == 18 && d is { Clips: 3, Segments: 0, ClipsOnly: true }));
+
+            Check("a quiet day is a day - the safety net ran and nothing triggered",
+                days.Any(d => d.Day.Day == 17 && d is { Clips: 0, Segments: 9, ContinuousOnly: true }));
+
+            Check("but an empty day folder is not, because offering it offers an empty page",
+                days.All(d => d.Day.Day != 16));
+
+            Check("the two tiers are counted separately and not double-counted",
+                days.First(d => d.Day.Day == 19) is { Clips: 4, Segments: 12 });
+
+            Check("a camera that is not configured has no days",
+                FootageCalendar.For(config, "cam-nope").Count == 0);
+
+            Check("and neither does a root that is not there",
+                FootageCalendar.For(config with { Storage = new StorageOptions { Root = root + "-gone" } },
+                    "cam-1").Count == 0);
+
+            void Day(string date, int clips, int segments)
+            {
+                var dir = Path.Combine(root, "cam-1", date);
+                Directory.CreateDirectory(dir);
+
+                for (var i = 0; i < clips; i++)
+                {
+                    // Written with the sidecar and thumbnail that really sit beside a clip, so a
+                    // pattern that over-matched them would be caught here rather than by somebody
+                    // wondering why a day claims three times its clips.
+                    var clip = Path.Combine(dir, $"clip-{i}.mp4");
+                    File.WriteAllText(clip, "x");
+                    File.WriteAllText(clip + ".json", "{}");
+                    File.WriteAllText(clip + ".jpg", "x");
+                }
+
+                if (segments == 0) return;
+
+                var cont = Path.Combine(dir, CamWatchConfig.ContinuousFolder);
+                Directory.CreateDirectory(cont);
+                for (var i = 0; i < segments; i++) File.WriteAllText(Path.Combine(cont, $"cont-{i}.mp4"), "x");
+            }
+
+            void Both(string date, int clips, int segments) => Day(date, clips, segments);
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { /* best effort */ }
+        }
     }
 
     // ------------------------------------------------------------------ machine state

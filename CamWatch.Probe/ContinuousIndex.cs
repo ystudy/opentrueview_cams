@@ -114,29 +114,6 @@ public static class ContinuousIndex
         return results;
     }
 
-    /// <summary>Which local days this camera has continuous footage for, newest first.</summary>
-    public static List<DateOnly> DaysWithFootage(CamWatchConfig config, string cameraId)
-    {
-        var days = new List<DateOnly>();
-
-        if (config.Find(cameraId) is not { } cam) return days;
-
-        var cameraDir = Path.Combine(config.Storage.Root, cam.Id);
-        if (!Directory.Exists(cameraDir)) return days;
-
-        foreach (var dayDir in Directory.EnumerateDirectories(cameraDir))
-        {
-            if (!DateOnly.TryParseExact(Path.GetFileName(dayDir), "yyyy-MM-dd", out var day)) continue;
-
-            var dir = Path.Combine(dayDir, CamWatchConfig.ContinuousFolder);
-            if (Directory.Exists(dir) && Directory.EnumerateFiles(dir, Prefix + "*.mp4").Any())
-                days.Add(day);
-        }
-
-        days.Sort((a, b) => b.CompareTo(a));
-        return days;
-    }
-
     /// <summary>
     /// Turns an id from a URL into a segment. The only place that conversion happens, exactly as
     /// <see cref="ClipIndex.Find"/> is for clips: the id arrives from a request and is therefore
