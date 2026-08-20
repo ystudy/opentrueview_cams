@@ -2104,6 +2104,24 @@ has said from the start that holding more than the written policy is a discovery
 soak changes is that the choice can now be made against a **measured** 194 GB/day instead of
 against a ceiling nobody expected to reach.
 
+### Midnight, which had never happened before
+
+At 8h18 the run crossed midnight — **the first time any CamWatch process has**, since the longest
+previous run was 150 seconds. It is the one moment that tests a decision `RunCommand` has carried
+since it was written: *directories resolve per clip and per segment, not per run*, because a
+recorder up for a month would otherwise file everything under the day it started and
+retention-by-directory would have nothing to work with.
+
+It behaved:
+
+- All fourteen cameras opened `2026-08-20` folders. First clip of the new day at **00:00:21**.
+- The segment that **straddles** midnight stays in the old day, filed by the moment it began:
+  `cont-20260819-235709.mp4` ends at 00:02:13 and the next one opens as `cont-20260820-000213.mp4`.
+  That is the right call for a tier retention deletes by whole directory — a file cannot be half
+  expired.
+- Both days appear in the review page's day list and the archive lists them separately, so nothing
+  above the tree needed to know a day had turned over.
+
 ### So the storage figures are now measured, not only predicted
 
 Both `config check` and the settings page have always shown two numbers: the continuous floor
