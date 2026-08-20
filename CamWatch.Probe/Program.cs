@@ -566,7 +566,7 @@ async Task<int> RecordAsync(string target, int seconds, string? outPath)
                 // which for some cameras is not until the first in-band keyframe.
                 if (writer is null)
                 {
-                    file = File.Create(path);
+                    file = Fmp4Writer.CreateOutput(path);
                     writer = new Fmp4Writer(file, video.Codec!, depack.ParameterSets);
 
                     if (!(writer.Width > 0 && writer.Height > 0))

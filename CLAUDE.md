@@ -1248,6 +1248,9 @@ argv, which is world-readable in the process list.
     previous interval — right to within a frame when recording, and wrong by 6x for a live
     single-frame fragment, which is why `WriteFragment` takes an optional `nextRtpTimestamp`.
     Recording never has that value; the live path holds a frame back precisely to have it.
+  - **Open the file with `Fmp4Writer.CreateOutput`, never `File.Create`.** The latter takes an
+    exclusive lock, and an exclusive lock on a file that is playable-while-being-written is the
+    one thing that can make it useless. See "The recorder was locking every file it was writing".
   - **`hvcC` copies profile_tier_level out of the SPS by offset, so emulation prevention has to
     be undone first.** It was not, until 2026-08-19, and every H.265 file written before then
     carries `60 00 00 03` for compatibility flags it should read `60 00 00 00`, shifted
@@ -1967,6 +1970,53 @@ to ask "was it able to". Every future check of this kind needs the same second q
 
 *The running soak is still on the old binary — rebuilding would have needed the recorder stopped —
 so its remaining verdicts and its closing summary will use the old wording.*
+
+### The recorder was locking every file it was writing
+
+The worst finding of the run, and one that only a long recording could produce. Pulling a
+thumbnail for a clip that had been open six minutes came back **503**, and the reason was not the
+archive:
+
+```
+ffmpeg -ss 1 -i 192_168_20_45-20260819-181414.mp4   ->  Permission denied
+cp    192_168_20_45-20260819-181414.mp4 /tmp        ->  Device or resource busy
+```
+
+`File.Create` opens with `FileShare.None`, and all three writers used it. So **while a file was
+being recorded, nothing else on the machine could read it** — not FFmpeg, not a copy, not the
+viewer. A clip stays open for up to `maxClipMinutes` (10), and a continuous segment for 5, which
+means **the most recent five minutes of every camera's footage was permanently unreadable**. An
+NVR whose one unanswerable question is *"show me what just happened"* has the priority exactly
+backwards.
+
+It also quietly threw away the reason fMP4 was chosen in the first place. This file has said since
+the writer was built that fragmented MP4 "stays playable when truncated" and that a power cut costs
+only the fragment in flight — all true of the *bytes*, and all unavailable behind an exclusive
+lock. The format was doing its job and the file handle was hiding it.
+
+Fixed with `Fmp4Writer.CreateOutput`, one place, `FileShare.Read`, used by the clip recorder, the
+continuous recorder and the `record` command. Readers see whole fragments because every fragment is
+flushed as it is written; a reader arriving mid-fragment gets the file up to the last complete one,
+which is the truncation case the format already survives.
+
+**Verified against a camera writing live**, with the recorder still holding the file open:
+
+| | Before | After |
+|---|---|---|
+| `ffmpeg -ss 3 -i <open segment>` | Permission denied | **a clean 22 KB frame of the scene** |
+| `cp <open segment>` | Device or resource busy | **541,103 bytes copied** |
+| `ffprobe` | Permission denied | **h264 640x352** |
+
+Two things follow that are worth carrying:
+
+- **The archive's in-progress entries now behave.** A clip still being recorded appears in the
+  listing with no sidecar and a length of zero, because the sidecar is written when it closes.
+  Its thumbnail used to 503 and now renders, and the clip player recovers the real duration from
+  the file. It is still worth distinguishing "recording now" from "abandoned at zero length" in
+  the UI, which the file's write time can answer without opening it.
+- **Test what a second process sees, not just what the writer did.** Everything about this
+  recorder was verified by writing files and then reading them afterwards, and the one thing that
+  never happened in 150-second runs was reading one *during*.
 
 ## Operational cautions
 

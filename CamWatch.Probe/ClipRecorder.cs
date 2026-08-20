@@ -428,7 +428,7 @@ public sealed class ClipRecorder(
                     path = Path.Combine(options.ResolveDirectory(preRoll[0].Utc),
                         $"{rtspUrl.Host.Replace('.', '_')}-{stamp}{suffix}.mp4");
 
-                    file = File.Create(path);
+                    file = Fmp4Writer.CreateOutput(path);
                     writer = new Fmp4Writer(file, video.Codec!, depack.ParameterSets);
 
                     if (writer.Width == 0 || writer.Height == 0)

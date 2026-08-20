@@ -55,6 +55,25 @@ public sealed class Fmp4Writer
         }
     }
 
+    /// <summary>
+    /// Opens a file to write fragmented MP4 into, <b>shared for reading</b>.
+    ///
+    /// <para>Use this rather than <c>File.Create</c>, which opens with <c>FileShare.None</c> and
+    /// throws away the main property this format was chosen for. fMP4 stays playable while it is
+    /// being written; an exclusive lock means nothing on the machine can find that out. Measured
+    /// during the first soak: FFmpeg, a file copy and the web viewer were all refused with
+    /// "permission denied" on a clip that had been recording for six minutes, and on the
+    /// continuous segment of every camera - which is always the most recent five minutes of
+    /// footage the site has. So "show me what just happened", the request an NVR exists to
+    /// answer, was the one request that could not be served.</para>
+    ///
+    /// <para>Readers see whole fragments and nothing else, because every fragment is flushed as
+    /// it is written. A reader that arrives mid-fragment gets the file up to the last complete
+    /// one, which is exactly the truncation case this format already survives.</para>
+    /// </summary>
+    public static FileStream CreateOutput(string path) =>
+        new(path, FileMode.Create, FileAccess.Write, FileShare.Read);
+
     // ------------------------------------------------------------ init segment
 
     public void WriteInitSegment()
