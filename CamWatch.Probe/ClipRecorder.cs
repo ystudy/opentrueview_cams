@@ -127,6 +127,13 @@ public sealed class ClipRecorder(
     /// </summary>
     public event Action? OnvifTriggered;
 
+    /// <summary>
+    /// Raised when the camera's event service completes a poll. Not when it accepts a
+    /// subscription: `.17` accepts every subscription and answers no poll, and telling those two
+    /// apart is the difference between blaming a camera's detector and blaming its event service.
+    /// </summary>
+    public event Action? EventServiceAnswered;
+
     public async Task RunAsync(TimeSpan duration, CancellationToken ct = default)
     {
         using var life = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -195,6 +202,11 @@ public sealed class ClipRecorder(
                         Consider(e);
 
                     backoff = TimeSpan.FromSeconds(5);   // the subscription is genuinely working
+
+                    // Same evidence, told to the audit: a completed poll is proof the camera was
+                    // in a position to report motion, which is what separates "its detector is
+                    // decorative" from "we never got to ask it".
+                    EventServiceAnswered?.Invoke();
                 }
             }
             catch (OperationCanceledException) { }

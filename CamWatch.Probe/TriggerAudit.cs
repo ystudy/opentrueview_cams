@@ -14,6 +14,13 @@ public enum TriggerVerdict
     /// </summary>
     OnvifSilent,
 
+    /// <summary>
+    /// Things have visibly moved and the camera reported none of it - but its event service never
+    /// answered us either, so it was never in a position to report anything. A different fault
+    /// with the same symptom, and very nearly the opposite remedy.
+    /// </summary>
+    OnvifUnreachable,
+
     /// <summary>Nothing has moved at all for a long time, so there is no evidence either way.</summary>
     NothingMoved
 }
@@ -95,6 +102,21 @@ public sealed class TriggerAudit(DateTimeOffset started)
     /// <summary>A recordable event from the camera's own detector - not an ignored topic.</summary>
     public void RecordOnvif() => OnvifTriggers++;
 
+    /// <summary>
+    /// Whether the camera's event service has ever actually answered - one completed long-poll is
+    /// enough. This is the difference between the two ways of reporting nothing, and without it
+    /// the audit accuses the wrong component.
+    /// </summary>
+    public bool EventServiceAnswered { get; private set; }
+
+    /// <summary>
+    /// Called on a successful pull. Deliberately *not* on a successful subscribe: on `.17` the
+    /// subscribe succeeds and the pull is what fails, which is the whole reason the event pump's
+    /// backoff is keyed on pulls too. A subscription that is never pulled from has told us
+    /// nothing about whether the camera can report anything.
+    /// </summary>
+    public void RecordEventServiceAnswered() => EventServiceAnswered = true;
+
     /// <summary>One motion frame from the observer. Bursting happens here.</summary>
     public void RecordPixel(DateTimeOffset now)
     {
@@ -109,7 +131,8 @@ public sealed class TriggerAudit(DateTimeOffset started)
     /// </summary>
     public TriggerFinding? Assess(DateTimeOffset now)
     {
-        if (_reported is TriggerVerdict.OnvifWorks or TriggerVerdict.OnvifSilent) return null;
+        if (_reported is TriggerVerdict.OnvifWorks or TriggerVerdict.OnvifSilent
+            or TriggerVerdict.OnvifUnreachable) return null;
 
         // One recordable event is enough. A detector that has fired is real, whatever else it
         // does or does not report, so stop paying for a second opinion about it.
@@ -124,13 +147,35 @@ public sealed class TriggerAudit(DateTimeOffset started)
 
         if (PixelBursts >= BurstsNeeded)
         {
-            _reported = TriggerVerdict.OnvifSilent;
+            // Both outcomes promote the observer, because recording nothing is the worse failure
+            // either way. What differs is *what to do about it*, and that is not a detail: pin a
+            // camera whose event service was merely unreachable and its detector is masked for
+            // good, by a decision made on a night when the camera happened to be sulking. Found
+            // during the first soak, where `.17` - whose event service answers
+            // ter:BlockedThreadUpperLimit and never yields a single pull - was condemned in
+            // exactly the same words as `.21` and `.22`, which subscribed cleanly and genuinely
+            // reported nothing.
             PixelTriggersClips = true;
+
+            if (!EventServiceAnswered)
+            {
+                _reported = TriggerVerdict.OnvifUnreachable;
+
+                return new TriggerFinding(TriggerVerdict.OnvifUnreachable,
+                    $"motion was seen on {PixelBursts} separate occasions and this camera reported " +
+                    "none of it - but its event service never answered a single poll, so it was " +
+                    "never able to. Pixel detection is now cutting clips, which is a stand-in and " +
+                    "not a diagnosis: this is a camera to fix or power-cycle, and pinning " +
+                    "'motionMode pixel' would only hide it");
+            }
+
+            _reported = TriggerVerdict.OnvifSilent;
 
             return new TriggerFinding(TriggerVerdict.OnvifSilent,
                 $"motion was seen on {PixelBursts} separate occasions and this camera reported " +
-                "none of it, so its event service is advertisement without substance. Pixel " +
-                "detection is now cutting clips for the rest of this run");
+                "none of it, though its event service answered throughout, so its detector is " +
+                "advertisement without substance. Pixel detection is now cutting clips for the " +
+                "rest of this run");
         }
 
         // Nothing from either source. Said once, and only once, because it is a note about an

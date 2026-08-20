@@ -304,6 +304,13 @@ public static class RunCommand
 
             if (audit.OnvifTriggers > 0)
                 Console.WriteLine(line + $"its own detector fired {audit.OnvifTriggers}x - working");
+
+            // Two ways to have reported nothing, and only one of them is the camera's detector.
+            // Advising the pin on the other would mask a camera that merely needs fixing.
+            else if (audit.PixelTriggersClips && !audit.EventServiceAnswered)
+                Console.WriteLine(line + $"! motion seen on {audit.PixelBursts} occasion(s) and its event " +
+                                  "service never answered a poll. Fix or power-cycle the camera; do not pin " +
+                                  "pixel mode, which would hide this");
             else if (audit.PixelTriggersClips)
                 Console.WriteLine(line + $"! motion seen on {audit.PixelBursts} occasion(s), reported by the " +
                                   $"camera 0 times. Pin it: config set {plan.Cam.Id} motionMode pixel");
@@ -360,7 +367,13 @@ public static class RunCommand
             // triggers as they happen rather than reading a total off an object that will be
             // thrown away.
             void OnOnvifTrigger() => plan.Audit?.RecordOnvif();
-            if (plan.Audit is not null) recorder.OnvifTriggered += OnOnvifTrigger;
+            void OnEventServiceAnswered() => plan.Audit?.RecordEventServiceAnswered();
+
+            if (plan.Audit is not null)
+            {
+                recorder.OnvifTriggered += OnOnvifTrigger;
+                recorder.EventServiceAnswered += OnEventServiceAnswered;
+            }
 
             try
             {
@@ -369,7 +382,12 @@ public static class RunCommand
             finally
             {
                 if (plan.PixelMotion) plan.Bus.Motion -= OnBusMotion;
-                if (plan.Audit is not null) recorder.OnvifTriggered -= OnOnvifTrigger;
+
+                if (plan.Audit is not null)
+                {
+                    recorder.OnvifTriggered -= OnOnvifTrigger;
+                    recorder.EventServiceAnswered -= OnEventServiceAnswered;
+                }
 
                 tally.Clips += recorder.Clips.Count;
                 tally.Events += recorder.EventsSeen;

@@ -44,6 +44,7 @@ public static class SelfTest
 
         AWorkingDetectorEndsObservation();
         ASilentDetectorIsCaughtAndTheObserverPromoted();
+        ACameraThatNeverAnsweredIsNotAccusedOfLying();
         OneBurstIsNotEnoughToCondemnACamera();
         AVerdictIsStatedOnce();
         AQuietSceneIsNotAFault();
@@ -435,6 +436,10 @@ public static class SelfTest
         var audit = NewAudit();
         var at = Start;
 
+        // The camera's event service is answering throughout - it simply never mentions any of
+        // this. That is what makes the verdict about its detector rather than about its plumbing.
+        audit.RecordEventServiceAnswered();
+
         // Three separate occasions, well apart, none of them reported by the camera.
         for (var i = 0; i < 3; i++)
         {
@@ -450,6 +455,29 @@ public static class SelfTest
         Check("a camera that reported none of it is called out",
             finding?.Verdict == TriggerVerdict.OnvifSilent);
         Check("and pixel detection starts cutting clips", audit.PixelTriggersClips);
+        Check("and the advice is to pin pixel mode", finding?.Message.Contains("advertisement") == true);
+    }
+
+    /// <summary>
+    /// The same symptom, a different fault, and very nearly the opposite remedy - found by the
+    /// first soak, where `.17` was condemned in identical words to `.21` and `.22` despite never
+    /// having answered a single poll. Pinning pixel mode on a camera whose event service was
+    /// merely unreachable would mask its detector for good, on the strength of one bad night.
+    /// </summary>
+    private static void ACameraThatNeverAnsweredIsNotAccusedOfLying()
+    {
+        var audit = NewAudit();
+        for (var i = 0; i < 3; i++) audit.RecordPixel(Start + TimeSpan.FromMinutes(4 * i));
+
+        var finding = audit.Assess(Start + TimeSpan.FromMinutes(11));
+
+        Check("a camera whose event service never answered is a different verdict",
+            finding?.Verdict == TriggerVerdict.OnvifUnreachable);
+        Check("pixel detection still takes over, because recording nothing is worse",
+            audit.PixelTriggersClips);
+        Check("but it is named as a camera to fix, not one to pin",
+            finding?.Message.Contains("power-cycle") == true &&
+            finding?.Message.Contains("would only hide it") == true);
     }
 
     private static void OneBurstIsNotEnoughToCondemnACamera()

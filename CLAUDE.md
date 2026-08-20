@@ -39,7 +39,7 @@ shared player (~5,200 lines). **Zero NuGet dependencies**, and worth keeping tha
 | **Reviewing footage** | **`/review.html`: a day timeline over both tiers, slow motion and slow reverse, frame stepping, a time-of-day clock — and it works on all 14 cameras** |
 | Health | `/health.html` and `config check --wire`; **14 of 14 healthy** |
 | Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls |
-| Self-test | **65 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **69 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -54,8 +54,12 @@ would drift, and the one in the UI would be the one people believed.
   beside their clips, so deleting a day folder takes all three.
 - **8 of 14 cameras are at a 1.0s keyframe interval.** Six refused: the four Reolinks and
   `.45` silently ignored the write, `.27` clamped to ~1.3s. Those six need their own web UI.
-- The four Reolinks are pinned to `motionMode pixel`; the other ten are `auto`, which now audits
-  each camera's own detector against pixel detection rather than trusting it.
+- **Five cameras are pinned to `motionMode pixel`: the four Reolinks and `.45`.** The other nine
+  are `auto`, which audits each camera's own detector against pixel detection rather than
+  trusting it. `.45` was added on 2026-08-19 because the audit caught it during the soak — see
+  "The soak test"; it advertises a motion topic and has never been observed to fire one, which
+  is the same fault as the Reolinks and the same shape as its encoder accepting settings it
+  never applies.
 - **Blue Iris is still running, deliberately** — it is a development asset, not a conflict.
 
 **Next, in the order that makes sense:**
@@ -1008,7 +1012,8 @@ does not cut clips. Then:
 | Evidence | Verdict | What happens |
 |---|---|---|
 | The camera's own detector fires, ever | `OnvifWorks` | Immediately. The observer is **stood down** — nothing left to check. |
-| 3+ separate occasions of motion, none of them reported, after a 10-minute grace | `OnvifSilent` | The observer is **promoted to a trigger** for the rest of the run, and the run says what to pin. |
+| 3+ separate occasions of motion, none of them reported, after a 10-minute grace — **and its event service was answering polls throughout** | `OnvifSilent` | The observer is **promoted to a trigger** for the rest of the run, and the run says what to pin. |
+| The same, but **its event service never answered a single poll** | `OnvifUnreachable` | Observer promoted just the same, but it is named as a camera to fix rather than one to pin. Added 2026-08-19 after the soak caught `.17` being condemned for a fault it did not have. |
 | Nothing at all for 6 hours | `NothingMoved` | Said once. Not a fault — but that detector has still never been tested. |
 | Anything less | — | Keep watching, say nothing. |
 
@@ -1324,7 +1329,9 @@ argv, which is world-readable in the process list.
 - `TriggerAudit.cs` — decides at runtime whether a camera's own detector actually works, using
   pixel detection as the instrument, and promotes the observer to a trigger when the camera is
   shown to be silent. Pure and clock-injected, so the self-test can drive nine hours through it
-  in a millisecond. See "Trigger source selection".
+  in a millisecond. It distinguishes a camera that answered its polls and reported nothing from
+  one that never answered at all — the same symptom, opposite remedies, and it took a soak to
+  notice. See "Trigger source selection" and "The soak test".
 - `CameraProvision.cs` — probing a host and turning it into a camera entry, shared by `config add`
   and the settings page. Re-adding a configured camera refreshes it in place and keeps everything
   set by hand.
@@ -1340,7 +1347,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 65 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 69 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius, the trigger audit's verdicts in both directions, the archive
   listing with and without an index entry, and the continuous timeline's durations and gaps.
@@ -1855,6 +1862,111 @@ set every camera's TZ to the property's actual zone rather than the factory CST+
     the licence constraints) to turn "something moved" into "a person moved". The pixel detector
     is the seam it plugs into, and the audit is the second seam: the same "witness, then decide"
     shape works for a classifier that says the moving thing was a cat.
+
+## The soak test
+
+Started **2026-08-19 16:11** on the whole fleet — `run --for 43200`, twelve hours, all 14 cameras,
+both tiers, with a resource sample taken every minute. Until this, the longest run this project had
+ever done was **150 seconds**, and everything designed for the long run — the keepalive, the
+retention loop, the supervisor's backoff, the trigger audit's 10-minute grace and 6-hour quiet
+window — had never had one.
+
+*This section is written as the run proceeds; the findings below are timestamped so it is clear
+what has actually been observed and what has not yet had time to happen.*
+
+**What it found in the first seventeen minutes:**
+
+- **`.45`'s motion detection is advertisement without substance, and nothing knew.** The trigger
+  audit condemned it at 16:27: *"motion was seen on 3 separate occasions and this camera reported
+  none of it"*, promoted the pixel observer to a real trigger, and named the fix. **This is the
+  audit doing the exact job it was built for, on a camera nobody suspected** — and it is the fifth
+  camera on this fleet whose ONVIF motion is decorative. It fits what was already known about that
+  unit: `.45` is also the camera that accepts encoder settings over ONVIF and never applies them.
+  Pinned with `config set cam-45 motionMode pixel` after the finding.
+- **Segment rotation is exact.** 42 segments in the first 17 minutes: 3 from every one of the 14
+  cameras, on the 5-minute schedule, with no camera missing or doubling.
+- **`.17`'s event backoff is bounded at 60 s.** It re-subscribes, is refused with
+  `ter:BlockedThreadUpperLimit`, waits, repeats — around 700 futile attempts over a night, none of
+  which disturbs anything else, and it never recovers on its own. That camera needs a power cycle;
+  the recorder's job is only to not make it worse, and it does not.
+- **Memory fell rather than grew**: 535 MB at T+1min to 380 MB at T+16, as the audit stood down
+  the pixel observers on cameras whose own detectors had proved themselves. CPU 68% of one core to
+  23% for the same reason. Handles (≈615), threads (38) and TCP connections (37) flat.
+- **A one-second burst of decode noise at startup**, 277 messages across 4 of 14 cameras:
+  `non-existing PPS 0 referenced`, `PPS id out of range: 0`. The pixel observer starts feeding
+  FFmpeg the moment frames arrive rather than waiting for the first keyframe, so the decoder sees
+  a mid-GOP fragment referencing parameter sets it has not been given. Harmless — the differencer
+  has a warmup anyway and detection begins a second later — but it is noise in the log at exactly
+  the moment an operator is watching, and holding frames until the first keyframe would remove it.
+
+**Write rate:** 2.7 GB in the first 17 minutes, i.e. **~8.8 GB/hour**, against a continuous-tier
+floor of 3.1 Mbps (~1.4 GB/hour). The difference is motion clips off the main streams in daylight;
+the overnight rate is one of the things this run exists to measure.
+
+### At one hour: only 6 of 14 cameras have a working motion detector
+
+The audit had settled ten of the twelve cameras it was watching, and the fleet it describes is not
+the fleet anyone thought was there:
+
+| Verdict | Cameras | |
+|---|---|---|
+| Its own detector fired — real | `.23 .24 .26 .27 .29 .30` (6) | all Dahua-family or Hikvision-family |
+| Motion seen, camera reported none | `.17 .21 .22 .45` (4) | observer promoted to a trigger |
+| Not audited, pinned to pixel already | `.20 .25 .31 .32` (4) | the Reolinks |
+
+So **eight of fourteen cameras cannot be relied on to report their own motion**, against the four
+that were known about this morning. That is the single most valuable thing this run has produced,
+and no amount of desk reasoning would have got there: `.21` and `.22` subscribed cleanly, answered
+polls all hour, and simply never mentioned any of the motion the observer plainly saw.
+
+It also strengthens the case for the ONNX tier considerably. A person/vehicle gate built on
+camera-side classification would now be resting on six cameras, one of which is the only unit that
+classifies anything at all.
+
+**Steady state over the hour, all fourteen cameras recording both tiers:**
+
+| | T+1min | T+62min |
+|---|---|---|
+| Working set | 535 MB | **408 MB** |
+| Handles | 722 | **589** |
+| Threads | 56 | **32** |
+| TCP connections | 37 | **37** |
+| CPU | 68% of a core | **22%** |
+
+Nothing grows. Memory, handles and threads all *fell* as the audit stood down observers on the
+cameras that proved themselves, and the connection count has not moved at all — which is the
+number that would betray a session leak. Segment rotation stayed exact: **168 segments, twelve
+from every one of the fourteen cameras**, no gaps and no doubles.
+
+### The audit was accusing the wrong component, and the soak proved it
+
+`.17` was condemned in exactly the same words as `.21` and `.22` — *"this camera reported none of
+it, so its event service is advertisement without substance"* — and for `.17` that is **not what
+happened**. Its event service answers `ter:BlockedThreadUpperLimit` and had, at that point, failed
+**69 consecutive subscribe-then-poll cycles**. It never reported motion because it was never in a
+position to report anything.
+
+The verdicts are indistinguishable from the outside and their remedies are nearly opposite:
+
+- **`.21`, `.22`, `.45`** — subscribed, answered polls, reported nothing. Pin `motionMode pixel`;
+  the detector is decorative.
+- **`.17`** — never answered a poll at all. **Pinning pixel mode here would be the wrong move**:
+  it would permanently mask a detector that may be perfectly good, on the strength of one night
+  when the camera was out of threads. That camera wants a power cycle.
+
+Fixed the same evening. `TriggerAudit` now takes a `RecordEventServiceAnswered` signal, raised by
+the event pump on a **completed poll** — deliberately not on a successful subscribe, because on
+`.17` the subscribe is exactly the part that works. A fourth verdict, `OnvifUnreachable`, promotes
+the observer just the same (recording nothing is still the worse failure) but says so differently
+and withholds the advice to pin. Both paths are pinned by the self-test, which is now **69
+checks**.
+
+Worth naming the general shape, because it will recur: **an instrument that can only see one
+symptom will report one cause.** The audit measured "did this camera report motion" and had no way
+to ask "was it able to". Every future check of this kind needs the same second question.
+
+*The running soak is still on the old binary — rebuilding would have needed the recorder stopped —
+so its remaining verdicts and its closing summary will use the old wording.*
 
 ## Operational cautions
 
