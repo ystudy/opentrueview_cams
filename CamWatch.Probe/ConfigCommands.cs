@@ -1199,6 +1199,26 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                     Console.WriteLine($"  !            at this rate the policy does not fit: the disk fills in about " +
                                       $"{use.DaysUntilFull:0.#} days and\n               retention starts deleting " +
                                       "early. Lower storage.retentionDays, cut post-roll, or add space.");
+
+                // Where it is going, because it is never spread evenly and lowering retention
+                // fixes none of it. On this fleet two cameras were most of the night's storage -
+                // one watching a light on a timer, one whose own detector fires at nothing - and
+                // finding that out took an hour by hand.
+                if (use.Cameras.Count > 1)
+                {
+                    Console.WriteLine("\n  heaviest     camera        share    clips   mean clip   continuous");
+                    Console.WriteLine("               ------------  -------  ------  ----------  ----------");
+
+                    foreach (var c in use.Cameras.Take(5))
+                        Console.WriteLine(
+                            $"               {c.Camera,-12}  {100.0 * c.Bytes / Math.Max(1, use.TotalBytes),6:0.0}%  " +
+                            $"{c.Clips,6}  {c.MeanClipMb,7:0.0} MB  {c.ContinuousBytes / 1e9,7:0.00} GB");
+
+                    Console.WriteLine($"               {use.Cameras.Count} camera(s) have written anything. " +
+                                      "'clips' is where a site's storage goes;");
+                    Console.WriteLine("               a camera far above the others is usually a detector to tune, "
+                                      + "not a policy to cut.");
+                }
             }
         }
         catch

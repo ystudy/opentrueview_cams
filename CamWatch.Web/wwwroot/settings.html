@@ -247,6 +247,7 @@
           </p>
           <div class="est" id="measuredgrid"></div>
           <div id="measureddays"></div>
+          <div id="measuredcams"></div>
         </div>
 
         <div class="row">
@@ -562,6 +563,33 @@ function renderEstimate() {
         <td class="mono">${d.clipGb} GB</td>
         <td class="mono">${d.continuousGb} GB</td>
         <td class="mono">${d.clips} + ${d.segments}</td>
+      </tr>`).join('')}
+    </table>`;
+
+  // Where it is going, which is the half a fleet total cannot show and the half that can be acted
+  // on. Lowering retention shortens how long everything is kept; tuning one camera stops it being
+  // written. On this fleet the two answers are worth wildly different amounts.
+  const cams = m.cameras || [];
+  const worst = Math.max(1, ...cams.map(c => c.gb));
+
+  $('#measuredcams').innerHTML = cams.length < 2 ? '' : `
+    <p class="hint" style="margin-top:.9rem">
+      And which cameras it is. A camera far above the others is usually a detector to tune rather
+      than a policy to cut &mdash; and <b>mean clip</b> is the column that says which: many small
+      clips is a sensitive detector, few enormous ones is a detector firing often enough that every
+      clip merges into the next until it hits the maximum length.
+    </p>
+    <table class="days">
+      <tr><th>camera</th><th>total</th><th></th><th>share</th><th>clips</th><th>mean clip</th><th>continuous</th></tr>
+      ${cams.map(c => `<tr>
+        <td class="mono">${esc(c.camera)}</td>
+        <td class="mono">${c.gb} GB</td>
+        <td style="width:26%"><span class="bar" style="background:var(--line)"><i style="width:${
+          (c.gb / worst * 100).toFixed(1)}%"></i></span></td>
+        <td class="mono">${c.share}%</td>
+        <td class="mono">${c.clips}</td>
+        <td class="mono">${c.meanClipMb} MB</td>
+        <td class="mono">${c.continuousGb} GB</td>
       </tr>`).join('')}
     </table>`;
 }

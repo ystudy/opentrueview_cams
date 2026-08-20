@@ -1062,6 +1062,20 @@ static object Estimate(CamWatchConfig config)
                 continuousGb = Math.Round(d.ContinuousBytes / 1e9, 2),
                 d.Clips,
                 d.Segments
+            }),
+
+            // Where it is going, which is never evenly and is the half a total cannot show. On
+            // this fleet one camera is a quarter of the bill with fewer clips than average - and
+            // no amount of lowering retention addresses that.
+            cameras = use.Cameras.Select(c => new
+            {
+                c.Camera,
+                gb = Math.Round(c.Bytes / 1e9, 2),
+                clipGb = Math.Round(c.ClipBytes / 1e9, 2),
+                continuousGb = Math.Round(c.ContinuousBytes / 1e9, 2),
+                c.Clips,
+                meanClipMb = Math.Round(c.MeanClipMb, 1),
+                share = onDiskGb > 0 ? Math.Round(100 * c.Bytes / 1e9 / onDiskGb, 1) : 0
             })
         };
     }

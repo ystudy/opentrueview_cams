@@ -21,10 +21,31 @@ public sealed record StorageDay(DateOnly Day, long ClipBytes, long ContinuousByt
             : Math.Min(24, (double)Segments / cameras * segmentMinutes / 60);
 }
 
+/// <summary>
+/// What one camera has cost, over the whole measured window.
+///
+/// <para>The walk already visits every camera's day folders, so this is free - and it is the
+/// breakdown the storage decision actually turns on. The night after the first soak, working out
+/// where 189 GB/day was going took an hour by hand and found that it was not one problem: one
+/// camera watching a light switch on a timer, one camera whose own detector fires 35 times an hour
+/// at nothing, three that want a threshold nudge, and the rest recording things that are really
+/// there. None of that is visible in a fleet total, and lowering retention fixes none of it.</para>
+/// </summary>
+public sealed record StorageCamera(string Camera, long ClipBytes, long ContinuousBytes, int Clips, int Segments)
+{
+    public long Bytes => ClipBytes + ContinuousBytes;
+
+    /// <summary>Mean clip size, which is the number that says whether the post-roll is the problem.</summary>
+    public double MeanClipMb => Clips == 0 ? 0 : ClipBytes / 1024.0 / 1024 / Clips;
+}
+
 /// <summary>What the fleet has actually written, and what that implies for the policy.</summary>
 public sealed record StorageUse
 {
     public List<StorageDay> Days { get; init; } = [];
+
+    /// <summary>Per camera over the same window, heaviest first.</summary>
+    public List<StorageCamera> Cameras { get; init; } = [];
 
     /// <summary>
     /// Recording time all these days add up to, from the continuous tier rather than the calendar.
@@ -91,6 +112,7 @@ public static class StorageUsage
         // Keyed by day, because a day is the unit retention deletes in and therefore the unit an
         // admin reasons about - not by camera, which is a detail underneath it.
         var byDay = new Dictionary<DateOnly, StorageDay>();
+        var byCamera = new Dictionary<string, StorageCamera>();
 
         // Only configured cameras, matching the rule retention and the archive already follow: a
         // directory that is not a camera we know about is somebody else's data.
@@ -136,6 +158,18 @@ public static class StorageUsage
                     Clips = current.Clips + clips,
                     Segments = current.Segments + segments
                 };
+
+                var mine = byCamera.TryGetValue(cam.Id, out var seen)
+                    ? seen
+                    : new StorageCamera(cam.Id, 0, 0, 0, 0);
+
+                byCamera[cam.Id] = mine with
+                {
+                    ClipBytes = mine.ClipBytes + clipBytes,
+                    ContinuousBytes = mine.ContinuousBytes + contBytes,
+                    Clips = mine.Clips + clips,
+                    Segments = mine.Segments + segments
+                };
             }
         }
 
@@ -152,6 +186,11 @@ public static class StorageUsage
         return new StorageUse
         {
             Days = use,
+
+            // Heaviest first, because the question this answers is "which camera is the bill" and
+            // the answer is nearly always two of them.
+            Cameras = byCamera.Values.OrderByDescending(c => c.Bytes).ToList(),
+
             RecordedHours = hours,
 
             // Per 24 hours of recording. Both tiers are divided by the same clock, so the split

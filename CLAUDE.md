@@ -14,14 +14,15 @@ Two deliverables:
 Last updated **2026-08-20**, at the end of the day that followed the first overnight soak.
 Everything below this section is the accumulated detail; this is the state of play.
 
-**Eighteen commits since the soak.** Nine were features and each has its own section: **legal
+**Nineteen commits since the soak.** Ten were features and each has its own section: **legal
 hold**, **user management** (the last High item on the backlog), **export to MP4** (the top Medium
 one), **HTTPS** — which was not on the backlog at all, and was the last technical reason the wall
 could not go on the property network — and **the event log**, which was the last item blocked on
-something else rather than on priority. Four more came off the backlog in one afternoon after that:
+something else rather than on priority. Five more came off the backlog in one afternoon after that:
 **a link to each camera's own web UI**, **machine state**, **the running order the wall shows**,
-and a fix for the first fault the event log caught — itself. The rest were findings, and two of
-them are faults the soak set up and this day's work walked into:
+**where the storage actually goes**, and a fix for the first fault the event log caught — itself.
+The rest were findings, and two of them are faults the soak set up and this day's work walked
+into:
 
 - **`cam-17`'s parameter sets were growing without bound** — 6,600 copies of the same SPS by the
   end of the soak, and files FFmpeg could not join. Found by exporting from it. Fixed.
@@ -80,6 +81,7 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **What was done, and by whom** | **`log` and `/log.html` — sign-ins, holds, exports, and every change to the site; a run of refused sign-ins is called out rather than left to be spotted** |
 | **What the host is doing** | **`machine` and `/machine.html` — CPU, memory, handles, threads, ffmpeg and RTSP sessions per camera, sampled every 10s and kept for an hour** |
 | **The running order** | **`config order` and arrows on the settings page — one list, and the wall, archive, review picker, health page and CLI all follow it** |
+| **Where the storage goes** | **per camera on `config check` and the settings page — which found that `cam-25` alone is 24.6% of it** |
 | Self-test | **306 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
@@ -147,7 +149,18 @@ What remains on the backlog is genuinely a wish-list rather than a blocker.
    safety net. **What fits at the measured rate is 8 days of clips today, 20 after Blue Iris
    retires.** Still a decision, not a task, but now one with numbers on both sides. See
    "Retention, finally exercised".
-2. **Two cameras want work, and there is now a choice about how.** `.26` fires its own detector on
+2. **Three cameras want work, and `.25` is the one worth doing first.** It was found the same day
+   by the per-camera storage split and it is the largest single lever on this site's storage:
+   **`.25` is 24.6% of the fleet's footage** on half the clips of the cameras below it, because its
+   scene sits exactly on the detection threshold — median score 0.24% against a 0.25% trigger, 343
+   bursts in ten minutes, so every clip merges into the next until it hits the ten-minute cap and
+   the mean clip is 210 MB. It is on `motionMode pixel`, so this is entirely our own detector.
+   Measured suggestion: `config set cam-25 motionThreshold 0.009`. Not applied — raising a
+   threshold on a live security camera is the site's call — but it is worth about a quarter of
+   189 GB/day, more than the post-roll cut and more than any retention change. See "Storage usage,
+   graphed" in the backlog.
+
+   The other two, and there is now a choice about how. `.26` fires its own detector on
    changes CamWatch's cannot see at all - 35 clips an hour of nothing - so its sensitivity wants
    lowering in its own web UI. `.23` is watching a parking-deck light dim every 231 seconds, and
    as of 2026-08-20 **CamWatch's own detector ignores that light and still sees everything else**:
@@ -250,13 +263,19 @@ What remains on the backlog is genuinely a wish-list rather than a blocker.
     also found that `config list` had been re-sorting by id all along, which is exactly the
     disagreement between surfaces the item was raised about. See the backlog entry.
 
+15. ~~Storage usage, graphed.~~ **Done 2026-08-20**, and it turned out not to be only a rendering:
+    the numbers existed per day and not per camera, and per camera is the half that can be acted
+    on. Its first run found `cam-25` at 24.6% of the fleet's storage - see next-step 2, which it
+    rewrote.
+
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
-site gave them. That list is the product; the fourteen items above are the next moves.
+site gave them. That list is the product; the fifteen items above are the next moves.
 
 **What is left to build is now one large thing and a wish-list.** The only substantial feature
-outstanding is **the ONNX tier** (next-step 5). Everything else on the backlog is small; the two
-nearest the top are **storage usage graphed** - which `StorageUsage` and `retention --drill`
-already have every number for - and **a calendar for finding a moment** on the review page.
+outstanding is **the ONNX tier** (next-step 5). Everything else on the backlog is small; the
+nearest the top are **a calendar for finding a moment** on the review page, **webserver settings**,
+**mouse-wheel zoom** and **camera stats** (MAC address and trigger counts, the two things not
+already recorded somewhere).
 
 **How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
 http://127.0.0.1:5087, which will offer to create the first administrator because none exists yet;
@@ -474,9 +493,58 @@ events worth having on day one are the ones that are hard to reconstruct afterwa
 released, the storage root moved, a camera removed, a password changed, and a run of failed
 sign-ins.
 
+~~**Storage usage, graphed.**~~ **Done 2026-08-20**, and it was *not* only a rendering. What
+follows is the case as it was made; the correction is underneath it.
+
 **Storage usage, graphed.** `StorageUsage.Measure` already walks the tree and returns bytes per
 tier per day, and `retention --drill` already answers "what does this policy cost me in thirty
 days". This is a rendering of numbers that exist rather than new measurement.
+
+**The numbers existed per day. They did not exist per camera** — and per camera is the half that
+can be acted on, because lowering retention shortens how long everything is kept while tuning one
+camera stops it being written at all. The walk was already visiting every camera's day folders and
+throwing the attribution away, so `StorageCamera` costs nothing. It is on `config check` and on the
+settings page beside the retention controls, sorted heaviest first, with a **mean clip size**
+column.
+
+### It found the biggest single storage fact on this site, in its first run
+
+```
+  heaviest     camera        share    clips   mean clip   continuous
+               cam-25          24.6%     104    210.5 MB     0.46 GB
+               cam-21          15.3%     182     68.6 MB     1.44 GB
+               cam-26          12.9%     209     43.4 MB     2.81 GB
+```
+
+**`cam-25` is a quarter of the fleet's storage with half the clips of the cameras below it.** Its
+mean clip is 210 MB against a fleet mean nearer 45, and the soak's own diagnosis missed it
+completely — that analysis went by *clip count*, which is where `.26` (35/hour) and `.23` (23/hour)
+stand out and where `.25` does not appear at all.
+
+`motion --file` over one of its clips says why, and it is our own detector rather than the
+camera's:
+
+| | cam-25 | cam-21 | cam-26 |
+|---|---|---|---|
+| median score | **0.24 %** | 0.00 % | 0.00 % |
+| would trigger | **47.9 % of frames, 343 bursts** | 0.4 %, 1 burst | 2.5 %, 4 bursts |
+
+A **median sitting exactly on the 0.25 % threshold** is a scene with continuous near-threshold
+movement, and 343 bursts in 625 seconds is one every 1.8 s — far inside the 10 s post-roll plus
+20 s merge window, so every clip runs into the next until it hits the ten-minute cap. That is the
+mechanism behind 210 MB clips, and it is the one thing on the storage list that is entirely
+CamWatch's own: `.25` is a Reolink pinned to `motionMode pixel`, so nothing camera-side is
+involved.
+
+**The measured suggestion is `config set cam-25 motionThreshold 0.009`** — about 0.9 % of the
+frame, which `motion --file` proposes from that clip's own distribution. **Deliberately not
+applied**, for the same reason `.23`'s mode change was not: raising a threshold on a live security
+camera trades storage for the chance of missing something, and that is the site's call. But it is
+now a decision with a number on it, and it is worth roughly **24 % of 189 GB/day** — considerably
+more than the post-roll cut, and more than any retention change can be.
+
+That is the general point about this feature and the reason it was worth more than a rendering:
+**a fleet total says how much, and only a per-camera split says what to do about it.**
 
 **Webserver settings: port, firewall, whether the IP is public.** ~~After user management, not
 before.~~ **Unblocked 2026-08-20.** Two things it now has to get right rather than invent: the app
@@ -1999,7 +2067,9 @@ argv, which is world-readable in the process list.
   has ever had, and the sweep takes an injectable clock and free-space probe so that the space
   pass - the half that deletes footage which has not expired - can be watched at all.
 - `StorageUsage.cs` — what the footage has actually cost, walked off the tree: bytes per tier per
-  day, and a rate expressed per 24 hours of *recording* rather than per calendar day. Shared by
+  day, and a rate expressed per 24 hours of *recording* rather than per calendar day.
+  **And per camera**, which is the half that can be acted on: a total says how much, and only the
+  split says what to do about it. Shared by
   `config check` and the settings page. See "So the storage figures are now measured".
 - `ContinuousIndex.cs` — the same idea for the continuous tier, and what makes the safety net
   reviewable rather than merely stored. Segment lengths are derived from the last write rather

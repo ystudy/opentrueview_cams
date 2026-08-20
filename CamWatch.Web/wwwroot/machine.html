@@ -184,11 +184,27 @@ function tile(k, v, s, values, opts) {
   </div>`;
 }
 
+let lastAt = null;
+
 async function load() {
-  const r = await fetch('/api/machine');
+  // A monitoring page whose server has gone away must say so. Without this the fetch rejects
+  // every ten seconds for ever, the console fills with unhandled rejections, and the tiles go on
+  // showing numbers from whenever the server was last up - which is the one thing a panel about
+  // liveness must never do.
+  let r;
+  try {
+    r = await fetch('/api/machine');
+  } catch {
+    $('#status').innerHTML =
+      `<b style="color:var(--refused)">not answering</b> · these figures are from ` +
+      `${lastAt ? lastAt.toLocaleTimeString() : 'an earlier moment'} and are no longer live`;
+    return;
+  }
+
   if (!r.ok) { $('#status').textContent = r.status === 403 ? 'administrators only' : `error ${r.status}`; return; }
 
   const m = await r.json();
+  lastAt = new Date(m.at);
   const h = m.history || [];
 
   $('#every').textContent = m.intervalSeconds ?? 10;
