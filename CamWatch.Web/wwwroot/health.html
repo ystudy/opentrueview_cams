@@ -74,6 +74,11 @@
   .cid{font-family:"IBM Plex Mono",monospace;font-size:.78rem;color:var(--muted);min-width:5.5rem}
   .cname{font-weight:600;flex:1 1 12rem}
   .chost{font-family:"IBM Plex Mono",monospace;font-size:.75rem;color:var(--muted)}
+  /* rel=noreferrer as well as noopener: without it the camera is told which page linked to it,
+     and on a fleet where one unit puts credentials in its own URLs that is a habit worth having. */
+  .uilink{font-size:.75rem;text-decoration:none;border:1px solid var(--line);border-radius:4px;
+          padding:.1rem .4rem;color:var(--muted);white-space:nowrap}
+  .uilink:hover{color:var(--confirmed);border-color:var(--confirmed)}
 
   .pill{font-family:"IBM Plex Mono",monospace;font-size:.68rem;letter-spacing:.05em;text-transform:uppercase;
         padding:.15rem .45rem;border-radius:99px;font-weight:600}
@@ -170,6 +175,8 @@ function render() {
         <span class="cid">${esc(c.id)}</span>
         <span class="cname">${esc(c.name)}</span>
         <span class="chost">${esc(c.host)}</span>
+        ${c.webUi ? `<a class="uilink" href="${esc(c.webUi)}" target="_blank" rel="noopener noreferrer"
+           title="This camera's own web interface, in a new tab">its own UI &#8599;</a>` : ''}
         <span class="pill idle" data-pill>not checked</span>
       </div>
       <table hidden><tbody data-rows></tbody></table>

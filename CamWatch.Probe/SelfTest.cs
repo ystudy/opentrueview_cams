@@ -97,6 +97,7 @@ public static class SelfTest
         TheAccountStoreRoundTrips();
         TheWebAppWillNotGoOnTheNetworkWithoutAccounts();
         APasswordIsNotPutOnTheNetworkInTheClear();
+        ALinkToACameraNeverCarriesItsCredential();
         WeakPasswordsAndAmbiguousNamesAreRefused();
         NamesThatDifferOnlyInCaseAreTheSameAccount();
 
@@ -1883,6 +1884,53 @@ public static class SelfTest
 
         Check("https anywhere in the binding is what calls for a certificate",
             WebExposure.WantsHttps(["http://127.0.0.1:5087", "https://0.0.0.0:5443"]));
+    }
+
+    /// <summary>
+    /// The link to a camera's own web interface, which most of the health page's advice ends by
+    /// telling somebody to open.
+    ///
+    /// <para>It is built from the host and never from a stored URL, and this is what pins that:
+    /// <c>.17</c> hands out URIs with a working credential in them - its snapshot URI in plain
+    /// text and its stream URI as the MD5 the camera actually accepts - so anything that trimmed
+    /// a stored URL back to its origin would put a live credential in an href, in browser history
+    /// and in a Referer header. That is the leak <see cref="ProfilePicker.StripCredentials"/>
+    /// exists to stop, and this is the second place it could have happened.</para>
+    /// </summary>
+    private static void ALinkToACameraNeverCarriesItsCredential()
+    {
+        Check("an address becomes a link",
+            CameraWeb.UrlForHost("192.168.20.17") == "http://192.168.20.17/");
+
+        Check("and a host name does too",
+            CameraWeb.UrlForHost("front-gate") == "http://front-gate/");
+
+        // Port 80, not the ONVIF port. Reolink answers ONVIF on 8000 and its web interface on 80,
+        // so reusing the discovered service port - the obvious shortcut, since it is already
+        // stored - would send four of the fourteen somewhere that is not their UI.
+        Check("a full ONVIF service URL keeps only the host",
+            CameraWeb.UrlForHost("http://192.168.20.20:8000/onvif/device_service") == "http://192.168.20.20/");
+
+        foreach (var smuggled in new[]
+                 {
+                     "admin:123456@192.168.20.17",
+                     "192.168.20.17/stream0?username=admin&password=e10adc39",
+                     "192.168.20.17 ",
+                     "http://admin:123456@192.168.20.17/onvif/device_service"
+                 })
+        {
+            var url = CameraWeb.UrlForHost(smuggled);
+
+            Check($"'{smuggled.Trim()}' yields no credential",
+                url is null || (!url.Contains('@') && !url.Contains("password") && !url.Contains("123456")),
+                url ?? "refused");
+        }
+
+        Check("an IPv6 address is bracketed, or it is not a URL at all",
+            CameraWeb.UrlForHost("::1") == "http://[::1]/");
+
+        Check("and a camera with no host has no link",
+            CameraWeb.UrlFor(new CameraConfig { Id = "cam-1" }) is null);
     }
 
     // ------------------------------------------------------------------ the event log

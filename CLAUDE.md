@@ -47,7 +47,7 @@ findings rather than features: read them in order and the soak tells its own sto
 after it are the day that followed.
 
 **Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
-recorder and its CLI (50 files, ~17,600 lines). `CamWatch.Web` is eight files, seven pages and three
+recorder and its CLI (51 files, ~17,700 lines). `CamWatch.Web` is eight files, seven pages and three
 shared scripts (~8,000 lines). **Zero NuGet dependencies**, and worth keeping that way — today's
 authentication, export and HTTPS all held that line, using `Rfc2898DeriveBytes`, ASP.NET's own
 cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subprocess.
@@ -76,7 +76,7 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **Who can sign in** | **viewer / operator / admin — cookie authentication, no new dependency, `users` on the CLI and an accounts panel on the settings page** |
 | **HTTPS** | **`--urls https://...` and the certificate makes itself — fingerprint verified against the live socket, and plain HTTP off loopback is now refused** |
 | **What was done, and by whom** | **`log` and `/log.html` — sign-ins, holds, exports, and every change to the site; a run of refused sign-ins is called out rather than left to be spotted** |
-| Self-test | **276 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **285 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -281,7 +281,9 @@ argued from numbers in there.
 - **Six cameras still need their encoder set by hand**, in their own web UIs: the four Reolinks
   refuse ONVIF encoder writes outright, `.45` stores them without applying them, and `.27`
   clamps. `config tune --verify` and the health page's `--wire` check both name them correctly;
-  nothing in CamWatch can fix them.
+  nothing in CamWatch can fix them. Since 2026-08-20 the health page carries a link straight to
+  each camera's own UI, which is where all six of those have to be done — along with `.26`'s
+  sensitivity, `.23`'s detection zone and the Reolinks' clocks.
 
 **Still true and still unfixed from earlier sessions:** `.17` is on a trivial default password that
 travels in URLs, it is the one camera with real person/vehicle classification, and its ONVIF event
@@ -426,11 +428,35 @@ against the browser they are holding. The public-IP check is a genuinely good id
 internet egress, which is why the NTP firewall rule had to be scoped to `192.168.20.0/24` rather
 than left open - an unscoped allow would have turned it into a public NTP reflector.
 
+~~**Click through to a camera's own web UI.**~~ **Done 2026-08-20.** `CameraWeb.UrlFor`, on the
+health page beside each camera, in the settings payload, and in `config show`. The caveat below
+was the whole of the work and it was the right caveat; a second one turned up next to it, which
+is the ONVIF port. What follows is the case as it was made.
+
 **Click through to a camera's own web UI.** Cheap, and this fleet needs it more than most: six
 cameras need their encoder set by hand, `.26` needs its sensitivity lowered, `.23` wants a
 detection zone, and the four Reolinks can only have their clocks set in Reolink's own app. One
 caveat with teeth - `.17` hands out URLs with a working credential in them, so a link must be built
 from the host and never from a stored URI. `ProfilePicker.StripCredentials` is the precedent.
+
+**What it took, beyond the obvious.** `CameraWeb` is a file rather than a string concatenation for
+two reasons, and only the first was predicted:
+
+- **Built from `Host` and nothing else.** Trimming a stored URL back to its origin is the shortcut
+  that suggests itself, and on `.17` it would put a live credential into an `href`, into browser
+  history and into a `Referer` header. The self-test feeds it four smuggled forms - userinfo, a
+  query string with `password=`, and a full ONVIF URL with `admin:123456@` - and pins that none
+  survives. The links carry `rel="noopener noreferrer"` for the same habit: without `noreferrer`
+  the camera is told which page linked to it.
+- **Port 80, never the ONVIF port.** Reusing `DeviceServiceUrl`'s port is the other obvious
+  shortcut, since it is already stored and already resolved - and Reolink answers ONVIF on **8000**
+  while serving its web interface on 80. That would have sent four of the fourteen to something
+  that is not their UI, and the failure would have looked like a broken camera rather than a
+  broken link. Verified on `cam-20`: `onvif http://192.168.20.20:8000/...`, `its own UI
+  http://192.168.20.20/`.
+
+Verified on the page: fourteen links, every one built from its host, none containing `@`,
+`password` or a credential.
 
 **A calendar for finding a moment.** `/review.html` has the day timeline; what is missing is
 navigation *between* days. `ClipIndex` and `ContinuousIndex` already know exactly which days have
@@ -1601,7 +1627,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **276 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **285 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1645,7 +1671,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <host> [user] [pass]  device info, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    276 checks + pre-roll accuracy table
+dotnet run -- selftest                    285 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP and the RTP clock
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
@@ -1877,6 +1903,10 @@ argv, which is world-readable in the process list.
   the action it is auditing is worse than none. `LogCommand.cs` is the `log` verb - named `log`
   because `events` is already the verb for a camera's ONVIF notifications, which are a different
   thing entirely.
+- `CameraWeb.cs` - the link to a camera's own web interface, built from its host and from nothing
+  else. Two shortcuts it deliberately refuses: reusing a stored URL, which on `.17` would carry a
+  live credential into an href; and reusing the ONVIF port, which on the four Reolinks is 8000
+  and is not where their UI is.
 - `Export.cs` - cutting a window or a clip out of the archive to hand to somebody, with a manifest
   written beside the file and into it. Refuses to splice across a gap unless that is acknowledged,
   cuts on the keyframe at or before the moment rather than after it, and reads its own output back
@@ -1896,7 +1926,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 276 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 285 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the

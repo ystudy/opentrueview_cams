@@ -294,6 +294,10 @@ public static class ConfigCommands
         Console.WriteLine($"{cam.Id}   {cam.Name}");
         Console.WriteLine($"  host          {cam.Host}   {(cam.Enabled ? "enabled" : "DISABLED")}");
         Console.WriteLine($"  onvif         {cam.DeviceServiceUrl ?? "(unresolved)"}");
+
+        // Where to go for the six things CamWatch cannot change on this fleet - encoder settings
+        // on four Reolinks and .45, sensitivity on .26, a zone on .23, and the Reolinks' clocks.
+        if (CameraWeb.UrlFor(cam) is { } ui) Console.WriteLine($"  its own UI    {ui}");
         Console.WriteLine($"  events        {cam.EventsUrl ?? "(none)"}");
         Console.WriteLine($"  login         {cam.Username}  {cam.Password.Describe()}");
 

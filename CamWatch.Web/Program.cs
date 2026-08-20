@@ -205,6 +205,7 @@ app.MapGet("/api/health/{id}", async (string id, bool wire, HttpContext http, Ca
         report.Host,
         report.Healthy,
         report.HasWarnings,
+        report.WebUi,
         // Said rather than silently downgraded, or a viewer would read a keyframe row that is
         // simply absent as a camera with nothing to report.
         wireRefused = wire && !onTheWire,
@@ -489,6 +490,9 @@ app.MapGet("/api/settings", (HttpContext http) =>
             c.Host,
             c.Enabled,
             hasEvents = c.EventsUrl is not null,
+            // Where a person goes to change the six things CamWatch cannot. Built from the host
+            // and never from a stored URL - one camera here hands out URIs with a live credential.
+            webUi = CameraWeb.UrlFor(c),
             record = c.Record is null ? null : new { c.Record.Width, c.Record.Height, c.Record.Codec, c.Record.Fps, gop = c.Record.GopSeconds },
             view = c.View is null ? null : new { c.View.Width, c.View.Height, c.View.Codec, c.View.Fps, gop = c.View.GopSeconds },
             continuous = config.ContinuousEnabledFor(c),
@@ -799,6 +803,7 @@ app.MapPost("/api/cameras", async (CameraAdd add, HttpContext http, Cancellation
             record = cam.Record?.Summary,
             view = cam.View?.Summary,
             hasEvents = cam.EventsUrl is not null,
+            webUi = CameraWeb.UrlFor(cam),
             password = cam.Password.Describe()
         },
         result.Notes

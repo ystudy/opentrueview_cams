@@ -24,6 +24,16 @@ public sealed record CameraHealthReport(string Camera, string Name, string Host,
 {
     public bool Healthy => Checks.All(c => c.State is not HealthState.Fail);
     public bool HasWarnings => Checks.Any(c => c.State is HealthState.Warn);
+
+    /// <summary>
+    /// The camera's own web interface. Carried here because most of the advice on this report ends
+    /// in "change it in its own web UI" - six cameras will only take their encoder settings there,
+    /// and the health page was telling people to go somewhere without saying where.
+    ///
+    /// <para>Built from the host by <see cref="CameraWeb"/> and never from a stored URL: one
+    /// camera on this fleet hands out URIs with a working credential in them.</para>
+    /// </summary>
+    public string? WebUi => CameraWeb.UrlForHost(Host);
 }
 
 /// <summary>
