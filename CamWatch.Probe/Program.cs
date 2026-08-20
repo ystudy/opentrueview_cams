@@ -72,7 +72,8 @@ int Usage()
           scan     <192.168.10>                TCP sweep a /24 for camera ports (works when multicast is blocked)
           probe    <host> [user] [pass]        dump device info, profiles, stream URLs, event topics
           events   <host> [user] [pass] [secs] watch live events; walk in front of the camera
-          stream   <rtsp-url> [secs] [nokeepalive]  pull live video, depacketise, report frames and GOP
+          stream   <camera|rtsp-url> [secs] [--main] [nokeepalive]
+                                               live video: frames, GOP, and the camera's RTP clock
           record   <rtsp-url> [secs] [out.mp4]  record a fragmented MP4 clip to disk
           watch    <camera|host> [secs] [outdir]  motion-triggered clips from one camera
           selftest                             PreRollBuffer checks + pre-roll accuracy table
@@ -595,11 +596,41 @@ string Clip(string v) => v.Length <= 90 ? v : v[..90] + "...";
 /// </summary>
 async Task<int> StreamAsync(string target, int seconds, bool keepalive)
 {
-    var (user, pass) = Credentials.Resolve(null, null);
+    string user, pass;
+    Uri url;
 
-    var url = target.StartsWith("rtsp://", StringComparison.OrdinalIgnoreCase)
-        ? new Uri(target)
-        : new Uri($"rtsp://{target}:554/");
+    // A configured camera's id works here, the way it does everywhere else. It did not until
+    // 2026-08-20, which meant the one instrument for asking "what is this camera actually
+    // sending" needed its credentials typed in - and on this fleet they are in DPAPI precisely so
+    // that nobody has to know them. It defaults to the substream, because that is the one the
+    // continuous tier records and the one worth interrogating; --main asks for the other.
+    if (CamWatchConfig.Exists() && CamWatchConfig.Load() is { } config && config.Find(target) is { } cam)
+    {
+        var wanted = args.Contains("--main") ? cam.Record : cam.View;
+
+        if (wanted?.Uri is not { Length: > 0 } uri)
+        {
+            Console.Error.WriteLine($"{cam.Id} has no {(args.Contains("--main") ? "record" : "view")} stream in the config.");
+            return 1;
+        }
+
+        if (cam.Password.Reveal(w => Console.Error.WriteLine($"password: {w}")) is not { } stored)
+        {
+            Console.Error.WriteLine($"Could not read {cam.Id}'s password. Run 'config passwd {cam.Id}'.");
+            return 1;
+        }
+
+        (user, pass, url) = (cam.Username ?? "admin", stored, new Uri(uri));
+        Console.WriteLine($"{cam.Display}   {wanted.Width}x{wanted.Height} {wanted.Codec}   [configured camera]");
+    }
+    else
+    {
+        (user, pass) = Credentials.Resolve(null, null);
+
+        url = target.StartsWith("rtsp://", StringComparison.OrdinalIgnoreCase)
+            ? new Uri(target)
+            : new Uri($"rtsp://{target}:554/");
+    }
 
     Console.WriteLine($"RTSP {url}");
     Console.WriteLine($"Streaming for {seconds}s. Ctrl+C to stop early.\n");
@@ -644,6 +675,17 @@ async Task<int> StreamAsync(string target, int seconds, bool keepalive)
     DateTimeOffset? lastKey = null;
     var gaps = new List<double>();
 
+    // The RTP clock, tracked separately from arrival time on purpose.
+    //
+    // Everything this tool reported until now was measured from when a frame *arrived*, which is
+    // exactly the thing the recorder deliberately does not use: sample durations come from RTP
+    // timestamps, so that network jitter is never baked into a file as real timing. The
+    // consequence is that a camera whose RTP clock has stopped advancing looks perfectly healthy
+    // here - right frame rate, right GOP, right bitrate - and writes files in which every sample
+    // has zero duration. Which is what cam-20 and cam-32 are doing.
+    uint? firstRtp = null, lastRtp = null;
+    var rtpSteps = new List<long>();
+
     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
     deadline.CancelAfter(TimeSpan.FromSeconds(seconds));
 
@@ -660,6 +702,10 @@ async Task<int> StreamAsync(string target, int seconds, bool keepalive)
             bytes += frame.Size;
             firstFrame ??= frame.Utc;
             buffer.Add(frame);
+
+            firstRtp ??= frame.RtpTimestamp;
+            if (lastRtp is { } previous) rtpSteps.Add((long)frame.RtpTimestamp - previous);
+            lastRtp = frame.RtpTimestamp;
 
             if (!frame.IsKeyframe) continue;
 
@@ -694,6 +740,40 @@ async Task<int> StreamAsync(string target, int seconds, bool keepalive)
     else if (keyframes <= 1)
     {
         Console.WriteLine("\n  Not enough keyframes to measure a GOP - try a longer run.");
+    }
+
+    // What the recorder would actually write into a file. Reported whether or not it looks wrong,
+    // because the failure it exists to catch is one where every other number on this page is right.
+    if (video.ClockRate > 0 && rtpSteps.Count > 0)
+    {
+        var advanced = (long)(lastRtp!.Value - firstRtp!.Value);
+        var span = advanced / (double)video.ClockRate;
+        var stalled = rtpSteps.Count(s => s == 0);
+
+        Console.WriteLine($"\n== RTP clock ==  (what gets written into the file as timing)\n");
+        Console.WriteLine($"  advanced      {advanced} ticks at {video.ClockRate} Hz = {span:0.00}s");
+        Console.WriteLine($"  against       {elapsed:0.00}s of arrivals");
+        Console.WriteLine($"  step          {rtpSteps.Average():0} ticks median-ish " +
+                          $"({rtpSteps.Average() / video.ClockRate:0.000}s between frames)");
+
+        if (stalled > 0)
+            Console.WriteLine($"  !  {stalled} of {rtpSteps.Count} frames did not advance the clock at all");
+
+        if (rtpSteps.Any(s => s < 0))
+            Console.WriteLine($"  !  {rtpSteps.Count(s => s < 0)} frames went backwards");
+
+        // A camera whose RTP clock is frozen records perfectly and plays back as nothing.
+        if (span < elapsed * 0.5)
+        {
+            Console.WriteLine($"\n  This camera's RTP clock is not keeping up with real time. Every sample");
+            Console.WriteLine($"  duration written from it will be wrong, and if the clock is stopped");
+            Console.WriteLine($"  outright the file will have no timing at all - it will hold the frames");
+            Console.WriteLine($"  and report a duration of zero. Power-cycle the camera and re-measure.");
+        }
+        else if (Math.Abs(span - elapsed) < elapsed * 0.1)
+        {
+            Console.WriteLine($"\n  Tracking real time to within 10%, which is what it should do.");
+        }
     }
 
     Console.WriteLine($"\n  pre-roll buffer holds {buffer.Count} frames, {buffer.Bytes / 1024.0 / 1024.0:0.0} MB, {buffer.Span.TotalSeconds:0.0}s");

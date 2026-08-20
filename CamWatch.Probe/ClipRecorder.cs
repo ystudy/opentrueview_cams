@@ -374,6 +374,11 @@ public sealed class ClipRecorder(
         };
         depack.SeedParameterSets(video.ParameterSets);
 
+        // The clip tier needs this at least as much as the continuous one: a clip with no timing
+        // is an incident nobody can play back. See RtpClockRepair.
+        var rtpClock = new RtpClockRepair(video.ClockRate);
+        rtpClock.Log += m => Log?.Invoke("clip: " + m);
+
         await client.SetupAsync(video, ct);
         await client.PlayAsync(ct);
 
@@ -400,7 +405,9 @@ public sealed class ClipRecorder(
             await foreach (var packet in client.ReadPacketsAsync(ct))
             {
                 if (depack.Push(packet.Payload, packet.Marker, packet.Timestamp, DateTimeOffset.UtcNow)
-                    is not { } frame) continue;
+                    is not { } raw) continue;
+
+                var frame = rtpClock.Correct(raw);
 
                 buffer.Add(frame);
 
@@ -539,6 +546,11 @@ public sealed class ClipRecorder(
             if (client.ForeignPackets > 0)
                 Log?.Invoke($"warning: dropped {client.ForeignPackets} RTP packets from other " +
                             "sources - this camera is replaying stale sessions onto our connection");
+
+            // Said again at the end, because the verdict is reached once and a run is long. An
+            // operator reading the tail of a night's log should not have to scroll back an hour to
+            // find out the footage was timed from arrival.
+            if (rtpClock.Summary() is { } clockNote) Log?.Invoke("warning: " + clockNote);
         }
     }
 

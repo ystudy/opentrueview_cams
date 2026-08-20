@@ -18,6 +18,13 @@ public static class SelfTest
         EmulationPreventionIsUndoneBeforeFieldsAreRead();
         AVaryingParameterSetDoesNotAccumulate();
 
+        Console.WriteLine("\n== The RTP clock ==\n");
+
+        AWorkingRtpClockIsNeverTouched();
+        AStoppedRtpClockIsCaughtAndReplaced();
+        ASubstitutedClockContinuesFromWhereTheCameraLeftOff();
+        ABriefStutterIsNotAStoppedClock();
+
         Console.WriteLine("\n== PreRollBuffer ==\n");
 
         RetainsRoughlyTheWindow();
@@ -1866,6 +1873,169 @@ public static class SelfTest
         Check("adding 'VAL' replaces 'val' rather than shadowing it", users.Accounts.Count == 1);
         Check("and the second one is what is stored", users.Find("val")?.Role == UserRole.Admin);
         Check("removing by a different case still removes it", users.Without("VaL").Accounts.Count == 0);
+    }
+
+    // ------------------------------------------------------------------ the RTP clock
+
+    /// <summary>
+    /// A camera whose clock runs must be left completely alone. This is the direction that matters
+    /// most: substituting arrival time on a healthy stream would put jitter into every file the
+    /// recorder writes, which is the thing the RTP-timestamp rule exists to prevent.
+    /// </summary>
+    private static void AWorkingRtpClockIsNeverTouched()
+    {
+        var now = new DateTimeOffset(2026, 8, 20, 12, 0, 0, TimeSpan.Zero);
+        var repair = new RtpClockRepair(90000);
+
+        uint rtp = 1_000_000;
+
+        for (var i = 0; i < 200; i++)
+        {
+            // 4 fps, the slowest camera on this fleet, with arrival jitter either side of it.
+            now += TimeSpan.FromMilliseconds(250 + (i % 5 - 2) * 12);
+            rtp += 22_500;
+
+            var frame = new EncodedFrame([1], i % 16 == 0, now, rtp);
+
+            if (repair.Correct(frame).RtpTimestamp != rtp)
+            {
+                Check("a camera whose clock runs is left alone", false, $"frame {i}");
+                return;
+            }
+        }
+
+        Check("a camera whose clock runs is left alone", !repair.Substituting);
+        Check("and none of its frames are re-timed", repair.Substituted == 0);
+    }
+
+    /// <summary>
+    /// The fault itself, replayed: cam-20 sent 86 frames over 21.79s without advancing its
+    /// timestamp once, at a perfect 4 fps. Every other number about that stream was correct.
+    /// </summary>
+    private static void AStoppedRtpClockIsCaughtAndReplaced()
+    {
+        var now = new DateTimeOffset(2026, 8, 20, 12, 0, 0, TimeSpan.Zero);
+        var repair = new RtpClockRepair(90000);
+        var said = new List<string>();
+        repair.Log += said.Add;
+
+        const uint frozen = 3_141_592;
+        var output = new List<EncodedFrame>();
+
+        for (var i = 0; i < 86; i++)
+        {
+            now += TimeSpan.FromMilliseconds(250);
+            output.Add(repair.Correct(new EncodedFrame([1], i % 16 == 0, now, frozen)));
+        }
+
+        Check("a stopped clock is caught", repair.Substituting);
+        Check("and it is said out loud, once", said.Count == 1, $"{said.Count} message(s)");
+        Check("naming the camera's clock as the fault",
+            said.FirstOrDefault()?.Contains("power cycle") == true);
+
+        // Including the frames that went through while it was still deciding. Those are the first
+        // frames of the file, and leaving them frozen gave the first fragment 2.8-second samples
+        // and a timeline that then jumped backwards.
+        var steps = output.Zip(output.Skip(1), (a, b) => (long)b.RtpTimestamp - a.RtpTimestamp).ToList();
+
+        Check("every frame advances the clock, including while the verdict was pending",
+            steps.All(s => s > 0), $"{steps.Count(s => s <= 0)} did not");
+
+        // 250 ms at 90 kHz is 22,500 ticks. Arrival time is not exact, which is the price - but it
+        // has to be close, or the file plays at the wrong speed.
+        Check("at about the rate the frames actually arrived",
+            steps.All(s => Math.Abs(s - 22_500) <= 2), $"{steps.Min()}-{steps.Max()} ticks");
+
+        Check("and the substitution is counted for the run summary",
+            repair.Substituted > 0 && repair.Summary() is not null, $"{repair.Substituted}");
+    }
+
+    /// <summary>
+    /// A clock that stops an hour in must continue from where it stopped, not restart. Timestamps
+    /// that jumped backwards mid-segment would be worse than the fault being repaired.
+    /// </summary>
+    private static void ASubstitutedClockContinuesFromWhereTheCameraLeftOff()
+    {
+        var now = new DateTimeOffset(2026, 8, 20, 12, 0, 0, TimeSpan.Zero);
+        var repair = new RtpClockRepair(90000);
+
+        uint rtp = 500_000;
+        var all = new List<EncodedFrame>();
+
+        // An hour of healthy running, then the clock stops dead.
+        for (var i = 0; i < 100; i++)
+        {
+            now += TimeSpan.FromMilliseconds(250);
+            rtp += 22_500;
+            all.Add(repair.Correct(new EncodedFrame([1], false, now, rtp)));
+        }
+
+        var lastReal = rtp;
+
+        for (var i = 0; i < 60; i++)
+        {
+            now += TimeSpan.FromMilliseconds(250);
+            all.Add(repair.Correct(new EncodedFrame([1], false, now, lastReal)));
+        }
+
+        Check("the stall is caught even after a long healthy run", repair.Substituting);
+
+        var steps = all.Zip(all.Skip(1), (a, b) => (long)b.RtpTimestamp - a.RtpTimestamp).ToList();
+
+        Check("no frame in the whole run goes backwards",
+            steps.All(s => s >= 0), $"{steps.Count(s => s < 0)} did");
+
+        Check("and the substituted clock carries on from the camera's last real timestamp",
+            all[^1].RtpTimestamp > lastReal, $"{all[^1].RtpTimestamp} vs {lastReal}");
+    }
+
+    /// <summary>
+    /// One glitch is not a stopped clock. Condemning a camera on a hiccup would mean recording the
+    /// rest of the night from arrival time for no reason.
+    /// </summary>
+    private static void ABriefStutterIsNotAStoppedClock()
+    {
+        var now = new DateTimeOffset(2026, 8, 20, 12, 0, 0, TimeSpan.Zero);
+        var repair = new RtpClockRepair(90000);
+
+        uint rtp = 700_000;
+
+        for (var round = 0; round < 5; round++)
+        {
+            // A few repeated timestamps, well short of the threshold, then recovery.
+            for (var i = 0; i < RtpClockRepair.StalledFrames - 2; i++)
+            {
+                now += TimeSpan.FromMilliseconds(250);
+                repair.Correct(new EncodedFrame([1], false, now, rtp));
+            }
+
+            now += TimeSpan.FromMilliseconds(250);
+            rtp += 22_500;
+            repair.Correct(new EncodedFrame([1], false, now, rtp));
+        }
+
+        Check("a repeated timestamp that recovers is not a stopped clock", !repair.Substituting);
+        Check("and the run summary has nothing to report", repair.Summary() is null);
+
+        // The camera is not condemned, but the individual repeated timestamps are still corrected:
+        // two assembled frames sharing one is wrong however briefly it happens, and a zero-duration
+        // sample is the fault this exists to prevent.
+        var out2 = new List<EncodedFrame>();
+        var again = new RtpClockRepair(90000);
+        uint t = 900_000;
+
+        for (var i = 0; i < 40; i++)
+        {
+            now += TimeSpan.FromMilliseconds(250);
+            if (i % 4 != 0) t += 22_500;                // every fourth frame repeats the last one
+            out2.Add(again.Correct(new EncodedFrame([1], false, now, t)));
+        }
+
+        var steps2 = out2.Zip(out2.Skip(1), (a, b) => (long)b.RtpTimestamp - a.RtpTimestamp).ToList();
+
+        Check("but a repeated timestamp is still nudged, so no sample has zero duration",
+            steps2.All(s => s > 0), $"{steps2.Count(s => s <= 0)} did not advance");
+        Check("and that alone does not condemn the camera", !again.Substituting);
     }
 
     // ------------------------------------------------------------------ parameter sets

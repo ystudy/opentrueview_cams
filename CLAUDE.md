@@ -19,11 +19,11 @@ then **user management** (the last High item on the backlog), then **export to M
 Medium one). Export found a recorder bug on the way — `cam-17`'s parameter sets were growing
 without bound — which is fixed in the last commit.
 
-**One thing is open and wants answering before the next overnight run:** `cam-20` and `cam-32` are
-currently recording segments in which every packet carries `pts 0`. It is not any of today's
-changes (proven by A/B against a stashed build) and it is not the fourteen — just the two
-Reolinks. See "Open: the two Reolinks are currently recording frozen timestamps"; it is next-step
-10 and it is the first thing to look at.
+**And one thing that needs a person at the property rather than a build:** three of the four
+Reolinks - `.20`, `.31`, `.32` - have stopped their own RTP clocks, which was producing footage
+nothing could play. The recorder now notices and supplies a clock, so the footage is usable, but
+**those three want power-cycling**. See "Three Reolinks stopped their own clocks"; `stream cam-20 20`
+says in twenty seconds whether a power cycle worked.
 
 **The git log is the other half of this document.** Each commit message explains why a change was
 made and what it cost to find out, at the same length as the sections below — `git log` is worth
@@ -59,7 +59,7 @@ scheme and FFmpeg as a subprocess.
 | **Soaked** | **12 hours, whole fleet, 2026-08-19/20: clean shutdown, nothing leaked, 1,523 clips and 2,004 segments, 88.6 GB** |
 | **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass** |
 | **Who can sign in** | **viewer / operator / admin — cookie authentication, no new dependency, `users` on the CLI and an accounts panel on the settings page** |
-| Self-test | **219 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **234 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -162,14 +162,18 @@ being put on the property network even though it has authentication in front of 
    still cannot be joined by FFmpeg's concat demuxer and still need the export's MPEG-TS fallback.
    That fallback stays regardless - it costs nothing when it is not needed.
 
-10. **Find out why the two Reolinks are recording frozen timestamps**, and do it before the next
-    overnight run. Every packet in a fresh `cam-20` or `cam-32` segment carries `pts 0`, so a
-    decoder gets 16 frames out of 128 and the file has no duration - while the soak's files from
-    the same cameras are correct. It is not the parameter-set change (proven by A/B), not the
-    other twelve cameras, and not the stale-session replay. A night of footage with no timing in
-    it is a night nobody can review. `stream <rtsp-url>` against one of them answers in twenty
-    seconds whether the camera or the recorder is at fault. See "Open: the two Reolinks are
-    currently recording frozen timestamps".
+10. ~~Find out why the two Reolinks are recording frozen timestamps.~~ **Done 2026-08-20.** It is
+    **three** of the four - `.20`, `.31`, `.32` - and it is the cameras: their RTP clocks have
+    stopped dead, 0 ticks over 21.79 s while frames arrive at a perfect 4 fps. `stream` now reports
+    the RTP clock, which is what made it answerable in a minute, and `RtpClockRepair` gives the
+    recorder a usable clock and says loudly that it had to. Verified live: cam-20 went from *no
+    duration and 16 of 240 frames decoded* to **60.87 s, 240 of 240, zero errors**, with a healthy
+    camera in the same run untouched. See "Three Reolinks stopped their own clocks".
+
+    **What is left is a job for somebody at the property, not a build: power-cycle `.20`, `.31`
+    and `.32`.** The repair makes their footage playable; it does not fix their clocks, and a
+    camera timing its own frames is always better than arrival time doing it. Re-run
+    `stream cam-20 20` afterwards - it will say in twenty seconds whether the power cycle worked.
 
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
 site gave them. That list is the product; the ten items above are the next moves.
@@ -1523,7 +1527,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **219 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **234 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1560,8 +1564,8 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <host> [user] [pass]  device info, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    24 checks + pre-roll accuracy table
-dotnet run -- stream <rtsp-url> [secs]    pull live video, depacketise, measure real GOP
+dotnet run -- selftest                    234 checks + pre-roll accuracy table
+dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP and the RTP clock
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
 ```
@@ -1602,6 +1606,10 @@ argv, which is world-readable in the process list.
 - `EventMonitor.cs` — ONVIF PullPoint long-poll, with START/stop edge and object-class
   extraction across vendor naming differences.
 - `PreRollBuffer.cs` — the design-critical piece. Evicts and extracts on whole GOPs.
+- `RtpClockRepair.cs` - watches the camera's RTP clock and supplies one from arrival time when it
+  stops. Three of the four Reolinks stopped theirs on 2026-08-20, which produced files holding every
+  frame and no timing at all. Deliberately breaks the no-jitter rule, because the alternative is a
+  file nothing can play - and says so loudly rather than papering over a broken camera.
 - `RtspClient.cs` — RTSP 1.0 over **interleaved TCP**, with Basic and Digest auth. TCP rather
   than UDP because it needs no inbound RTP port pairs through the VLAN boundary and cannot
   silently drop packets; head-of-line blocking is irrelevant when writing to disk. Two things
@@ -1790,7 +1798,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 219 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 234 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -3253,6 +3261,11 @@ parameter sets inline and never depends on reading them out of a container. Stil
 end to end. Decided by attempting rather than by inspecting which camera it came from, which is
 the rule this project already applies to every decode question.
 
+**And the check that catches it had to be got right twice.** The first version compared the
+duration before and after the metadata pass and called them equal - but an unreadable file measures
+**zero on both**, so it agreed with itself and passed a corrupt 12 MB export. A length that cannot
+be read is a failure however many megabytes are on disk.
+
 ## Bounding the parameter sets
 
 Fixed 2026-08-20, the commit after export. **A parameter set is now identified by the id it
@@ -3295,41 +3308,116 @@ cannot be read. 209 checks to 219.
 evidence archive is not a thing to rewrite to fix a field, and those files still play. They still
 cannot be *joined* by FFmpeg's concat demuxer, which is why export keeps its MPEG-TS fallback.
 
-## Open: the two Reolinks are currently recording frozen timestamps
+## Three Reolinks stopped their own clocks, and the recorder could not tell
 
-Noticed 2026-08-20 while verifying the above, **not caused by it**, and not yet explained. Recording
-it here because it is the kind of thing that is invisible until somebody needs the footage.
+Found 2026-08-20 while verifying the parameter-set fix, **diagnosed and handled the same day**.
+It is the sharpest thing on this fleet after the Reolink session replay, and for the same reason:
+it produces footage that looks fine everywhere except where it matters.
 
-Recording `cam-20` and `cam-32` right now produces segments in which **every packet carries
-`pts 0.000000`**. The recorder believes it is fine - *"wrote cont-...mp4 - 0.5m, 128 frames"*, and
-128 frames in 30 s is exactly cam-20's 4 fps - but ffprobe reports no duration and a decoder gets
-16 frames out of 128 samples. The soak's own files from the same cameras are **correct**: pts
-advancing 0.303, 0.455, 0.758, and 1,232 frames decoded from 301 s.
+### What was happening
 
-What is established:
+Recording `cam-20` produced segments in which **every packet carried `pts 0.000000`**. The recorder
+believed it was fine - *"wrote cont-...mp4 - 0.5m, 128 frames, 0.4 MB"* - and it was right about
+everything it said: 128 frames in 30 s is exactly cam-20's 4 fps, and the bytes were all there.
+ffprobe reported **no duration** and a decoder got **16 frames out of 128**. The footage was in the
+file and nothing could play it.
 
-- **It is not the parameter-set change.** Proven by A/B: the same camera, recorded with that change
-  stashed, produces the identical fault. This is on `master` as it stands and predates today.
-- **It is the two Reolinks, not the fleet.** `cam-22` (Hikvision, H.265) and `cam-45` (HS, H.265)
-  in the same run have proper timestamps and durations.
-- **It is not the stale-session replay.** `ForeignPackets` is zero in these runs, so the SSRC lock
-  is not dropping anything and is not locked onto a stale source.
+**The instrument that would have caught it did not exist**, and that is the more useful finding.
+`stream` reported frame rate, GOP, bitrate and keyframe spacing - all measured from *arrival* time,
+which is precisely the clock the recorder deliberately does not use. So a camera whose RTP clock
+had stopped looked perfectly healthy in the one tool built to interrogate it. `stream` now reports
+the RTP clock as its own section, whether or not it looks wrong:
 
-What is not established is the cause. Sample durations come from RTP timestamps by design - network
-jitter must never be baked into a file as real timing - so a camera whose RTP clock has stopped
-advancing would land exactly here. The plausible trigger is this machine's own testing: the live
-wall opened and closed sessions to all fourteen cameras repeatedly today, and these units are
-already documented as the ones that mishandle session state.
+```
+== RTP clock ==  (what gets written into the file as timing)
 
-**Worth checking before the next overnight run**, because a night of footage with no timing in it
-is a night of footage nobody can review. The cheap first step is `stream <rtsp-url>` against a
-Reolink, which reports frame timing off the wire and will say in twenty seconds whether the camera
-or the recorder is the one at fault; a power cycle of the two units is the second.
+  advanced      0 ticks at 90000 Hz = 0.00s
+  against       21.79s of arrivals
+  step          0 ticks median-ish (0.000s between frames)
+  !  86 of 86 frames did not advance the clock at all
+```
 
-**And the check that catches it had to be got right twice.** The first version compared the
-duration before and after the metadata pass and called them equal - but an unreadable file measures
-**zero on both**, so it agreed with itself and passed a corrupt 12 MB export. A length that cannot
-be read is a failure however many megabytes are on disk.
+With that, the fleet answers in a minute. It is **three of the four Reolinks**:
+
+| | RTP clock over ~15s |
+|---|---|
+| `cam-20`, `cam-31`, `cam-32` | **0 ticks. Stopped dead.** |
+| `cam-25` (also Reolink) | 12.13s - running |
+| `cam-22` Hikvision, `cam-23` Dahua | 14.82s, 14.67s - running |
+
+So it is the camera, not the recorder, and not all Reolinks. The soak's own files from these same
+units are correct, so it started at some point on 2026-08-20; the plausible trigger is this
+machine's own testing, since the live wall opened and closed sessions to all fourteen cameras
+repeatedly that day and these are the units already documented as mishandling session state.
+`ForeignPackets` is zero throughout, so it is **not** the stale-session replay.
+
+**`stream` also learned to take a camera id**, which it should always have done - CLAUDE.md has
+claimed since `config add` was written that an id works anywhere a host does, and the one tool for
+asking a camera what it is really sending was the exception. It defaults to the substream and takes
+`--main` for the other.
+
+### What was done about it
+
+The camera's fault is the camera's. **A recorder that writes unusable footage for hours and reports
+success is ours**, and that is the half worth fixing: it is the same shape as a detector that never
+fires, which this project already built `TriggerAudit` for.
+
+`RtpClockRepair` sits between the depacketiser and both recorders. It prefers the camera's clock
+always, and supplies one from arrival time when the camera's does not advance.
+
+**This deliberately breaks the no-jitter rule**, and the reasoning is worth keeping. That rule -
+sample durations come from RTP timestamps, never arrival times - is right whenever there is a real
+clock to prefer. When there is not, the choice is not between a good clock and a bad one; it is
+between timing that is slightly wrong and **a file that cannot be played at all**. A few
+milliseconds of jitter is a worse recording. No timing is not a recording.
+
+Three things it has to get right:
+
+- **The rule is per frame, not per verdict.** RFC 3550 gives every packet of one access unit the
+  same timestamp - that is how the depacketiser finds frame boundaries - so two *assembled* frames
+  sharing one is already an error, and correcting it is not second-guessing a healthy camera. The
+  first version only acted once the clock was *proved* stopped, and the dozen frames that went
+  through while it was deciding kept the frozen timestamp. Those are the first frames of the file,
+  so the first fragment came out with 2.8-second samples and a timeline that then jumped backwards.
+  **Deciding late is fine; emitting a broken timestamp while deciding is not.**
+- **A repair must not reintroduce the fault.** After even one nudged frame our clock sits ahead of
+  the camera's, so handing its raw values back afterwards steps backwards or stands still. An
+  offset is carried, which keeps the timeline monotonic *and* preserves the camera's own intervals
+  exactly - so a single glitch costs one frame rather than the whole stream. The self-test caught
+  this: nine samples still failed to advance until the offset was added.
+- **Unsigned arithmetic throughout.** RTP timestamps are 32-bit and wrap after about thirteen hours
+  at 90 kHz. A wrap read as a signed jump backwards would condemn every camera on the fleet
+  overnight.
+
+It **never switches back**: a camera whose clock resumes mid-stream would put a discontinuity in
+the middle of a segment, and the two clocks share no origin. A reconnect starts fresh.
+
+**And it says so, twice** - once when the verdict is reached and again at teardown, because a run
+is long and nobody should have to scroll back an hour to learn the footage was timed from arrival:
+
+```
+cam-20  cont   rtp clock: this camera has sent 13 frames without advancing its timestamp
+               (2.8s of them). Its clock has stopped, so timing is being taken from arrival
+               time instead - slightly jittery, against footage with no timing at all.
+               The camera wants a power cycle.
+cam-20  cont   warning: its RTP clock stopped, so 515 frame(s) were timed from arrival
+               instead - power-cycle it
+```
+
+**Verified on live hardware**, both tiers, against a healthy camera in the same run:
+
+| | before | after |
+|---|---|---|
+| cam-20 continuous | no duration, **16 of 240 frames decoded** | **60.87s, 240 of 240, 0 errors** |
+| cam-20 clips (3072x1728) | — | **27.02s, 110 of 110, 0 errors** |
+| cam-22, healthy, same run | correct | **correct and untouched** - no warning, no substitution |
+
+The jitter is visible and is the price: cam-20's frame spacing clusters around 0.31s rather than a
+tight 0.25s, while cam-22's sits at a regular 0.16s. Pre-roll still works on the repaired camera -
+*"opened with 43 pre-roll frames (10.4s before trigger)"*.
+
+**The three cameras still want a power cycle.** This makes their footage usable; it does not make
+their clocks work, and a camera timing its own frames is always better than this doing it for them.
 
 ## User management
 

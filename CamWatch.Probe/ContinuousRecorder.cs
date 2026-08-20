@@ -105,6 +105,12 @@ public sealed class ContinuousRecorder(Uri rtspUrl, string user, string pass, Co
         depack.SeedParameterSets(video.ParameterSets);
         Codec = video.Codec;
 
+        // Watches the camera's own clock and takes over if it stops. See RtpClockRepair - three
+        // of the four Reolinks here stopped advancing theirs, and the result was segments holding
+        // every frame and no timing at all.
+        var rtpClock = new RtpClockRepair(video.ClockRate);
+        rtpClock.Log += m => Log?.Invoke("continuous: " + m);
+
         await client.SetupAsync(video, life.Token);
         await client.PlayAsync(life.Token);
 
@@ -128,7 +134,9 @@ public sealed class ContinuousRecorder(Uri rtspUrl, string user, string pass, Co
             await foreach (var packet in client.ReadPacketsAsync(life.Token))
             {
                 if (depack.Push(packet.Payload, packet.Marker, packet.Timestamp, DateTimeOffset.UtcNow)
-                    is not { } frame) continue;
+                    is not { } raw) continue;
+
+                var frame = rtpClock.Correct(raw);
 
                 FramesSeen++;
                 lastFrameUtc = frame.Utc;
@@ -223,6 +231,11 @@ public sealed class ContinuousRecorder(Uri rtspUrl, string user, string pass, Co
             if (client.ForeignPackets > 0)
                 Log?.Invoke($"warning: dropped {client.ForeignPackets} RTP packets from other " +
                             "sources - this camera is replaying stale sessions onto our connection");
+
+            // Said again at the end, because the verdict is reached once and a run is long. An
+            // operator reading the tail of a night's log should not have to scroll back an hour to
+            // find out the footage was timed from arrival.
+            if (rtpClock.Summary() is { } clockNote) Log?.Invoke("warning: " + clockNote);
         }
     }
 
