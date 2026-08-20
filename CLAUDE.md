@@ -338,6 +338,20 @@ and run against another:
 `config path` prints which file is actually being used. Run it first whenever a command seems
 to be looking at the wrong fleet.
 
+**Running it unattended is a different question, and both halves of it bite.** `dotnet run
+--project CamWatch.Probe` only resolves from the repo root, and it rebuilds on every invocation, so
+neither part of it belongs in a scheduled task. Use the built executable and **pin the config** -
+a task runs with whatever working directory the scheduler hands it, and rule 2 above means a stray
+`camwatch.json` anywhere in that path silently aims the command at a different fleet:
+
+```
+set CAMWATCH_CONFIG=C:\ProgramData\CamWatch\camwatch.json
+C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe\bin\Debug\net10.0\CamWatch.Probe.exe config time all --apply
+```
+
+Verified from three unrelated working directories. `config path` is still how to find out what a
+given invocation is really reading - run it *as the task*, once, before trusting the task.
+
 **The footage root must move off `C:` before this runs for real** — and the host already has
 the right drives:
 
@@ -1916,7 +1930,8 @@ the trigger audit caught advertising motion it never reports.
 
 - **The hand-set cameras drift.** `.21 .22 .45` and the four Reolinks are on Manual clocks now.
   Re-running `config time all --apply` re-seeds anything more than five seconds out, so this wants
-  a scheduled task rather than a memory.
+  a scheduled task rather than a memory - and one that runs the built executable with
+  `CAMWATCH_CONFIG` pinned, not `dotnet run`. See "Paths".
 - **On-screen time is an hour behind** on everything using the zone rules, until DST ends in
   November. `cam-27` is stranger still - its UTC is right and its face reads +6 h. Both are
   cosmetic against UTC and both are in the camera's own firmware.
