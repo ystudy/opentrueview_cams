@@ -133,6 +133,17 @@
   .cambody{padding:0 1rem 1.1rem;display:flex;flex-direction:column;gap:.9rem;border-top:1px solid var(--line-soft)}
   .inherit{font-size:.72rem;color:var(--muted);font-family:"IBM Plex Mono",monospace}
 
+  /* What the camera says it publishes. The classification beside each topic is the useful part:
+     the ones worth overriding are the ones already labelled "not a trigger". */
+  .topics{display:flex;flex-direction:column;gap:.2rem;margin:.3rem 0 .1rem;
+          max-height:14rem;overflow:auto;padding:.4rem .5rem;border:1px solid var(--line);
+          border-radius:6px;background:var(--surface-2)}
+  .topic{display:flex;align-items:center;gap:.5rem;font-size:.75rem}
+  .topic .mono{font-family:"IBM Plex Mono",monospace;flex:1 1 auto;overflow:hidden;
+               text-overflow:ellipsis;white-space:nowrap}
+  .topic .is-trigger{color:var(--confirmed);font-family:"IBM Plex Mono",monospace;font-size:.68rem}
+  .topic .not-trigger{color:var(--muted);font-family:"IBM Plex Mono",monospace;font-size:.68rem}
+
   footer{border-top:1px solid var(--line);padding-top:1.2rem;color:var(--muted);font-size:.8rem}
   .loading{color:var(--muted);font-family:"IBM Plex Mono",monospace;font-size:.85rem}
 </style>
@@ -426,6 +437,20 @@ function renderCameras() {
             <input type="number" step="0.05" min="0.01" max="50" data-f="motionThreshold"
                    value="${c.motionThreshold != null ? (c.motionThreshold * 100).toFixed(2) : ''}" placeholder="inherit (0.25)"></label>
         </div>
+
+        <div class="grid">
+          <label><span class="lab">Trigger topics</span>
+            <input type="text" data-f="triggerTopics" value="${esc((c.triggerTopics ?? []).join(', '))}"
+                   placeholder="auto — built-in classification"></label>
+          <label><span class="lab">Object classes</span>
+            <input type="text" data-f="objectClasses" value="${esc((c.objectClasses ?? []).join(', '))}"
+                   placeholder="any — no class filter"></label>
+        </div>
+        <div class="row">
+          <button class="ghost" data-topics>Read this camera's topics</button>
+          <span class="hint" data-topicnote></span>
+        </div>
+        <div class="topics" data-topiclist hidden></div>
         <div class="row">
           <label class="row" style="gap:.5rem"><input type="checkbox" data-f="enabled" ${c.enabled?'checked':''}><span>Enabled</span></label>
           <label class="row" style="gap:.5rem"><input type="checkbox" data-f="continuous" ${c.continuous?'checked':''}><span>Continuous</span></label>
@@ -495,6 +520,7 @@ function renderCameras() {
     d.querySelector('[data-remove]').addEventListener('click', () => removeCamera(d));
     d.querySelector('[data-preview]').addEventListener('click', () => tune(d, false));
     d.querySelector('[data-apply]').addEventListener('click', () => tune(d, true));
+    d.querySelector('[data-topics]').addEventListener('click', () => readTopics(d));
 
     // The frames box is only meaningful when the interval is being set explicitly.
     const gop = d.querySelector('[data-e="gop"]');
@@ -687,6 +713,51 @@ async function savePassword(d) {
 
 const numOrNull = el => el.value.trim() === '' ? null : Number(el.value);
 
+/// A comma-separated field as an array, empty meaning "no override" rather than "match nothing".
+const list = el => el.value.split(',').map(s => s.trim()).filter(Boolean);
+
+/// Asks the camera what it publishes, and offers it as something to tick.
+///
+/// This is the difference between a usable override and a documented one. The whole reason
+/// `triggerTopics` exists is a camera whose detector publishes under a name the built-in
+/// classifier does not recognise - and nobody knows that name until the camera says it. Each
+/// topic is marked with what the classifier currently makes of it, so the ones worth ticking are
+/// the ones already labelled "not a trigger".
+async function readTopics(d) {
+  const note = d.querySelector('[data-topicnote]');
+  const box = d.querySelector('[data-topiclist]');
+
+  note.textContent = 'Asking the camera…';
+
+  let data;
+  try {
+    const r = await fetch(`/api/cameras/${d.dataset.id}/topics`);
+    data = await r.json();
+  } catch {
+    note.textContent = 'Could not reach the CamWatch service.';
+    return;
+  }
+
+  note.textContent = data.note ?? `${data.topics.length} topic(s) advertised`;
+
+  box.hidden = data.topics.length === 0;
+  // The checkbox carries the topic name alone. What the topic advertises is shown as a title,
+  // because it is worth seeing and would be poison in the saved value.
+  box.innerHTML = data.topics.map(t => `
+    <label class="topic" title="${esc(t.properties ?? '')}">
+      <input type="checkbox" value="${esc(t.topic)}" ${t.selected ? 'checked' : ''}>
+      <span class="mono">${esc(t.topic)}</span>
+      <span class="${t.trigger ? 'is-trigger' : 'not-trigger'}">${t.trigger ? 'trigger' : 'not a trigger'}</span>
+    </label>`).join('');
+
+  // Ticking writes into the same field someone can also type into, so there is one value and not
+  // two - and the field stays the thing that gets saved.
+  box.querySelectorAll('input').forEach(cb => cb.addEventListener('change', () => {
+    const chosen = [...box.querySelectorAll('input:checked')].map(x => x.value);
+    d.querySelector('[data-f="triggerTopics"]').value = chosen.join(', ');
+  }));
+}
+
 async function saveCamera(d) {
   const f = k => d.querySelector(`[data-f="${k}"]`);
   const body = {
@@ -701,7 +772,12 @@ async function saveCamera(d) {
     motionMode: f('motionMode').value,
     // Shown as a percentage because "0.25% of the frame" is what the threshold means to a person;
     // stored as a fraction because that is what the detector compares against.
-    motionThreshold: numOrNull(f('motionThreshold')) === null ? null : numOrNull(f('motionThreshold')) / 100
+    motionThreshold: numOrNull(f('motionThreshold')) === null ? null : numOrNull(f('motionThreshold')) / 100,
+
+    // Comma-separated because a topic override is a list of fragments to match, and an empty
+    // field means "use the built-in classification" rather than "trigger on nothing".
+    triggerTopics: list(f('triggerTopics')),
+    objectClasses: list(f('objectClasses'))
   };
   await post(`/api/cameras/${d.dataset.id}`, body, d.querySelector('[data-msgs]'), d.querySelector('[data-state]'));
 }

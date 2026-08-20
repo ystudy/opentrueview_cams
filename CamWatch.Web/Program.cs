@@ -337,6 +337,8 @@ app.MapGet("/api/settings", () =>
             motionMode = config.MotionModeFor(c),
             motionModeSet = c.Tuning?.MotionMode,
             motionThreshold = c.Tuning?.MotionThreshold,
+            c.TriggerTopics,
+            c.ObjectClasses,
             tuning = c.Tuning,
             // Never the password itself - only how it is held.
             password = c.Password.Describe()
@@ -418,7 +420,12 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
     {
         Name = update.Name ?? cam.Name,
         Enabled = update.Enabled,
-        Tuning = tuning.IsEmpty ? null : tuning
+        Tuning = tuning.IsEmpty ? null : tuning,
+
+        // Null rather than an empty array, so "no override" round-trips as an absent key instead
+        // of an empty list that reads like "trigger on nothing".
+        TriggerTopics = Clean(update.TriggerTopics),
+        ObjectClasses = Clean(update.ObjectClasses)
     };
 
     var i = config.Cameras.FindIndex(c => c.Id == cam.Id);
@@ -429,6 +436,86 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
 
     config.Save();
     return Results.Ok(new { saved = true });
+
+    static string[]? Clean(string[]? values)
+    {
+        var kept = values?.Select(v => v.Trim()).Where(v => v.Length > 0).ToArray();
+        return kept is { Length: > 0 } ? kept : null;
+    }
+});
+
+/// <summary>
+/// The event topics this camera advertises, each marked with what the built-in classifier makes
+/// of it.
+///
+/// <para>Asking the camera is the point. A topic override exists for the case where a camera's
+/// detector publishes under a name nothing recognises, and expecting an installer to type
+/// <c>tns1:RuleEngine/CellMotionDetector/Motion</c> from memory is how a feature like that goes
+/// unused. This is the list <c>probe</c> prints, with the classification <c>events</c> shows
+/// live, offered as something to tick.</para>
+/// </summary>
+app.MapGet("/api/cameras/{id}/topics", async (string id, CancellationToken ct) =>
+{
+    if (!CamWatchConfig.Exists()) return Results.NotFound();
+
+    var config = CamWatchConfig.Load();
+    if (config.Find(id) is not { } cam) return Results.NotFound();
+
+    if (cam.EventsUrl is not { Length: > 0 })
+        return Results.Ok(new
+        {
+            topics = Array.Empty<object>(),
+            note = "This camera publishes no ONVIF event service, so nothing it says can trigger a clip."
+        });
+
+    var pass = cam.Password.Reveal(_ => { }) ?? "";
+
+    try
+    {
+        // Resolved the same way every other caller does it, rather than by pointing the client
+        // straight at the stored events URL: the device service is what knows where the event
+        // service is today, and on this fleet that has moved before.
+        var url = cam.DeviceServiceUrl ?? await OnvifDevice.ResolveDeviceUrlAsync(cam.Host, ct);
+        var device = new OnvifDevice(url, cam.Username, pass);
+        await device.ResolveServicesAsync(ct);
+
+        var topics = await device.GetEventTopicsAsync(ct);
+
+        return Results.Ok(new
+        {
+            // The topic name and the property list it advertises are separated here, and that is
+            // not cosmetic: an override is matched against the topic of a live event with
+            // Contains, so saving "RuleEngine/CellMotionDetector/Motion   [Rule, IsMotion]" as a
+            // fragment would match nothing at all and silently stop the camera triggering
+            // anything. The properties are worth showing and must never be part of the value.
+            topics = topics.OrderBy(t => t).Select(t =>
+            {
+                var cut = t.IndexOf('[');
+                var name = (cut > 0 ? t[..cut] : t).Trim();
+
+                return new
+                {
+                    topic = name,
+                    properties = cut > 0 ? t[cut..].Trim() : null,
+                    trigger = EventTopics.IsRecordable(name),
+                    selected = cam.TriggerTopics?.Any(f => name.Contains(f, StringComparison.OrdinalIgnoreCase)) ?? false
+                };
+            }),
+            note = topics.Count == 0
+                ? "This camera advertises no event topics at all."
+                : null
+        });
+    }
+    catch (Exception ex)
+    {
+        // Not a failure of the page, and not worth a red box. `.17` refuses this whenever its
+        // event service is out of threads, and the field still works typed by hand.
+        return Results.Ok(new
+        {
+            topics = Array.Empty<object>(),
+            note = $"Could not read this camera's topics: {ex.Message.Trim()}"
+        });
+    }
 });
 
 /// Re-enters a camera's password.
@@ -637,7 +724,12 @@ record CameraUpdate(
     string? Name, bool Enabled,
     int? PreRollSeconds, int? PostRollSeconds, int? MergeWindowSeconds, int? MaxClipMinutes,
     bool? Continuous, int? SegmentMinutes,
-    string? MotionMode, double? MotionThreshold);
+    string? MotionMode, double? MotionThreshold,
+
+    // Both live on the camera rather than in its tuning, because they describe what this camera
+    // says rather than how we record it. Empty means "use the built-in classification", which is
+    // right almost everywhere - see EventTopics.
+    string[]? TriggerTopics, string[]? ObjectClasses);
 
 /// <summary>
 /// A camera's password, on its way in. It is never sent the other way - the settings payload

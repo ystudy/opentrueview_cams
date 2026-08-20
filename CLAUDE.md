@@ -78,8 +78,9 @@ would drift, and the one in the UI would be the one people believed.
 5. ~~Live video on the eight HEVC cameras.~~ **Done 2026-08-19 — the wall is now video on all
    fourteen.** See "Live video on every camera" below. It also turned up a latent bug in the
    recorder's HEVC files, which is the more important half.
-6. **Trigger topics and object classes in the settings UI** — the last CLI-only setting, and
-   small. Everything else on the admin page is done.
+6. ~~Trigger topics and object classes in the settings UI.~~ **Done 2026-08-19** - and the page
+   reads the camera's advertised topic set rather than expecting anyone to type an ONVIF topic
+   from memory. Every admin setting now has a page. See "Trigger topics, read off the camera".
 7. **A soak test.** See below; this is arguably the most valuable thing left, and it needs no
    code, only patience.
 8. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence
@@ -723,6 +724,39 @@ Two more things the settings page can now do, both of which had been CLI-only:
   password is accepted as a real value rather than refused — the four Reolinks genuinely have
   none, which is the same distinction `Secret` already draws. Loopback binding is doing real work
   for this endpoint in particular.
+
+### Trigger topics, read off the camera
+
+Done 2026-08-19, and it was the last setting that existed only on the command line.
+
+**The page asks the camera what it publishes rather than asking a person to remember it.** The
+entire reason `triggerTopics` exists is a camera whose detector arrives under a name the built-in
+classifier does not recognise — and nobody knows that name until the camera says it. Expecting an
+installer to type `RuleEngine/CellMotionDetector/Motion` from memory is how a feature like that
+goes unused. `/api/cameras/{id}/topics` returns the advertised topic set with **what the classifier
+currently makes of each one**, so the topics worth ticking are exactly the ones already labelled
+*not a trigger*. Ticking writes into the same field that can be typed into, so there is one value
+and not two.
+
+**A bug caught in the first click, and worth keeping in mind for any list a camera hands back.**
+`GetEventTopicsAsync` returns each topic with its property list appended for display —
+`RuleEngine/CellMotionDetector/Motion   [Rule, IsMotion]`. Ticking that put the whole string in the
+field, and an override is matched against a live event's topic with `Contains`, so it would have
+matched **nothing** and silently stopped that camera triggering anything at all. The endpoint now
+splits the name from the annotation and only the name is ever the value. *A string assembled for a
+person to read must never be the string a machine matches on.*
+
+**And it answered a question the audit could not.** `.21`, `.22` and `.45` were all condemned
+tonight for reporting no motion, and the obvious suspicion was a topic nothing recognised. It is
+not: all three advertise `RuleEngine/CellMotionDetector/Motion`, the classifier already treats it
+as a trigger, and they subscribe and answer polls. So **a topic override would not fix them** —
+their detectors are switched off or unconfigured in their own web UIs, which is a job for the
+camera and not for `camwatch.json`. That took one click per camera to establish and would have
+taken an evening of guessing without it.
+
+Object classes sit next to it as a plain comma-separated field. On this fleet it is close to
+decorative — one camera of fourteen classifies anything — but it is per-camera precisely because
+of that.
 
 ## The clip archive
 
@@ -1842,10 +1876,10 @@ set every camera's TZ to the property's actual zone rather than the factory CST+
     | Continuous: on/off, segment length | `Tuning.Continuous`, `SegmentMinutes` |
     | Retention: clip days, continuous days, free floor | `StorageOptions` |
     | **Motion mode + pixel threshold** | done |
-    | Triggers: object classes, topic overrides | `ObjectClasses`, `TriggerTopics` |
     | Camera encoder: fps, GOP, bitrate | **done** - shares `CameraTuner` with `config tune`, verifies on the wire |
     | Health: reachable, codec agrees, GOP on wire | **done** - `/health.html`, shares `CameraHealth` with `config check` |
     | Review: scrub a day, slow motion both ways, frame step | **done** - `/review.html`, shares `ContinuousIndex`/`ClipIndex` with the CLI |
+    | Triggers: object classes, topic overrides | **done** - and the page reads the camera's own topic set rather than asking anyone to type one |
 
     Two things the page must get right, both learned the hard way above: a storage figure
     shown next to the retention controls, because that is the number the admin is actually
