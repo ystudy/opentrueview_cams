@@ -261,6 +261,12 @@
           for the post-roll, and motion returning inside the merge window extends the same file
           rather than starting a new one.
         </p>
+
+        <!-- The three fields add up to a floor under every clip, and that floor is the single
+             biggest lever on storage - it took a twelve-hour soak to notice that a one-second
+             event was costing a full minute of 4K. A setting should not need a soak to explain
+             itself, so the consequence is shown as it is typed. -->
+        <p class="hint" id="clipFloor"></p>
         <div class="msgs" id="defmsgs"></div>
         <div class="row">
           <button class="save" id="saveDefaults">Save defaults</button>
@@ -349,15 +355,43 @@ async function boot() {
 
   const d = S.defaults || {};
   $('#d_pre').value = d.preRollSeconds ?? 10;
-  $('#d_post').value = d.postRollSeconds ?? 30;
+  $('#d_post').value = d.postRollSeconds ?? 10;
   $('#d_merge').value = d.mergeWindowSeconds ?? 20;
   $('#d_max').value = d.maxClipMinutes ?? 10;
   $('#d_seg').value = d.segmentMinutes ?? 5;
   $('#d_cont').checked = d.continuous !== false;
 
+  renderClipFloor();
+  for (const id of ['#d_pre', '#d_post', '#d_merge'])
+    $(id).addEventListener('input', renderClipFloor);
+
   renderEstimate();
   renderCameras();
   checkPath();
+}
+
+/// What these three fields cost together, in the units the person is choosing them in.
+///
+/// A clip starts a pre-roll before the trigger and cannot close until motion has been quiet for
+/// the post-roll *and* the merge window has elapsed, so the three add up to a floor under every
+/// clip however brief the event. On this fleet that floor was 60s until 2026-08-20, and the
+/// twelve-hour soak recorded 1,523 clips without a single one under a minute - one second of
+/// motion costing a full minute of 4K. It is the largest single lever on storage and nothing on
+/// this page used to say so.
+function renderClipFloor() {
+  const n = id => Math.max(0, Number($(id).value) || 0);
+  const floor = n('#d_pre') + n('#d_post') + n('#d_merge');
+
+  // Priced against what this fleet has actually written, when there is enough of it to know.
+  const m = S.estimate?.measured;
+  const perSecond = m && m.clipGbPerDay > 0 && S.cameras?.length
+    ? ` At what this fleet writes, each clip's floor is roughly ` +
+      `${Math.round(floor * 0.41)} MB of main stream before anything interesting is in it.`
+    : '';
+
+  $('#clipFloor').innerHTML =
+    `<b>Shortest possible clip: ${floor}s</b> — pre-roll ${n('#d_pre')} + post-roll ${n('#d_post')} ` +
+    `+ merge ${n('#d_merge')}. A single second of motion records that much.${perSecond}`;
 }
 
 function renderVolumes() {

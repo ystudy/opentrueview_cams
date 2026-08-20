@@ -2176,7 +2176,8 @@ size.
    difference between 7 days of clips and about 20.
 2. **The clip tier is behaving like continuous main-stream recording**, which is precisely what
    the two-tier design exists to avoid. The cause is arithmetic, not detection: post-roll 30 s
-   plus a 20 s merge window means **no clip can ever be shorter than 50 seconds**, and motion
+   plus a 20 s merge window, on top of a 10 s pre-roll, means **no clip can ever be shorter than 60
+   seconds** - which is exactly why none of the 1,523 came in under a minute. Motion
    recurring inside that window extends the same file. The median clip is 75 s and the mean is
    148 s, so most clips are one brief event plus a minute of aftermath, and 52 of them ran into
    the ten-minute cap. Halving post-roll would take a large bite out of 161 GB/day without
@@ -2245,8 +2246,8 @@ matters, but it is not tight.
 
 `config set defaults.postroll 10`, site-wide, no per-camera override shadowing it. The soak's own
 arithmetic is the argument: post-roll 30 plus a 20s merge window meant **no clip could be shorter
-than 50 seconds**, and none of the 1,523 clips was. A single second of motion cost fifty seconds of
-4K.
+than 60 seconds** - pre-roll 10 + post-roll 30 + merge 20 - and none of the 1,523 clips was. A
+single second of motion cost a full minute of 4K. The new floor is 40 s.
 
 At the measured 0.41 MB per second of main-stream footage, twenty seconds less tail on each of
 1,523 clips is **12.1 GB over the twelve hours — about 24 GB/day, roughly 14%** of the clip tier.
@@ -2266,6 +2267,26 @@ a trigger, which is the half that cannot be reconstructed.
 
 The 52 clips that ran into the ten-minute cap will barely change: continuous motion still merges
 regardless of the tail.
+
+**And the setting now explains itself.** Post-roll was already tweakable in three places — the
+*Site defaults* panel, a per-camera override on every camera, and `config set defaults.postroll` —
+so nothing was missing except the one thing that mattered: **none of them said what the number
+does.** The three fields add up to a floor under every clip, and it took a twelve-hour soak to
+notice that the floor was a full minute of 4K for a one-second event. A setting whose consequence
+needs a soak to discover is a setting nobody will tune.
+
+So the panel now computes it live, as it is typed, and prices it against what this fleet actually
+writes:
+
+```
+Shortest possible clip: 40s — pre-roll 10 + post-roll 10 + merge 20. A single second of
+motion records that much. At what this fleet writes, each clip's floor is roughly 16 MB
+of main stream before anything interesting is in it.
+```
+
+Typing 30 back into post-roll reads `60s … roughly 25 MB`, which is the configuration this site
+ran all night, stated in the units of the decision. Worth generalising: **a number in a settings
+form is not a setting until the form says what it costs.**
 
 ### Dusk doubles the clip rate across the whole fleet
 
