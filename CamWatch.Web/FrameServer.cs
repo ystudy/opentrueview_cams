@@ -51,12 +51,19 @@ public sealed class FrameServer(ILogger<FrameServer> log)
     {
         var inv = System.Globalization.CultureInfo.InvariantCulture;
 
+        // How this host decodes, from what was measured on it - and software until something has
+        // been. Never a guess: `machine --decode --measure` found that on the host this was
+        // written on every working hardware path is slower than software at this run length, and
+        // that hardware acceleration on the substream tier is five times slower. An unmeasured
+        // host gets the method that cannot be several times worse. See DecodeBench.
+        var method = DecodeBench.Chosen();
+
         var psi = new System.Diagnostics.ProcessStartInfo("ffmpeg",
             // -ss ahead of -i seeks by keyframe without decoding everything before it, which on a
             // 4K HEVC clip is the difference between a moment and several seconds. Modern FFmpeg
             // still lands accurately on the requested time, decoding forward from the keyframe.
-            $"-hide_banner -loglevel error -ss {at.ToString("0.###", inv)} -i \"{path}\" " +
-            $"-vf fps={fps.ToString("0.###", inv)},scale={width}:-2 -frames:v {count} " +
+            $"-hide_banner -loglevel error {method.Input} -ss {at.ToString("0.###", inv)} -i \"{path}\" " +
+            $"-vf \"{method.ChainFor(fps, width)}\" -frames:v {count} " +
             "-q:v 6 -f mjpeg pipe:1")
         {
             RedirectStandardOutput = true,

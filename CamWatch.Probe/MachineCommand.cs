@@ -15,12 +15,17 @@ public static class MachineCommand
     {
         Console.WriteLine("""
           machine [--watch] [--every secs]     what this host is doing, and what CamWatch costs it
+          machine --decode [--measure]         how this host is best off decoding footage for review
+                                               --measure times every method against real footage
         """);
     }
 
     public static async Task<int> RunAsync(string[] args, CancellationToken ct)
     {
         var config = CamWatchConfig.Exists() ? CamWatchConfig.Load() : null;
+
+        if (args.Contains("--decode")) return await DecodeAsync(config, args.Contains("--measure"), ct);
+
         var sampler = new MachineSampler();
 
         var every = TimeSpan.FromSeconds(
@@ -150,6 +155,98 @@ public static class MachineCommand
         }
 
         Console.WriteLine();
+    }
+
+    /// <summary>
+    /// What this host decodes review footage fastest with - and the measurement behind it, because
+    /// the answer here is "software" and that only means anything with the numbers attached.
+    /// </summary>
+    private static async Task<int> DecodeAsync(CamWatchConfig? config, bool measure, CancellationToken ct)
+    {
+        Console.WriteLine($"\nDecode verdict   {DecodeBench.ResolvePath()}");
+
+        if (measure)
+        {
+            if (config is null)
+            {
+                Console.Error.WriteLine("\nNo config, so there is no archive to measure against. " +
+                                        "Run 'config init' first.");
+                return 1;
+            }
+
+            if (DecodeBench.HeaviestClip(config) is not { } clip)
+            {
+                Console.Error.WriteLine($"\nNothing recorded under {config.Storage.Root} yet. " +
+                                        "This measures against real footage rather than a synthetic\n" +
+                                        "file, because the codec and picture size these cameras produce are the whole question.");
+                return 1;
+            }
+
+            Console.WriteLine($"\nMeasuring against {clip}");
+            Console.WriteLine($"  {DecodeBench.Rounds} rounds each, first discarded as warm-up. " +
+                              "A method that does not produce the run\n  it was asked for is timed doing nothing, " +
+                              "so the frames are counted.\n");
+
+            var measured = await DecodeBench.MeasureAsync(clip, say: Console.WriteLine, ct: ct);
+
+            Console.WriteLine();
+            DecodeBench.Save(measured);
+            Print(measured);
+            return 0;
+        }
+
+        if (DecodeBench.Pinned() is not { } verdict)
+        {
+            Console.WriteLine("""
+
+                  Never measured on this host, so review decodes in software - which is the right
+                  default rather than a fallback: it is the only method that cannot be several
+                  times slower, and on the host this was written on it is also the fastest.
+
+                  Measure it:  machine --decode --measure
+                """);
+            return 0;
+        }
+
+        Print(verdict);
+        return 0;
+
+        static void Print(DecodeVerdict v)
+        {
+            Console.WriteLine($"\n  measured      {v.At:yyyy-MM-dd HH:mm}  against {v.Codec} " +
+                              $"{v.Width}x{v.Height}, runs of {v.Frames} frames\n");
+
+            Console.WriteLine("  method      best     frames  ");
+            Console.WriteLine("  ----------  -------  --------");
+
+            foreach (var t in v.Timings.OrderBy(t => t.Usable ? t.Ms : int.MaxValue))
+                Console.WriteLine($"  {t.Method,-10}  {t.Ms,5} ms  " +
+                                  (t.Usable ? $"{t.Frames,6}" : $"  -   {t.Disqualified}"));
+
+            Console.WriteLine();
+
+            if (v.Use == DecodeMethod.Software.Name)
+                Console.WriteLine("  Software. Nothing beat it by the " +
+                                  $"{DecodeBench.WorthIt:P0} that would justify a second decode path\n" +
+                                  "  which can stop working when a graphics driver changes.");
+            else
+                Console.WriteLine($"  Using {v.Use} - {v.Saving:P0} faster than software.");
+
+            // Said only when it is true. A disqualified method that was also slower is just a
+            // method that does not work here; the point worth making is the one that *won* the
+            // timing by not doing the work, because that is what a benchmark without this check
+            // would have recommended.
+            var flattered = v.Timings.Where(t => !t.Usable)
+                .Where(t => v.Baseline is { Ms: > 0 } b && t.Ms < b.Ms)
+                .Select(t => t.Method)
+                .ToList();
+
+            if (flattered.Count > 0)
+                Console.WriteLine($"\n  {string.Join(", ", flattered)} came back faster than software by not producing a\n" +
+                                  "  picture at all. That is why the frames are counted rather than only the time.");
+
+            Console.WriteLine();
+        }
     }
 
     private static double FreeGb(MachineSample s) =>

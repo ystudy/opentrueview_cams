@@ -650,6 +650,23 @@ app.MapGet("/api/machine", (CamWatch.Web.MachineMonitor monitor) =>
             uptimeSeconds = p.Uptime?.TotalSeconds
         }),
         ffmpeg = new { count = s.FfmpegCount, cpuSeconds = s.FfmpegCpuSeconds },
+
+        // How review decodes, and whether that was measured or is the default. It belongs beside
+        // the ffmpeg count because ffmpeg is the only thing on this box that decodes anything, so
+        // this is the one setting that changes what that count costs. Read from the pinned verdict
+        // rather than measured here - measuring is thirty seconds of CPU against the archive and
+        // is a console job, the same way `config tune --verify` is.
+        decode = CamWatch.Probe.DecodeBench.Pinned() is { } verdict
+            ? new
+            {
+                method = verdict.Use,
+                measured = (DateTimeOffset?)verdict.At,
+                against = $"{verdict.Codec} {verdict.Width}x{verdict.Height}, runs of {verdict.Frames}",
+                saving = verdict.Saving,
+                ms = verdict.Best?.Ms,
+                softwareMs = verdict.Baseline?.Ms
+            }
+            : null,
         connections = new
         {
             s.Connections.Established,

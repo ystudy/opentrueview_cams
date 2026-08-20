@@ -265,6 +265,15 @@ async function load() {
          m.ffmpeg.count ? 'thumbnails, review frames, detectors' : 'nothing is decoding',
          h.map(p => p.ffmpeg), { floorRange: 2 }),
 
+    // Beside the ffmpeg count because ffmpeg is the only thing on this box that decodes, so this
+    // is the one setting that changes what that count costs. "Software" is a real answer and on
+    // this host it is the measured one - the subtitle says which, because an unmeasured default
+    // and a measured verdict look identical and mean opposite things.
+    tile('Review decodes with', m.decode ? m.decode.method : 'software',
+         m.decode
+           ? `measured ${new Date(m.decode.measured).toLocaleDateString()} against ${esc(m.decode.against)}`
+           : 'never measured here — the default, and the one that cannot be several times slower'),
+
     tile('Host memory', `${m.memory.usedPercent.toFixed(0)}%`,
          `${gb(m.memory.availableBytes)} of ${gb(m.memory.totalBytes)} free`),
 

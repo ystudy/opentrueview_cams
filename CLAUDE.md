@@ -14,16 +14,22 @@ Two deliverables:
 Last updated **2026-08-21**. Everything below this section is the accumulated detail; this is the
 state of play.
 
-**Twenty-seven commits since the soak, and the backlog is now nearly empty.** Both High items are
-done (legal hold, user management), the top Medium one is done (export), and eleven more came off
+**Twenty-eight commits since the soak, and the backlog is now nearly empty.** Both High items are
+done (legal hold, user management), the top Medium one is done (export), and twelve more came off
 the list: **HTTPS**, **the event log**, **machine state**, **a link to each
 camera's own web UI**, **the running order the wall shows**, **where the storage actually goes**,
 **a calendar on the review page**, **how this app is reachable**, **mouse-wheel zoom**, **every
-camera's MAC address**, and — 2026-08-21 — **camera time on the footage**. Each has its own section
-below.
+camera's MAC address**, and — 2026-08-21 — **camera time on the footage** and **hardware
+accelerated decoding**. Each has its own section below.
 
-**What is left that is code is three things: recording audio, hardware-accelerated decoding, and
-the ONNX tier.** Everything else on the list belongs to the site or is a measurement.
+**What is left that is code is two things: recording audio and the ONNX tier.** Everything else on
+the list belongs to the site or is a measurement.
+
+**Hardware decoding is closed by being disproved, which is the third item to go that way** after
+the WebRTC relay and the MariaDB clip index. On this host **software decoding is the fastest of the
+five methods available**, and three of the other four win a naive benchmark by producing no picture
+at all. What was built is the measurement — `machine --decode` — so a different site can get a
+different answer honestly. See "Decoding for review, measured".
 
 **Read the next-step list before anything else — it is short now, and most of what is on it
 belongs to the site rather than to a build.** The rest were findings, and two of them are faults
@@ -89,7 +95,7 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **356 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **366 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -114,6 +120,11 @@ would drift, and the one in the UI would be the one people believed.
   the right artefact to have. `cert` prints its fingerprint. **`events.jsonl` holds exactly one
   entry**, a `web-started` on loopback from that same verification; the log is otherwise empty
   because nothing has yet been done to this site through an account.
+- **`clocks.jsonl` and `decode.json` were both created 2026-08-21**, and both are measurements of
+  this host rather than settings anybody chose. The first holds one reading per camera and grows
+  as the health page is used; the second says `software` and is what review decodes with. Neither
+  changes any behaviour that was not already the default — see "Camera time on the footage" and
+  "Decoding for review, measured".
 - **`camwatch.json` was rewritten once on 2026-08-20**, by `config rescan all`, and the only
   change is that every camera gained a `mac`. No profile, tuning or password moved — `rescan`
   reported *0 cameras changed* — and that is the one deliberate edit made to the live config all
@@ -142,9 +153,11 @@ would drift, and the one in the UI would be the one people believed.
 
 **Everything on the old next-step list is done**, as of the soak: live video on all fourteen
 cameras, the trigger audit, the clip index and archive, the review page, trigger topics on the
-settings page, and the soak itself. Two items were closed by being disproved rather than built —
-the WebRTC relay (browsers here decode HEVC substreams directly) and the MariaDB clip index (the
-footage tree already is the index). The detail for each is in its own section below.
+settings page, and the soak itself. Three items have now been closed by being disproved rather than
+built — the WebRTC relay (browsers here decode HEVC substreams directly), the MariaDB clip index
+(the footage tree already is the index), and hardware accelerated decoding (software is the fastest
+of five methods on this host, and three of the others win a naive benchmark by producing nothing).
+The detail for each is in its own section below.
 
 **And there is no longer a technical reason the wall cannot go on the property network.** Both
 High backlog items are done, the top Medium one is done, and HTTPS — which was never on the
@@ -220,12 +233,12 @@ item 3 is a measurement; only 4 and 6 are code:**
    `/machine.html` answers every question that stands in front of that decision, and its
    "what would happen if I bound it here" box runs the real rules against a proposed binding.
 
-6. **What is left on the backlog is small, and camera time came off it on 2026-08-21.** What
-   remains is the two that are real work rather than plumbing — **recording audio** and **hardware
-   accelerated decoding**. **Trigger counts** are the last fragment of the camera-stats line and
-   want re-scoping before building: most of what that asked for is now a query over the clip
-   sidecars, and the only genuinely missing number would cost a write on the recorder's hot path.
-   Each has its reasoning and its already-known constraints written down in "The backlog".
+6. **What is left on the backlog is small.** Camera time and hardware decoding both came off it on
+   2026-08-21 — the second by being disproved. What remains is **recording audio**, which is real
+   work and a real legal exposure, and **trigger counts**, the last fragment of the camera-stats
+   line, which wants re-scoping before building: most of what that asked for is now a query over
+   the clip sidecars, and the only genuinely missing number would cost a write on the recorder's
+   hot path. Each has its reasoning and its already-known constraints written down in "The backlog".
 
 **Closed on 2026-08-20, and each has its own section below.** Listed so a fresh session does not
 re-raise them: retention proven to delete (`retention --drill`, which found a dry run that
@@ -389,6 +402,12 @@ several states are two-party consent and it is a larger legal exposure than vide
 written into the operational cautions. Technically it is a second RTP track through the
 depacketiser and a second track in `Fmp4Writer`'s `moov`/`moof`, which is real work; G.711 itself
 is trivial and carries no codec-licensing question.
+
+~~**Hardware accelerated decoding.**~~ **Answered 2026-08-21 - see "Decoding for review, measured".
+The answer on this host is no, and the deliverable is the measurement that says so.** The case
+below was built on a number that turned out to be mostly decoder start-up rather than decoding, and
+three of the five methods on this box report success by producing nothing. What follows is the case
+as it was made.
 
 **Hardware accelerated decoding.** Worth being precise about where this would pay, because the
 recording path never decodes anything and never should. There are exactly two decoders in the
@@ -953,6 +972,7 @@ dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <co
 | Web certificate | `C:\ProgramData\CamWatch\web-cert.pfx` | beside the config, same as accounts; `cert` prints its fingerprint. Machine-scope DPAPI, owner + Administrators only. **Made 2026-08-20 on this host** |
 | Event log | `C:\ProgramData\CamWatch\events.jsonl` | beside the config, not under the footage root - the root moving is one of the things it records. Bounded at 4 MB plus one rollover |
 | Clock readings | `C:\ProgramData\CamWatch\clocks.jsonl` | beside the config too. Every reading any command has taken of a camera's clock, so footage can be placed against the clock that camera had *then*. Written by `config check` and the health page; 2 MB plus one rollover |
+| Decode verdict | `C:\ProgramData\CamWatch\decode.json` | which decoder review uses on this host and the timings behind it. Absent means software, which is also the right default. `machine --decode` prints it |
 | Footage root | `V:\CamWatch` | `storage.root`; change on the settings page or with `config set storage.root <path>` |
 | Motion clips | `{root}\{camera id}\{yyyy-MM-dd}\*.mp4` | kept `storage.retentionDays` (30) |
 | Continuous | `{root}\{camera id}\{yyyy-MM-dd}\continuous\cont-*.mp4` | kept `storage.continuousRetentionDays` (14) |
@@ -1956,7 +1976,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **356 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **366 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1997,13 +2017,14 @@ dotnet run -- cert --new [name...]        replace it - everyone who trusted the 
 What was done to this site
 dotnet run -- log [--days n]               sign-ins, holds, exports, and every change  [--who] [--did]
 dotnet run -- machine [--watch]              what this host is doing, and what CamWatch costs it
+dotnet run -- machine --decode [--measure]   which decoder review uses here, and why
 
 Inspecting one camera (no config needed)
 dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked across VLANs)
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    356 checks + pre-roll accuracy table
+dotnet run -- selftest                    366 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP and the RTP clock
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
@@ -2252,6 +2273,11 @@ argv, which is world-readable in the process list.
   camera into RTSP and everything else. That split is the feature: a raw count of three per camera
   is what healthy looks like here, and a panel that called it a leak would be switched off.
   `MachineCommand.cs` is the `machine` verb, and `--watch` is the soak's sampler.
+- `DecodeBench.cs` - which decoder review should use on this host, decided by timing every method
+  against this site's own footage rather than by naming one. **It counts the frames each produced**,
+  because on this box three of five methods returned faster than software by returning nothing, and
+  the fastest number on the table belonged to one of them. An unmeasured host gets software, and
+  nothing displaces it without a 15% margin.
 - `WebServerInfo.cs` - how the app is reachable and what it would take to change that: the
   bindings, every address this host has and how far each one reaches, the certificate, and the
   firewall's state. It reports and changes nothing, because a running server cannot move itself.
@@ -2283,7 +2309,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 356 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 366 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -4429,6 +4455,113 @@ further self-test runs leave it absent, which is the check now pinned.
   different threat model, and on a single-tenant NVR the honest description is a record of what
   happened, not a chain of custody.
 
+## Decoding for review, measured
+
+Built 2026-08-21. `DecodeBench.cs` in the recorder, `machine --decode [--measure]` on the command
+line, a tile on `/machine.html`, and `FrameServer` asking it which decoder to use.
+
+**The backlog asked for hardware accelerated decoding. The answer on this host is no, and the
+useful thing is the measurement rather than the feature.**
+
+### The number the case rested on was mostly not decoding
+
+The backlog's argument was one figure: `FrameServer` at **377 ms for a single 4K frame**. Broken
+down against a real clip on this box:
+
+| | |
+|---|---|
+| demux, open and seek, no decoding (`-c copy`) | **44 ms** |
+| decode one frame | 274 ms |
+| decode 48 frames | 494 ms |
+
+So the first frame costs ~230 ms and every frame after it costs **4.7 ms**. That 230 ms is decoder
+start-up - buffer allocation and thread-pool setup for a 3840x2160 stream, which single-frame
+decoding gets no benefit from; `-threads 1` is actually *faster* for one frame, at 227 ms. Hardware
+acceleration addresses the 4.7 ms, not the 230.
+
+### Three of the five methods win the benchmark by producing nothing
+
+This is the finding worth carrying, and it is this project's own recurring shape - **a number
+nothing checked** - in a place nobody would look for it.
+
+Timed naively against a 4K HEVC clip, 12 frames, best of three:
+
+```
+  software   373 ms          cuda   119 ms   <- fastest
+  d3d11va    426 ms          qsv    313 ms   <- second fastest
+  dxva2      443 ms
+```
+
+The two fastest produced **zero frames**.
+
+- **`cuda` cannot load its runtime here** - *"Cannot load cuMemAllocAsync"*. The card is a Kepler
+  GT 740 whose driver has no CUDA this FFmpeg build can use. It announces that by exiting in
+  78 ms, which on any timing-only benchmark is the best result on the machine.
+- **`qsv` written the obvious way fails on the filter graph.** A hardware decoder hands back frames
+  in its own surface format, and the software `scale` filter cannot read one - *"impossible to
+  convert between the formats"*. It does not fall back, it fails, in 313 ms.
+
+So `DecodeBench` **counts the JPEGs** and disqualifies anything that did not produce the run it was
+asked for. Written correctly - `vpp_qsv` on the GPU then one `hwdownload` - QSV does work, and is
+then slower than software.
+
+### What it says about this host
+
+`machine --decode --measure` against this site's own heaviest clip, and reproducible to within
+2 ms across runs:
+
+```
+  method      best     frames
+  ----------  -------  --------
+  software      169 ms      12
+  d3d11va       225 ms      12
+  dxva2         243 ms      12
+  qsv           382 ms      12
+  cuda           78 ms    -   produced 0 of 12 frames - Cannot load cuMemAllocAsync
+```
+
+**Software is fastest, and it is not close.** 24 cores against a UHD 770, at a run length where
+the fixed cost dominates and a GPU's fixed cost is the larger one. Hardware only starts to pay at
+runs the page never asks for: at 48 frames QSV is 473 ms against software's 544, a 13% win, and
+the review client asks for `2 × fps` frames - **twelve on most of this fleet**.
+
+**And on the substream tier it is a disaster**: 352x240 HEVC, 12 frames, software **58 ms** against
+QSV's **294 ms** - five times slower on the tier people scrub most. A blind `-hwaccel auto` would
+have been a large regression dressed as an optimisation.
+
+### So the deliverable is the instrument
+
+`FrameServer` asks `DecodeBench.Chosen()`, which reads a pinned verdict beside the config. Four
+rules, each of which is a way of being wrong:
+
+- **An unmeasured host gets software.** Not as a fallback - as the default. It is the only method
+  that cannot be several times slower, and a site that has not been measured must not be guessed at.
+- **Nothing is used unless it beats software by 15%.** A few per cent is inside the noise of a box
+  that is also recording, and what it buys is a second decode path that can stop working when a
+  graphics driver is updated, on a machine nobody is watching.
+- **Measured against this site's own footage**, not a synthetic file: the codec, the picture size
+  and the keyframe interval these cameras produce are the entire question.
+- **The frames are counted, not just the time.** See above.
+
+A different site - a weaker CPU, a modern GPU - will get a different answer, which is exactly why
+the answer is measured rather than named. That is the same rule this file already applies to the
+codec, the picture size, the keyframe interval and whether a browser can decode HEVC, applied to
+one more thing.
+
+**The verdict is pinned on this host as of 2026-08-21: `software`.** `machine --decode` prints it
+with the numbers behind it, and `/machine.html` carries it beside the ffmpeg count - which is where
+the machine panel's own note said hardware decoding's effect would show, if it ever had one.
+
+Two smaller things pinned by the self-test, at **366 checks**: a JPEG marker is counted **byte
+aligned**, because a nibble-unaligned search over the same buffer's hex finds `ffd8ff` inside
+ordinary picture data - which is how the shell version of this check reported 50 frames out of a
+48-frame run; and a hardware chain must derive its own height (`h=-1`), because a hardware scaler
+given a fixed one distorts anything that is not 16:9, and five cameras here are 4:3.
+
+**What is not changed, and was never the point:** the recording path still never decodes anything,
+and the pixel detector still runs at 160x90 for 0.8% of a core, where hardware setup would cost more
+than the work.
+
 ## Camera time on the footage
 
 Built 2026-08-21, the item that was nearest the top of the backlog. `ClockHistory.cs` in the
@@ -4625,6 +4758,12 @@ core, and the only real decoding is FFmpeg as a subprocess. Reporting an idle ad
 be decoration. The backlog item that would change this is **hardware accelerated decoding**, whose
 whole case is `FrameServer` at 377 ms for a single 4K frame — if that is ever built, the ffmpeg
 count on this panel is where its effect would show.
+
+**That was answered on 2026-08-21 and the answer was no**, so the panel gained a *"review decodes
+with"* tile beside the ffmpeg count rather than a GPU reading — because what matters is which
+decoder is in use and whether that was measured or is the default, and on this host software is
+both. Reporting the adapter would still be decoration: this box has two, and the one that could
+help cannot load its runtime. See "Decoding for review, measured".
 
 ### Sampled whether or not anybody is looking
 

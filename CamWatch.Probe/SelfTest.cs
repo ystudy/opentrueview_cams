@@ -78,6 +78,10 @@ public static class SelfTest
         AClockIsPlacedAgainstTheReadingsAroundIt();
         AnUnchangedClockIsNotWrittenDownTwice();
 
+        Console.WriteLine("\n== Decoding for review ==\n");
+
+        AFastAnswerThatIsNotAPictureIsNotAnAnswer();
+
         Console.WriteLine("\n== Retention ==\n");
 
         RetentionOnlyTouchesDatedCameraFolders();
@@ -1391,6 +1395,76 @@ public static class SelfTest
         Check("years out reads as years, not as seconds",
             At(TimeSpan.FromDays(-3130)).DriftText == "-3130 days",
             At(TimeSpan.FromDays(-3130)).DriftText);
+    }
+
+    /// <summary>
+    /// The decode benchmark's one job is not being fooled by a method that returns quickly because
+    /// it did nothing. On this host three of five did exactly that, and the fastest number on the
+    /// table belonged to one of them.
+    /// </summary>
+    private static void AFastAnswerThatIsNotAPictureIsNotAnAnswer()
+    {
+        // Byte aligned. A nibble-unaligned search over the same buffer's hex finds ffd8ff inside
+        // ordinary picture data - which is how a shell version of this counted 50 frames out of a
+        // 48-frame run. 0x0F 0xFD 0x8F 0xF0 spells "ffd8ff" in hex and contains no marker.
+        Check("a JPEG marker is counted byte aligned, not nibble aligned",
+            DecodeBench.CountJpegs([0x0F, 0xFD, 0x8F, 0xF0]) == 0);
+
+        Check("two runs of frames count as two",
+            DecodeBench.CountJpegs([0xFF, 0xD8, 0xFF, 0x11, 0x22, 0xFF, 0xD8, 0xFF, 0x33]) == 2);
+
+        Check("and an empty answer counts as none", DecodeBench.CountJpegs([]) == 0);
+
+        DecodeTiming T(string name, int ms, int frames) => new()
+        {
+            Method = name, Ms = ms, Frames = frames, Wanted = 12,
+            Disqualified = frames == 12 ? null : $"produced {frames} of 12 frames"
+        };
+
+        // The shape this host actually produced: software honest at 373 ms, and cuda "winning" at
+        // 119 ms because it could not load its runtime.
+        var verdict = new DecodeVerdict
+        {
+            Use = DecodeMethod.Software.Name,
+            Timings = [T("software", 373, 12), T("cuda", 119, 0), T("qsv", 313, 0)]
+        };
+
+        Check("a method that produced nothing is not usable however fast it was",
+            verdict.Timings.Where(t => t.Ms < 373).All(t => !t.Usable));
+
+        Check("and software wins when it is the only one that produced a picture",
+            verdict.Best?.Method == DecodeMethod.Software.Name && verdict.Saving == 0);
+
+        // The margin. A win inside the noise buys a second decode path that can stop working when
+        // a driver is updated, on a machine nobody is watching.
+        var marginal = new DecodeVerdict
+        {
+            Use = "qsv", Timings = [T("software", 100, 12), T("qsv", 90, 12)]
+        };
+
+        Check("a 10% win is below the bar for taking on a second decode path",
+            marginal.Saving < DecodeBench.WorthIt, $"{marginal.Saving:P0}");
+
+        var clear = new DecodeVerdict { Use = "qsv", Timings = [T("software", 100, 12), T("qsv", 50, 12)] };
+
+        Check("a 50% one is not", clear.Saving >= DecodeBench.WorthIt, $"{clear.Saving:P0}");
+
+        // An unmeasured host must get software, never a guess - it is the only method that cannot
+        // be several times slower, and on the substream tier a hardware one measured 5x worse.
+        var nowhere = Path.Combine(Path.GetTempPath(), "camwatch-nodecode-" + Guid.NewGuid().ToString("N") + ".json");
+
+        Check("an unmeasured host decodes in software",
+            DecodeBench.Chosen(nowhere).IsSoftware && DecodeBench.Pinned(nowhere) is null);
+
+        // A hardware chain has to scale on the GPU and bring the frames back itself: handing a
+        // hardware surface to the software scaler does not fall back, it fails.
+        var qsv = DecodeMethod.Candidates.First(m => m.Name == "qsv");
+
+        Check("a hardware method brings its frames back to system memory",
+            qsv.ChainFor(6, 960).Contains("hwdownload"), qsv.ChainFor(6, 960));
+
+        Check("and derives its own height, or a 4:3 camera comes out stretched",
+            qsv.ChainFor(6, 960).Contains("h=-1"));
     }
 
     /// <summary>
