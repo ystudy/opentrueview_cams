@@ -2061,6 +2061,76 @@ Two things follow that are worth carrying:
   recorder was verified by writing files and then reading them afterwards, and the one thing that
   never happened in 150-second runs was reading one *during*.
 
+### The number the whole design turns on: 30-day clip retention does not fit
+
+Measured over the first 5.3 hours, and this is the finding that matters most to the site:
+
+| | Measured |
+|---|---|
+| Written | **8.1 GB/hour = 194 GB/day** |
+| of which continuous | 33 GB/day (the 3.1 Mbps floor, exactly as planned) |
+| of which **motion clips** | **161 GB/day** |
+| Clips | 664, **mean 148 s, median 75 s**, 60.5 MB each |
+| Clips hitting the 10-minute cap | **52** |
+| Clips under a minute | **0** |
+| Main-stream footage recorded | **27.4 hours out of 74 camera-hours — 37% of all camera-time** |
+
+At that rate the configured policy — clips 30 days, continuous 14 — wants **5.3 TB**. `V:` has
+**1.7 TB free**. The site fills in about nine days and then retention starts deleting under space
+pressure, which sacrifices the continuous safety net first and still does not close a gap that
+size.
+
+**Three things are worth separating here, because only one of them is a fault.**
+
+1. **The disk is not small; it is occupied.** `V:` is 3.7 TB and Blue Iris's archive holds about
+   2 TB of it. Retiring the incumbent roughly doubles the headroom, which at this rate is the
+   difference between 7 days of clips and about 20.
+2. **The clip tier is behaving like continuous main-stream recording**, which is precisely what
+   the two-tier design exists to avoid. The cause is arithmetic, not detection: post-roll 30 s
+   plus a 20 s merge window means **no clip can ever be shorter than 50 seconds**, and motion
+   recurring inside that window extends the same file. The median clip is 75 s and the mean is
+   148 s, so most clips are one brief event plus a minute of aftermath, and 52 of them ran into
+   the ten-minute cap. Halving post-roll would take a large bite out of 161 GB/day without
+   changing what gets caught.
+3. **The detectors are not misfiring.** See the dusk finding below - the two independent detectors
+   agreed closely all evening, which is evidence about the scenes rather than about the
+   instruments.
+
+None of these is CamWatch's decision to make. Retention is a policy the site owns, and this file
+has said from the start that holding more than the written policy is a discovery problem. What the
+soak changes is that the choice can now be made against a **measured** 194 GB/day instead of
+against a ceiling nobody expected to reach.
+
+### Dusk doubles the clip rate across the whole fleet
+
+Between about 19:40 and 21:00 the fleet produced roughly twice its usual clips — 180 in the 20:00
+hour against 84-118 in every other — and **10 to 12 of the 14 cameras were firing simultaneously**
+in every ten-minute bucket. Thumbnails from that window show empty scenes: an empty parking deck,
+an empty entrance.
+
+The interesting part is *which* detector fired:
+
+| Hour | Total clips | Pixel detector | Camera's own detector |
+|---|---|---|---|
+| 18:00 | 89 | 41 | 48 |
+| 19:00 | 88 | 51 | 37 |
+| **20:00 (dusk)** | **180** | **96** | **84** |
+| 21:00 | 90 | 37 | 46 |
+
+**Both roughly doubled.** So this is not a threshold that wants raising - our detector and the
+cameras' own detectors, which are entirely independent instruments, agree closely hour by hour and
+agree about dusk too. What changed is the light: the IR cut filter switching, and an hour of
+falling light before it. `FrameDifferencer` already suppresses whole-frame changes above 70%, which
+catches the instant of the switch and not the slow ramp around it.
+
+That agreement is also the best evidence yet that **pixel detection is a fair substitute** for the
+eight cameras that cannot report their own motion: across five hours it tracked the working
+detectors within about 20%.
+
+Worth knowing before choosing a remedy: a dusk suppression window would silence every camera at
+exactly the hour a property is least occupied and least well lit, which is not obviously the right
+trade for a security system. The cheaper lever is the post-roll arithmetic above.
+
 ## Operational cautions
 
 - Use CMR surveillance drives (WD Purple, Seagate Skyhawk). Consumer SMR drives fail under
