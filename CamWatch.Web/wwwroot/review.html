@@ -103,6 +103,13 @@
   .picture video,.picture img{width:100%;max-height:62vh;display:block;background:#000;object-fit:contain}
   .picture .stall{position:absolute;left:.6rem;top:.6rem;font-family:"IBM Plex Mono",monospace;
                   font-size:.7rem;padding:.15rem .4rem;border-radius:4px;background:rgba(0,0,0,.7);color:#fff}
+  /* The zoom readout sits on the picture rather than in the bar, because it is about what is
+     being looked at and disappears the moment it is 1x again. */
+  .zoomtag{position:absolute;right:.6rem;top:.6rem;font-family:"IBM Plex Mono",monospace;
+           font-size:.7rem;padding:.15rem .45rem;border-radius:4px;background:rgba(0,0,0,.72);
+           color:#fff;display:flex;gap:.5rem;align-items:center;pointer-events:none}
+  .zoomtag b{font-weight:600}
+  .zoomtag em{font-style:normal;color:var(--signal)}
   .warn{padding:.6rem .9rem;background:var(--signal-bg);color:var(--signal);font-size:.8rem}
   .warn.bad{background:var(--refused-bg);color:var(--refused)}
 
@@ -204,10 +211,11 @@
 
   <div class="stage">
     <div class="screen">
-      <div class="picture">
+      <div class="picture" id="picture">
         <video id="video" playsinline preload="auto"></video>
         <img id="frames" alt="" hidden>
         <span class="stall" id="stall" hidden>buffering…</span>
+        <span class="zoomtag" id="zoomtag" hidden></span>
       </div>
 
       <div class="warn" id="warn" hidden></div>
@@ -289,6 +297,7 @@
   </footer>
 </div>
 
+<script src="/zoom.js"></script>
 <script src="/review.js"></script>
 <script>
 const $ = s => document.querySelector(s);
@@ -837,6 +846,38 @@ async function supply(from, direction) {
   };
 }
 
+// ---------------------------------------------------------------- zooming the picture
+//
+// The wheel over the picture magnifies it; the wheel over the timeline still zooms the timeline.
+// The two are told apart by which element the pointer is over, never by a guess - both handlers
+// are bound to their own element.
+//
+// What a magnified substream is worth is the point. Five cameras here have nothing better than
+// 352x240, so past about 2x there is no detail left to find in the safety net - the detail is in
+// the main-stream clip, if one covers this moment. So the readout says so and offers the switch
+// rather than quietly enlarging blocks and letting somebody conclude the footage is useless.
+
+let zoomer = null;
+
+function initZoom() {
+  zoomer = new CamWatchZoom($('#picture'), [$('#video'), $('#frames')], {
+    onScale: scale => {
+      const tag = $('#zoomtag');
+
+      if (scale <= 1) { tag.hidden = true; return; }
+
+      const thin = state.source === 'continuous' && scale > 2;
+      const haveClip = !$('#srcClip').disabled;
+
+      tag.hidden = false;
+      tag.innerHTML = `<b>${scale.toFixed(1)}×</b>` +
+        (thin ? (haveClip
+          ? '<em>substream — the clip has the detail</em>'
+          : '<em>substream — no clip covers this moment</em>') : '');
+    }
+  });
+}
+
 // ---------------------------------------------------------------- the two tiers, the two decoders
 
 function setSource(source) {
@@ -853,6 +894,10 @@ function setSource(source) {
 
   stopPlayers();
   state.media = null;
+
+  // A different tier is a different picture at a different resolution, so a pan that made sense
+  // over the substream points somewhere else over the 4K clip.
+  zoomer?.reset();
 
   if (at !== null) seek(at, { pause: true });
 }
@@ -905,6 +950,12 @@ function openClip(clip, at) {
   $('#srcCont').classList.remove('on');
   $('#srcClip').classList.add('on');
   $('#tierNote').textContent = 'The main stream, full resolution, recorded because something triggered.';
+
+  // The second way into the clip tier, and it does not go through setSource - so the zoom reset
+  // has to be here too. A pan that framed something on a 352x240 substream points somewhere quite
+  // different on the 4K clip that replaces it, and leaving it in place hands the reviewer a
+  // magnified corner of a picture they did not choose.
+  if (!wasClip) zoomer?.reset();
 
   if (!wasClip) stopPlayers();
   state.media = null;
@@ -975,6 +1026,7 @@ $('#exportGo')?.addEventListener('click', () => {
     codec);
 });
 
+initZoom();
 loadCameras();
 </script>
 </body>

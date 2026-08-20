@@ -14,12 +14,12 @@ Two deliverables:
 Last updated **2026-08-20**, at the end of the day that followed the first overnight soak.
 Everything below this section is the accumulated detail; this is the state of play.
 
-**Twenty-three commits since the soak, and the backlog is now nearly empty.** Both High items are
-done (legal hold, user management), the top Medium one is done (export), and eight more came off
-the list in a single afternoon: **HTTPS**, **the event log**, **machine state**, **a link to each
+**Twenty-four commits since the soak, and the backlog is now nearly empty.** Both High items are
+done (legal hold, user management), the top Medium one is done (export), and nine more came off the
+list in a single afternoon: **HTTPS**, **the event log**, **machine state**, **a link to each
 camera's own web UI**, **the running order the wall shows**, **where the storage actually goes**,
-**a calendar on the review page**, and **how this app is reachable**. Each has its own section
-below.
+**a calendar on the review page**, **how this app is reachable**, and **mouse-wheel zoom**. Each
+has its own section below.
 
 **Read the next-step list before anything else — it is short now, and most of what is on it
 belongs to the site rather than to a build.** The rest were findings, and two of them are faults
@@ -47,11 +47,11 @@ counts were right, the logs said the run was healthy, and the footage was unusab
 made and what it cost to find out, at the same length as the sections below — `git log` is worth
 reading before starting. The night of 2026-08-19/20 is thirteen commits and most of them are
 findings rather than features: read them in order and the soak tells its own story. The
-twenty-three after it are the day that followed.
+twenty-four after it are the day that followed.
 
 **Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
-recorder and its CLI (55 files, ~19,100 lines). `CamWatch.Web` is nine files, eight pages and three
-shared scripts (~9,000 lines). **Zero NuGet dependencies**, and worth keeping that way — today's
+recorder and its CLI (55 files, ~19,100 lines). `CamWatch.Web` is nine files, eight pages and four
+shared scripts (~9,200 lines). **Zero NuGet dependencies**, and worth keeping that way — today's
 authentication, export and HTTPS all held that line, using `Rfc2898DeriveBytes`, ASP.NET's own
 cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subprocess.
 
@@ -82,6 +82,7 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **What the host is doing** | **`machine` and `/machine.html` — CPU, memory, handles, threads, ffmpeg and RTSP sessions per camera, sampled every 10s and kept for an hour** |
 | **The running order** | **`config order` and arrows on the settings page — one list, and the wall, archive, review picker, health page and CLI all follow it** |
 | **Where the storage goes** | **per camera on `config check` and the settings page — which found that `cam-25` alone is 24.6% of it** |
+| **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | Self-test | **330 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
@@ -205,11 +206,11 @@ item 3 is a measurement; only 4 and 6 are code:**
    `/machine.html` answers every question that stands in front of that decision, and its
    "what would happen if I bound it here" box runs the real rules against a proposed binding.
 
-6. **What is left on the backlog is small.** Nearest the top: **mouse-wheel zoom**, **camera
-   stats** (MAC address and trigger counts — the only two things not already recorded somewhere),
-   **camera time on the footage**, and the two that are real work rather than plumbing —
-   **recording audio** and **hardware accelerated decoding**. Each has its reasoning and its
-   already-known constraints written down in "The backlog".
+6. **What is left on the backlog is small.** Nearest the top: **camera stats** (MAC address and
+   trigger counts — the only two things not already recorded somewhere), **camera time on the
+   footage**, and the two that are real work rather than plumbing — **recording audio** and
+   **hardware accelerated decoding**. Each has its reasoning and its already-known constraints
+   written down in "The backlog".
 
 **Closed on 2026-08-20, and each has its own section below.** Listed so a fresh session does not
 re-raise them: retention proven to delete (`retention --drill`, which found a dry run that
@@ -395,11 +396,61 @@ and recorded from twice, two recorders on one camera from a typo in a request bo
 Still open, and deliberately not built: **grouping**. Fourteen tiles is a page; forty would want
 headers, and that is a different feature with a layout question in it rather than an ordering one.
 
+~~**Mouse-wheel zoom.**~~ **Done 2026-08-20** as `wwwroot/zoom.js`, on the wall's expanded viewer
+and the review page. Both notes below were right, and the second one turned out to be the whole
+feature. What follows is the case as it was made.
+
 **Mouse-wheel zoom.** Note the precedent and the conflict: `/review.html` already binds the wheel
 to zooming the *timeline* about the cursor, so wheel-over-video and wheel-over-timeline have to be
 told apart. Worth knowing that zooming a substream tile is close to pointless - five cameras have
 nothing better than 352x240 - so zoom should pull the main stream, which is exactly the trade the
 two-tier design exists to make.
+
+**The conflict resolved itself**, and it is worth saying why rather than claiming credit: the
+timeline's wheel handler is bound to *the canvas element*, not to the document, so the two are told
+apart by which element the pointer is over and never by a guess. Verified both ways - wheeling over
+the picture leaves the timeline where it was, and wheeling over the timeline leaves the picture at
+whatever magnification it had.
+
+### The gesture is not the feature; what it fetches is
+
+**Magnifying a substream reveals nothing.** Five cameras here have nothing better than 352x240 and
+the Reolinks 640x360, so past about 2x it is the same pixels drawn larger. The detail is in the
+main stream. So:
+
+- **On the wall**, going past 2x while on live video **pulls the main-stream still** — up to
+  4096x1944 against the substream's 640x360 — and says so on the picture, because a viewer that
+  swapped itself silently would read as a glitch.
+- **On the review page**, past 2x on the continuous tier the readout says *"substream — the clip
+  has the detail"*, or *"no clip covers this moment"* when none does. It does not switch by itself:
+  the two tiers there are different moments in different files, and moving somebody's playhead
+  because they turned a wheel is not the same courtesy as swapping a live view of the same instant.
+
+**Past 3x the smoothing stops** — `image-rendering: pixelated`. Interpolating an already-magnified
+352x240 frame invents detail that was never recorded, and inventing detail is the one thing an
+evidence viewer must not do. Better that it plainly looks like blocks.
+
+### Three things it had to get right
+
+**1. Zoom about the cursor, not the centre.** Zooming about the centre means chasing the detail
+back out of frame at every step. Verified: the picture coordinate under the pointer held at exactly
+(256, 144) across four steps from 1x to 2.44x, and zooming back out returned to the origin.
+
+**2. `setPointerCapture` before recording the drag was an ordering bug**, and it is the kind that
+only shows up rarely. It throws when the pointer is not active — certain from a synthetic event,
+rare but possible in a browser — and with the capture first, that throw skipped the assignment
+below it and **killed panning silently**. State first, capture second, capture best-effort: it is
+an improvement to a drag that already works, never a precondition for starting one.
+
+**3. The zoom resets on a tier change, and there are two ways into the clip tier.** A pan that
+framed something on a 352x240 substream points somewhere quite different on the 4K clip that
+replaces it. `setSource` was the obvious path; `openClip` — reached by clicking the tier button
+with a clip under the playhead — sets the source *directly* and needed the same reset. Found by
+switching tiers and watching the magnification survive.
+
+Verified on live footage: the clamp lands exactly on the computed slack in all four directions,
+the ceiling holds at 8x, a drag at 1x is ignored so it cannot swallow a click, double-click
+resets, and the transport still plays and steps with the gesture bound over the same picture.
 
 ~~**Server and machine state: CPU, GPU, RAM, disk, connections.**~~ **Done 2026-08-20 - see "What
 this machine is doing".** The prediction below was right on both counts: it was mostly a promotion,
@@ -2175,13 +2226,16 @@ one implementation of everything, never two:
 Eight pages: the wall at `/`, the archive at `/clips.html`, review at `/review.html`, health at
 `/health.html`, settings at `/settings.html`, sign-in at `/login.html` - which is also the
 first-run form and the choose-your-own-password form - the event log at `/log.html`, and
-**machine state at `/machine.html`**. The last two are administrators only. Two shared scripts: `wwwroot/review.js` is
+**machine state at `/machine.html`**. The last two are administrators only. Four shared scripts: `wwwroot/review.js` is
 the transport — variable-speed playback both ways, frame stepping and the time-of-day scale — used
 by the review page and the clip player alike; `wwwroot/session.js` is loaded first by every page
 and puts the signed-in name in the header, removes the controls this role cannot use, and sends
 the browser back to sign in when a session ends mid-visit; `wwwroot/export.js` is the export panel,
 shared by the clip player and the review timeline so the two cannot disagree about what an export
-contains.
+contains; and `wwwroot/zoom.js` is wheel-to-zoom and drag-to-pan over a picture, shared by the
+wall's expanded viewer and the review page so the same wheel does the same thing in both — and so
+the *consequence* can differ, which is the point: on the wall it pulls the main stream, on review
+it says which tier has the detail.
 
 ## Network notes
 
