@@ -14,7 +14,7 @@ Two deliverables:
 Last updated **2026-08-20**, at the end of the day that followed the first overnight soak.
 Everything below this section is the accumulated detail; this is the state of play.
 
-**Twenty-five commits since the soak, and the backlog is now nearly empty.** Both High items are
+**Twenty-six commits since the soak, and the backlog is now nearly empty.** Both High items are
 done (legal hold, user management), the top Medium one is done (export), and ten more came off the
 list in one afternoon: **HTTPS**, **the event log**, **machine state**, **a link to each
 camera's own web UI**, **the running order the wall shows**, **where the storage actually goes**,
@@ -47,10 +47,10 @@ counts were right, the logs said the run was healthy, and the footage was unusab
 made and what it cost to find out, at the same length as the sections below — `git log` is worth
 reading before starting. The night of 2026-08-19/20 is thirteen commits and most of them are
 findings rather than features: read them in order and the soak tells its own story. The
-twenty-five after it are the day that followed.
+twenty-six after it are the day that followed.
 
 **Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
-recorder and its CLI (55 files, ~19,100 lines). `CamWatch.Web` is nine files, eight pages and four
+recorder and its CLI (55 files, ~19,300 lines). `CamWatch.Web` is nine files, eight pages and four
 shared scripts (~9,200 lines). **Zero NuGet dependencies**, and worth keeping that way — today's
 authentication, export and HTTPS all held that line, using `Rfc2898DeriveBytes`, ASP.NET's own
 cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subprocess.
@@ -109,6 +109,10 @@ would drift, and the one in the UI would be the one people believed.
   the right artefact to have. `cert` prints its fingerprint. **`events.jsonl` holds exactly one
   entry**, a `web-started` on loopback from that same verification; the log is otherwise empty
   because nothing has yet been done to this site through an account.
+- **`camwatch.json` was rewritten once on 2026-08-20**, by `config rescan all`, and the only
+  change is that every camera gained a `mac`. No profile, tuning or password moved — `rescan`
+  reported *0 cameras changed* — and that is the one deliberate edit made to the live config all
+  day. Everything else this day verified ran against a scratch copy.
 - **Post-roll is 10s as of 2026-08-20**, down from 30, which puts the shortest possible clip at
   40s (pre 10 + post 10 + merge 20). That is the first of several levers against the measured
   189 GB/day; the next run's `measured` panel will say what it bought.
@@ -224,8 +228,26 @@ understated itself), partial-frame lighting suppression (designed against the cl
 theory was wrong), the camera clocks (14 of 14 within six seconds, from three cameras up to 21
 years out), user management, the unbounded parameter-set collection on `cam-17`, the three
 Reolinks' stopped RTP clocks, HTTPS, the event log, machine state, the camera-UI link, the running
-order, the per-camera storage split, the review calendar, and the webserver panel. Four of those
-found a fault while being built, and each fault is written up next to the feature that exposed it.
+order, the per-camera storage split, the review calendar, the webserver panel, mouse-wheel zoom,
+and every camera's MAC address.
+
+**Seven of those found a fault while being built**, and each is written up next to the feature
+that exposed it. They are worth reading together, because they are one habit rather than seven
+accidents — every one was found by *using* the thing rather than by reading it, and most were
+invisible from the writing side:
+
+| Found by | What it was |
+|---|---|
+| exporting from a camera | `cam-17`'s parameter sets growing without bound |
+| verifying that fix | three Reolinks with stopped RTP clocks |
+| generating a certificate and reading it back | `::1` expanding, so the fingerprint changed every start-up |
+| running `log` against the real config | the self-test writing 120 fabricated entries into the live audit trail |
+| the machine panel's first reading | a "session leak" that was Blue Iris's HTTP connection |
+| typing nonsense into the binding preview | *"it would start"* for a URL Kestrel refuses |
+| looking for a MAC across four vendors | a namespace split that reads as a fleet-wide refusal |
+
+The two smoke tests found their own: a query parameter with no default, and a monitoring page that
+showed stale numbers when its server went away.
 
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
 site gave them. That list is the product; the six items above are the next moves.
