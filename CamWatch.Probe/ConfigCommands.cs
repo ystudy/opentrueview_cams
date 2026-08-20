@@ -301,6 +301,7 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
         Console.WriteLine($"{cam.Id}   {cam.Name}");
         Console.WriteLine($"  host          {cam.Host}   {(cam.Enabled ? "enabled" : "DISABLED")}");
+        if (cam.Mac is { Length: > 0 }) Console.WriteLine($"  mac           {cam.Mac}");
         Console.WriteLine($"  onvif         {cam.DeviceServiceUrl ?? "(unresolved)"}");
 
         // Where to go for the six things CamWatch cannot change on this fleet - encoder settings
@@ -711,12 +712,18 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                 var before = cam.Record;
                 var after = ProfilePicker.ToRef(choice.Record);
 
+                // Picked up here as well as on add, so the fourteen cameras configured before this
+                // existed get one without being re-added. Kept when the camera declines: a MAC
+                // does not change, and losing it to one refused call would be a silent downgrade.
+                var mac = await dev.GetMacAddressAsync(ct) ?? cam.Mac;
+
                 Replace(config, cam with
                 {
                     Record = after,
                     View = choice.View is null ? null : ProfilePicker.ToRef(choice.View),
                     EventsUrl = dev.EventsUrl ?? cam.EventsUrl,
-                    DeviceServiceUrl = url
+                    DeviceServiceUrl = url,
+                    Mac = mac
                 });
 
                 if (before is null || before.Summary != after.Summary)

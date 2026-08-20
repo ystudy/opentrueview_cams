@@ -22,6 +22,9 @@ public sealed record HealthCheck(string Name, HealthState State, string Detail)
 
 public sealed record CameraHealthReport(string Camera, string Name, string Host, List<HealthCheck> Checks)
 {
+    /// <summary>The camera's MAC, when the config has one. Identity rather than address.</summary>
+    public string? Mac { get; init; }
+
     public bool Healthy => Checks.All(c => c.State is not HealthState.Fail);
     public bool HasWarnings => Checks.Any(c => c.State is HealthState.Warn);
 
@@ -67,7 +70,7 @@ public static class CameraHealth
         CamWatchConfig config, CameraConfig cam, bool measureGop = false, CancellationToken ct = default)
     {
         var checks = new List<HealthCheck>();
-        var report = new CameraHealthReport(cam.Id, cam.Name, cam.Host, checks);
+        var report = new CameraHealthReport(cam.Id, cam.Name, cam.Host, checks) { Mac = cam.Mac };
 
         var warnings = new List<string>();
         var pass = cam.Password.Reveal(warnings.Add);

@@ -100,6 +100,7 @@ public static class SelfTest
         APasswordIsNotPutOnTheNetworkInTheClear();
         APreviewMustNotBeWrongInTheReassuringDirection();
         ALinkToACameraNeverCarriesItsCredential();
+        ACameraSaysWhichCameraItIs();
         WeakPasswordsAndAmbiguousNamesAreRefused();
         NamesThatDifferOnlyInCaseAreTheSameAccount();
 
@@ -2125,6 +2126,67 @@ public static class SelfTest
         // a port to the property, it opens one to everybody. The NTP rule learned this first.
         Check("the firewall command it hands out is scoped to the camera network",
             WebServerInfo.FirewallCommand(5443).Contains("remoteip=192.168.20.0/24"));
+    }
+
+    /// <summary>
+    /// Reading a camera's MAC out of its <c>GetNetworkInterfaces</c> answer.
+    ///
+    /// <para><b>The namespace split is the whole of this check.</b> The wrapper element is in the
+    /// device WSDL namespace and everything inside it is in the ONVIF <i>schema</i> namespace, and
+    /// reading the lot as one finds nothing on every camera - which is indistinguishable from a
+    /// fleet that refuses the call, and is exactly what it looked like for one round of live
+    /// probing before the parsing was pulled out and given a response to work on.</para>
+    /// </summary>
+    private static void ACameraSaysWhichCameraItIs()
+    {
+        System.Xml.Linq.XNamespace tds = "http://www.onvif.org/ver10/device/wsdl";
+        System.Xml.Linq.XNamespace tt = "http://www.onvif.org/ver10/schema";
+
+        // Shaped exactly as this fleet answers, down to the namespaces.
+        System.Xml.Linq.XElement Interface(string token, bool enabled, string mac) =>
+            new(tds + "NetworkInterfaces",
+                new System.Xml.Linq.XAttribute("token", token),
+                new System.Xml.Linq.XElement(tt + "Enabled", enabled ? "true" : "false"),
+                new System.Xml.Linq.XElement(tt + "Info",
+                    new System.Xml.Linq.XElement(tt + "Name", token),
+                    new System.Xml.Linq.XElement(tt + "HwAddress", mac),
+                    new System.Xml.Linq.XElement(tt + "MTU", "1500")));
+
+        var body = new System.Xml.Linq.XElement(tds + "GetNetworkInterfacesResponse",
+            Interface("eth0", true, "EC:71:DB:8B:2E:B5"));
+
+        Check("the MAC is read out of the schema namespace, not the WSDL one",
+            OnvifDevice.MacFrom(body) == "EC:71:DB:8B:2E:B5");
+
+        // A camera with a disabled second interface must not report the one not carrying video.
+        var twoNics = new System.Xml.Linq.XElement(tds + "GetNetworkInterfacesResponse",
+            Interface("eth1", false, "00:11:22:33:44:55"),
+            Interface("eth0", true, "EC:71:DB:8B:2E:B5"));
+
+        Check("the interface that is up wins over one that is listed first",
+            OnvifDevice.MacFrom(twoNics) == "EC:71:DB:8B:2E:B5");
+
+        // Nothing enabled at all still beats reporting nothing - it is the only address there is.
+        var noneUp = new System.Xml.Linq.XElement(tds + "GetNetworkInterfacesResponse",
+            Interface("eth0", false, "44:A6:42:5A:B6:9F"));
+
+        Check("and a camera with nothing marked enabled still yields its address",
+            OnvifDevice.MacFrom(noneUp) == "44:A6:42:5A:B6:9F");
+
+        Check("a response with no address at all is null, not an error",
+            OnvifDevice.MacFrom(new System.Xml.Linq.XElement(tds + "GetNetworkInterfacesResponse")) is null);
+
+        // One spelling, because a listing showing three formats invites somebody to conclude two
+        // of them are different kinds of thing.
+        foreach (var written in new[] { "ec:71:db:8b:2e:b5", "EC-71-DB-8B-2E-B5", "ec71db8b2eb5", "EC71DB8B2EB5" })
+            Check($"'{written}' normalises to one spelling",
+                OnvifDevice.NormaliseMac(written) == "EC:71:DB:8B:2E:B5");
+
+        // All-zero is what a camera returns when it does not know its own address, and reporting
+        // that as an identity would be worse than reporting nothing - two cameras would "match".
+        Check("all-zero is not an identity", OnvifDevice.NormaliseMac("00:00:00:00:00:00") is null);
+        Check("and neither is a truncated one", OnvifDevice.NormaliseMac("EC:71:DB") is null);
+        Check("nor an empty answer", OnvifDevice.NormaliseMac("") is null && OnvifDevice.NormaliseMac(null) is null);
     }
 
     // ------------------------------------------------------------------ machine state

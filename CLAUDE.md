@@ -14,12 +14,12 @@ Two deliverables:
 Last updated **2026-08-20**, at the end of the day that followed the first overnight soak.
 Everything below this section is the accumulated detail; this is the state of play.
 
-**Twenty-four commits since the soak, and the backlog is now nearly empty.** Both High items are
-done (legal hold, user management), the top Medium one is done (export), and nine more came off the
-list in a single afternoon: **HTTPS**, **the event log**, **machine state**, **a link to each
+**Twenty-five commits since the soak, and the backlog is now nearly empty.** Both High items are
+done (legal hold, user management), the top Medium one is done (export), and ten more came off the
+list in one afternoon: **HTTPS**, **the event log**, **machine state**, **a link to each
 camera's own web UI**, **the running order the wall shows**, **where the storage actually goes**,
-**a calendar on the review page**, **how this app is reachable**, and **mouse-wheel zoom**. Each
-has its own section below.
+**a calendar on the review page**, **how this app is reachable**, **mouse-wheel zoom** and **every
+camera's MAC address**. Each has its own section below.
 
 **Read the next-step list before anything else — it is short now, and most of what is on it
 belongs to the site rather than to a build.** The rest were findings, and two of them are faults
@@ -47,7 +47,7 @@ counts were right, the logs said the run was healthy, and the footage was unusab
 made and what it cost to find out, at the same length as the sections below — `git log` is worth
 reading before starting. The night of 2026-08-19/20 is thirteen commits and most of them are
 findings rather than features: read them in order and the soak tells its own story. The
-twenty-four after it are the day that followed.
+twenty-five after it are the day that followed.
 
 **Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
 recorder and its CLI (55 files, ~19,100 lines). `CamWatch.Web` is nine files, eight pages and four
@@ -83,7 +83,8 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **The running order** | **`config order` and arrows on the settings page — one list, and the wall, archive, review picker, health page and CLI all follow it** |
 | **Where the storage goes** | **per camera on `config check` and the settings page — which found that `cam-25` alone is 24.6% of it** |
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
-| Self-test | **330 checks, all passing** — `dotnet run -- selftest` |
+| **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
+| Self-test | **341 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -124,6 +125,10 @@ would drift, and the one in the UI would be the one people believed.
   The recorder supplies a clock for them and warns, so the footage is usable and slightly jittery;
   they want power-cycling. This is a fleet fact, not a code state — check it with
   `stream <camera> 20` before assuming either way.
+- **All fourteen cameras now carry a MAC address** in `camwatch.json`, read 2026-08-20. The four
+  Reolinks share the `EC:71:DB` OUI and `.29`/`.30` differ in one byte, which is the first
+  machine-readable confirmation of a vendor grouping this file had only ever asserted from model
+  strings - four of which are the same string.
 - **Blue Iris is still running, deliberately** — it is a development asset, not a conflict.
 
 **Everything on the old next-step list is done**, as of the soak: live video on all fourteen
@@ -206,11 +211,12 @@ item 3 is a measurement; only 4 and 6 are code:**
    `/machine.html` answers every question that stands in front of that decision, and its
    "what would happen if I bound it here" box runs the real rules against a proposed binding.
 
-6. **What is left on the backlog is small.** Nearest the top: **camera stats** (MAC address and
-   trigger counts — the only two things not already recorded somewhere), **camera time on the
-   footage**, and the two that are real work rather than plumbing — **recording audio** and
-   **hardware accelerated decoding**. Each has its reasoning and its already-known constraints
-   written down in "The backlog".
+6. **What is left on the backlog is small.** Nearest the top: **camera time on the footage**, and
+   the two that are real work rather than plumbing — **recording audio** and **hardware
+   accelerated decoding**. **Trigger counts** are the last fragment of the camera-stats line and
+   want re-scoping before building: most of what that asked for is now a query over the clip
+   sidecars, and the only genuinely missing number would cost a write on the recorder's hot path.
+   Each has its reasoning and its already-known constraints written down in "The backlog".
 
 **Closed on 2026-08-20, and each has its own section below.** Listed so a fresh session does not
 re-raise them: retention proven to delete (`retention --drill`, which found a dry run that
@@ -692,6 +698,59 @@ profile - and `CameraHealth` measures the ones that matter on the wire rather th
 Two genuinely missing: **MAC address**, which ONVIF's `GetNetworkInterfaces` returns and nothing
 here asks for; and **trigger counts**, which exist at runtime in the run summary and the trigger
 audit but are not persisted anywhere.
+
+**MAC done 2026-08-20**, and **all fourteen cameras now have one** — read on `config add` and on
+`config rescan`, stored in `camwatch.json`, and shown by `config show`, the health page and
+`/api/settings`. Best-effort throughout: a camera that will not say must still be addable, and a
+stored MAC is kept when a later call is refused, because a MAC does not change and losing one to a
+single failed call would be a silent downgrade.
+
+**Why it is worth having on a fleet addressed by IP.** An address is where a camera is today; the
+MAC is which camera it is. Under DHCP a unit that comes back on a different address is
+indistinguishable from a different unit — and this fleet is worse than most for that, because the
+ONVIF model strings are `IPC`, `General IP Camera` and `VD-2T81-AS`, and **four cameras share a
+name**.
+
+### The fleet's own MACs confirm what the model strings only implied
+
+```
+  cam-20   EC:71:DB:63:D2:36     cam-29   C0:39:5A:5A:78:F9
+  cam-25   EC:71:DB:CE:9E:8F     cam-30   C0:39:5A:5A:78:99
+  cam-31   EC:71:DB:98:1B:26
+  cam-32   EC:71:DB:8B:2E:B5
+```
+
+The four Reolinks share `EC:71:DB` — one OUI, which is the first machine-readable confirmation of
+a grouping this file has been asserting from model strings since the survey. And `.29` and `.30`,
+the two units whose model string is identical, share **five** bytes and differ in the last: two
+cameras out of one batch. The OUI is also the only machine-readable answer to the NDAA question
+recorded under "Operational cautions", which until now rested on reading vendor names off ONVIF.
+
+### The bug worth remembering, because it looks like a fleet-wide refusal
+
+`GetNetworkInterfaces` returns its wrapper in the **device WSDL** namespace and everything inside
+it in the ONVIF **schema** namespace — `NetworkInterfaces` is `tds`, but `Info`, `Enabled` and
+`HwAddress` are `tt`. Reading the lot as `tds` finds nothing **on every camera**, which is
+indistinguishable from a fleet that refuses the call, and is exactly what it looked like for one
+round of live probing across four vendors. The parsing is now separated from the call as
+`OnvifDevice.MacFrom`, so the self-test can hand it a real response body instead of needing a
+camera; that check is what pins the namespaces.
+
+### And `probe` did not take a camera id
+
+Found while testing this. CLAUDE.md has claimed since `config add` was written that a configured
+camera's id works anywhere a host does, and `stream` was taught it on 2026-08-20 — `probe` was the
+other exception, and it is the tool whose whole purpose is asking a camera what it is. Half of
+what it reports needs authentication, and this fleet's credentials are in DPAPI precisely so
+nobody has to know them, so without it `probe` quietly reported less than it could. `probe cam-22`
+now works.
+
+**Trigger counts are not done, and are worth re-scoping before they are.** The per-camera storage
+split added the same day already reports clips per camera, and every clip's sidecar records which
+detector fired — so most of what this line asked for is now a query over data already on disk
+rather than a counter the recorder has to persist. What is genuinely missing is triggers that did
+*not* produce a clip because they merged into one already open, and that would need a new write on
+the recorder's hot path. Worth deciding whether anyone wants that number before adding it.
 
 ## Hard constraints
 
@@ -1857,7 +1916,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **330 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **341 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1901,9 +1960,9 @@ dotnet run -- machine [--watch]              what this host is doing, and what C
 Inspecting one camera (no config needed)
 dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked across VLANs)
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
-dotnet run -- probe <host> [user] [pass]  device info, profiles, stream URLs, event topics
+dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    330 checks + pre-roll accuracy table
+dotnet run -- selftest                    341 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP and the RTP clock
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
@@ -2178,7 +2237,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 330 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 341 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the

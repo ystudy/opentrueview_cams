@@ -54,6 +54,11 @@ public static class CameraProvision
         if (vendor is "Manufacturer" or "N/A" or "Unknown") vendor = "";
 
         await dev.ResolveServicesAsync(ct);
+
+        // Which camera this is, as distinct from where it is. Best-effort - a camera that will not
+        // say must still be addable.
+        var mac = await dev.GetMacAddressAsync(ct);
+
         var profiles = await dev.GetProfilesAsync(ct);
         var choice = ProfilePicker.Pick(profiles);
 
@@ -73,6 +78,10 @@ public static class CameraProvision
             Enabled = existing?.Enabled ?? true,
             DeviceServiceUrl = url,
             EventsUrl = dev.EventsUrl,
+
+            // Kept from the previous entry when the camera declines this time, because a MAC does
+            // not change and losing it to one refused call would be a silent downgrade.
+            Mac = mac ?? existing?.Mac,
             Username = user,
 
             // Keep the stored secret when re-probing an existing camera and no new password was

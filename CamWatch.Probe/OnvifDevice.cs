@@ -68,6 +68,83 @@ public sealed class OnvifDevice(string deviceServiceUrl, string user, string pas
     }
 
     /// <summary>
+    /// The camera's MAC address, or null when it will not say.
+    ///
+    /// <para><b>Why bother, on a fleet addressed by IP.</b> An address is where a camera is
+    /// today; the MAC is which camera it is. On DHCP a unit that comes back on a different
+    /// address is indistinguishable from a different unit, and this fleet has fourteen cameras
+    /// from three vendors whose ONVIF model strings are things like <c>IPC</c> and
+    /// <c>General IP Camera</c> — four of them share a name. The first three bytes are also the
+    /// vendor, which is the only machine-readable answer to the NDAA question this file already
+    /// records as a live operational concern.</para>
+    ///
+    /// <para>Best-effort by construction: it is a nicety, and a camera that refuses the call - or
+    /// answers it without a <c>HwAddress</c>, which is legal - must not stop it being added.</para>
+    /// </summary>
+    public async Task<string?> GetMacAddressAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var body = await Soap.CallAsync(DeviceServiceUrl, new XElement(Soap.Tds + "GetNetworkInterfaces"),
+                user, pass, "http://www.onvif.org/ver10/device/wsdl/GetNetworkInterfaces", ct);
+
+            return MacFrom(body);
+        }
+        catch (Exception ex) when (ex is SoapFaultException or InvalidOperationException or HttpRequestException
+                                       or TaskCanceledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Reads the MAC out of a <c>GetNetworkInterfacesResponse</c> body.
+    ///
+    /// <para><b>The wrapper is tds and its contents are tt</b>, and that split cost a round of
+    /// live probing to find: <c>NetworkInterfaces</c> is in the device WSDL namespace because it
+    /// is part of the operation's response, but <c>Info</c>, <c>Enabled</c> and <c>HwAddress</c>
+    /// are ONVIF <i>schema</i> types and live in tt. Reading the lot as tds finds nothing at all
+    /// on every camera — which is indistinguishable from a fleet that will not answer, and is
+    /// exactly what it looked like until this was pulled out and given a response to parse.</para>
+    ///
+    /// <para>Separated from the call so it can be tested against a real body rather than against
+    /// a camera.</para>
+    /// </summary>
+    public static string? MacFrom(XElement body)
+    {
+        var interfaces = body.Descendants(Soap.Tds + "NetworkInterfaces").ToList();
+
+        // The interface that is up wins. A camera with a disabled second NIC would otherwise
+        // report whichever one the firmware happened to list first, and that is the one not
+        // carrying the video.
+        var mac =
+            interfaces.FirstOrDefault(i => i.Element(Soap.Tt + "Enabled")?.Value == "true")
+                ?.Descendants(Soap.Tt + "HwAddress").FirstOrDefault()?.Value
+            ?? body.Descendants(Soap.Tt + "HwAddress").FirstOrDefault()?.Value;
+
+        return NormaliseMac(mac);
+    }
+
+    /// <summary>
+    /// One spelling. Vendors return <c>00:11:22:33:44:55</c>, <c>00-11-22-33-44-55</c> and
+    /// <c>001122334455</c>, and a fleet listing that shows all three formats invites somebody to
+    /// conclude two of them are different kinds of thing.
+    /// </summary>
+    public static string? NormaliseMac(string? raw)
+    {
+        if (raw is null) return null;
+
+        var hex = new string(raw.Where(Uri.IsHexDigit).ToArray()).ToUpperInvariant();
+        if (hex.Length != 12) return null;
+
+        // All-zero is what a camera returns when it does not know its own address, and reporting
+        // it as an identity would be worse than reporting nothing.
+        if (hex.All(c => c == '0')) return null;
+
+        return string.Join(':', Enumerable.Range(0, 6).Select(i => hex.Substring(i * 2, 2)));
+    }
+
+    /// <summary>
     /// Resolves the media and events endpoints. Cameras disagree about which of these two
     /// calls they implement, so try the modern one and fall back.
     /// </summary>

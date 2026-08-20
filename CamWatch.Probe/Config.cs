@@ -31,6 +31,14 @@ public sealed record CameraConfig
 
     public string? EventsUrl { get; init; }
 
+    /// <summary>
+    /// The camera's MAC address, when it would say. Which camera this is, as opposed to where it
+    /// is: on DHCP a unit that returns on a different address is otherwise indistinguishable from
+    /// a different unit, and four cameras on this fleet share a model string. Null is normal -
+    /// nothing depends on it.
+    /// </summary>
+    public string? Mac { get; init; }
+
     public string Username { get; init; } = "";
     public Secret Password { get; init; } = Secret.Plain("");
 

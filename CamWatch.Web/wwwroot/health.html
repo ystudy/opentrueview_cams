@@ -176,6 +176,7 @@ function render() {
         <span class="cid">${esc(c.id)}</span>
         <span class="cname">${esc(c.name)}</span>
         <span class="chost">${esc(c.host)}</span>
+        ${c.mac ? `<span class="chost" title="MAC — which camera this is, as opposed to where it is">${esc(c.mac)}</span>` : ''}
         ${c.webUi ? `<a class="uilink" href="${esc(c.webUi)}" target="_blank" rel="noopener noreferrer"
            title="This camera's own web interface, in a new tab">its own UI &#8599;</a>` : ''}
         <span class="pill idle" data-pill>not checked</span>

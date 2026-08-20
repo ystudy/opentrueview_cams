@@ -76,7 +76,7 @@ int Usage()
         Inspecting one camera (no config needed)
           discover [seconds]                   find ONVIF cameras via multicast (no credentials needed)
           scan     <192.168.10>                TCP sweep a /24 for camera ports (works when multicast is blocked)
-          probe    <host> [user] [pass]        dump device info, profiles, stream URLs, event topics
+          probe    <camera|host> [user] [pass]  dump device info, MAC, profiles, stream URLs, event topics
           events   <host> [user] [pass] [secs] watch live events; walk in front of the camera
           stream   <camera|rtsp-url> [secs] [--main] [nokeepalive]
                                                live video: frames, GOP, and the camera's RTP clock
@@ -457,8 +457,31 @@ async Task<int> ScanAsync(string subnet)
 
 async Task<int> ProbeAsync(string host, string? userArg, string? passArg)
 {
-    var (user, pass) = Credentials.Resolve(userArg, passArg);
-    var url = await OnvifDevice.ResolveDeviceUrlAsync(host, cts.Token);
+    string user, pass, url;
+
+    // A configured camera's id works here too, the way this file has claimed since `config add`
+    // was written and the way `stream` had to be taught on 2026-08-20. It was the same gap: the
+    // tool for asking a camera what it is wanted its credentials typed in, on a fleet whose
+    // credentials are in DPAPI precisely so nobody has to know them - and half of what `probe`
+    // reports needs authentication, so without this it quietly reports less than it could.
+    if (CamWatchConfig.Exists() && CamWatchConfig.Load().Find(host) is { } cam)
+    {
+        if (cam.Password.Reveal(w => Console.Error.WriteLine($"password: {w}")) is not { } stored)
+        {
+            Console.Error.WriteLine($"Could not read {cam.Id}'s password. Run 'config passwd {cam.Id}'.");
+            return 1;
+        }
+
+        (user, pass) = (cam.Username ?? "admin", stored);
+        url = cam.DeviceServiceUrl ?? await OnvifDevice.ResolveDeviceUrlAsync(cam.Host, cts.Token);
+        Console.WriteLine($"{cam.Display}   [configured camera]");
+    }
+    else
+    {
+        (user, pass) = Credentials.Resolve(userArg, passArg);
+        url = await OnvifDevice.ResolveDeviceUrlAsync(host, cts.Token);
+    }
+
     Console.WriteLine($"Device service: {url}\n");
 
     var dev = new OnvifDevice(url, user, pass);
@@ -466,6 +489,11 @@ async Task<int> ProbeAsync(string host, string? userArg, string? passArg)
     Console.WriteLine("== Device ==");
     foreach (var (k, v) in await dev.GetDeviceInformationAsync(cts.Token))
         Console.WriteLine($"  {k,-16} {v}");
+
+    // Which camera this is, as opposed to where it is. Four units on this fleet answer to the
+    // same model string, so the address is the only thing telling them apart until now.
+    if (await dev.GetMacAddressAsync(cts.Token) is { } mac)
+        Console.WriteLine($"  {"MAC",-16} {mac}");
 
     await dev.ResolveServicesAsync(cts.Token);
     Console.WriteLine($"\n  media service   {dev.MediaUrl ?? "(none)"}");
