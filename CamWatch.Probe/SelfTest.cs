@@ -98,6 +98,7 @@ public static class SelfTest
         TheAccountStoreRoundTrips();
         TheWebAppWillNotGoOnTheNetworkWithoutAccounts();
         APasswordIsNotPutOnTheNetworkInTheClear();
+        APreviewMustNotBeWrongInTheReassuringDirection();
         ALinkToACameraNeverCarriesItsCredential();
         WeakPasswordsAndAmbiguousNamesAreRefused();
         NamesThatDifferOnlyInCaseAreTheSameAccount();
@@ -2067,6 +2068,63 @@ public static class SelfTest
         {
             try { Directory.Delete(root, true); } catch { /* best effort */ }
         }
+    }
+
+    /// <summary>
+    /// The "what would happen if I bound it here" preview, which runs a proposed binding through
+    /// the same rules that will decide when somebody actually tries it.
+    ///
+    /// <para><b>The URL has to be parsed before the rules run.</b> Found by typing nonsense into
+    /// the box on the page: <see cref="WebExposure"/> correctly treats anything unparseable as
+    /// exposed - failing towards the dangerous reading is the whole point of it - but nothing
+    /// downstream objects to a string with no scheme, so the preview answered "it would start" for
+    /// <c>not a url at all</c>, which Kestrel would refuse to bind. Wrong in the reassuring
+    /// direction is the one way a preview must not be wrong.</para>
+    /// </summary>
+    private static void APreviewMustNotBeWrongInTheReassuringDirection()
+    {
+        var somebody = new Users().With(Account("camera", "an-administrators-passphrase", UserRole.Admin));
+
+        Check("nonsense is refused rather than reported as fine",
+            WebServerInfo.Preview("not a url at all", somebody).Refusals.Count == 1);
+
+        Check("and so is a bare host with no scheme",
+            WebServerInfo.Preview("192.168.20.19:5087", somebody).Refusals.Count == 1);
+
+        Check("and a scheme the server does not speak",
+            WebServerInfo.Preview("ftp://0.0.0.0:5087", somebody).Refusals.Count == 1);
+
+        Check("and a port that is not one",
+            WebServerInfo.Preview("https://0.0.0.0:70000", somebody).Refusals.Count == 1);
+
+        // The wildcard forms are exactly how somebody puts this on the network, and neither is a
+        // legal URI host - so a preview that went through Uri.TryCreate would refuse the very case
+        // it exists to warn about.
+        foreach (var url in new[] { "https://+:5443", "https://*:5443", "https://0.0.0.0:5443",
+                                    "http://127.0.0.1:5087", "https://[::1]:5443", "https://nvr.example" })
+            Check($"'{url}' is something the server could listen on", WebServerInfo.IsListenable(url));
+
+        Check("a good binding previews as startable",
+            WebServerInfo.Preview("https://0.0.0.0:5443", somebody).Refusals.Count == 0);
+
+        Check("and a bad one carries the real refusal, not a summary of it",
+            WebServerInfo.Preview("http://0.0.0.0:5087", somebody).Refusals
+                .Any(r => r.Contains("in the clear")));
+
+        Check("an address on this network is private, not public",
+            WebServerInfo.Scope(System.Net.IPAddress.Parse("192.168.20.19")) == "private" &&
+            WebServerInfo.Scope(System.Net.IPAddress.Parse("10.1.2.3")) == "private" &&
+            WebServerInfo.Scope(System.Net.IPAddress.Parse("172.20.0.1")) == "private");
+
+        Check("and one outside those ranges is public",
+            WebServerInfo.Scope(System.Net.IPAddress.Parse("8.8.8.8")) == "public");
+
+        Check("loopback is neither", WebServerInfo.Scope(System.Net.IPAddress.Loopback) == "loopback");
+
+        // Scoped, because this host reaches the internet: an unscoped inbound allow does not open
+        // a port to the property, it opens one to everybody. The NTP rule learned this first.
+        Check("the firewall command it hands out is scoped to the camera network",
+            WebServerInfo.FirewallCommand(5443).Contains("remoteip=192.168.20.0/24"));
     }
 
     // ------------------------------------------------------------------ machine state

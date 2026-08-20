@@ -133,6 +133,27 @@
     <div id="vols"></div>
   </div>
 
+  <div class="panel">
+    <h2>How this is reachable</h2>
+    <div id="web"></div>
+
+    <p class="note" style="margin-top:.7rem">
+      This page reports and changes nothing. Where CamWatch listens is decided by
+      <code>--urls</code> on the command line that starts it, so a running server cannot move
+      itself &mdash; a port field with a Save button would either lie or restart the server out
+      from under whoever pressed it. Everything needed to make that decision is here instead.
+    </p>
+
+    <label style="display:flex;align-items:center;gap:.5rem;margin-top:.8rem;font-size:.82rem;flex-wrap:wrap">
+      <span style="color:var(--muted)">What would happen if I bound it here?</span>
+      <input type="text" id="previewurl" value="https://0.0.0.0:5443" size="26"
+             style="font-family:'IBM Plex Mono',monospace;font-size:.8rem;padding:.3rem .5rem;
+                    border-radius:5px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink)">
+      <button class="ghost" id="previewgo" type="button">Check</button>
+    </label>
+    <div id="previewout"></div>
+  </div>
+
   <footer>
     <p id="host"></p>
     <p>Sampled every <span id="every">10</span>s whether or not anybody is looking, and an hour is
@@ -306,7 +327,110 @@ async function load() {
     </table>`;
 }
 
+// ------------------------------------------------------------------ how this is reachable
+//
+// Loaded once rather than on the ten-second tick: none of it changes while the server is up, and
+// the firewall read costs a subprocess.
+
+async function loadWeb() {
+  let w;
+  try { const r = await fetch('/api/webserver'); if (!r.ok) return; w = await r.json(); }
+  catch { return; }
+
+  const yes = '<b style="color:var(--confirmed)">yes</b>';
+  const no = '<b style="color:var(--refused)">no</b>';
+
+  // The three things that decide whether this may leave the machine, in the order WebExposure
+  // asks them - and each says what it is rather than only whether it passes.
+  const gates = `
+    <table>
+      <tbody>
+        <tr><td>listening on</td><td class="m">${w.listeningOn.map(esc).join('<br>')}</td></tr>
+        <tr><td>reachable off this machine</td><td class="m">${w.exposed ? yes : 'no — loopback only'}</td></tr>
+        <tr><td>encrypted</td><td class="m">${
+          w.encrypted ? yes : w.insecureHttpAcknowledged
+            ? `${no} — <span style="color:var(--signal)">--insecure-http was passed</span>`
+            : `${no} — plain HTTP, which is only allowed on loopback`}</td></tr>
+        <tr><td>an administrator exists</td><td class="m">${w.administratorExists ? yes : no}</td></tr>
+        <tr><td>Windows firewall</td><td class="m">${esc(w.firewall ?? 'could not be read')}</td></tr>
+      </tbody>
+    </table>`;
+
+  // Which addresses this host answers on and how far each reaches. Classified by arithmetic, not
+  // by asking anything - a check that phoned somewhere to find out whether it was public would be
+  // doing the very thing it warns about.
+  const addrs = !w.addresses.length ? '' : `
+    <table style="margin-top:.7rem">
+      <thead><tr><th>address</th><th>interface</th><th>reaches</th></tr></thead>
+      <tbody>${w.addresses.map(a => `<tr>
+        <td class="m">${esc(a.address)}</td>
+        <td>${esc(a.interface)}</td>
+        <td class="m" style="color:${a.scope === 'public' ? 'var(--refused)'
+                                    : a.scope === 'private' ? 'var(--ink)' : 'var(--muted)'}">${
+          a.scope === 'public' ? 'the internet' : a.scope === 'private' ? 'this network' : 'this machine only'}</td>
+      </tr>`).join('')}</tbody>
+    </table>
+    ${w.addresses.some(a => a.scope === 'public') ? `<p class="note alarm" style="margin-top:.6rem">
+      One of this host's addresses is routable from the internet. Any firewall rule opening a port
+      here must be <b>scoped to the camera network</b>, or it opens that port to everybody — the
+      same trap the cameras' NTP rule had to avoid.</p>` : ''}`;
+
+  const cert = !w.certificate ? `<p class="note" style="margin-top:.7rem">
+      No certificate yet. One is made automatically the first time CamWatch is asked to serve
+      HTTPS, so there is usually nothing to do about this.</p>` : `
+    <table style="margin-top:.7rem">
+      <tbody>
+        <tr><td>certificate</td><td class="m">${esc(w.certificate.subject)}</td></tr>
+        <tr><td>answers to</td><td class="m">${w.certificate.names.map(esc).join(', ')}</td></tr>
+        <tr><td>valid until</td><td class="m">${new Date(w.certificate.notAfter).toLocaleDateString()}${
+          w.certificate.expired ? ' — <b style="color:var(--refused)">expired</b>'
+          : w.certificate.dueForRenewal ? ' — <span style="color:var(--signal)">renews soon, which changes the fingerprint</span>'
+          : ` (${w.certificate.daysLeft} days)`}</td></tr>
+        <tr><td>SHA-256</td><td class="m" style="word-break:break-all">${esc(w.certificate.fingerprint)}</td></tr>
+      </tbody>
+    </table>
+    <p class="note alarm" style="margin-top:.6rem">
+      <b>Do not check that fingerprint against the browser you are reading it in.</b> If something
+      were sitting between you and this machine, it would be serving you this page too. The
+      comparison is only worth anything made at the console:
+      <code>CamWatch.Probe.exe cert</code>.
+    </p>`;
+
+  const fw = !w.firewallCommand ? '' : `
+    <p class="note" style="margin-top:.7rem">To let the property network reach this port, scoped to
+    the camera VLAN and nothing wider:<br><code>${esc(w.firewallCommand)}</code></p>`;
+
+  $('#web').innerHTML = gates + addrs + cert + fw;
+}
+
+async function preview() {
+  const url = $('#previewurl').value.trim();
+  const out = $('#previewout');
+  if (!url) { out.innerHTML = ''; return; }
+
+  let p;
+  try {
+    const r = await fetch('/api/webserver?preview=' + encodeURIComponent(url));
+    if (!r.ok) { out.innerHTML = `<div class="note">Could not check that.</div>`; return; }
+    p = (await r.json()).preview;
+  } catch { return; }
+
+  if (!p) { out.innerHTML = ''; return; }
+
+  out.innerHTML =
+    (p.wouldStart
+      ? `<div class="note" style="margin-top:.6rem;border-color:var(--confirmed);color:var(--confirmed)">
+           <b>It would start.</b> ${esc(url)}</div>`
+      : `<div class="note alarm" style="margin-top:.6rem"><b>It would refuse to start.</b></div>`) +
+    p.refusals.map(r => `<div class="note alarm" style="margin-top:.35rem;white-space:pre-wrap">${esc(r)}</div>`).join('') +
+    p.warnings.map(r => `<div class="note" style="margin-top:.35rem;color:var(--signal)">${esc(r)}</div>`).join('');
+}
+
+$('#previewgo').addEventListener('click', preview);
+$('#previewurl').addEventListener('keydown', e => { if (e.key === 'Enter') preview(); });
+
 load();
+loadWeb();
 setInterval(load, 10000);
 </script>
 </body>

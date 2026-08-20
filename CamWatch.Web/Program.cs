@@ -537,6 +537,46 @@ app.MapGet("/api/settings", (HttpContext http) =>
 app.MapGet("/api/volumes", () => Results.Ok(StorageTarget.Volumes()))
    .RequireAuthorization(CamWatch.Web.Auth.Admin);
 
+/// How this app is reachable, and what it would take to change that.
+///
+/// Reports rather than changes: where it listens is decided by --urls on the command line that
+/// started it, so a running server cannot move itself, and a port field with a Save button would
+/// either lie or restart the server out from under whoever pressed it. `preview` runs a proposed
+/// binding through the same WebExposure rules that will decide when somebody actually tries it.
+app.MapGet("/api/webserver", (CamWatch.Web.UserDirectory directory, string? preview = null) =>
+{
+    var facts = WebServerInfo.Describe(listenOn, directory.Current);
+
+    return Results.Ok(new
+    {
+        listeningOn = facts.ListeningOn,
+        facts.Encrypted,
+        facts.Exposed,
+        facts.AdministratorExists,
+        firewall = facts.FirewallState,
+        insecureHttpAcknowledged = insecureHttp,
+        addresses = facts.Addresses.Select(a => new { a.Address, a.Interface, a.Scope }),
+        certificate = facts.Certificate is not { } c ? null : new
+        {
+            c.Subject,
+            c.Names,
+            c.NotAfter,
+            c.Fingerprint,
+            daysLeft = (int)c.Remaining.TotalDays,
+            c.Expired,
+            c.DueForRenewal
+        },
+        firewallCommand = WebServerInfo.PortOf(listenOn[0]) is { } port
+            ? WebServerInfo.FirewallCommand(port)
+            : null,
+        preview = preview is { Length: > 0 }
+            ? WebServerInfo.Preview(preview, directory.Current) is var (refusals, warnings)
+                ? new { url = preview, refusals, warnings, wouldStart = refusals.Count == 0 }
+                : null
+            : null
+    });
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
+
 /// What this host is doing, and what CamWatch costs it. Admin for the same reason /api/volumes is:
 /// it describes the machine rather than the footage, and it names every process and every
 /// established connection on it.

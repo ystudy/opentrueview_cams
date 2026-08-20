@@ -14,15 +14,15 @@ Two deliverables:
 Last updated **2026-08-20**, at the end of the day that followed the first overnight soak.
 Everything below this section is the accumulated detail; this is the state of play.
 
-**Twenty commits since the soak.** Eleven were features and each has its own section: **legal
+**Twenty-one commits since the soak.** Twelve were features and each has its own section: **legal
 hold**, **user management** (the last High item on the backlog), **export to MP4** (the top Medium
 one), **HTTPS** — which was not on the backlog at all, and was the last technical reason the wall
 could not go on the property network — and **the event log**, which was the last item blocked on
-something else rather than on priority. Six more came off the backlog in one afternoon after that:
-**a link to each camera's own web UI**, **machine state**, **the running order the wall shows**,
-**where the storage actually goes**, **a calendar on the review page**, and a fix for the first
-fault the event log caught — itself. The rest were findings, and two of them are faults the soak
-set up and this day's work walked into:
+something else rather than on priority. Seven more came off the backlog in one afternoon after
+that: **a link to each camera's own web UI**, **machine state**, **the running order the wall shows**,
+**where the storage actually goes**, **a calendar on the review page**, **how this app is
+reachable**, and a fix for the first fault the event log caught — itself. The rest were findings,
+and two of them are faults the soak set up and this day's work walked into:
 
 - **`cam-17`'s parameter sets were growing without bound** — 6,600 copies of the same SPS by the
   end of the soak, and files FFmpeg could not join. Found by exporting from it. Fixed.
@@ -82,7 +82,7 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **What the host is doing** | **`machine` and `/machine.html` — CPU, memory, handles, threads, ffmpeg and RTSP sessions per camera, sampled every 10s and kept for an hour** |
 | **The running order** | **`config order` and arrows on the settings page — one list, and the wall, archive, review picker, health page and CLI all follow it** |
 | **Where the storage goes** | **per camera on `config check` and the settings page — which found that `cam-25` alone is 24.6% of it** |
-| Self-test | **314 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **330 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -273,13 +273,19 @@ What remains on the backlog is genuinely a wish-list rather than a blocker.
     continuous-only day list, so a day with clips and no substream was invisible there while the
     archive listed it. See the backlog entry.
 
+17. ~~Webserver settings.~~ **Done 2026-08-20** as a panel on `/machine.html`, and the correction
+    is that it cannot be a settings page: a running server cannot move itself, so it reports and
+    hands over commands instead. Its preview had the one bug a preview must not have - it said
+    "it would start" for a URL Kestrel refuses. See the backlog entry.
+
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
-site gave them. That list is the product; the sixteen items above are the next moves.
+site gave them. That list is the product; the seventeen items above are the next moves.
 
 **What is left to build is now one large thing and a wish-list.** The only substantial feature
 outstanding is **the ONNX tier** (next-step 5). Everything else on the backlog is small; the
-nearest the top are **webserver settings**, **mouse-wheel zoom**, **camera stats** (MAC address and
-trigger counts, the two things not already recorded somewhere) and **camera time on the footage**.
+nearest the top are **mouse-wheel zoom**, **camera stats** (MAC address and trigger counts, the two
+things not already recorded somewhere), **camera time on the footage**, and the two that are real
+work rather than plumbing - **recording audio** and **hardware accelerated decoding**.
 
 **How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
 http://127.0.0.1:5087, which will offer to create the first administrator because none exists yet;
@@ -550,6 +556,10 @@ more than the post-roll cut, and more than any retention change can be.
 That is the general point about this feature and the reason it was worth more than a rendering:
 **a fleet total says how much, and only a per-camera split says what to do about it.**
 
+~~**Webserver settings: port, firewall, whether the IP is public.**~~ **Done 2026-08-20** as a
+panel on `/machine.html` — see the correction under the case below, which is that it cannot be a
+*settings* page at all. What follows is the case as it was made.
+
 **Webserver settings: port, firewall, whether the IP is public.** ~~After user management, not
 before.~~ **Unblocked 2026-08-20.** Two things it now has to get right rather than invent: the app
 already refuses to start off loopback without an administrator, so this page is a front end for a
@@ -561,6 +571,58 @@ man-in-the-middle, so it has to say to compare it against `cert` at the console 
 against the browser they are holding. The public-IP check is a genuinely good idea on this host specifically: it has working
 internet egress, which is why the NTP firewall rule had to be scoped to `192.168.20.0/24` rather
 than left open - an unscoped allow would have turned it into a public NTP reflector.
+
+**It reports and changes nothing, and that is the shape of the thing rather than a shortcut.**
+Where the app listens is decided by `--urls` on the command line that started it, so a running
+server cannot move itself; a port field with a Save button would either lie or restart the server
+out from under whoever pressed it. What the panel does instead is answer every question standing
+between somebody and that decision. It lives on `/machine.html` because it is a fact about the
+host, and that is where a person already goes to ask about the host.
+
+```
+  listening on                 http://127.0.0.1:5087
+  reachable off this machine   no — loopback only
+  encrypted                    no — plain HTTP, which is only allowed on loopback
+  an administrator exists      yes
+  Windows firewall             on for every profile
+
+  192.168.20.19   Ethernet                      this network
+  127.0.0.1       Loopback Pseudo-Interface 1   this machine only
+```
+
+**"What would happen if I bound it here?"** takes a URL and runs it through `WebExposure` — *the
+same code that will decide when somebody actually tries it*, rather than a second description of
+the rules. Typing `http://0.0.0.0:5087` returns the real refusal, in full, including the two ways
+past it.
+
+### Three things it had to get right
+
+**1. The preview was wrong in the reassuring direction, and that is the one way it must not be.**
+Found by typing nonsense into the box: `WebExposure` treats anything it cannot parse as **exposed**
+— failing towards the dangerous reading is the entire point of that method — but nothing
+downstream objects to a string with no scheme, so the preview cheerfully answered *"it would
+start"* for `not a url at all`, which Kestrel refuses to bind. The URL shape is now checked first,
+and it is parsed **by hand rather than through `Uri`**, because `http://+:5087` and `http://*:5087`
+are exactly how somebody puts this on the network and neither is a legal URI host — a preview built
+on `Uri.TryCreate` would refuse the very case it exists to warn about.
+
+**2. The fingerprint must not be checked in the browser showing it.** This is the panel somebody
+will find it on, and it is the wrong place to make the comparison: if something were sitting
+between them and this machine it would be serving them this page too. The panel says so in those
+words and sends them to `cert` at the console.
+
+**3. The firewall answer is deliberately narrower than the question.** Reading whether one specific
+inbound rule applies means reasoning about hundreds of rules, profiles, scopes and precedence, and
+getting it subtly wrong yields the worst possible output — a page saying a port is open when it is
+shut, or shut when it is open. So it reports whether the firewall is **running**, which is cheap,
+certain and the first thing anybody needs, and hands over the command rather than drawing a
+conclusion. That command is **scoped to `192.168.20.0/24`**, always, for the reason above.
+
+**The public-address check found the honest answer rather than the expected one.** This host's only
+non-loopback address is `192.168.20.19`, which is private — its internet egress is through NAT, and
+egress does not make a host publicly *addressable*. So the warning correctly does not fire here.
+The scoping of the firewall command is not conditional on it, because a forwarded port at the
+router would change that answer without changing anything this code can see.
 
 ~~**Click through to a camera's own web UI.**~~ **Done 2026-08-20.** `CameraWeb.UrlFor`, on the
 health page beside each camera, in the settings payload, and in `config show`. The caveat below
@@ -1807,7 +1869,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **314 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **330 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1853,7 +1915,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <host> [user] [pass]  device info, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    314 checks + pre-roll accuracy table
+dotnet run -- selftest                    330 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP and the RTP clock
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
@@ -2097,6 +2159,12 @@ argv, which is world-readable in the process list.
   camera into RTSP and everything else. That split is the feature: a raw count of three per camera
   is what healthy looks like here, and a panel that called it a leak would be switched off.
   `MachineCommand.cs` is the `machine` verb, and `--watch` is the soak's sampler.
+- `WebServerInfo.cs` - how the app is reachable and what it would take to change that: the
+  bindings, every address this host has and how far each one reaches, the certificate, and the
+  firewall's state. It reports and changes nothing, because a running server cannot move itself.
+  `Preview` runs a proposed binding through `WebExposure` rather than describing the rules a
+  second time - and checks the URL is bindable first, because failing towards "it would start" is
+  the one way a preview must not fail.
 - `Export.cs` - cutting a window or a clip out of the archive to hand to somebody, with a manifest
   written beside the file and into it. Refuses to splice across a gap unless that is acknowledged,
   cuts on the keyframe at or before the moment rather than after it, and reads its own output back
@@ -2122,7 +2190,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 314 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 330 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
