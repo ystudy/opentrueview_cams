@@ -36,7 +36,18 @@ public sealed record DecodeMethod(string Name, string Input, string Filters)
     /// hosts, each written the way it has to be written to actually produce a picture - which is
     /// most of the work here and none of it is guesswork any more.
     /// </summary>
-    public static readonly IReadOnlyList<DecodeMethod> Candidates =
+    /// <summary>
+    /// The chain for a method nothing special is known about: the same filters software uses.
+    /// Correct for every hardware method that hands frames back to system memory by itself, which
+    /// is most of them - <c>qsv</c> is the exception and has its own entry below.
+    /// </summary>
+    public const string PlainChain = "fps={fps},scale={w}:-2";
+
+    /// <summary>
+    /// Methods that need writing a particular way to produce a picture at all. Anything FFmpeg
+    /// reports that is not in here is still tried, with <see cref="PlainChain"/>.
+    /// </summary>
+    private static readonly IReadOnlyList<DecodeMethod> Known =
     [
         Software,
 
@@ -45,18 +56,18 @@ public sealed record DecodeMethod(string Name, string Input, string Filters)
         // scale filter fails outright with "impossible to convert between the formats".
         new("qsv",
             "-hwaccel qsv -hwaccel_output_format qsv",
-            "fps={fps},vpp_qsv=w={w}:h=-1,hwdownload,format=nv12"),
-
-        // The general Windows paths. Both hand back ordinary frames without being asked, so the
-        // software chain is right for them - and both were measured slower than software here.
-        new("d3d11va", "-hwaccel d3d11va", "fps={fps},scale={w}:-2"),
-        new("dxva2", "-hwaccel dxva2", "fps={fps},scale={w}:-2"),
-
-        // NVIDIA. Present in the FFmpeg build on this host and unusable on it, because the card
-        // is a Kepler GT 740 whose driver has no CUDA runtime this build can load - which it
-        // announces by failing in 119 ms and writing nothing.
-        new("cuda", "-hwaccel cuda", "fps={fps},scale={w}:-2")
+            "fps={fps},vpp_qsv=w={w}:h=-1,hwdownload,format=nv12")
     ];
+
+    /// <summary>
+    /// The method called <paramref name="name"/>, written the way it has to be written - or, for
+    /// one nothing is known about, a plain <c>-hwaccel</c> with the software filter chain.
+    /// </summary>
+    public static DecodeMethod For(string? name) =>
+        name is not { Length: > 0 } || name.Equals(Software.Name, StringComparison.OrdinalIgnoreCase)
+            ? Software
+            : Known.FirstOrDefault(m => m.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+              ?? new DecodeMethod(name, $"-hwaccel {name}", PlainChain);
 
     public string ChainFor(double fps, int width) =>
         Filters
@@ -205,17 +216,45 @@ public static class DecodeBench
     /// <summary>The method to decode with, resolved from the pinned verdict.</summary>
     public static DecodeMethod Chosen(string? path = null)
     {
-        var use = Pinned(path)?.Use;
-
-        return DecodeMethod.Candidates.FirstOrDefault(
-            m => string.Equals(m.Name, use, StringComparison.OrdinalIgnoreCase))
-            ?? DecodeMethod.Software;
+        // Resolved from the name rather than looked up in a list, so a verdict pinned by a build
+        // that knew about a method this one does not still yields the right command line.
+        return DecodeMethod.For(Pinned(path)?.Use);
     }
 
     /// <summary>
-    /// What FFmpeg reports it was built with. Not proof of anything - every one of the five on
-    /// this host is listed and only two of them produce a picture - but it is what stops the
-    /// benchmark spending twenty seconds proving that a method the build does not have is absent.
+    /// Every method this FFmpeg build reports, in the shape each needs.
+    ///
+    /// <para><b>Not a list somebody chose.</b> It was one, of five, and that was wrong: this build
+    /// reports <b>nine</b>, and the four being skipped included <c>vaapi</c> - the Linux video
+    /// acceleration API, which has no driver to connect to on Windows and says so by failing in
+    /// <b>44 ms</b>. That is the fastest number in the whole survey, faster than the CUDA failure,
+    /// and a hard-coded list would never have had to explain it. A method the next FFmpeg build
+    /// adds is now tried rather than silently absent.</para>
+    ///
+    /// <para>Trying one that cannot work costs a few tens of milliseconds and a line saying why,
+    /// which is worth having: <i>"there is no VA-API driver on this operating system"</i> and
+    /// <i>"we asked for it wrongly"</i> are different findings with different remedies, and only
+    /// the first is a fact about the host. The same distinction the trigger audit draws between a
+    /// camera that reported nothing and one that was never able to.</para>
+    /// </summary>
+    public static async Task<List<DecodeMethod>> CandidatesAsync(CancellationToken ct = default)
+    {
+        var reported = await AvailableAsync(ct);
+
+        return
+        [
+            DecodeMethod.Software,
+            .. reported
+                .Where(n => !n.Equals(DecodeMethod.Software.Name, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .Select(DecodeMethod.For)
+        ];
+    }
+
+    /// <summary>
+    /// What FFmpeg reports it was built with. Not proof of anything - all nine on this host are
+    /// listed and only three of them produce a picture - but it is what stops the benchmark
+    /// inventing methods this build has never heard of.
     /// </summary>
     public static async Task<HashSet<string>> AvailableAsync(CancellationToken ct = default)
     {
@@ -258,18 +297,12 @@ public static class DecodeBench
         Action<string>? say = null, CancellationToken ct = default)
     {
         var (codec, w, h) = await DescribeAsync(file, ct);
-        var available = await AvailableAsync(ct);
+        var candidates = await CandidatesAsync(ct);
 
         var timings = new List<DecodeTiming>();
 
-        foreach (var method in DecodeMethod.Candidates)
+        foreach (var method in candidates)
         {
-            if (!available.Contains(method.Name))
-            {
-                say?.Invoke($"  {method.Name,-10} this FFmpeg was not built with it");
-                continue;
-            }
-
             var timing = await TimeAsync(method, file, frames, fps, width, ct);
             timings.Add(timing);
 

@@ -38,10 +38,12 @@ the list belongs to the site or is a measurement.
   because its clips are only 18 MB. Same mechanism as `cam-25`, and the same decision.
 
 **Hardware decoding is closed by being disproved, which is the third item to go that way** after
-the WebRTC relay and the MariaDB clip index. On this host **software decoding is the fastest of the
-five methods available**, and three of the other four win a naive benchmark by producing no picture
-at all. What was built is the measurement — `machine --decode` — so a different site can get a
-different answer honestly. See "Decoding for review, measured".
+the WebRTC relay and the MariaDB clip index. On this host **software decoding beats all four
+hardware methods that work**, and **five of the nine FFmpeg reports win a naive benchmark by
+producing no picture at all** — including `vaapi`, which is the Linux API and cannot connect to
+anything on Windows, and `amf`, a runtime for a graphics card this host does not have. What was
+built is the measurement — `machine --decode` — so a different site can get a different answer
+honestly. See "Decoding for review, measured".
 
 **Read the next-step list before anything else — it is short now, and most of what is on it
 belongs to the site rather than to a build.** The rest were findings, and two of them are faults
@@ -107,7 +109,7 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **380 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **382 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -287,7 +289,7 @@ invisible from the writing side:
 | typing nonsense into the binding preview | *"it would start"* for a URL Kestrel refuses |
 | looking for a MAC across four vendors | a namespace split that reads as a fleet-wide refusal |
 | reading a camera's own clock beside its overlay | twelve cameras passing a clock check about the wrong number |
-| timing five decoders without counting frames | the two fastest produced no picture at all |
+| timing every decoder without counting frames | the five fastest produced no picture at all |
 | summarising what cut the clips | a camera reporting motion under a topic nobody had recorded |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
@@ -474,7 +476,7 @@ plumbing, so whoever builds one should look at the other first.
 ~~**Hardware accelerated decoding.**~~ **Answered 2026-08-21 - see "Decoding for review, measured".
 The answer on this host is no, and the deliverable is the measurement that says so.** The case
 below was built on a number that turned out to be mostly decoder start-up rather than decoding, and
-three of the five methods on this box report success by producing nothing. What follows is the case
+five of the nine methods on this box report success by producing nothing - including vaapi, which is a Linux API. What follows is the case
 as it was made.
 
 **Hardware accelerated decoding.** Worth being precise about where this would pay, because the
@@ -2060,7 +2062,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **380 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **382 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -2109,7 +2111,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    380 checks + pre-roll accuracy table
+dotnet run -- selftest                    382 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
@@ -2361,7 +2363,7 @@ argv, which is world-readable in the process list.
   `MachineCommand.cs` is the `machine` verb, and `--watch` is the soak's sampler.
 - `DecodeBench.cs` - which decoder review should use on this host, decided by timing every method
   against this site's own footage rather than by naming one. **It counts the frames each produced**,
-  because on this box three of five methods returned faster than software by returning nothing, and
+  because on this box five of nine methods returned faster than software by returning nothing, and
   the fastest number on the table belonged to one of them. An unmeasured host gets software, and
   nothing displaces it without a 15% margin.
 - `WebServerInfo.cs` - how the app is reachable and what it would take to change that: the
@@ -2400,7 +2402,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 380 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 382 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -4663,31 +4665,56 @@ start-up - buffer allocation and thread-pool setup for a 3840x2160 stream, which
 decoding gets no benefit from; `-threads 1` is actually *faster* for one frame, at 227 ms. Hardware
 acceleration addresses the 4.7 ms, not the 230.
 
-### Three of the five methods win the benchmark by producing nothing
+### Five of the nine methods win the benchmark by producing nothing
 
 This is the finding worth carrying, and it is this project's own recurring shape - **a number
 nothing checked** - in a place nobody would look for it.
 
-Timed naively against a 4K HEVC clip, 12 frames, best of three:
+Every method this FFmpeg build reports, against a real clip, 12 frames, best of three:
 
 ```
-  software   373 ms          cuda   119 ms   <- fastest
-  d3d11va    426 ms          qsv    313 ms   <- second fastest
-  dxva2      443 ms
+  works                       produces nothing, and is faster for it
+  software      169 ms          amf        77 ms   amfrt64.dll absent - no AMD GPU here
+  d3d11va       228 ms          cuda       78 ms   Cannot load cuMemAllocAsync
+  dxva2         241 ms          vaapi      78 ms   Failed to initialise VAAPI connection
+  vulkan        265 ms          d3d12va   113 ms   Failed to create Direct 3D 12 device
+  qsv           380 ms          opencl    166 ms   More than one matching device found
 ```
 
-The two fastest produced **zero frames**.
+**The five fastest results on the machine are all failures.** A benchmark that timed without
+counting frames would have recommended `amf` - a runtime for a graphics card this host does not
+have.
 
-- **`cuda` cannot load its runtime here** - *"Cannot load cuMemAllocAsync"*. The card is a Kepler
-  GT 740 whose driver has no CUDA this FFmpeg build can use. It announces that by exiting in
-  78 ms, which on any timing-only benchmark is the best result on the machine.
+**`vaapi` is the sharpest of them, and it was only tried because somebody asked.** It is the
+**Linux** video acceleration API; this build lists it because the FFmpeg configure enables it, and
+there is no libva driver on Windows for it to connect to. On a Linux NVR with this same Intel iGPU
+it would be the *right* answer - it is how Intel's media driver is exposed there. Here it fails in
+78 ms. **On a naive timing it ties for the best result on the machine with a method that also does
+not work.**
+
+**And the candidate list is no longer one somebody chose.** It was five hard-coded methods against
+the nine this build reports, so `vaapi`, `d3d12va`, `amf` and `vulkan` were never tried at all -
+including the one that would have won outright. `CandidatesAsync` now derives the list from
+`ffmpeg -hwaccels`, with a known-good filter chain where one is needed and a plain `-hwaccel`
+otherwise, so a method the next FFmpeg build adds is tried rather than silently absent. Trying one
+that cannot work costs tens of milliseconds and a line saying why - and *"there is no VA-API driver
+on this operating system"* and *"we asked for it wrongly"* are different findings with different
+remedies, only the first being a fact about the host. The same distinction `TriggerAudit` draws
+between a camera that reported nothing and one that was never able to.
+
+Two of the failures were ours rather than the host's, and both were fixed rather than recorded as
+absent:
+
 - **`qsv` written the obvious way fails on the filter graph.** A hardware decoder hands back frames
   in its own surface format, and the software `scale` filter cannot read one - *"impossible to
-  convert between the formats"*. It does not fall back, it fails, in 313 ms.
+  convert between the formats"*. It does not fall back, it fails, in 313 ms. Written correctly -
+  `vpp_qsv` on the GPU then one `hwdownload` - it works, and is then the *slowest* working method.
+- **`opencl` needs a device index** on a host with two GPUs. Left disqualified rather than fixed:
+  it is a filter accelerator rather than a decoder, and the error names itself clearly enough that
+  nobody will read it as "the hardware does not work".
 
 So `DecodeBench` **counts the JPEGs** and disqualifies anything that did not produce the run it was
-asked for. Written correctly - `vpp_qsv` on the GPU then one `hwdownload` - QSV does work, and is
-then slower than software.
+asked for.
 
 ### What it says about this host
 
@@ -4698,13 +4725,19 @@ then slower than software.
   method      best     frames
   ----------  -------  --------
   software      169 ms      12
-  d3d11va       225 ms      12
-  dxva2         243 ms      12
-  qsv           382 ms      12
-  cuda           78 ms    -   produced 0 of 12 frames - Cannot load cuMemAllocAsync
+  d3d11va       228 ms      12
+  dxva2         241 ms      12
+  vulkan        265 ms      12
+  qsv           380 ms      12
+  amf            77 ms    -   amfrt64.dll failed to open
+  cuda           78 ms    -   Cannot load cuMemAllocAsync
+  vaapi          78 ms    -   Failed to initialise VAAPI connection
+  d3d12va       113 ms    -   Failed to create Direct 3D 12 device
+  opencl        166 ms    -   More than one matching device found
 ```
 
-**Software is fastest, and it is not close.** 24 cores against a UHD 770, at a run length where
+**Four of the nine work and software beats every one of them.** 24 cores against a UHD 770, at a
+run length where
 the fixed cost dominates and a GPU's fixed cost is the larger one. Hardware only starts to pay at
 runs the page never asks for: at 48 frames QSV is 473 ms against software's 544, a 13% win, and
 the review client asks for `2 × fps` frames - **twelve on most of this fleet**.

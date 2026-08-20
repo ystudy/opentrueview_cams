@@ -1585,13 +1585,26 @@ public static class SelfTest
 
         // A hardware chain has to scale on the GPU and bring the frames back itself: handing a
         // hardware surface to the software scaler does not fall back, it fails.
-        var qsv = DecodeMethod.Candidates.First(m => m.Name == "qsv");
+        var qsv = DecodeMethod.For("qsv");
 
-        Check("a hardware method brings its frames back to system memory",
+        Check("a method known to need its own chain gets it",
             qsv.ChainFor(6, 960).Contains("hwdownload"), qsv.ChainFor(6, 960));
 
         Check("and derives its own height, or a 4:3 camera comes out stretched",
             qsv.ChainFor(6, 960).Contains("h=-1"));
+
+        // The list is not one somebody chose. It was, of five, and the four being skipped included
+        // vaapi - which cannot run on Windows at all and announces that in 44 ms, the fastest
+        // number in the whole survey. A method this build has never heard of is still resolvable,
+        // so a verdict pinned by another build still produces the right command line.
+        var unheardOf = DecodeMethod.For("something-new");
+
+        Check("a method nothing is known about is still tried, with the plain chain",
+            unheardOf is { Input: "-hwaccel something-new" }
+            && unheardOf.ChainFor(6, 960) == DecodeMethod.For("d3d11va").ChainFor(6, 960));
+
+        Check("and an absent verdict still resolves to software rather than to nothing",
+            DecodeMethod.For(null).IsSoftware && DecodeMethod.For("").IsSoftware);
     }
 
     /// <summary>
