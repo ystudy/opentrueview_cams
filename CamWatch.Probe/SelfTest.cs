@@ -61,6 +61,7 @@ public static class SelfTest
 
         TheArchiveListsClipsWithAndWithoutAnIndexEntry();
         TheTimelineMeasuresSegmentsAndKeepsTheGaps();
+        StorageIsMeasuredAgainstRecordingTimeNotTheCalendar();
 
         Console.WriteLine("\n== Pre-roll accuracy vs keyframe interval ==\n");
         Console.WriteLine("  GOP      requested   actual clip start   overshoot");
@@ -793,6 +794,79 @@ public static class SelfTest
             Check("and a crafted id resolves to nothing",
                 hostile.All(h => ContinuousIndex.Find(config, h) is null),
                 string.Join(" | ", hostile.Where(h => ContinuousIndex.Find(config, h) is not null)));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// The storage rate, and the mistake it was written to avoid.
+    ///
+    /// Dividing a day's footage by 24 hours assumes the recorder ran all day, and dividing today's
+    /// by the hours since midnight assumes it started at midnight. The first soak started at 16:11
+    /// and the second assumption reported 66 GB/day for a fleet writing 210 - an understatement of
+    /// three times, on the one number an admin uses to size a disk. The continuous tier is the
+    /// honest clock: fixed-length segments, written only while the recorder is up.
+    /// </summary>
+    private static void StorageIsMeasuredAgainstRecordingTimeNotTheCalendar()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new CamWatchConfig
+            {
+                Storage = new StorageOptions { Root = root, RetentionDays = 30, ContinuousRetentionDays = 14 },
+                Defaults = new RecordingOverrides { SegmentMinutes = 5 },
+                Cameras =
+                {
+                    new CameraConfig { Id = "cam-a", Host = "192.168.20.1" },
+                    new CameraConfig { Id = "cam-b", Host = "192.168.20.2" }
+                }
+            };
+
+            var day = DateOnly.FromDateTime(DateTime.Today);
+            var dayText = day.ToString("yyyy-MM-dd");
+
+            // Two cameras, six 5-minute segments each: half an hour of recording, not a day.
+            foreach (var cam in new[] { "cam-a", "cam-b" })
+            {
+                var contDir = Path.Combine(root, cam, dayText, CamWatchConfig.ContinuousFolder);
+                Directory.CreateDirectory(contDir);
+
+                for (var i = 0; i < 6; i++)
+                    File.WriteAllBytes(Path.Combine(contDir, $"cont-{DateTime.Today:yyyyMMdd}-0{i}0000.mp4"),
+                        new byte[10_000_000]);          // 10 MB each -> 120 MB of continuous
+
+                File.WriteAllBytes(Path.Combine(root, cam, dayText, $"192_168_20_1-{DateTime.Today:yyyyMMdd}-010000.mp4"),
+                    new byte[60_000_000]);              // 60 MB of clip each -> 120 MB
+            }
+
+            var use = StorageUsage.Measure(config);
+
+            Check("recording time comes from the segments, not the clock",
+                Math.Abs(use.RecordedHours - 0.5) < 0.01, $"{use.RecordedHours:0.###}h");
+
+            // 240 MB in half an hour is 11.5 GB/day, not the 0.24 GB/day a calendar day would say.
+            Check("so the rate is per 24 hours of recording",
+                Math.Abs(use.GbPerDay - 11.52) < 0.2, $"{use.GbPerDay:0.00} GB/day");
+
+            Check("and the two tiers are still told apart",
+                Math.Abs(use.ClipGbPerDay - 5.76) < 0.1 && Math.Abs(use.ContinuousGbPerDay - 5.76) < 0.1,
+                $"clips {use.ClipGbPerDay:0.0}, continuous {use.ContinuousGbPerDay:0.0}");
+
+            // 5.76 GB/day of clips for 30 days plus 5.76 for 14 = 253 GB.
+            Check("the policy is priced at that rate",
+                Math.Abs(use.HeldAtPolicyGb(30, 14) - 253) < 5, $"{use.HeldAtPolicyGb(30, 14):0} GB");
+
+            var empty = StorageUsage.Measure(new CamWatchConfig
+            {
+                Storage = new StorageOptions { Root = Path.Combine(root, "nothing-here") }
+            });
+
+            Check("and a site with no footage quotes no rate", !empty.Reliable && empty.GbPerDay == 0);
         }
         finally
         {

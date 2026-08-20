@@ -115,6 +115,16 @@
   .est div{background:var(--surface-2);padding:.75rem .85rem;display:flex;flex-direction:column;gap:.15rem}
   .est b{font-family:Saira,sans-serif;font-size:1.35rem;font-weight:600;font-variant-numeric:tabular-nums;line-height:1}
   .est span{font-size:.72rem;color:var(--muted);line-height:1.3}
+  /* A policy that does not fit is not a warning about CamWatch, it is a fact about the disk -
+     amber rather than red, and stated rather than hidden behind a tooltip. */
+  .est div.over{background:var(--signal-bg)}
+  .est div.over b{color:var(--signal)}
+
+  table.days{width:100%;border-collapse:collapse;margin-top:.6rem;font-size:.75rem}
+  table.days th{text-align:left;font-weight:500;color:var(--muted);font-size:.68rem;
+                text-transform:uppercase;letter-spacing:.08em;padding:.2rem .5rem .3rem 0}
+  table.days td{padding:.2rem .5rem .2rem 0;border-top:1px solid var(--line-soft)}
+  table.days .mono{font-family:"IBM Plex Mono",monospace;font-variant-numeric:tabular-nums}
 
   /* cameras */
   .cams{display:flex;flex-direction:column;gap:.6rem}
@@ -208,6 +218,16 @@
         </p>
 
         <div class="est" id="est"></div>
+
+        <div id="measured" hidden>
+          <p class="hint" style="margin-top:.9rem">
+            And what it has actually cost. The figures above are a floor and a ceiling — the
+            ceiling assumes every camera triggers without pause, which no site reaches. These are
+            measured off the footage itself.
+          </p>
+          <div class="est" id="measuredgrid"></div>
+          <div id="measureddays"></div>
+        </div>
 
         <div class="row">
           <button class="save" id="saveStorage">Save storage settings</button>
@@ -390,12 +410,48 @@ async function checkPath() {
 
 function renderEstimate() {
   const e = S.estimate;
+  const m = e.measured;
+
+  // Predicted first, because it is what a site has before it has run. The measured row replaces
+  // it in importance the moment there is one: the clip figure above is a ceiling assuming every
+  // camera triggers without pause, which no site reaches, and the first overnight run here
+  // measured 194 GB/day against a predicted ceiling of 23.8 TB.
   $('#est').innerHTML = `
     <div><b>${e.continuousMbps}</b><span>Mbps continuous, written whatever happens</span></div>
     <div><b>${e.continuousGbPerDay}</b><span>GB per day of substream</span></div>
     <div><b>${e.continuousTb}</b><span>TB held at ${S.storage.continuousRetentionDays} days</span></div>
     <div><b>${e.clipTb}</b><span>TB clip ceiling at ${S.storage.retentionDays} days</span></div>
     <div><b>${e.freeGb == null ? '—' : gb(e.freeGb)}</b><span>free where footage goes now</span></div>`;
+
+  if (!m) { $('#measured').hidden = true; return; }
+
+  $('#measured').hidden = false;
+
+  // Per 24 hours of *recording*, not per calendar day - the continuous tier is the clock, so a
+  // fleet that ran for seven hours is measured against seven hours.
+  const basis = `over ${m.recordedHours}h of recording`;
+
+  $('#measuredgrid').innerHTML = `
+    <div><b>${m.gbPerDay}</b><span>GB per day measured · ${basis}</span></div>
+    <div><b>${m.onDiskGb >= 1000 ? (m.onDiskGb/1000).toFixed(2) + ' TB' : m.onDiskGb + ' GB'}</b><span>on disk now</span></div>
+    <div><b>${m.heldAtPolicyTb}</b><span>TB this policy would hold at that rate</span></div>
+    <div class="${m.fits ? '' : 'over'}"><b>${m.fits ? 'fits' : 'does not fit'}</b><span>${
+      m.fits ? 'the policy fits the space available' : 'retention will start deleting early'}</span></div>
+    <div><b>${m.daysUntilFull == null ? '—' : m.daysUntilFull}</b><span>days until the disk is full at this rate</span></div>`;
+
+  // A per-day table, because the rate is only believable next to the days it came from - and a
+  // day that cost three times its neighbours is the question worth asking.
+  $('#measureddays').innerHTML = m.days.length < 2 ? '' : `
+    <table class="days">
+      <tr><th>day</th><th>total</th><th>clips</th><th>continuous</th><th>files</th></tr>
+      ${m.days.map(d => `<tr>
+        <td class="mono">${d.day}</td>
+        <td class="mono">${d.gb} GB</td>
+        <td class="mono">${d.clipGb} GB</td>
+        <td class="mono">${d.continuousGb} GB</td>
+        <td class="mono">${d.clips} + ${d.segments}</td>
+      </tr>`).join('')}
+    </table>`;
 }
 
 function renderCameras() {

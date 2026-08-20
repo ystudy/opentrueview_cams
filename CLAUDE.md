@@ -39,7 +39,7 @@ shared player (~5,200 lines). **Zero NuGet dependencies**, and worth keeping tha
 | **Reviewing footage** | **`/review.html`: a day timeline over both tiers, slow motion and slow reverse, frame stepping, a time-of-day clock — and it works on all 14 cameras** |
 | Health | `/health.html` and `config check --wire`; **14 of 14 healthy** |
 | Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls |
-| Self-test | **72 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **77 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -1380,11 +1380,14 @@ argv, which is world-readable in the process list.
 - `ClipIndex.cs` — the archive, read from the footage tree: a sidecar per clip where one exists
   and a reconstruction from the file where it does not. Also the only place a clip id from a URL
   is turned into a path, so the traversal guard lives here and is pinned by the self-test.
+- `StorageUsage.cs` — what the footage has actually cost, walked off the tree: bytes per tier per
+  day, and a rate expressed per 24 hours of *recording* rather than per calendar day. Shared by
+  `config check` and the settings page. See "So the storage figures are now measured".
 - `ContinuousIndex.cs` — the same idea for the continuous tier, and what makes the safety net
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 72 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 77 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius, the trigger audit's verdicts in both directions, the archive
   listing with and without an index entry, and the continuous timeline's durations and gaps.
@@ -2100,6 +2103,39 @@ None of these is CamWatch's decision to make. Retention is a policy the site own
 has said from the start that holding more than the written policy is a discovery problem. What the
 soak changes is that the choice can now be made against a **measured** 194 GB/day instead of
 against a ceiling nobody expected to reach.
+
+### So the storage figures are now measured, not only predicted
+
+Both `config check` and the settings page have always shown two numbers: the continuous floor
+(right) and a clip ceiling assuming every camera triggers without pause (a number no site reaches).
+**A floor everyone exceeds and a ceiling nobody reaches do not bracket anything** — the useful fact
+was in neither. `StorageUsage` now walks the footage tree, the same authority retention and the
+archive already use, and both surfaces report what it actually cost. Same code, one implementation,
+exactly as `CameraHealth` is shared:
+
+```
+  clips        up to 73.5 Mbps -> ~23.83 TB at 30 days   (only if every camera triggered constantly)
+  .            the continuous tier fits; the clip ceiling on top of it does not. Usually fine -
+
+  measured     210.0 GB/day over 7.5h of recording (190.7 clips + 19.3 continuous)
+               65.3 GB on disk now -> ~5.99 TB held at the current policy
+  !            at this rate the policy does not fit: the disk fills in about 8.7 days and
+               retention starts deleting early. Lower storage.retentionDays, cut post-roll, or add space.
+```
+
+**The rate is per 24 hours of *recording*, and getting that wrong is how the feature would have
+lied.** The first version divided today's footage by the hours since midnight, which assumes the
+recorder started at midnight. This soak started at 16:11, so it reported **66 GB/day for a fleet
+writing 210** — an understatement of three times, on the single number an admin uses to size a
+disk. The continuous tier is the honest clock: it writes fixed-length segments whenever the
+recorder is up and stops when it is not, so **segments ÷ cameras × segment length is recording
+time**, and it costs nothing to read. Verified against this run: 7.4 h derived, 7.35 h actual.
+
+Incidental, and it explains part of the gap between the two sets of figures: the predicted
+continuous floor of 3.1 Mbps (33 GB/day) is **1.7× the measured 19.3 GB/day**. The estimate falls
+back to a pixel-rate rule of thumb where a camera does not report its bitrate, and VBR encoders
+undershoot their cap badly on a static night scene. The floor was never wrong in the direction that
+matters, but it is not tight.
 
 ### Dusk doubles the clip rate across the whole fleet
 

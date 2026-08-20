@@ -916,6 +916,27 @@ public static class ConfigCommands
                 Console.WriteLine("  .            the continuous tier fits; the clip ceiling on top of it does not. " +
                                   "Usually fine -\n               that ceiling assumes constant motion - but " +
                                   "retention will be doing real work.");
+
+            // And what it has actually cost, which beats both of the figures above the moment
+            // there is any of it. A floor nobody undershoots and a ceiling nobody reaches do not
+            // bracket anything: the first soak measured 210 GB/day against a 23.8 TB ceiling.
+            var use = StorageUsage.Measure(config);
+
+            if (use.Reliable)
+            {
+                var held = use.HeldAtPolicyGb(config.Storage.RetentionDays, config.Storage.ContinuousRetentionDays);
+
+                Console.WriteLine();
+                Console.WriteLine($"  measured     {use.GbPerDay:0.0} GB/day over {use.RecordedHours:0.#}h of recording " +
+                                  $"({use.ClipGbPerDay:0.0} clips + {use.ContinuousGbPerDay:0.0} continuous)");
+                Console.WriteLine($"               {use.TotalBytes / 1e9:0.0} GB on disk now -> ~{held / 1000:0.00} TB " +
+                                  $"held at the current policy");
+
+                if (held > freeGb + use.TotalBytes / 1e9)
+                    Console.WriteLine($"  !            at this rate the policy does not fit: the disk fills in about " +
+                                      $"{use.DaysUntilFull:0.#} days and\n               retention starts deleting " +
+                                      "early. Lower storage.retentionDays, cut post-roll, or add space.");
+            }
         }
         catch
         {

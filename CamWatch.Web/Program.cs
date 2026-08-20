@@ -705,8 +705,50 @@ static object Estimate(CamWatchConfig config)
         continuousTb = Math.Round(contMbps * config.Storage.ContinuousRetentionDays * 86400 / 8 / 1e6, 2),
         clipMbps = Math.Round(clipMbps, 2),
         clipTb = Math.Round(clipMbps * config.Storage.RetentionDays * 86400 / 8 / 1e6, 2),
-        freeGb = Retention.FreeBytes(config.Storage.Root) is { } f ? Math.Round(f / 1024.0 / 1024 / 1024, 1) : (double?)null
+        freeGb = Retention.FreeBytes(config.Storage.Root) is { } f ? Math.Round(f / 1024.0 / 1024 / 1024, 1) : (double?)null,
+
+        // What it has actually cost, beside what it might. The predicted pair brackets nothing:
+        // the continuous floor is right and the clip ceiling assumes every camera triggers
+        // without pause, which no site reaches. The first overnight run measured 194 GB/day
+        // against a predicted 23.8 TB ceiling, and the fact that mattered - the configured policy
+        // wants more than the disk has - was in neither number.
+        measured = Measured(config)
     };
+
+    static object? Measured(CamWatchConfig config)
+    {
+        var use = StorageUsage.Measure(config);
+        if (use.Days.Count == 0 || !use.Reliable) return null;
+
+        var held = use.HeldAtPolicyGb(config.Storage.RetentionDays, config.Storage.ContinuousRetentionDays);
+        var freeGb = use.FreeBytes / 1e9;
+        var onDiskGb = use.TotalBytes / 1e9;
+
+        return new
+        {
+            gbPerDay = Math.Round(use.GbPerDay, 1),
+            clipGbPerDay = Math.Round(use.ClipGbPerDay, 1),
+            continuousGbPerDay = Math.Round(use.ContinuousGbPerDay, 1),
+            recordedHours = Math.Round(use.RecordedHours, 1),
+            onDiskGb = Math.Round(onDiskGb, 1),
+            heldAtPolicyTb = Math.Round(held / 1000, 2),
+
+            // The two questions an admin is actually asking, answered from what happened rather
+            // than from what was assumed.
+            fits = held <= freeGb + onDiskGb,
+            daysUntilFull = use.DaysUntilFull is { } d ? Math.Round(d, 1) : (double?)null,
+
+            days = use.Days.Take(14).Select(d => new
+            {
+                day = d.Day.ToString("yyyy-MM-dd"),
+                gb = Math.Round(d.Bytes / 1e9, 2),
+                clipGb = Math.Round(d.ClipBytes / 1e9, 2),
+                continuousGb = Math.Round(d.ContinuousBytes / 1e9, 2),
+                d.Clips,
+                d.Segments
+            })
+        };
+    }
 
     static double Mbps(ProfileRef? p)
     {
