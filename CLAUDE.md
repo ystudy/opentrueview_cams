@@ -2131,6 +2131,52 @@ Worth knowing before choosing a remedy: a dusk suppression window would silence 
 exactly the hour a property is least occupied and least well lit, which is not obviously the right
 trade for a security system. The cheaper lever is the post-roll arithmetic above.
 
+### What the fleet is actually recording at night, camera by camera
+
+The overnight rate did **not** fall — 10.9 GB/hour at 22:00, higher than the daytime 8.1 — so the
+night footage is worth understanding rather than assuming. `motion --file`, built months ago for
+exactly this question, scores a recorded clip and says whether *our* detector would have fired on
+it. Pointed at the night's own clips it separates the causes cleanly, and they are per camera:
+
+**`.23` — a light on a timer, and it is provably that.** Twenty-three clips an hour, arriving with
+uncanny regularity: 231, 231, 233, 213, 245, 232, 210, 234 seconds apart. Every clip peaks at
+**6.4-7.6%** of the frame changing, a huge signal, lasting one or two frames. Measuring the mean
+luminance three seconds either side of the trigger, on six consecutive clips:
+
+```
+220928  before 57 -> after 50      221651  before 57 -> after 50
+221321  before 57 -> after 50      222042  before 57 -> after 50
+222433  before 57 -> after 50      222824  before 57 -> after 50
+```
+
+Identical every time. The scene dims by about 13% and, between clips, returns to 57 without ever
+triggering — so the lights **fade up slowly and cut off sharply**, and only the sharp edge is a
+detection. That is a parking-deck light on an occupancy or timer control, and it costs about
+28 minutes of 4K footage an hour, all night, on one camera.
+
+**`.26` — the camera's own detector is far more sensitive than ours.** The highest clip count on
+the fleet (35 an hour), and `motion --file` on its footage reports `score range 0.00% to 0.25%,
+would trigger 0 frames`. Its luminance does not move either (118 → 116). So it is firing on
+something our detector cannot see at all: most likely sensor noise at night gain, or slight
+movement in the palms that frame that entrance. Nothing in CamWatch is doing this - it is
+camera-side sensitivity, and it is adjustable in that camera's web UI.
+
+**`.20`, `.21`, `.22` — marginal pixel triggers.** Peaks around **0.41%**, one frame, against a
+0.25% threshold. These are the ones a per-camera threshold would clean up cheaply, and the only
+group where our own tuning is the answer.
+
+So the storage bill is not one problem. Roughly: one camera watching a light switch, one camera
+whose own detector is over-sensitive, three cameras a threshold nudge would quieten - and the rest
+recording things that are genuinely there. **None of it is fixed by lowering the recorder's
+retention**, which is why the diagnosis was worth an hour.
+
+One idea this raises, deliberately **not** implemented tonight: `FrameDifferencer` suppresses
+whole-frame changes above 70%, which catches an IR cut filter switching but not a *partial*-frame
+lighting change like `.23`'s. A test for "the brightness of a region moved without its edges
+moving" would catch both. It needs care — a person in a white shirt walking into frame also
+changes brightness over a region — so it wants designing against these clips rather than guessing,
+and the clips are now on disk to design against.
+
 ## Operational cautions
 
 - Use CMR surveillance drives (WD Purple, Seagate Skyhawk). Consumer SMR drives fail under
