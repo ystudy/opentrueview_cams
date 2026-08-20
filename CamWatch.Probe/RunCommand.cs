@@ -302,7 +302,15 @@ public static class RunCommand
 
             var line = $"  {plan.Cam.Id,-14} trigger audit: ";
 
-            if (audit.OnvifTriggers > 0)
+            // The recant comes first, because "working" is true of a recanted camera and would
+            // hide that this run spent hours cutting its clips with pixel detection - and that the
+            // advice it printed at the time was wrong.
+            if (audit.Recanted)
+                Console.WriteLine(line + $"condemned early, then its own detector fired {audit.OnvifTriggers}x - " +
+                                  "it reports rarely, not never. Pixel detection ran for the rest of this run; " +
+                                  "do not pin it");
+
+            else if (audit.OnvifTriggers > 0)
                 Console.WriteLine(line + $"its own detector fired {audit.OnvifTriggers}x - working");
 
             // Two ways to have reported nothing, and only one of them is the camera's detector.

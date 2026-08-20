@@ -45,6 +45,7 @@ public static class SelfTest
         AWorkingDetectorEndsObservation();
         ASilentDetectorIsCaughtAndTheObserverPromoted();
         ACameraThatNeverAnsweredIsNotAccusedOfLying();
+        AVerdictIsWithdrawnWhenTheDetectorFiresLate();
         OneBurstIsNotEnoughToCondemnACamera();
         AVerdictIsStatedOnce();
         AQuietSceneIsNotAFault();
@@ -479,6 +480,42 @@ public static class SelfTest
         Check("but it is named as a camera to fix, not one to pin",
             finding?.Message.Contains("power-cycle") == true &&
             finding?.Message.Contains("would only hide it") == true);
+    }
+
+    /// <summary>
+    /// The correction the first soak forced. `.22` was condemned at 16:32 and its own detector
+    /// fired at 16:35, going on to fire 48 times overnight; `.21` was condemned at 16:21 and fired
+    /// at 16:35, five times in twelve hours. Both are real detectors that report *sparsely*, which
+    /// inside a short window is indistinguishable from a dead one - and the run then printed
+    /// "working" at the end, hiding both the earlier verdict and the fact that pixel detection had
+    /// been cutting their clips all night.
+    /// </summary>
+    private static void AVerdictIsWithdrawnWhenTheDetectorFiresLate()
+    {
+        var audit = NewAudit();
+        audit.RecordEventServiceAnswered();
+
+        for (var i = 0; i < 3; i++) audit.RecordPixel(Start + TimeSpan.FromMinutes(10 * i));
+
+        var condemned = audit.Assess(Start + TimeSpan.FromMinutes(31));
+        Check("a camera with no reported motion is still condemned after the grace",
+            condemned?.Verdict == TriggerVerdict.OnvifSilent);
+
+        // Three minutes later, as `.22` did.
+        audit.RecordOnvif();
+        var recant = audit.Assess(Start + TimeSpan.FromMinutes(34));
+
+        Check("and the verdict is withdrawn the moment its detector fires",
+            recant?.Verdict == TriggerVerdict.OnvifLate, recant?.Verdict.ToString());
+
+        Check("the advice to pin it is withdrawn with it",
+            recant?.Message.Contains("do not pin it") == true);
+
+        Check("but pixel detection stays on, because recording more is the safe failure",
+            audit.PixelTriggersClips);
+
+        Check("and the run summary can tell this from a camera that simply worked", audit.Recanted);
+        Check("said once, not once a minute", audit.Assess(Start + TimeSpan.FromMinutes(40)) is null);
     }
 
     private static void OneBurstIsNotEnoughToCondemnACamera()

@@ -38,8 +38,9 @@ shared player (~5,200 lines). **Zero NuGet dependencies**, and worth keeping tha
 | Clip archive | `/clips.html` and `clips` on the CLI; index beside the footage, thumbnails at the trigger |
 | **Reviewing footage** | **`/review.html`: a day timeline over both tiers, slow motion and slow reverse, frame stepping, a time-of-day clock — and it works on all 14 cameras** |
 | Health | `/health.html` and `config check --wire`; **14 of 14 healthy** |
-| Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls |
-| Self-test | **77 checks, all passing** — `dotnet run -- selftest` |
+| Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls, trigger topics - and the **measured** GB/day beside the predicted one |
+| **Soaked** | **12 hours, whole fleet, 2026-08-19/20: clean shutdown, nothing leaked, 1,523 clips and 2,004 segments, 88.6 GB** |
+| Self-test | **83 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -81,8 +82,9 @@ would drift, and the one in the UI would be the one people believed.
 6. ~~Trigger topics and object classes in the settings UI.~~ **Done 2026-08-19** - and the page
    reads the camera's advertised topic set rather than expecting anyone to type an ONVIF topic
    from memory. Every admin setting now has a page. See "Trigger topics, read off the camera".
-7. **A soak test.** See below; this is arguably the most valuable thing left, and it needs no
-   code, only patience.
+7. ~~A soak test.~~ **Done overnight 2026-08-19/20** - twelve hours, whole fleet, clean shutdown,
+   nothing leaked. It found five defects and one number that changes how the site must be sized.
+   See "The soak test".
 8. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence
    rules) to turn "something moved" into "a person moved". `PixelMotionDetector` is the seam it
    plugs into and `TriggerAudit` is the pattern for deciding whether to believe it.
@@ -96,13 +98,21 @@ would drift, and the one in the UI would be the one people believed.
 
 **Three things to be careful about:**
 
-- **Nothing has been soak-tested beyond a couple of minutes.** Every verification run in this
-  document was 25-150 seconds, and the longest single recorder run was 150s. The keepalive, the
-  retention loop, the supervisor restart paths, the trigger audit's 10-minute grace and 6-hour
-  quiet window, and the live-stream linger are all *designed* for the long run and none of them
-  has had one. **A single overnight `run` would be worth more than the next feature.**
-- **Reolink cameras leak RTSP sessions, and it corrupts anything that does not defend against
-  it.** Found 2026-08-19 and now handled in `RtspClient` by locking onto one SSRC and always
+- ~~Nothing has been soak-tested beyond a couple of minutes.~~ **Soaked for twelve hours overnight
+  2026-08-19/20 and it held** — clean shutdown, nothing leaked, every camera within one segment of
+  perfect rotation, 45 error lines in the whole run and all of them in the first second. What is
+  still untested is **retention actually deleting something**: the policy is 30 and 14 days and
+  the oldest footage on disk is one day old, so the sweep has run 12 times and correctly found
+  nothing to do. That path stays unexercised until either the fleet runs for a fortnight or
+  someone tests it against a tree of backdated folders.
+- **The site does not have room for its own retention policy.** Measured at **189 GB/day**, the
+  configured 30 days of clips wants **5.4 TB** against 1.7 TB free — full in about 9 days. See
+  "The soak test"; this is a policy decision, not a bug, and it is now made against a measured
+  number rather than a ceiling.
+- **Reolink cameras leak RTSP sessions continuously, and it corrupts anything that does not defend
+  against it.** Not only on reconnect, as first written up: `cam-32` pushed **15.7 million foreign
+  RTP packets** down one twelve-hour session during the soak, about 364 a second, start to finish.
+  Found 2026-08-19 and handled in `RtspClient` by locking onto one SSRC and always
   sending TEARDOWN. It is the sharpest edge on this fleet — read "Reolink replays stale
   sessions" below before touching the streaming path.
 - **Six cameras still need their encoder set by hand**, in their own web UIs: the four Reolinks
@@ -1387,7 +1397,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 77 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 83 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius, the trigger audit's verdicts in both directions, the archive
   listing with and without an index entry, and the continuous timeline's durations and gaps.
@@ -1905,14 +1915,50 @@ set every camera's TZ to the property's actual zone rather than the factory CST+
 
 ## The soak test
 
-Started **2026-08-19 16:11** on the whole fleet — `run --for 43200`, twelve hours, all 14 cameras,
-both tiers, with a resource sample taken every minute. Until this, the longest run this project had
-ever done was **150 seconds**, and everything designed for the long run — the keepalive, the
-retention loop, the supervisor's backoff, the trigger audit's 10-minute grace and 6-hour quiet
-window — had never had one.
+**2026-08-19 16:11 to 2026-08-20 04:11.** The whole fleet, `run --for 43200`: twelve hours, all 14
+cameras, both tiers, with a resource sample every minute. Until this, the longest run this project
+had ever done was **150 seconds**, and everything designed for the long run — the keepalive, the
+retention loop, the supervisor's backoff, the trigger audit's grace and quiet window, the midnight
+rollover — had never had one.
 
-*This section is written as the run proceeds; the findings below are timestamped so it is clear
-what has actually been observed and what has not yet had time to happen.*
+**It ran the full twelve hours and shut down cleanly**, closing every open clip and flushing every
+open segment on the way out. Final tally: **1,523 clips and 2,004 segments, 88.6 GB, 3,563 files.**
+
+| | Start | End |
+|---|---|---|
+| Working set | 535 MB | **395 MB** |
+| Handles | 722 | **611** |
+| Threads | 56 | **36** |
+| TCP connections | 37 | **37** |
+
+Over **711 samples**: memory 60-680 MB about a mean of 419, handles never above the opening 722,
+connections never above 37. **Nothing leaked** — not memory, not handles, not threads, and not
+RTSP sessions, which is the one a camera would have punished us for.
+
+**Every camera wrote 143 or 144 segments.** Twelve hours at five minutes is 144. Across fourteen
+cameras and 2,004 rotations there is no drift.
+
+**And in twelve hours the log contains 45 error lines, all of them inside the first second** — the
+startup decode noise described below, fixed the same night. After 16:11:54 there is not one error,
+warning, restart or dropped stream in the entire run.
+
+*The findings below are timestamped, because when each one appeared is part of what it means.*
+
+### One Reolink pushed 15.7 million packets that were not ours
+
+`cam-32` opened its clip-tier RTSP session at 16:11:47 and held it for the full twelve hours
+without a single reconnect. Over that session the camera delivered **15,708,158 RTP packets from
+other synchronisation sources** — about 364 a second, perhaps 4 Mbps of it — every one of them
+identified and dropped by the SSRC lock, while the camera's real stream recorded 143 segments and
+three clips without a flaw.
+
+This is the strongest possible vindication of a fix made hours earlier the same day, and it
+corrects the shape of the problem as this file described it. The stale-session replay was written
+up as something that happens **on reconnect**, to be absorbed as a transient. It is not: on this
+camera it is a **continuous flood for as long as the session is open**, and it was there for every
+one of the twelve hours. Without the SSRC lock those packets go into the depacketiser and land in
+the file as hours of timestamp drift, and the recorder that would have been worst affected is the
+one that ran perfectly all night.
 
 **What it found in the first seventeen minutes:**
 
@@ -1944,6 +1990,43 @@ what has actually been observed and what has not yet had time to happen.*
 **Write rate:** 2.7 GB in the first 17 minutes, i.e. **~8.8 GB/hour**, against a continuous-tier
 floor of 3.1 Mbps (~1.4 GB/hour). The difference is motion clips off the main streams in daylight;
 the overnight rate is one of the things this run exists to measure.
+
+### The audit condemned two cameras that were not guilty
+
+The closing summary contradicted the run's own log, and that is how this was found. `.21` and
+`.22` were condemned in the first half-hour — *"motion was seen on N separate occasions and this
+camera reported none of it"* — and the final summary reported both as **"its own detector fired
+5x / 48x — working"**, with no mention that they had been condemned or that pixel detection had
+been cutting their clips all night.
+
+The timeline is the finding:
+
+| Camera | Condemned | Its detector first fired | Fired over the run |
+|---|---|---|---|
+| `.22` | 16:32:45 | **16:35:25** — 2m40s later | 48 times |
+| `.21` | 16:21:45 | **16:35:36** — 14m later | 5 times |
+
+Neither detector is decorative. **They report sparsely** — five times in twelve hours, on `.21` —
+and a sparse detector is indistinguishable from a dead one inside any ten-minute window where the
+observer sees three bursts. The ten-minute grace was calibrated on a fleet where a working detector
+fires promptly, and this fleet has two that do not.
+
+Three changes, all of them about not overstating what was measured:
+
+1. **The grace is 30 minutes, not 10.** The cost is bounded and small — the observer witnesses
+   throughout, so all that is deferred is cutting clips on a camera that may be broken. The cost of
+   the old value was telling an operator to permanently pin a camera whose detector works.
+2. **A verdict can be withdrawn.** `OnvifLate`: when a condemned camera's detector fires after all,
+   the audit says so once, and **withdraws the advice to pin**. Pixel detection stays on for the
+   rest of the run, because recording more than expected is the safe failure — but nobody should
+   be told to disable a detector that plainly works.
+3. **The summary reports the recant first**, because "working" is true of a recanted camera and
+   hides both the earlier verdict and the hours of pixel-cut clips that followed it.
+
+The general lesson is the sharper version of the one from the morning: an instrument that samples
+for ten minutes cannot distinguish *rare* from *never*, and if it reports "never" it will be
+believed. `.17` and `.45` remain condemned on the same evidence, and after twelve hours that
+verdict is worth much more: **139 and 194 occasions of motion, none of them reported.**
 
 ### At one hour: only 6 of 14 cameras have a working motion detector
 
