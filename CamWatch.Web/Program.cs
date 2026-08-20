@@ -19,11 +19,57 @@ using CamWatch.Web;
 // --urls, and WebExposure.Refusals stops it starting if that happens before any account exists.
 // The two halves of "safe to expose" are the binding and the accounts, and they must not come
 // apart. Every API endpoint says who may call it, and the app refuses to start if one does not.
+//
+// Since 2026-08-20 there is a third half, and it is the last one: off loopback, plain HTTP puts
+// the password and the cookie on the wire in the clear. So https:// in --urls is served with a
+// certificate CamWatch makes for itself (WebCertificate), and plain HTTP off loopback is refused
+// rather than warned about.
 
-var builder = WebApplication.CreateBuilder(args);
+// --insecure-http is a bare flag, and the configuration binder rejects those - so it is read off
+// argv and removed before the builder ever sees it.
+var insecureHttp =
+    args.Contains("--insecure-http", StringComparer.OrdinalIgnoreCase) ||
+    Environment.GetEnvironmentVariable("CAMWATCH_INSECURE_HTTP") is "1" or "true";
+
+var builder = WebApplication.CreateBuilder(
+    args.Where(a => !a.Equals("--insecure-http", StringComparison.OrdinalIgnoreCase)).ToArray());
 
 // Loopback unless someone deliberately overrides it with --urls.
-builder.WebHost.UseUrls(builder.Configuration["urls"] ?? "http://127.0.0.1:5087");
+var listenOn = (builder.Configuration["urls"] ?? "http://127.0.0.1:5087")
+    .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+builder.WebHost.UseUrls(string.Join(';', listenOn));
+
+// The certificate is made on demand rather than configured, because a site that has to obtain
+// one before it can have encryption is a site that stays on plain HTTP. It is regenerated only
+// when it has expired or when this machine has gained a name it does not cover - both of which
+// change the fingerprint, so both say so.
+if (CamWatch.Probe.WebExposure.WantsHttps(listenOn))
+{
+    try
+    {
+        var certificate = CamWatch.Probe.WebCertificate.Ensure(
+            say: message => Console.WriteLine($"certificate: {message}"));
+
+        builder.WebHost.ConfigureKestrel(kestrel =>
+            kestrel.ConfigureHttpsDefaults(https => https.ServerCertificate = certificate));
+
+        Console.WriteLine(
+            $"HTTPS with CamWatch's own certificate.\n" +
+            $"  SHA-256   {CamWatch.Probe.WebCertificate.Fingerprint(certificate)}\n" +
+            "  The browser will warn, because nothing vouches for this but this machine. Compare that\n" +
+            "  fingerprint with the one the browser shows: matching means the warning was only \"nobody\n" +
+            "  vouched for this\". Print it again any time with:  CamWatch.Probe.exe cert\n");
+    }
+    catch (Exception ex)
+    {
+        // Starting on HTTP after being asked for HTTPS would be the worst of all outcomes: it
+        // would serve, and the person who typed https:// would have no reason to look again.
+        Console.Error.WriteLine($"\nCamWatch.Web refuses to start: asked to serve HTTPS and could not " +
+                                $"prepare a certificate.\n\n  {ex.Message}\n");
+        return 1;
+    }
+}
 
 builder.Services.ConfigureHttpJsonOptions(o =>
 {
@@ -43,23 +89,20 @@ var app = builder.Build();
 // left to a deployment note, because "it worked when I added --urls" is not a signal that anyone
 // had created an account.
 {
-    var urls = (builder.Configuration["urls"] ?? "http://127.0.0.1:5087")
-        .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
     var accounts = app.Services.GetRequiredService<CamWatch.Web.UserDirectory>().Current;
 
-    if (WebExposure.Refusals(urls, accounts) is { Count: > 0 } refusals)
+    if (WebExposure.Refusals(listenOn, accounts, insecureHttp) is { Count: > 0 } refusals)
     {
         Console.Error.WriteLine("\nCamWatch.Web refuses to start:\n");
         foreach (var refusal in refusals) Console.Error.WriteLine($"  {refusal}\n");
         return 1;
     }
 
-    foreach (var warning in WebExposure.Warnings(urls, accounts))
+    foreach (var warning in WebExposure.Warnings(listenOn, accounts, insecureHttp))
         Console.Error.WriteLine($"WARNING: {warning}");
 
     if (!accounts.Configured)
-        Console.WriteLine($"No accounts yet - open {urls[0]} to create the first administrator.\n" +
+        Console.WriteLine($"No accounts yet - open {listenOn[0]} to create the first administrator.\n" +
                           $"Accounts live in {CamWatch.Probe.Users.ResolvePath()}");
 }
 

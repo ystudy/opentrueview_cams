@@ -207,42 +207,12 @@ public sealed record Users
     }
 
     /// <summary>
-    /// Take the file down to the account that owns it plus Administrators. It holds password
-    /// verifiers, and inherited permissions on a folder under ProgramData are wider than that by
-    /// default. Best-effort: a failure here is worth neither an exception nor silence, so it is
-    /// reported by <see cref="Warnings"/> rather than thrown.
+    /// Down to the owner plus Administrators - this file holds password verifiers, and the ACL a
+    /// folder under ProgramData hands out by inheritance is wider than that. Shared with the web
+    /// certificate's private key, which needs exactly the same treatment; a failure is reported by
+    /// <see cref="Warnings"/> rather than thrown.
     /// </summary>
-    private static void Harden(string path)
-    {
-        if (!OperatingSystem.IsWindows()) return;
-
-        try
-        {
-            var info = new FileInfo(path);
-            var security = info.GetAccessControl();
-            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-
-            foreach (var identity in new[]
-                     {
-                         System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value,
-                         "S-1-5-32-544" // BUILTIN\Administrators
-                     })
-            {
-                if (identity is null) continue;
-
-                security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
-                    new System.Security.Principal.SecurityIdentifier(identity),
-                    System.Security.AccessControl.FileSystemRights.FullControl,
-                    System.Security.AccessControl.AccessControlType.Allow));
-            }
-
-            info.SetAccessControl(security);
-        }
-        catch
-        {
-            // Reported by Warnings() rather than swallowed - see below.
-        }
-    }
+    private static void Harden(string path) => SecureFile.Harden(path);
 
     /// <summary>
     /// Things worth saying out loud about the store as it stands. Returned rather than thrown, the
@@ -500,8 +470,12 @@ public static class WebExposure
     /// <para>Loopback with no accounts is allowed, and is the first-run state: reaching loopback
     /// already means standing at this machine, which is strictly more power than any account here
     /// grants.</para>
+    ///
+    /// <para><paramref name="plainHttpAcknowledged"/> is <c>--insecure-http</c>, and it exists for
+    /// one real case: something in front of this - a reverse proxy - is terminating TLS already,
+    /// and the plain-HTTP hop is a loopback-shaped hop this code cannot see.</para>
     /// </summary>
-    public static List<string> Refusals(IEnumerable<string> urls, Users users)
+    public static List<string> Refusals(IEnumerable<string> urls, Users users, bool plainHttpAcknowledged = false)
     {
         var refusals = new List<string>();
         var exposed = urls.Where(u => !IsLoopback(u)).ToList();
@@ -517,20 +491,38 @@ public static class WebExposure
         else if (!users.Accounts.Any(a => a is { Role: UserRole.Admin, Disabled: false }))
             refusals.Add("There is no enabled administrator, so nobody could fix a mistake made here.");
 
+        // Plain HTTP off loopback was a warning until 2026-08-20, when it stopped needing to be
+        // one. A start-up warning is read once by whoever typed the command and by nobody
+        // afterwards, and a password that has crossed the network in the clear cannot be
+        // un-crossed - the same shape as the export's gap refusal, and the same answer. What
+        // changed is that the remedy became free: HTTPS here needs no certificate to be bought,
+        // installed or decided on, because CamWatch makes its own.
+        if (PlainHttp(exposed) is { Count: > 0 } clear && !plainHttpAcknowledged)
+            refusals.Add(
+                $"Listening on {string.Join(", ", clear)} means the sign-in password and the\n" +
+                "  session cookie cross the property network in the clear, where anything on that\n" +
+                "  switch can read them.\n" +
+                "  Serve HTTPS instead - the certificate is made for you:  --urls https://0.0.0.0:5443\n" +
+                "  Check its fingerprint before trusting it:               CamWatch.Probe.exe cert\n" +
+                "  If something in front of this already terminates TLS:   --insecure-http");
+
         return refusals;
     }
 
     /// <summary>Worth saying, not worth refusing to start over.</summary>
-    public static List<string> Warnings(IEnumerable<string> urls, Users users)
+    public static List<string> Warnings(IEnumerable<string> urls, Users users, bool plainHttpAcknowledged = false)
     {
         var warnings = new List<string>();
         var exposed = urls.Where(u => !IsLoopback(u)).ToList();
 
         if (exposed.Count == 0) return warnings;
 
-        if (exposed.Any(u => u.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))
-            warnings.Add("Serving over plain HTTP off loopback: passwords and the session cookie " +
-                         "cross the network in the clear. Put it behind HTTPS.");
+        // Only reachable with --insecure-http, since otherwise this is a refusal. Said anyway,
+        // because the flag is typed once and then lives in a service definition forever.
+        if (plainHttpAcknowledged && PlainHttp(exposed) is { Count: > 0 } clear)
+            warnings.Add($"Serving plain HTTP on {string.Join(", ", clear)} because --insecure-http was " +
+                         "passed. That is only safe if something in front of this is terminating TLS; " +
+                         "otherwise every sign-in is readable on the network.");
 
         if (users.Accounts.Any(a => a.MustChangePassword))
             warnings.Add($"{users.Accounts.Count(a => a.MustChangePassword)} account(s) are still on a " +
@@ -538,6 +530,14 @@ public static class WebExposure
 
         return warnings;
     }
+
+    /// <summary>Which of these listen on plain HTTP.</summary>
+    public static List<string> PlainHttp(IEnumerable<string> urls) =>
+        urls.Where(u => u.StartsWith("http://", StringComparison.OrdinalIgnoreCase)).ToList();
+
+    /// <summary>Whether any of these asks for TLS, which is what makes a certificate needed.</summary>
+    public static bool WantsHttps(IEnumerable<string> urls) =>
+        urls.Any(u => u.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Whether a listen URL is loopback.

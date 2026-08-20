@@ -14,10 +14,11 @@ Two deliverables:
 Last updated **2026-08-20**, at the end of the day that followed the first overnight soak.
 Everything below this section is the accumulated detail; this is the state of play.
 
-**Twelve commits since the soak.** Three were features and each has its own section: **legal
-hold**, **user management** (the last High item on the backlog) and **export to MP4** (the top
-Medium one). The rest were findings, and two of them are faults the soak set up and this day's
-work walked into:
+**Thirteen commits since the soak.** Four were features and each has its own section: **legal
+hold**, **user management** (the last High item on the backlog), **export to MP4** (the top Medium
+one) and **HTTPS** — which was not on the backlog at all, and was the last technical reason the
+wall could not go on the property network. The rest were findings, and two of them are faults the
+soak set up and this day's work walked into:
 
 - **`cam-17`'s parameter sets were growing without bound** — 6,600 copies of the same SPS by the
   end of the soak, and files FFmpeg could not join. Found by exporting from it. Fixed.
@@ -45,10 +46,10 @@ findings rather than features: read them in order and the soak tells its own sto
 after it are the day that followed.
 
 **Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
-recorder and its CLI (45 files, ~16,200 lines). `CamWatch.Web` is eight files, six pages and three
-shared scripts (~7,500 lines). **Zero NuGet dependencies**, and worth keeping that way — today's
-authentication and export both held that line, using `Rfc2898DeriveBytes`, ASP.NET's own cookie
-scheme and FFmpeg as a subprocess.
+recorder and its CLI (48 files, ~17,100 lines). `CamWatch.Web` is eight files, six pages and three
+shared scripts (~7,600 lines). **Zero NuGet dependencies**, and worth keeping that way — today's
+authentication, export and HTTPS all held that line, using `Rfc2898DeriveBytes`, ASP.NET's own
+cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subprocess.
 
 **Working and verified against the live fleet:**
 
@@ -72,7 +73,8 @@ scheme and FFmpeg as a subprocess.
 | **Soaked** | **12 hours, whole fleet, 2026-08-19/20: clean shutdown, nothing leaked, 1,523 clips and 2,004 segments, 88.6 GB** |
 | **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass** |
 | **Who can sign in** | **viewer / operator / admin — cookie authentication, no new dependency, `users` on the CLI and an accounts panel on the settings page** |
-| Self-test | **238 checks, all passing** — `dotnet run -- selftest` |
+| **HTTPS** | **`--urls https://...` and the certificate makes itself — fingerprint verified against the live socket, and plain HTTP off loopback is now refused** |
+| Self-test | **261 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -116,9 +118,17 @@ the WebRTC relay (browsers here decode HEVC substreams directly) and the MariaDB
 footage tree already is the index). The detail for each is in its own section below.
 
 **And both High items on the backlog are now done too** — legal hold and user management — along
-with the top Medium one, export. What is left on the backlog is genuinely a wish-list rather than
-a blocker: the nearest thing to a gate now is **HTTPS**, which is what still stops the web app
-being put on the property network even though it has authentication in front of it.
+with the top Medium one, export. ~~The nearest thing to a gate now is HTTPS.~~ **Done 2026-08-20**
+— CamWatch makes its own certificate, and plain HTTP off loopback is refused rather than warned
+about. So **there is no longer a technical reason the wall cannot go on the property network**;
+what is left is a decision and two commands, and both belong to the site:
+
+```
+users add <name> admin                         create the first administrator
+CamWatch.Web.exe --urls https://0.0.0.0:5443   and check the fingerprint with:  cert
+```
+
+What remains on the backlog is genuinely a wish-list rather than a blocker.
 
 **What is actually next, in the order that makes sense:**
 
@@ -180,8 +190,8 @@ being put on the property network even though it has authentication in front of 
    task: **the first real accounts have not been created here.** The web app still runs with none,
    which is allowed on loopback and is the first-run state; the moment somebody wants the wall on
    the leasing-office desktop, `users add <name> admin` is the first step and the app will not
-   start off loopback until it has been taken. **HTTPS is the honest next gap** - off loopback the
-   password and the cookie cross the network in the clear, and the app says so at start-up.
+   start off loopback until it has been taken. ~~**HTTPS is the honest next gap.**~~ **Closed the
+   same day** - see next-step 11.
 
 9. ~~Bound the parameter-set collection in `Depacketiser`.~~ **Done 2026-08-20** - parameter sets
    are now keyed on the id they declare rather than on their bytes, with a hard ceiling behind
@@ -204,18 +214,35 @@ being put on the property network even though it has authentication in front of 
     camera timing its own frames is always better than arrival time doing it. Re-run
     `stream cam-20 20` afterwards - it will say in twenty seconds whether the power cycle worked.
 
+11. ~~HTTPS.~~ **Done 2026-08-20** - CamWatch makes its own certificate the first time it is asked
+    to serve TLS, and plain HTTP off loopback is now a **refusal** rather than a warning, with
+    `--insecure-http` for the one legitimate case. Verified on this host end to end: the SHA-256
+    `cert` prints is byte-for-byte what OpenSSL reads off the live socket, it survives a restart,
+    a sign-in works over TLS and the session cookie comes back marked `Secure`. See "HTTPS, and
+    the one number that makes it worth anything" - including the bug that would have quietly
+    ruined it, where `::1` reads back out of a certificate expanded and would have caused a new
+    certificate, and a new fingerprint, on every single start-up.
+
+    **What is left is the site's decision rather than a task: nothing has actually been put on the
+    property network.** Two commands do it, and both are above.
+
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
-site gave them. That list is the product; the ten items above are the next moves.
+site gave them. That list is the product; the eleven items above are the next moves.
 
 **How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
 http://127.0.0.1:5087, which will offer to create the first administrator because none exists yet;
-`dotnet run --project CamWatch.Probe -- run` for the recorder.
+`dotnet run --project CamWatch.Probe -- run` for the recorder. Add `--urls https://127.0.0.1:5443`
+to serve it over TLS — the certificate makes itself, and `cert` prints the fingerprint to check
+it against.
 
 **Testing against the fleet without touching the site.** Copy `camwatch.json` somewhere scratch,
 point `CAMWATCH_CONFIG` at the copy and `config set storage.root` at a scratch folder, and the
 real recorder runs against the real cameras while writing nothing into `V:\CamWatch` and no
 accounts into `C:\ProgramData`. That is how today's live verification was done, and it is worth
-doing that way — the archive on `V:` is real footage of a real property. The soak's own measurements are kept in [`soak-2026-08-19/`](soak-2026-08-19/README.md) —
+doing that way — the archive on `V:` is real footage of a real property. **`users.json` and
+`web-cert.pfx` follow the config**, so pointing `CAMWATCH_CONFIG` at a scratch copy also gives a
+scratch account store and a scratch certificate; `users --path` and `cert --path` say which files
+an invocation is really using, the same way `config path` does. The soak's own measurements are kept in [`soak-2026-08-19/`](soak-2026-08-19/README.md) —
 a sample a minute, the run's log with the routine traffic stripped, and the closing per-camera
 tally — because the storage sizing, the audit's grace period and the Reolink packet flood are all
 argued from numbers in there.
@@ -377,9 +404,12 @@ days". This is a rendering of numbers that exist rather than new measurement.
 **Webserver settings: port, firewall, whether the IP is public.** ~~After user management, not
 before.~~ **Unblocked 2026-08-20.** Two things it now has to get right rather than invent: the app
 already refuses to start off loopback without an administrator, so this page is a front end for a
-rule that exists rather than a new one; and it is the natural place to surface HTTPS, which is the
-one gap authentication did not close — off loopback the password and the cookie cross the network
-in the clear. The public-IP check is a genuinely good idea on this host specifically: it has working
+rule that exists rather than a new one; and it is the natural place to surface HTTPS, which since
+2026-08-20 means showing **the certificate's fingerprint** rather than warning that there is no
+certificate. That page is where somebody would go to read it off a machine they are already
+signed in on — which is exactly the wrong place to read it from if they are checking for a
+man-in-the-middle, so it has to say to compare it against `cert` at the console rather than
+against the browser they are holding. The public-IP check is a genuinely good idea on this host specifically: it has working
 internet egress, which is why the NTP firewall rule had to be scoped to `192.168.20.0/24` rather
 than left open - an unscoped allow would have turned it into a public NTP reflector.
 
@@ -560,6 +590,7 @@ dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <co
 | Source | `C:\Users\Camera\Desktop\CODE\CamWatch` | `CamWatch.slnx` builds both projects |
 | Config | `C:\ProgramData\CamWatch\camwatch.json` | all 14 cameras, written 2026-08-19 |
 | Accounts | `C:\ProgramData\CamWatch\users.json` | beside whichever config is in force; `users --path` prints it. **None created yet on this site** |
+| Web certificate | `C:\ProgramData\CamWatch\web-cert.pfx` | beside the config, same as accounts; `cert` prints its fingerprint. Machine-scope DPAPI, owner + Administrators only. **Made 2026-08-20 on this host** |
 | Footage root | `V:\CamWatch` | `storage.root`; change on the settings page or with `config set storage.root <path>` |
 | Motion clips | `{root}\{camera id}\{yyyy-MM-dd}\*.mp4` | kept `storage.retentionDays` (30) |
 | Continuous | `{root}\{camera id}\{yyyy-MM-dd}\continuous\cont-*.mp4` | kept `storage.continuousRetentionDays` (14) |
@@ -1556,7 +1587,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **238 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **261 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1588,12 +1619,16 @@ dotnet run -- users role <name> <role>    viewer | operator | admin
 dotnet run -- users disable|enable <name> suspend an account without losing its record
 dotnet run -- users remove <name>         delete it
 
+Serving the web app over HTTPS
+dotnet run -- cert [--path]               the certificate, what it names, and its fingerprint
+dotnet run -- cert --new [name...]        replace it - everyone who trusted the old one must re-trust
+
 Inspecting one camera (no config needed)
 dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked across VLANs)
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <host> [user] [pass]  device info, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    238 checks + pre-roll accuracy table
+dotnet run -- selftest                    261 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP and the RTP clock
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
@@ -1803,11 +1838,22 @@ argv, which is world-readable in the process list.
 - `Users.cs` - accounts and roles for the web app: PBKDF2-HMAC-SHA256 at 600,000 iterations
   (50 ms measured on this host), a security stamp that revokes open sessions, a sign-in throttle
   with an injectable clock, and `WebExposure`, which decides whether the app may listen where it
-  is being asked to. Kept in the recorder rather than the web app so the self-test can drive it
-  and so `users` works without starting a server.
+  is being asked to - accounts, and since 2026-08-20 encryption, both of which are refusals rather
+  than warnings. Kept in the recorder rather than the web app so the self-test can drive it and so
+  `users` works without starting a server.
 - `UserCommands.cs` - the `users` verb. The web app is the thing being protected, so it cannot be
   the only way to manage the protection: losing the last administrator has to be recoverable by
   somebody standing at the machine.
+- `WebCertificate.cs` - the certificate the web app serves HTTPS with, made by CamWatch on demand
+  and kept beside the config. Machine-scope DPAPI over the private key, because unlike a camera
+  password a key cannot be re-entered. Names every address this machine answers to, in the IP form
+  a browser matches, and gives each one a single spelling so the fingerprint stays put - see
+  "HTTPS, and the one number". `CertCommand.cs` is the `cert` verb, and it exists mostly to print
+  that fingerprint next to an explanation of the only thing it is for.
+- `SecureFile.cs` - an ACL of the owner plus Administrators, on the two files that hold something
+  worth stealing. Extracted out of `Users` when the certificate arrived: what would drift between
+  two copies is which identities keep access to a private key, and the weaker copy would not
+  announce itself.
 - `Export.cs` - cutting a window or a clip out of the archive to hand to somebody, with a manifest
   written beside the file and into it. Refuses to splice across a gap unless that is acknowledged,
   cuts on the keyframe at or before the moment rather than after it, and reads its own output back
@@ -1827,19 +1873,24 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 238 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 261 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
   continuous timeline's durations and gaps, and — since 2026-08-20 — password verification, the
   sign-in throttle driven through an hour of lockout by an injected clock, the security stamp in
-  both directions, and whether the web app may listen where it is being asked to.
+  both directions, whether the web app may listen where it is being asked to, and the web
+  certificate - which it verifies by generating one and reading it back, the only way the
+  fingerprint-instability bug could have been caught.
 
 `CamWatch.Web` is eight files plus six pages, and it project-references the recorder so there is
 one implementation of everything, never two:
 
 - `Program.cs` — the endpoints. Loopback-bound by default, and every one of them declares which
-  role may call it. It refuses to start if any API endpoint does not — see "User management".
+  role may call it. It refuses to start if any API endpoint does not — see "User management" — and
+  it refuses to start on plain HTTP off loopback, since `https://` in `--urls` now costs nothing
+  but the four characters. Three things have to hold together before this is reachable from
+  anywhere but this machine: the binding, the accounts and the encryption.
 - `Auth.cs` — the cookie scheme, the stamp check that runs on every request, the gate in front of
   the static files, and the start-up check that no endpoint was left undecided.
 - `Sessions.cs` — signing in and out, first-run setup, changing your own password, and the
@@ -3645,9 +3696,11 @@ Three backlog items were explicitly waiting on this and are now unblocked: **rem
 
 What it does **not** do:
 
-- **No HTTPS.** Off loopback the password and the cookie cross the network in the clear, and the
-  app says so at start-up. That is a real gap and the reason the binding is still loopback by
-  default; a certificate is a site decision, not a build.
+- ~~**No HTTPS.**~~ **Done 2026-08-20, the next commit - see "HTTPS, and the one number".** The
+  reasoning below was half right: a certificate that proves a name to the public internet is
+  indeed a site decision, and it is also not the thing a fourteen-camera property on an isolated
+  VLAN can have. CamWatch makes its own instead, and plain HTTP off loopback is now refused rather
+  than warned about.
 - **Nothing is logged.** Who signed in, who released a hold, who moved the storage root - none of
   it is recorded anywhere except the hold's own marker. That is the event-log backlog item, and
   this was its prerequisite rather than its implementation.
@@ -3656,6 +3709,144 @@ What it does **not** do:
   `users passwd`. For a fourteen-camera property that is the right amount of machinery.
 - **Sessions are eight hours, sliding.** A wall left open all day stays signed in because it polls
   constantly; an abandoned browser does not.
+
+## HTTPS, and the one number that makes it worth anything
+
+Built 2026-08-20, the commit after user management, and it closes the gap that feature left open.
+`WebCertificate.cs` and `CertCommand.cs` in the recorder, about forty lines of wiring in
+`CamWatch.Web/Program.cs`. **Zero new dependencies** - `CertificateRequest` and DPAPI are both in
+the framework, the latter reached exactly the way `Secret` reaches it.
+
+```
+CamWatch.Web.exe --urls https://0.0.0.0:5443     the certificate appears by itself
+cert                                             where it is, what it names, its fingerprint
+cert --new [name...]                             replace it, naming more hosts if needed
+```
+
+**The notes said a certificate was "a site decision, not a build", and that was half right.** It
+is true of a certificate that proves a name to the public internet. It is false of what this
+property will actually use: nobody is issuing a public CA certificate for an address on an
+isolated VLAN, so "decide on a certificate" resolves to "stay on plain HTTP for ever", which is
+what had happened. So CamWatch makes its own, on demand, the first time it is asked to serve
+HTTPS, and the decision left to the site is the honest one - **whether to trust this machine's
+key**.
+
+### What a self-signed certificate is worth, stated plainly
+
+It **encrypts**, which stops anything with a port on that switch reading the sign-in password and
+the session cookie out of the traffic. That is the failure that is actually likely here, and it
+is now closed.
+
+It does **not prove identity** on its own. A browser has no reason to believe this key belongs to
+this host, which is why it warns, and an active man-in-the-middle could present one of its own.
+The remedy is the fingerprint, and it is the whole point of the feature rather than a diagnostic
+detail - so both `cert` and the app's own start-up say so in those words:
+
+```
+  SHA-256   6F:9C:96:77:ED:3F:28:3E:94:5A:9E:CA:D1:80:2A:45:C3:CE:36:1A:2D:C4:F3:80:E8:83:93:0D:CE:5E:59:2E
+
+  The browser will warn about this certificate, because nothing vouches for it but this
+  machine. That warning is worth exactly one action: open the certificate the browser was
+  served, find its SHA-256, and compare it to the line above.
+
+    they match      the warning meant "nobody vouched for this", and you just have
+    they differ     something is between you and this machine - do not sign in
+```
+
+Verified end to end on this host: the string `cert` prints and the string OpenSSL reads off the
+live socket are the same 32 bytes, and they stay the same across a restart.
+
+### Plain HTTP off loopback is now a refusal
+
+It was a warning from the day authentication landed until this commit. It stopped needing to be
+one, for two reasons:
+
+- **A start-up warning is read once by whoever typed the command and by nobody afterwards** - the
+  same argument this file already makes about a scheduled task that always fails. The command
+  ends up in a service definition and the warning scrolls past on a machine nobody is watching.
+- **A password that has crossed the network in the clear cannot be un-crossed.** Same shape as the
+  export refusing to splice a gap: a refusal, not a warning, because the thing being prevented is
+  not recoverable afterwards.
+
+What changed to make that reasonable is that **the remedy became free**. Refusing before this
+commit would have meant refusing to run until somebody obtained a certificate; now it means
+adding four characters to a URL.
+
+```
+CamWatch.Web refuses to start:
+
+  Listening on http://0.0.0.0:5099 means the sign-in password and the
+  session cookie cross the property network in the clear, where anything on that
+  switch can read them.
+  Serve HTTPS instead - the certificate is made for you:  --urls https://0.0.0.0:5443
+  Check its fingerprint before trusting it:               CamWatch.Probe.exe cert
+  If something in front of this already terminates TLS:   --insecure-http
+```
+
+`--insecure-http` exists for one real case - a reverse proxy terminating TLS in front, where the
+plain hop is a loopback-shaped hop this code cannot see. Having said so is then **warned about on
+every start**, not only the first, because the flag is typed once and lives in a service
+definition for years.
+
+**Loopback is untouched.** `http://127.0.0.1:5087` is still the default and still the ordinary way
+to run this; the refusal only ever fires on a binding that is reachable from somewhere else, and
+`WebExposure.IsLoopback` already fails towards "exposed" for the wildcard forms.
+
+### Four things that only look like details
+
+**1. `::1` comes back out of a certificate as `0000:0000:0000:0000:0000:0000:0000:0001`, and that
+alone would have destroyed the feature.** `Ensure` remakes the certificate when this machine has
+gained a name it does not cover - a DHCP lease moving, or a static address on the camera VLAN,
+which otherwise rots quietly into a name-mismatch error indistinguishable from the self-signed
+warning. Compared as text, Windows' expanded IPv6 rendering never matches the `::1` the machine
+reports, so the certificate was remade **on every single start-up** and the fingerprint somebody
+had checked was wrong by the time they next looked - which is exactly what a man-in-the-middle
+looks like. Found by generating one and reading it back, which is the only way it could have been
+found, and it is the same rule this project applies everywhere else: *the artefact is ground
+truth, not the thing that produced it.* `WebCertificate.Canonical` gives an address one spelling;
+the self-test pins the fingerprint across three consecutive starts.
+
+**2. A certificate has to name the host the way it was typed, and on a property network that is a
+bare IP.** An address must go in as an **IP** entry in the subject alternative names, not a DNS
+one, or no browser matches it. The certificate this host now serves carries
+`DNS:localhost, DNS:MPMS-CAM, IP:192.168.20.19, IP:::1, IP:127.0.0.1`.
+
+**3. Without the serverAuth extended key usage, Chrome refuses outright** - no click-through, and
+an error naming none of the reason. It is three lines and it is not decoration.
+
+**4. No HSTS, deliberately.** HSTS on a host serving a self-signed certificate removes the
+click-through entirely, so the site would be reachable only from machines that had already
+installed the certificate as trusted - a lockout delivered by a security header.
+
+### Where the key lives, and why the scope differs from a camera password
+
+`web-cert.pfx`, beside `camwatch.json` and `users.json` for the same reason they are, wrapped in
+**machine-scope** DPAPI and taken down to the owner plus Administrators. Verified on this host:
+the file opens `01 00 00 00` rather than a PKCS#12 `30`, and its ACL is exactly
+`BUILTIN\Administrators` and `MPMS-CAM\Camera`, uninherited.
+
+Machine scope rather than user scope, and unlike a camera password that is not a trade-off. A
+camera password is recoverable - the worst case is somebody re-typing it - which is why `Secret`
+defaults to the user scope and reports a failed decrypt as "re-enter the password". **A private
+key cannot be re-entered**, and this has to stay readable by whatever account ends up running the
+web app as a service. The cost is that the file is useless if copied to another machine, which is
+right: it names *this* host. A key this machine cannot unwrap therefore reads as **absent** rather
+than as an error - refusing to serve HTTPS over a stale file would let the file decide the site
+cannot have encryption.
+
+`SecureFile.Harden` is the ACL work, extracted out of `Users` when the second caller arrived. The
+thing that would have drifted between two copies is *which identities keep access to a private
+key*, and the weaker of the two would not have announced itself.
+
+### What is still true
+
+- **The certificate is not trusted by anything.** Every browser warns on first visit, every time
+  until somebody installs it. That is inherent, and the fingerprint is the answer to it.
+- **Renewal changes the fingerprint.** It happens automatically 30 days before expiry, or when
+  this machine gains a name the certificate does not cover, and it says so both times. Anyone who
+  installed the old one has to install the new one. Two years is the life, so this is rare.
+- **The wall has still not been put on the property network.** Nothing here decides that; it
+  removes the last technical reason not to.
 
 ## Operational cautions
 

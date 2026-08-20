@@ -23,6 +23,7 @@ try
         ["clips", ..] => Clips_(args),
         ["hold", ..] => Hold_(args),
         ["users", ..] => UserCommands.Run(args),
+        ["cert", ..] => CertCommand.Run(args),
         ["export", ..] => await ExportCommand.RunAsync(args, cts.Token),
         _ => Usage()
     };
@@ -64,6 +65,7 @@ int Usage()
         """);
 
     UserCommands.Usage();
+    CertCommand.Usage();
 
     Console.WriteLine("""
 

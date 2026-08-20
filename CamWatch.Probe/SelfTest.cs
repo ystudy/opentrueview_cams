@@ -96,8 +96,16 @@ public static class SelfTest
         ASuspendedAccountCannotSignIn();
         TheAccountStoreRoundTrips();
         TheWebAppWillNotGoOnTheNetworkWithoutAccounts();
+        APasswordIsNotPutOnTheNetworkInTheClear();
         WeakPasswordsAndAmbiguousNamesAreRefused();
         NamesThatDifferOnlyInCaseAreTheSameAccount();
+
+        Console.WriteLine("\n== The web certificate ==\n");
+
+        ACertificateNamesEveryWayThisMachineIsReached();
+        TheFingerprintDoesNotChangeUnderneathSomebodyWhoCheckedIt();
+        ACertificateIsReplacedWhenItStopsCoveringThisMachine();
+        AnUnreadableCertificateIsReplacedRatherThanFatal();
 
         Console.WriteLine("\n== Export ==\n");
 
@@ -1810,14 +1818,17 @@ public static class SelfTest
         Check("and so is localhost by name",
             WebExposure.Refusals(["http://localhost:5087"], nobody).Count == 0);
 
+        // Over HTTPS, so what is being measured is the accounts rule and only that - a plain-HTTP
+        // binding trips a second refusal of its own, and a check that counts both is a check that
+        // passes for the wrong reason.
         Check("but the network with no accounts is refused",
-            WebExposure.Refusals(["http://0.0.0.0:5087"], nobody).Count == 1);
+            WebExposure.Refusals(["https://0.0.0.0:5443"], nobody).Count == 1);
 
         Check("the network with an administrator is allowed",
-            WebExposure.Refusals(["http://192.168.20.19:5087"], somebody).Count == 0);
+            WebExposure.Refusals(["https://192.168.20.19:5443"], somebody).Count == 0);
 
         Check("but not if that administrator has been suspended",
-            WebExposure.Refusals(["http://192.168.20.19:5087"],
+            WebExposure.Refusals(["https://192.168.20.19:5443"],
                 new Users().With(Users.WithDisabled(somebody.Find("camera")!, true))).Count == 1);
 
         // The wildcard forms are exactly how somebody puts this on the network, and neither parses
@@ -1826,12 +1837,178 @@ public static class SelfTest
             Check($"'{wildcard}' counts as exposed rather than as loopback",
                 !WebExposure.IsLoopback(wildcard));
 
-        Check("plain HTTP off loopback is warned about, not refused",
-            WebExposure.Warnings(["http://192.168.20.19:5087"], somebody)
-                .Any(w => w.Contains("HTTPS")));
-
         Check("and nothing is warned about on loopback",
             WebExposure.Warnings(["http://127.0.0.1:5087"], somebody).Count == 0);
+    }
+
+    /// <summary>
+    /// The third half of "safe to expose", after the binding and the accounts. A start-up warning
+    /// is read once by whoever typed the command; a password that has crossed the network in the
+    /// clear cannot be un-crossed. So this is a refusal, with a way past it for the one legitimate
+    /// case - something in front is already terminating TLS.
+    /// </summary>
+    private static void APasswordIsNotPutOnTheNetworkInTheClear()
+    {
+        var somebody = new Users().With(Account("camera", "an-administrators-passphrase", UserRole.Admin));
+
+        Check("plain HTTP off loopback is refused even with an administrator",
+            WebExposure.Refusals(["http://192.168.20.19:5087"], somebody)
+                .Any(r => r.Contains("in the clear")));
+
+        Check("HTTPS off loopback is allowed",
+            WebExposure.Refusals(["https://192.168.20.19:5443"], somebody).Count == 0);
+
+        Check("plain HTTP on loopback is still the ordinary way to run this",
+            WebExposure.Refusals(["http://127.0.0.1:5087"], somebody).Count == 0);
+
+        Check("--insecure-http gets past it, for a reverse proxy that terminates TLS itself",
+            WebExposure.Refusals(["http://192.168.20.19:5087"], somebody, plainHttpAcknowledged: true).Count == 0);
+
+        Check("and having said so is then warned about on every start, not just the first",
+            WebExposure.Warnings(["http://192.168.20.19:5087"], somebody, plainHttpAcknowledged: true)
+                .Any(w => w.Contains("--insecure-http")));
+
+        Check("acknowledging plain HTTP does not also excuse having no accounts",
+            WebExposure.Refusals(["http://192.168.20.19:5087"], new Users(), plainHttpAcknowledged: true).Count == 1);
+
+        Check("a mixed binding is judged on the plain half",
+            WebExposure.Refusals(["https://0.0.0.0:5443", "http://0.0.0.0:5087"], somebody).Count == 1);
+
+        Check("https anywhere in the binding is what calls for a certificate",
+            WebExposure.WantsHttps(["http://127.0.0.1:5087", "https://0.0.0.0:5443"]));
+    }
+
+    // ------------------------------------------------------------------ the web certificate
+
+    /// <summary>
+    /// A certificate has to name the host the way it was <i>typed</i>, which on a property network
+    /// is a bare IP address - and an address has to go in as an IP entry rather than a DNS one or
+    /// no browser matches it. The failure is a name-mismatch error that reads exactly like the
+    /// self-signed warning, so it would be attributed to the self-signing and left alone.
+    /// </summary>
+    private static void ACertificateNamesEveryWayThisMachineIsReached()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}.pfx");
+
+        try
+        {
+            using var cert = WebCertificate.Create(
+                ["localhost", "127.0.0.1", "::1", "nvr.example"], say: null, path);
+
+            var names = WebCertificate.NamesIn(cert);
+
+            foreach (var wanted in new[] { "localhost", "127.0.0.1", "::1", "nvr.example" })
+                Check($"the certificate answers to {wanted}",
+                    names.Contains(wanted, StringComparer.OrdinalIgnoreCase));
+
+            Check("it is a server certificate, which Chrome refuses outright without",
+                cert.Extensions.OfType<System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension>()
+                    .Any(e => e.EnhancedKeyUsages.Cast<System.Security.Cryptography.Oid>()
+                        .Any(o => o.Value == "1.3.6.1.5.5.7.3.1")));
+
+            Check("it has a private key, or it cannot serve anything", cert.HasPrivateKey);
+
+            Check("it is valid now, with slack for a clock that has not synchronised yet",
+                cert.NotBefore < DateTime.Now && cert.NotAfter > DateTime.Now.AddYears(1));
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { /* best effort */ }
+        }
+    }
+
+    /// <summary>
+    /// The fingerprint is the entire value of a self-signed certificate: it is what somebody
+    /// compares against the browser to turn "nobody vouched for this" into "I did". A certificate
+    /// that is silently remade on every start-up makes that comparison meaningless, and looks
+    /// exactly like a man-in-the-middle to anyone who checked it yesterday.
+    ///
+    /// <para>This is not hypothetical - it was the behaviour when this was written. Windows renders
+    /// <c>::1</c> back out of a certificate fully expanded, so the "does it still cover this
+    /// machine" test failed on every run. Caught by generating one and reading it back, which is
+    /// the only way it could have been.</para>
+    /// </summary>
+    private static void TheFingerprintDoesNotChangeUnderneathSomebodyWhoCheckedIt()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}.pfx");
+
+        try
+        {
+            string first;
+            using (var made = WebCertificate.Ensure(say: null, path: path))
+                first = WebCertificate.Fingerprint(made);
+
+            for (var attempt = 1; attempt <= 3; attempt++)
+            {
+                using var again = WebCertificate.Ensure(say: null, path: path);
+                Check($"start-up {attempt} serves the same certificate",
+                    WebCertificate.Fingerprint(again) == first);
+            }
+
+            Check("an expanded IPv6 name is the same name as the short one",
+                WebCertificate.Canonical("0000:0000:0000:0000:0000:0000:0000:0001") == "::1");
+
+            Check("and a host name is left exactly as it is",
+                WebCertificate.Canonical("nvr.example") == "nvr.example");
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { /* best effort */ }
+        }
+    }
+
+    /// <summary>
+    /// The other direction, which rots quietly: the host is given a static address on the camera
+    /// VLAN, and the certificate goes on naming one nobody types.
+    /// </summary>
+    private static void ACertificateIsReplacedWhenItStopsCoveringThisMachine()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}.pfx");
+
+        try
+        {
+            string before;
+            using (var made = WebCertificate.Create(["localhost"], say: null, path))
+                before = WebCertificate.Fingerprint(made);
+
+            using var after = WebCertificate.Ensure(say: null, path: path);
+
+            Check("a certificate that does not name this machine is replaced",
+                WebCertificate.Fingerprint(after) != before);
+
+            Check("and the replacement does name it",
+                WebCertificate.NamesForThisMachine()
+                    .All(n => WebCertificate.NamesIn(after).Contains(n, StringComparer.OrdinalIgnoreCase)));
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { /* best effort */ }
+        }
+    }
+
+    /// <summary>
+    /// A key wrapped to a different machine is unreadable here and there is nothing to recover.
+    /// Throwing would let a stale file decide the site cannot have encryption at all, which is
+    /// the wrong way to fail: the remedy is a new certificate and it costs a second.
+    /// </summary>
+    private static void AnUnreadableCertificateIsReplacedRatherThanFatal()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}.pfx");
+
+        try
+        {
+            File.WriteAllBytes(path, "this is not a certificate"u8.ToArray());
+
+            Check("an unreadable certificate reads as absent, not as an error",
+                WebCertificate.Load(path) is null);
+
+            using var made = WebCertificate.Ensure(say: null, path: path);
+            Check("and one is made in its place", made.HasPrivateKey);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { /* best effort */ }
+        }
     }
 
     /// <summary>
