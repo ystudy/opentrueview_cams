@@ -43,7 +43,8 @@ shared player (~5,600 lines). **Zero NuGet dependencies**, and worth keeping tha
 | Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls, trigger topics - and the **measured** GB/day beside the predicted one |
 | **Soaked** | **12 hours, whole fleet, 2026-08-19/20: clean shutdown, nothing leaked, 1,523 clips and 2,004 segments, 88.6 GB** |
 | **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass** |
-| Self-test | **129 checks, all passing** — `dotnet run -- selftest` |
+| **Who can sign in** | **viewer / operator / admin — cookie authentication, no new dependency, `users` on the CLI and an accounts panel on the settings page** |
+| Self-test | **186 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -119,12 +120,19 @@ footage tree already is the index). The detail for each is in its own section be
    consequence rather than a task: seven cameras keep their clocks by hand because their own NTP
    clients are broken or read-only, so `config time all --apply` wants a scheduled task to re-seed
    them. See "The clocks, fixed".
+8. ~~User management.~~ **Done 2026-08-20** - viewer / operator / admin, cookie authentication, no
+   new dependency. See "User management". What is left is a decision for the site rather than a
+   task: **the first real accounts have not been created here.** The web app still runs with none,
+   which is allowed on loopback and is the first-run state; the moment somebody wants the wall on
+   the leasing-office desktop, `users add <name> admin` is the first step and the app will not
+   start off loopback until it has been taken. **HTTPS is the honest next gap** - off loopback the
+   password and the cookie cross the network in the clear, and the app says so at start-up.
 
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
-site gave them. That list is the product; the seven items above are the next moves.
+site gave them. That list is the product; the eight items above are the next moves.
 
 **How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
-http://127.0.0.1:5087 for all five pages; `dotnet run --project CamWatch.Probe -- run` for the
+http://127.0.0.1:5087 for all six pages; `dotnet run --project CamWatch.Probe -- run` for the
 recorder. The soak's own measurements are kept in [`soak-2026-08-19/`](soak-2026-08-19/README.md) —
 a sample a minute, the run's log with the routine traffic stripped, and the closing per-camera
 tally — because the storage sizing, the audit's grace period and the Reolink packet flood are all
@@ -197,6 +205,11 @@ discovery problem. Two things make it harder than a flag:
   visible on disk; it also means the clip stops being where the archive expects it, so
   `ClipIndex` has to learn about it either way.
 
+~~**User management.**~~ **Done 2026-08-20 - see "User management".** Viewer / operator / admin,
+cookie authentication, PBKDF2 from the framework, **no new dependency**. The reasoning below stood
+up: the split fell exactly where it was predicted to, along the line between reading footage and
+changing how the site is run. What follows is the case as it was made.
+
 **User management.** This is the gate on ever exposing the web app at all: `CamWatch.Web` is bound
 to **loopback deliberately** (next-step 16) precisely because there is no authentication, and it
 edits where footage is written and lists the camera inventory. Nothing about remote access,
@@ -261,17 +274,25 @@ should be able to say how far out that camera was.
 
 ### Low
 
-**An event log: logins, camera failures, and what changed.** Depends on user management for the
-half about who did it. The shape is already known from the soak: the useful log is the one with the
-routine traffic stripped out, because twelve hours of healthy operation produced 45 error lines and
-all of them were in the first second.
+**An event log: logins, camera failures, and what changed.** ~~Depends on user management for the
+half about who did it.~~ **Unblocked 2026-08-20** - accounts exist, and nothing is currently
+recorded about what any of them does except the name on a legal hold. The shape is already known
+from the soak: the useful log is the one with the routine traffic stripped out, because twelve
+hours of healthy operation produced 45 error lines and all of them were in the first second. The
+events worth having on day one are the ones that are hard to reconstruct afterwards - a hold
+released, the storage root moved, a camera removed, a password changed, and a run of failed
+sign-ins.
 
 **Storage usage, graphed.** `StorageUsage.Measure` already walks the tree and returns bytes per
 tier per day, and `retention --drill` already answers "what does this policy cost me in thirty
 days". This is a rendering of numbers that exist rather than new measurement.
 
-**Webserver settings: port, firewall, whether the IP is public.** After user management, not
-before. The public-IP check is a genuinely good idea on this host specifically: it has working
+**Webserver settings: port, firewall, whether the IP is public.** ~~After user management, not
+before.~~ **Unblocked 2026-08-20.** Two things it now has to get right rather than invent: the app
+already refuses to start off loopback without an administrator, so this page is a front end for a
+rule that exists rather than a new one; and it is the natural place to surface HTTPS, which is the
+one gap authentication did not close — off loopback the password and the cookie cross the network
+in the clear. The public-IP check is a genuinely good idea on this host specifically: it has working
 internet egress, which is why the NTP firewall rule had to be scoped to `192.168.20.0/24` rather
 than left open - an unscoped allow would have turned it into a public NTP reflector.
 
@@ -451,6 +472,7 @@ dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <co
 |---|---|---|
 | Source | `C:\Users\Camera\Desktop\CODE\CamWatch` | `CamWatch.slnx` builds both projects |
 | Config | `C:\ProgramData\CamWatch\camwatch.json` | all 14 cameras, written 2026-08-19 |
+| Accounts | `C:\ProgramData\CamWatch\users.json` | beside whichever config is in force; `users --path` prints it. **None created yet on this site** |
 | Footage root | `V:\CamWatch` | `storage.root`; change on the settings page or with `config set storage.root <path>` |
 | Motion clips | `{root}\{camera id}\{yyyy-MM-dd}\*.mp4` | kept `storage.retentionDays` (30) |
 | Continuous | `{root}\{camera id}\{yyyy-MM-dd}\continuous\cont-*.mp4` | kept `storage.continuousRetentionDays` (14) |
@@ -913,8 +935,9 @@ Two more things the settings page can now do, both of which had been CLI-only:
 - **Password entry.** One way only: `/api/settings` has never carried a password value and still
   does not, so there is nothing to prefill and nothing to leak into a cached page. An empty
   password is accepted as a real value rather than refused — the four Reolinks genuinely have
-  none, which is the same distinction `Secret` already draws. Loopback binding is doing real work
-  for this endpoint in particular.
+  none, which is the same distinction `Secret` already draws. Loopback binding was doing real work
+  for this endpoint in particular; since 2026-08-20 it is **admin-only** as well, which is what
+  makes the binding a choice rather than the only protection.
 
 ### Trigger topics, read off the camera
 
@@ -1446,7 +1469,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **129 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **186 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1468,6 +1491,14 @@ dotnet run -- retention [--apply]          what the retention policy would delet
 dotnet run -- retention --drill [days]     run the policy against a backdated tree and watch it work
 dotnet run -- clips [cam] [--days n]       browse the clip archive, newest first
 dotnet run -- hold [clip-id] [reason]     protect a clip from retention  [--release] [--list]
+
+Who can use the web app
+dotnet run -- users                       who can sign in, and as what  [--path]
+dotnet run -- users add <name> [role]     create an account  [--password-env VAR] [--must-change]
+dotnet run -- users passwd <name>         set a password; signs that account out everywhere
+dotnet run -- users role <name> <role>    viewer | operator | admin
+dotnet run -- users disable|enable <name> suspend an account without losing its record
+dotnet run -- users remove <name>         delete it
 
 Inspecting one camera (no config needed)
 dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked across VLANs)
@@ -1671,7 +1702,16 @@ argv, which is world-readable in the process list.
   the camera's own settings.
 - `Holds.cs` - legal hold: a `<file>.hold` marker beside the footage, carrying who kept it and
   why. Retention honours it in both the age sweep and the space pass, and the clip's sidecar and
-  thumbnail are protected with it. Held footage deliberately does not move.
+  thumbnail are protected with it. Held footage deliberately does not move. Since accounts exist,
+  the "who" is the signed-in name rather than free text.
+- `Users.cs` - accounts and roles for the web app: PBKDF2-HMAC-SHA256 at 600,000 iterations
+  (50 ms measured on this host), a security stamp that revokes open sessions, a sign-in throttle
+  with an injectable clock, and `WebExposure`, which decides whether the app may listen where it
+  is being asked to. Kept in the recorder rather than the web app so the self-test can drive it
+  and so `users` works without starting a server.
+- `UserCommands.cs` - the `users` verb. The web app is the thing being protected, so it cannot be
+  the only way to manage the protection: losing the last administrator has to be recoverable by
+  somebody standing at the machine.
 - `ClipIndex.cs` — the archive, read from the footage tree: a sidecar per clip where one exists
   and a reconstruction from the file where it does not. Also the only place a clip id from a URL
   is turned into a path, so the traversal guard lives here and is pinned by the self-test.
@@ -1687,16 +1727,23 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 129 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 186 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
-  verdicts in both directions, the archive listing with and without an index entry, and the
-  continuous timeline's durations and gaps.
+  verdicts in both directions, the archive listing with and without an index entry, the
+  continuous timeline's durations and gaps, and — since 2026-08-20 — password verification, the
+  sign-in throttle driven through an hour of lockout by an injected clock, the security stamp in
+  both directions, and whether the web app may listen where it is being asked to.
 
-`CamWatch.Web` is five files plus five pages, and it project-references the recorder so there is
+`CamWatch.Web` is seven files plus six pages, and it project-references the recorder so there is
 one implementation of everything, never two:
 
-- `Program.cs` — the endpoints. Loopback-bound on purpose (see item 16).
+- `Program.cs` — the endpoints. Loopback-bound by default, and every one of them declares which
+  role may call it. It refuses to start if any API endpoint does not — see "User management".
+- `Auth.cs` — the cookie scheme, the stamp check that runs on every request, the gate in front of
+  the static files, and the start-up check that no endpoint was left undecided.
+- `Sessions.cs` — signing in and out, first-run setup, changing your own password, and the
+  account CRUD behind the settings page.
 - `SnapshotProxy.cs` — the stills path: per-camera pacing, a 900 ms cache, FFmpeg downscaling as
   a subprocess, and snapshot URIs resolved at runtime so `.17`'s plaintext password never
   reaches disk.
@@ -1710,10 +1757,13 @@ one implementation of everything, never two:
   the cameras this browser cannot decode. A run rather than a frame, because the seek and the
   process launch are the cost and the decoding is not. See the review section.
 
-Five pages: the wall at `/`, the archive at `/clips.html`, **review at `/review.html`**, health at
-`/health.html`, and settings at `/settings.html`. `wwwroot/review.js` is the shared transport —
-variable-speed playback both ways, frame stepping and the time-of-day scale — used by the review
-page and the clip player alike.
+Six pages: the wall at `/`, the archive at `/clips.html`, **review at `/review.html`**, health at
+`/health.html`, settings at `/settings.html`, and **sign-in at `/login.html`**, which is also the
+first-run form and the choose-your-own-password form. Two shared scripts: `wwwroot/review.js` is
+the transport — variable-speed playback both ways, frame stepping and the time-of-day scale — used
+by the review page and the clip player alike; `wwwroot/session.js` is loaded first by every page
+and puts the signed-in name in the header, removes the controls this role cannot use, and sends
+the browser back to sign in when a session ends mid-visit.
 
 ## Network notes
 
@@ -2262,6 +2312,10 @@ the trigger audit caught advertising motion it never reports.
     port 5087 deliberately: it edits where footage is written and lists the camera inventory,
     so exposing it to the property network should be a decision with authentication in front of
     it, never a default. Passwords are never sent to the browser — only how they are held.
+
+    **That authentication landed 2026-08-20**, so the sentence above is now a description of a
+    choice rather than of the only protection. The binding is still loopback by default, and the
+    app refuses to start off loopback until an administrator exists. See "User management".
 
     ```
     dotnet run --project CamWatch.Web      then http://127.0.0.1:5087
@@ -2943,10 +2997,221 @@ Verified end to end against the live archive: a clip on `V:` held from the comma
 the marker vanished from disk, re-placed from the CLI and the page agreed again. One store, two
 front ends, no synchronisation - which is the same reason the archive is the footage tree.
 
-**What it does not do yet:** nothing stops a hold being placed or released by anyone who can reach
-the page, because the page has no authentication at all. That is user management, the other High
-item on the backlog, and a legal hold is a good argument for doing it next: a protection anyone can
-quietly remove is not much of a protection.
+~~**What it does not do yet:** nothing stops a hold being placed or released by anyone who can
+reach the page.~~ **Closed 2026-08-20.** Placing or releasing a hold is now an **operator's** job,
+and the hold records which account did it. `Hold.By` was written as "a note to a future reader,
+not a login" because when it was built there were no logins; there are now, and this is the whole
+point of having them - a year from now the question about protected evidence is who decided to
+protect it, and the answer should not be whatever somebody typed.
+
+## User management
+
+Built 2026-08-20, the second High item off the backlog and the last thing standing between this
+app and the property network. **Viewer, operator, administrator; cookie authentication;
+PBKDF2-HMAC-SHA256; no new dependency.** `Users.cs` and `UserCommands.cs` in the recorder,
+`Auth.cs` and `Sessions.cs` in the web app, `/login.html` and `session.js` on the page side.
+
+```
+users [--path]                        who can sign in, and as what
+users add <name> [viewer|operator|admin]   [--password-env VAR] [--must-change]
+users passwd <name>                   set a password; signs that account out everywhere
+users role <name> <role>              takes effect on their next click, without signing them out
+users disable|enable <name>           suspend without losing the account's record
+users remove <name>
+```
+
+**The split is between reading footage and running the site**, which is exactly where the backlog
+predicted it would fall:
+
+| | May |
+|---|---|
+| **viewer** | the wall, the archive, the review timeline, the clip player, the health page |
+| **operator** | and place and release legal holds, and run the checks that pull footage off a camera |
+| **admin** | and storage, retention, cameras, camera passwords, encoder settings, and these accounts |
+
+The roles are **ordered**, so every check reads `role >= Operator` rather than listing the roles
+that qualify. Adding a fourth role later must not mean revisiting every endpoint.
+
+**Accounts live in `users.json`, beside whichever `camwatch.json` is in force.** Not *in* it:
+`camwatch.json` is an account of the fleet, it is read by the recorder at start-up, copied between
+machines and pasted into support tickets - which is precisely the argument `Secret` already makes
+for not putting camera passwords in it in the clear. Logins have a different lifetime, a different
+blast radius, and no business being loaded by a recorder. The file is written with inheritance
+stripped and an ACL of the owner plus Administrators, because it holds password verifiers.
+
+Following the config has a sharp edge worth knowing: the same rule that lets a stray
+`camwatch.json` in a working directory silently aim a command at a different fleet will silently
+aim the web app at a different set of logins. That is still the right trade - a development config
+sharing the site's real accounts would be worse - which is why `users --path` exists and why the
+sign-in page names the file it read.
+
+### The binding and the accounts are one decision
+
+This is the finding that shaped the whole feature. `CamWatch.Web` has been bound to loopback since
+it was written, and this file has said all along that putting it on the LAN "should be a decision
+someone makes, with authentication in front of it". Authentication existing does not make that
+decision automatic, and the failure that would let the two come apart is quiet and entirely
+plausible: somebody adds `--urls http://0.0.0.0:5087` to reach the wall from the leasing office,
+and it works, and **nothing about a working page says that nobody had created an account yet.**
+
+So `WebExposure.Refusals` runs at start-up and the app will not come up in that state:
+
+```
+CamWatch.Web refuses to start:
+
+  Listening on http://0.0.0.0:5099 with no accounts would put the camera inventory, the
+  storage settings and the legal holds on the network with nothing in front of them.
+  Create the first administrator first:  CamWatch.Probe.exe users add <name> admin
+```
+
+Loopback with no accounts is **allowed**, and is the first-run state: reaching loopback already
+means standing at this machine, which is strictly more power than any account here grants. Off
+loopback with an administrator starts, with a warning that plain HTTP means the password and the
+cookie cross the network in the clear.
+
+**`IsLoopback` deliberately fails towards "exposed".** `http://+:5087` and `http://*:5087` are
+exactly how somebody puts this on the network and neither parses as a host, so anything
+unparseable counts as reachable. Being wrong in the other direction is the entire thing this
+exists to prevent. Pinned by the self-test in both directions.
+
+### An allowlist is a thing you can forget to add to
+
+Twenty-two API endpoints now declare which role may call them. The first pass gave twenty-one of
+them a policy and **missed `/api/volumes`** - which lists every drive on the host with its free
+space - because that one is written on a single line and did not match the shape of the others.
+Nothing about reading the code would have told you: the endpoint looked exactly as it always had.
+It was caught by testing what a viewer could actually reach, which is not a thing anyone will
+remember to do again.
+
+So the guarantee is **inverted**. Instead of checking that the protected endpoints are protected,
+`Auth.UndecidedEndpoints` walks the route table after everything is mapped and refuses to start if
+any `/api` endpoint carries neither an authorization policy nor `AllowAnonymous`:
+
+```
+CamWatch.Web refuses to start: these API endpoints do not say who may call them.
+
+  /api/volumes
+
+Give each one .RequireAuthorization(Auth.Viewer|Operator|Admin), or .AllowAnonymous() if it
+is genuinely public.
+```
+
+An endpoint added a year from now either declares a policy or the app does not start, and the
+mistake is made while somebody is looking rather than found later by somebody else. Verified by
+removing the policy again and watching it refuse.
+
+Worth generalising, because it is the same shape as three other things in this file: *when
+correctness depends on remembering to add something to a list, check for the absence instead.*
+
+### Five things that only look like details
+
+**1. `/api/settings` answers differently depending on who asks, and it had to.** The live wall
+cannot draw a tile without the camera list, and the camera list is also the part of that response
+that has kept this app on loopback. So a viewer gets identity and stream shape - id, name, host,
+enabled, picture size, codec, whether the browser can play it - and an operator or admin gets the
+whole thing: the storage root, the retention policy, the measured GB/day, the per-camera tuning,
+the validation problems, and how each camera's password is held. Verified that the wall reaches
+**14 of 14 live, 13 on video** on the redacted payload.
+
+**2. Static files needed a gate of their own.** Endpoint authorization covers the API, but
+`UseStaticFiles` has no endpoint and no policy - without a middleware in front of it,
+`/settings.html` is served to anybody who asks. The page would be empty because every call behind
+it is refused, but an empty settings page is a confusing way to be told to sign in.
+
+**3. The security stamp means "revoked", and a role change is not that.** The first version
+re-rolled the stamp whenever the role changed, on the reasoning that a demotion has to be
+immediate. It is - but re-rolling achieves that by **ending the session**, so promoting a colleague
+to operator threw them out of whatever they were looking at. Measured: promotion returned
+`signedOut: true` and the next request 401'd.
+
+The store is consulted on every request anyway, so the role in the cookie is only ever a cache of
+it. Rebuilding the principal when the two disagree makes a demotion take effect on the very next
+click **without** signing anybody out, and a promotion likewise. Verified against one open session:
+viewer → operator → viewer, `403 → 404 → 403` on the hold endpoint, no sign-out; then a password
+reset by an admin, and 401 on the next request. That leaves the stamp meaning exactly one thing,
+which is what a password change and a suspension need and a role change does not.
+
+**4. An unknown username costs a full hash.** Returning early would make a name that exists
+measurably slower to reject than one that does not - the same account-enumeration leak as a
+distinct error message, only quieter and harder to notice. So an unknown name is verified against
+a throwaway salt and always fails. The self-test measures the ratio and it is **0.99x**. The
+message is identical for both, and a *suspended* account is only told it is suspended after it has
+proved it knows the password.
+
+**5. Hiding a control is a courtesy, never the rule.** `session.js` removes what a role cannot use,
+and the server refuses the request regardless. Two consequences that had to be handled: anything
+touching one of those controls has to tolerate its absence - a viewer opening a clip threw on
+`showHold` until it did - and the hiding is done by **removing the marker attribute**, not by a
+second CSS rule, because `display: revert` goes back to the browser's default and discards the
+page's own `display: flex` on a control label.
+
+### The cost of a password, measured
+
+600,000 PBKDF2-HMAC-SHA256 iterations, which is the current OWASP figure. Measured on this host:
+
+| iterations | per verification |
+|---|---|
+| 100,000 | 8.3 ms |
+| 210,000 | 17.6 ms |
+| **600,000** | **50.0 ms** |
+| 1,000,000 | 83.1 ms |
+
+The whole range is affordable for a handful of people signing in, so take the expensive end. The
+count is **stored per account**, so it can be raised again in five years without invalidating
+anybody's password: an account hashed at an older cost still signs in and is quietly re-hashed at
+the current one, which is possible only at that moment because it is the only moment the plaintext
+exists. Pinned by the self-test.
+
+**50 ms is not by itself a defence** - it allows perhaps twenty guesses a second per core - so
+`SignInThrottle` counts failures per account and grows the delay: three free attempts, then 2s, 4s,
+8s and so on to a five-minute ceiling. Per account rather than per connection, because this app
+sits behind loopback or a single LAN and every attempt looks like it came from the same place. A
+correct password clears the count outright, or somebody else's guessing locks the owner out, which
+turns the throttle into the attack. The clock is injected the way `TriggerAudit`'s and
+`Retention`'s are, so the self-test drives an hour of lockout in a millisecond.
+
+### First run, and how somebody gets in at all
+
+With no accounts, opening the app on loopback offers to create the first administrator. `/api/setup`
+is the one endpoint that answers a caller who has not signed in, and it checks two things itself
+rather than trusting the page: that **no accounts exist at all**, so it can never be a way to add
+one later; and that the request came from **this machine**.
+
+The second is what makes the first safe, and it is the connection's own address - never
+`X-Forwarded-For`, which is written by whoever is in front and, when nothing is in front, by the
+caller. This app has no reverse proxy in its design, so trusting that header would be a header away
+from a free administrator account.
+
+**An account whose password an administrator chose is not yet that person's account.** It carries
+`mustChangePassword`, and until they choose their own they can reach nothing but the form to do it
+- the API answers 403 with a reason and pages redirect. Changing it re-issues the cookie, so
+choosing a password does not sign you out of the page you chose it on.
+
+**The last administrator cannot be demoted, suspended or removed** - from the page or from the CLI.
+The command line could recover from that, which is why the verb exists at all, but doing it by
+accident from a settings page on a machine somebody may not have physical access to is not a
+mistake worth allowing. The page disables the controls as well as the server refusing them, so it
+does not offer something it knows will fail.
+
+### What this now unblocks, and what it does not
+
+Three backlog items were explicitly waiting on this and are now unblocked: **remote access** and
+**webserver settings** (port, firewall, whether the IP is public), and the **event log**, whose
+"who did it" half had nowhere to come from. None of them is built.
+
+What it does **not** do:
+
+- **No HTTPS.** Off loopback the password and the cookie cross the network in the clear, and the
+  app says so at start-up. That is a real gap and the reason the binding is still loopback by
+  default; a certificate is a site decision, not a build.
+- **Nothing is logged.** Who signed in, who released a hold, who moved the storage root - none of
+  it is recorded anywhere except the hold's own marker. That is the event-log backlog item, and
+  this was its prerequisite rather than its implementation.
+- **No password reset without an administrator.** There is no mail on this host and no second
+  channel, so a forgotten password is recovered by somebody standing at the machine running
+  `users passwd`. For a fourteen-camera property that is the right amount of machinery.
+- **Sessions are eight hours, sliding.** A wall left open all day stays signed in because it polls
+  constantly; an abandoned browser does not.
 
 ## Operational cautions
 

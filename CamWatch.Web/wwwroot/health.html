@@ -94,6 +94,7 @@
   footer{border-top:1px solid var(--line);padding-top:1rem;color:var(--muted);font-size:.78rem;
          display:flex;flex-direction:column;gap:.3rem}
 </style>
+<script src="/session.js"></script>
 </head>
 <body>
 <div class="wrap">
@@ -103,13 +104,13 @@
       <p class="eyebrow"><a href="/" style="color:inherit">&larr; Live wall</a> ·
          <a href="/clips.html" style="color:inherit">Clips</a> ·
          <a href="/review.html" style="color:inherit">Review</a> ·
-         <a href="/settings.html" style="color:inherit">Settings</a></p>
+         <a href="/settings.html" style="color:inherit" data-needs="admin">Settings</a></p>
       <h1>Health</h1>
       <p class="status" id="status">ready</p>
     </div>
 
     <div class="controls">
-      <label><input type="checkbox" id="wire"> Measure keyframes on the wire</label>
+      <label data-needs="operator"><input type="checkbox" id="wire"> Measure keyframes on the wire</label>
       <button class="save" id="run" type="button">Check all cameras</button>
     </div>
   </header>
@@ -179,7 +180,9 @@ async function runAll() {
   running = true;
   $('#run').disabled = true;
 
-  const wire = $('#wire').checked;
+  // The checkbox is not there at all for a viewer - the wire check pulls twelve seconds of main
+  // stream off a camera that is also recording, which is an operator's call. Absent reads as off.
+  const wire = $('#wire')?.checked ?? false;
   let ok = 0, warn = 0, bad = 0, done = 0;
 
   for (const c of cameras) {

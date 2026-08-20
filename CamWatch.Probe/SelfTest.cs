@@ -77,6 +77,19 @@ public static class SelfTest
         AHoldWorksOnTheSubstreamTierToo();
         AHoldFailsTowardsKeepingTheFootage();
 
+        Console.WriteLine("\n== Accounts and roles ==\n");
+
+        APasswordVerifiesAndRolesCompare();
+        ABadNameLooksExactlyLikeABadPassword();
+        TheStampRevokesSessionsAndARoleChangeDoesNot();
+        AnOldHashStillWorksAndIsUpgradedOnUse();
+        GuessingGetsSlowerAndSuccessClearsIt();
+        ASuspendedAccountCannotSignIn();
+        TheAccountStoreRoundTrips();
+        TheWebAppWillNotGoOnTheNetworkWithoutAccounts();
+        WeakPasswordsAndAmbiguousNamesAreRefused();
+        NamesThatDifferOnlyInCaseAreTheSameAccount();
+
         Console.WriteLine("\n== Clip archive ==\n");
 
         TheArchiveListsClipsWithAndWithoutAnIndexEntry();
@@ -1537,6 +1550,315 @@ public static class SelfTest
         {
             try { Directory.Delete(root, recursive: true); } catch { }
         }
+    }
+
+    // ------------------------------------------------------------------ accounts
+
+    private static UserAccount Account(string name, string password, UserRole role) =>
+        Users.Create(name, password, role);
+
+    /// <summary>
+    /// The ordinary path, and the one property that makes the roles worth having: they compare.
+    /// Every check in the web app reads <c>role &gt;= Operator</c> rather than listing the roles
+    /// that qualify, which is what stops a fourth role meaning a visit to every endpoint.
+    /// </summary>
+    private static void APasswordVerifiesAndRolesCompare()
+    {
+        var users = new Users().With(Account("val", "a-viewers-passphrase", UserRole.Viewer));
+
+        Check("the right password is accepted", users.Verify("val", "a-viewers-passphrase").Succeeded);
+        Check("a wrong one is not", !users.Verify("val", "a-viewers-passphras").Succeeded);
+        Check("and the username is not case sensitive", users.Verify("VAL", "a-viewers-passphrase").Succeeded);
+
+        Check("an operator outranks a viewer", UserRole.Operator > UserRole.Viewer);
+        Check("and an admin outranks both", UserRole.Admin > UserRole.Operator);
+    }
+
+    /// <summary>
+    /// A bad username and a bad password have to be indistinguishable from outside, or the sign-in
+    /// page is a way to find out who has an account on a system whose whole subject is a property.
+    /// </summary>
+    private static void ABadNameLooksExactlyLikeABadPassword()
+    {
+        var users = new Users().With(Account("val", "a-viewers-passphrase", UserRole.Viewer));
+
+        var noSuchUser = users.Verify("nobody", "a-viewers-passphrase");
+        var wrongPassword = users.Verify("val", "something-else-entirely");
+
+        Check("the two failures are the same message",
+            noSuchUser.Message == wrongPassword.Message, noSuchUser.Message);
+
+        Check("and neither of them says which it was",
+            !noSuchUser.Message.Contains("user", StringComparison.OrdinalIgnoreCase) ||
+            noSuchUser.Message == wrongPassword.Message);
+
+        // The timing has to match too, which is why the unknown-name path burns a hash rather than
+        // returning early. Measured rather than asserted exactly - a CI machine's scheduler is not
+        // going to give a tight bound - but an early return is ~600,000 iterations faster, which is
+        // an order of magnitude and shows up even in a noisy sample.
+        var absent = System.Diagnostics.Stopwatch.StartNew();
+        for (var i = 0; i < 3; i++) users.Verify("nobody", "a-viewers-passphrase");
+        absent.Stop();
+
+        var present = System.Diagnostics.Stopwatch.StartNew();
+        for (var i = 0; i < 3; i++) users.Verify("val", "something-else-entirely");
+        present.Stop();
+
+        var ratio = absent.Elapsed.TotalMilliseconds / Math.Max(0.001, present.Elapsed.TotalMilliseconds);
+
+        Check("an unknown username costs the same work as a known one",
+            ratio is > 0.4 and < 2.5, $"{ratio:0.00}x");
+    }
+
+    /// <summary>
+    /// The stamp means "this session is revoked" and nothing else. Getting that wrong in either
+    /// direction is expensive: too eager and promoting a colleague throws them out of what they
+    /// were doing, too lax and a suspended account keeps working until its cookie expires.
+    /// </summary>
+    private static void TheStampRevokesSessionsAndARoleChangeDoesNot()
+    {
+        var account = Account("opal", "an-operators-passphrase", UserRole.Operator);
+
+        Check("changing the password revokes every open session",
+            Users.WithPassword(account, "a-new-passphrase").Stamp != account.Stamp);
+
+        Check("suspending the account does too",
+            Users.WithDisabled(account, true).Stamp != account.Stamp);
+
+        Check("but a role change does not sign anybody out",
+            Users.WithRole(account, UserRole.Admin).Stamp == account.Stamp);
+
+        Check("and it really did change the role",
+            Users.WithRole(account, UserRole.Admin).Role == UserRole.Admin);
+
+        Check("setting the role it already has changes nothing at all",
+            Users.WithRole(account, UserRole.Operator) == account);
+    }
+
+    /// <summary>
+    /// The cost of hashing is stored per account so it can be raised later. That is only worth
+    /// anything if an account hashed at the old cost still works and is quietly brought forward.
+    /// </summary>
+    private static void AnOldHashStillWorksAndIsUpgradedOnUse()
+    {
+        // What an account created before the cost was raised looks like.
+        var old = Users.Create("val", "a-viewers-passphrase", UserRole.Viewer) with { Iterations = 0 };
+        old = Users.WithPassword(old, "a-viewers-passphrase") with { Iterations = 1000 };
+
+        // Re-derived at the stored cost, so the stored hash and the stored count have to agree.
+        var salt = Convert.FromBase64String(old.Salt);
+        old = old with
+        {
+            Hash = Convert.ToBase64String(System.Security.Cryptography.Rfc2898DeriveBytes.Pbkdf2(
+                "a-viewers-passphrase", salt, 1000, System.Security.Cryptography.HashAlgorithmName.SHA256, 32))
+        };
+
+        var users = new Users().With(old);
+        var result = users.Verify("val", "a-viewers-passphrase");
+
+        Check("a password hashed at an older cost still signs in", result.Succeeded);
+
+        var after = users.SignedIn(result.User!, "a-viewers-passphrase").Find("val")!;
+
+        Check("and is re-hashed at the current cost", after.Iterations == Users.DefaultIterations,
+            $"{old.Iterations} -> {after.Iterations}");
+
+        Check("without signing them out of the session they just opened",
+            after.Stamp == old.Stamp);
+
+        Check("the upgraded hash verifies",
+            new Users().With(after).Verify("val", "a-viewers-passphrase").Succeeded);
+
+        Check("and the old password is still the only one that works",
+            !new Users().With(after).Verify("val", "some-other-passphrase").Succeeded);
+    }
+
+    /// <summary>
+    /// Guessing has to get slower, and a colleague's guessing must not lock the owner out for good.
+    /// The clock is injected so an hour of lockout runs in a millisecond.
+    /// </summary>
+    private static void GuessingGetsSlowerAndSuccessClearsIt()
+    {
+        var now = new DateTimeOffset(2026, 8, 20, 12, 0, 0, TimeSpan.Zero);
+        var throttle = new SignInThrottle(() => now);
+        var users = new Users().With(Account("opal", "an-operators-passphrase", UserRole.Operator));
+
+        for (var i = 0; i < SignInThrottle.Grace; i++)
+            users.Verify("opal", "wrong", throttle);
+
+        Check("a few typos cost nothing", throttle.Blocked("opal") is null);
+
+        users.Verify("opal", "wrong", throttle);
+        var first = throttle.Blocked("opal");
+
+        Check("the next one starts a delay", first is not null, $"{first?.TotalSeconds:0}s");
+
+        Check("and the right password is refused while it lasts",
+            users.Verify("opal", "an-operators-passphrase", throttle).Outcome == SignInOutcome.Throttled);
+
+        // Wait it out, guess wrong again, and the next delay must be longer than the last.
+        now += first!.Value + TimeSpan.FromSeconds(1);
+        users.Verify("opal", "wrong", throttle);
+        var second = throttle.Blocked("opal");
+
+        Check("each further guess waits longer than the one before",
+            second > first, $"{first?.TotalSeconds:0}s -> {second?.TotalSeconds:0}s");
+
+        Check("the delay is capped, so this is not a way to lock somebody out for a day",
+            second <= SignInThrottle.Ceiling);
+
+        Check("another account is unaffected by all of it", throttle.Blocked("val") is null);
+
+        now += second!.Value + TimeSpan.FromSeconds(1);
+        Check("the right password eventually gets through",
+            users.Verify("opal", "an-operators-passphrase", throttle).Succeeded);
+
+        Check("and clears the count, so the owner is not held to a stranger's guessing",
+            throttle.Blocked("opal") is null);
+    }
+
+    /// <summary>
+    /// A suspended account must fail even with the correct password - and must not be told apart
+    /// from a wrong one until the password has been proved.
+    /// </summary>
+    private static void ASuspendedAccountCannotSignIn()
+    {
+        var account = Users.WithDisabled(Account("val", "a-viewers-passphrase", UserRole.Viewer), true);
+        var users = new Users().With(account);
+
+        var right = users.Verify("val", "a-viewers-passphrase");
+        var wrong = users.Verify("val", "not-the-passphrase");
+
+        Check("the right password still does not get in", !right.Succeeded);
+        Check("and it says why, because they have proved who they are",
+            right.Outcome == SignInOutcome.Disabled);
+        Check("a wrong password is not told the account is suspended",
+            wrong.Outcome == SignInOutcome.WrongPassword);
+    }
+
+    /// <summary>
+    /// The store has to survive a round trip through its own file, and it must never write the one
+    /// thing the whole design is about not writing.
+    /// </summary>
+    private static void TheAccountStoreRoundTrips()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"camwatch-users-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            var before = new Users()
+                .With(Account("camera", "an-administrators-passphrase", UserRole.Admin))
+                .With(Account("val", "a-viewers-passphrase", UserRole.Viewer));
+
+            before.Save(path);
+            var after = Users.Load(path);
+
+            Check("every account survives the round trip", after.Accounts.Count == 2);
+            Check("with its role intact", after.Find("camera")?.Role == UserRole.Admin);
+            Check("and its password still verifying",
+                after.Verify("val", "a-viewers-passphrase").Succeeded);
+
+            var text = File.ReadAllText(path);
+            Check("the file does not contain any password",
+                !text.Contains("passphrase", StringComparison.OrdinalIgnoreCase));
+
+            Check("an absent file is an empty store rather than an error",
+                Users.Load(path + ".nope").Accounts.Count == 0);
+
+            File.WriteAllText(path, "{ not json");
+            var threw = false;
+            try { Users.Load(path); } catch (InvalidDataException) { threw = true; }
+
+            // "No accounts" is the state that offers to create an administrator, so a file that
+            // will not parse must never be mistaken for one.
+            Check("but a corrupt file is an error, never an empty store", threw);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Whether the web app may listen where it is being asked to listen. Both directions matter:
+    /// refuse the safe case and a fresh install has no way to create its first account; allow the
+    /// unsafe one and the camera inventory is on the property network with nothing in front of it.
+    /// </summary>
+    private static void TheWebAppWillNotGoOnTheNetworkWithoutAccounts()
+    {
+        var nobody = new Users();
+        var somebody = new Users().With(Account("camera", "an-administrators-passphrase", UserRole.Admin));
+
+        Check("loopback with no accounts is allowed - that is the first-run state",
+            WebExposure.Refusals(["http://127.0.0.1:5087"], nobody).Count == 0);
+
+        Check("and so is localhost by name",
+            WebExposure.Refusals(["http://localhost:5087"], nobody).Count == 0);
+
+        Check("but the network with no accounts is refused",
+            WebExposure.Refusals(["http://0.0.0.0:5087"], nobody).Count == 1);
+
+        Check("the network with an administrator is allowed",
+            WebExposure.Refusals(["http://192.168.20.19:5087"], somebody).Count == 0);
+
+        Check("but not if that administrator has been suspended",
+            WebExposure.Refusals(["http://192.168.20.19:5087"],
+                new Users().With(Users.WithDisabled(somebody.Find("camera")!, true))).Count == 1);
+
+        // The wildcard forms are exactly how somebody puts this on the network, and neither parses
+        // as a host - so anything unparseable has to count as exposed.
+        foreach (var wildcard in new[] { "http://+:5087", "http://*:5087", "not a url at all" })
+            Check($"'{wildcard}' counts as exposed rather than as loopback",
+                !WebExposure.IsLoopback(wildcard));
+
+        Check("plain HTTP off loopback is warned about, not refused",
+            WebExposure.Warnings(["http://192.168.20.19:5087"], somebody)
+                .Any(w => w.Contains("HTTPS")));
+
+        Check("and nothing is warned about on loopback",
+            WebExposure.Warnings(["http://127.0.0.1:5087"], somebody).Count == 0);
+    }
+
+    /// <summary>
+    /// What a password has to clear. The fleet is the argument for the shape of this: one of its
+    /// own cameras is on <c>123456</c>, and a character-class puzzle that yields <c>Passw0rd!</c>
+    /// would not have prevented that.
+    /// </summary>
+    private static void WeakPasswordsAndAmbiguousNamesAreRefused()
+    {
+        Check("a short password is refused", Users.ValidatePassword("hunter2").Count > 0);
+        Check("an obvious one is refused however long",
+            Users.ValidatePassword("mypasswordisgood").Count > 0);
+        Check("a password containing the username is refused",
+            Users.ValidatePassword("camera-camera-camera", "camera").Count > 0);
+
+        // A two- or three-letter name appears inside ordinary words, and the shorter rule turned
+        // down a perfectly good passphrase for the account "val".
+        Check("but a short username does not ban half the dictionary",
+            Users.ValidatePassword("vals-own-passphrase", "val").Count == 0);
+
+        Check("an ordinary passphrase is accepted",
+            Users.ValidatePassword("a-viewers-passphrase", "val").Count == 0);
+
+        Check("a blank username is refused", Users.ValidateName("").Count > 0);
+        Check("and one that is only spaces", Users.ValidateName("   ").Count > 0);
+        Check("a name with a quote in it is refused", Users.ValidateName("va\"l").Count > 0);
+        Check("an ordinary one is not", Users.ValidateName("val.smith").Count == 0);
+    }
+
+    /// <summary>
+    /// Two accounts differing only in case would be a way to be signed in as somebody else without
+    /// anyone noticing, so the store treats them as one.
+    /// </summary>
+    private static void NamesThatDifferOnlyInCaseAreTheSameAccount()
+    {
+        var users = new Users()
+            .With(Account("val", "a-viewers-passphrase", UserRole.Viewer))
+            .With(Account("VAL", "a-different-passphrase", UserRole.Admin));
+
+        Check("adding 'VAL' replaces 'val' rather than shadowing it", users.Accounts.Count == 1);
+        Check("and the second one is what is stored", users.Find("val")?.Role == UserRole.Admin);
+        Check("removing by a different case still removes it", users.Without("VaL").Accounts.Count == 0);
     }
 
     private static void Check(string label, bool ok, string? detail = null)

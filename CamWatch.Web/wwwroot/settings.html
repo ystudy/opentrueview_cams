@@ -154,9 +154,24 @@
   .topic .is-trigger{color:var(--confirmed);font-family:"IBM Plex Mono",monospace;font-size:.68rem}
   .topic .not-trigger{color:var(--muted);font-family:"IBM Plex Mono",monospace;font-size:.68rem}
 
+  /* accounts */
+  .users{display:flex;flex-direction:column;gap:.5rem}
+  .user{background:var(--surface);border:1px solid var(--line);border-radius:7px;
+        padding:.7rem 1rem;display:flex;gap:.75rem;align-items:center;flex-wrap:wrap}
+  .user.self{border-color:var(--confirmed)}
+  .uname{font-family:"IBM Plex Mono",monospace;font-weight:600;font-size:.85rem;flex:1 1 10ch}
+  .useen{font-family:"IBM Plex Mono",monospace;font-size:.72rem;color:var(--muted);flex:1 1 14ch}
+  .user select{font:inherit;font-size:.8rem;padding:.3rem .4rem;border-radius:5px;
+               border:1px solid var(--line);background:var(--surface-2);color:var(--ink)}
+  .user button{font:inherit;font-size:.78rem;padding:.32rem .6rem;border-radius:5px;
+               border:1px solid var(--line);background:transparent;color:var(--ink-2);cursor:pointer}
+  .user button.danger{color:var(--refused);border-color:var(--refused)}
+  .user button:disabled{opacity:.4;cursor:not-allowed}
+
   footer{border-top:1px solid var(--line);padding-top:1.2rem;color:var(--muted);font-size:.8rem}
   .loading{color:var(--muted);font-family:"IBM Plex Mono",monospace;font-size:.85rem}
 </style>
+<script src="/session.js"></script>
 </head>
 <body>
 <div class="wrap">
@@ -314,11 +329,58 @@
       </div>
     </section>
 
+    <!-- ========== ACCOUNTS ========== -->
+    <section>
+      <div class="sec-head">
+        <p class="eyebrow">Accounts</p>
+        <h2 id="usercount">Who can sign in</h2>
+        <p class="hint">
+          A <b>viewer</b> can watch the wall and read the archive. An <b>operator</b> can also place
+          and release legal holds, and run the checks that pull footage off a camera. An
+          <b>administrator</b> can do everything on this page.
+          Changing somebody's role takes effect on their next click; changing their password signs
+          them out of wherever they are.
+        </p>
+      </div>
+
+      <div class="msgs" id="usermsgs"></div>
+
+      <div class="users" id="users"></div>
+
+      <div class="panel">
+        <h3>Add an account</h3>
+        <p class="hint">
+          The password you set here is a starting one: they are asked to choose their own the first
+          time they sign in, and until they do they cannot reach anything else.
+        </p>
+        <div class="grid">
+          <label><span class="lab">Username</span>
+            <input type="text" id="u_name" spellcheck="false" autocomplete="off"></label>
+          <label><span class="lab">Role</span>
+            <select id="u_role">
+              <option value="viewer">viewer</option>
+              <option value="operator">operator</option>
+              <option value="admin">admin</option>
+            </select></label>
+          <label><span class="lab">Starting password</span>
+            <input type="password" id="u_pass" autocomplete="new-password" placeholder="at least 10 characters"></label>
+        </div>
+        <div class="msgs" id="addusermsgs"></div>
+        <div class="row">
+          <button class="save" id="addUser">Create account</button>
+          <span id="addUserState" class="hint"></span>
+        </div>
+      </div>
+
+      <p class="hint" id="userstore"></p>
+    </section>
+
   </main>
 
   <footer>
-    CamWatch settings &middot; bound to localhost. Everything here is also available as
-    <code>config set</code> on the command line.
+    CamWatch settings &middot; bound to localhost unless deliberately started elsewhere, and it
+    will not start off localhost until an account exists. Everything here is also available as
+    <code>config set</code> and <code>users</code> on the command line.
   </footer>
 </div>
 
@@ -368,6 +430,10 @@ async function boot() {
   renderEstimate();
   renderCameras();
   checkPath();
+
+  // After the fleet, because who may sign in is a different question from what is being recorded
+  // - and because a failure here should not stop the rest of the page loading.
+  await loadUsers();
 }
 
 /// What these three fields cost together, in the units the person is choosing them in.
@@ -927,6 +993,160 @@ $('#saveDefaults').addEventListener('click', async () => {
   }, $('#defmsgs'), $('#defState'));
 
   if (ok) { S = await fetch('/api/settings').then(r => r.json()); renderEstimate(); renderCameras(); }
+});
+
+// ---------------------------------------------------------------- accounts
+
+let accounts = [], me = null;
+
+async function loadUsers() {
+  const r = await fetch('/api/users');
+  if (!r.ok) return;                       // session.js sends us to the sign-in page on a 401
+
+  const data = await r.json();
+  accounts = data.accounts;
+  me = (window.CamWatch?.session || {}).name;
+
+  $('#userstore').textContent = 'Accounts are kept in ' + data.store;
+  $('#usercount').textContent =
+    accounts.length === 1 ? 'Who can sign in — one account' : `Who can sign in — ${accounts.length} accounts`;
+
+  $('#usermsgs').innerHTML = (data.warnings || []).map(w => msg('warn', esc(w))).join('');
+
+  renderUsers();
+}
+
+function renderUsers() {
+  // Whether this account is the last way in. Computed here as well as on the server so the
+  // control is visibly disabled rather than refusing after the click - the server is still the
+  // one that decides, this is only so the page does not offer something it knows will fail.
+  const admins = accounts.filter(a => a.role === 'admin' && !a.disabled).length;
+
+  $('#users').innerHTML = accounts.map(a => {
+    const lastWayIn = a.role === 'admin' && !a.disabled && admins === 1;
+    const isMe = a.name === me;
+
+    const note = a.disabled ? '<span class="tag off">suspended</span>'
+      : a.mustChangePassword ? '<span class="tag noev">starting password</span>'
+      : !a.lastSignIn ? '<span class="tag noev">never used</span>' : '';
+
+    const seen = a.lastSignIn
+      ? 'last seen ' + new Date(a.lastSignIn).toLocaleString()
+      : 'created ' + new Date(a.created).toLocaleDateString();
+
+    return `
+      <div class="user${isMe ? ' self' : ''}" data-name="${esc(a.name)}">
+        <span class="uname">${esc(a.name)}${isMe ? ' <span class="cmeta">(you)</span>' : ''}</span>
+        ${note}
+        <span class="useen">${esc(seen)}</span>
+        <select data-act="role" ${lastWayIn ? 'disabled' : ''}
+                title="${lastWayIn ? 'The only administrator left.' : ''}">
+          ${['viewer','operator','admin'].map(r =>
+            `<option value="${r}"${a.role === r ? ' selected' : ''}>${r}</option>`).join('')}
+        </select>
+        <button data-act="passwd">Set password</button>
+        <button data-act="disable" ${lastWayIn ? 'disabled' : ''}>${a.disabled ? 'Restore' : 'Suspend'}</button>
+        <button data-act="remove" class="danger" ${lastWayIn ? 'disabled' : ''}>Remove</button>
+      </div>`;
+  }).join('');
+}
+
+$('#users').addEventListener('change', async e => {
+  const select = e.target.closest('select[data-act="role"]');
+  if (!select) return;
+
+  const name = select.closest('.user').dataset.name;
+  await writeUser({ name, role: select.value },
+    `${name} is now ${select.value}. It takes effect on their next click.`);
+});
+
+$('#users').addEventListener('click', async e => {
+  const button = e.target.closest('button[data-act]');
+  if (!button) return;
+
+  const name = button.closest('.user').dataset.name;
+  const account = accounts.find(a => a.name === name);
+
+  if (button.dataset.act === 'passwd') {
+    // A starting password, not a permanent one: mustChange is what stops it being one.
+    const password = prompt(`A starting password for ${name}.\n\n` +
+      `They will be asked to choose their own the first time they sign in, and this signs them ` +
+      `out of anywhere they are now.`);
+    if (!password) return;
+
+    await writeUser({ name, password, mustChange: true },
+      `${name}'s password is set, and they are signed out until they choose their own.`);
+    return;
+  }
+
+  if (button.dataset.act === 'disable') {
+    await writeUser({ name, disabled: !account.disabled },
+      account.disabled
+        ? `${name} can sign in again.`
+        : `${name} is suspended. Their record, and any legal holds they placed, are kept.`);
+    return;
+  }
+
+  if (button.dataset.act === 'remove') {
+    if (!confirm(`Remove ${name}?\n\n` +
+        `Legal holds they placed still name them, and still protect their footage. ` +
+        `Suspending keeps the account's record if that matters.`)) return;
+
+    const r = await fetch('/api/users/' + encodeURIComponent(name), { method: 'DELETE' });
+    const j = await r.json().catch(() => ({}));
+
+    $('#usermsgs').innerHTML = r.ok
+      ? msg('ok', `Removed <b>${esc(name)}</b>. ${esc(j.note || '')}`)
+      : (j.errors || ['Could not remove that account.']).map(x => msg('err', esc(x))).join('');
+
+    await loadUsers();
+  }
+});
+
+async function writeUser(body, success) {
+  const r = await fetch('/api/users', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const j = await r.json().catch(() => ({}));
+
+  $('#usermsgs').innerHTML = r.ok
+    ? msg('ok', esc(success))
+    : (j.errors || ['Could not save that.']).map(x => msg('err', esc(x))).join('');
+
+  await loadUsers();
+  return r.ok;
+}
+
+$('#addUser').addEventListener('click', async () => {
+  const name = $('#u_name').value.trim();
+  const password = $('#u_pass').value;
+
+  $('#addusermsgs').innerHTML = '';
+  $('#addUserState').textContent = 'Creating…';
+
+  const r = await fetch('/api/users', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name, password, role: $('#u_role').value, mustChange: true })
+  });
+  const j = await r.json().catch(() => ({}));
+
+  $('#addUserState').textContent = '';
+
+  if (!r.ok) {
+    $('#addusermsgs').innerHTML =
+      (j.errors || ['Could not create that account.']).map(x => msg('err', esc(x))).join('');
+    return;
+  }
+
+  $('#u_name').value = '';
+  $('#u_pass').value = '';
+  $('#usermsgs').innerHTML = msg('ok',
+    `Created <b>${esc(name)}</b>. Give them that password once; they choose their own on first use.`);
+
+  await loadUsers();
 });
 
 $('#addCam').addEventListener('click', addCamera);

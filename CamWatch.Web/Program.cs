@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CamWatch.Probe;
+using CamWatch.Web;
 
 // CamWatch settings UI.
 //
@@ -12,6 +13,12 @@ using CamWatch.Probe;
 // reveals the camera inventory, so it is not something to expose to the property network by
 // accident - putting it on the LAN should be a decision someone makes, with authentication in
 // front of it, not the default that shipped.
+//
+// The authentication now exists (see Auth.cs), which is what makes that decision available at
+// all. It does not make it automatic: the binding is still loopback until somebody passes
+// --urls, and WebExposure.Refusals stops it starting if that happens before any account exists.
+// The two halves of "safe to expose" are the binding and the accounts, and they must not come
+// apart. Every API endpoint says who may call it, and the app refuses to start if one does not.
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -28,12 +35,42 @@ builder.Services.AddSingleton<CamWatch.Web.SnapshotProxy>();
 builder.Services.AddSingleton<CamWatch.Web.LiveStreamHub>();
 builder.Services.AddSingleton<CamWatch.Web.ClipArchive>();
 builder.Services.AddSingleton<CamWatch.Web.FrameServer>();
+builder.Services.AddCamWatchAuth();
 
 var app = builder.Build();
 
+// Refuse to be reachable from the network with nothing in front of us. Checked here rather than
+// left to a deployment note, because "it worked when I added --urls" is not a signal that anyone
+// had created an account.
+{
+    var urls = (builder.Configuration["urls"] ?? "http://127.0.0.1:5087")
+        .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    var accounts = app.Services.GetRequiredService<CamWatch.Web.UserDirectory>().Current;
+
+    if (WebExposure.Refusals(urls, accounts) is { Count: > 0 } refusals)
+    {
+        Console.Error.WriteLine("\nCamWatch.Web refuses to start:\n");
+        foreach (var refusal in refusals) Console.Error.WriteLine($"  {refusal}\n");
+        return 1;
+    }
+
+    foreach (var warning in WebExposure.Warnings(urls, accounts))
+        Console.Error.WriteLine($"WARNING: {warning}");
+
+    if (!accounts.Configured)
+        Console.WriteLine($"No accounts yet - open {urls[0]} to create the first administrator.\n" +
+                          $"Accounts live in {CamWatch.Probe.Users.ResolvePath()}");
+}
+
+app.UseAuthentication();
+app.UseCamWatchGate();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseWebSockets();
+app.UseAuthorization();
+
+app.MapSessionEndpoints();
 
 // ---------------------------------------------------------------- live wall
 
@@ -66,7 +103,7 @@ app.MapGet("/api/cameras/{id}/snapshot", async (
         ((int)proxy.PollAfterMs(cam.Id, main, width)).ToString();
 
     return Results.File(jpeg, "image/jpeg");
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 
 /// Real video, for the cameras whose substream a browser can decode. Everything else stays on
 /// stills - see LiveStreamHub for why the fleet splits in two here.
@@ -95,21 +132,27 @@ app.Map("/api/cameras/{id}/live", async (
 
     await hub.ServeAsync(cam, socket, ct);
     return Results.Empty;
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 
 // ---------------------------------------------------------------- health
 
 /// Inspects one camera. One at a time on purpose: each check opens a real connection to a camera
 /// that is also recording, and a page that fires fourteen of these at once is a burst of load on
 /// the fleet for a screen nobody is watching yet. The page walks the list itself.
-app.MapGet("/api/health/{id}", async (string id, bool wire, CancellationToken ct) =>
+app.MapGet("/api/health/{id}", async (string id, bool wire, HttpContext http, CancellationToken ct) =>
 {
     if (!CamWatchConfig.Exists()) return Results.NotFound();
 
     var config = CamWatchConfig.Load();
     if (config.Find(id) is not { } cam) return Results.NotFound();
 
-    var report = await CameraHealth.InspectAsync(config, cam, wire, ct);
+    // The wire check is the only one that costs the fleet anything - twelve seconds of main
+    // stream per camera, against cameras that are also recording - which is why it has always
+    // been opt-in. That makes it an operator's call rather than anybody's: a viewer refreshing a
+    // health page should not be able to pull twelve seconds of 4K off fourteen cameras at once.
+    var onTheWire = wire && CamWatch.Web.Auth.AtLeast(http.User, UserRole.Operator);
+
+    var report = await CameraHealth.InspectAsync(config, cam, onTheWire, ct);
 
     return Results.Ok(new
     {
@@ -118,6 +161,9 @@ app.MapGet("/api/health/{id}", async (string id, bool wire, CancellationToken ct
         report.Host,
         report.Healthy,
         report.HasWarnings,
+        // Said rather than silently downgraded, or a viewer would read a keyframe row that is
+        // simply absent as a camera with nothing to report.
+        wireRefused = wire && !onTheWire,
         checks = report.Checks.Select(c => new
         {
             c.Name,
@@ -126,7 +172,7 @@ app.MapGet("/api/health/{id}", async (string id, bool wire, CancellationToken ct
             c.Advice
         })
     });
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 
 // ---------------------------------------------------------------- clip archive
 
@@ -161,13 +207,13 @@ app.MapGet("/api/clips", (string? camera, string? from, string? to, int limit = 
 
     static DateOnly? Day(string? s) =>
         DateOnly.TryParseExact(s ?? "", "yyyy-MM-dd", out var d) ? d : null;
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 
 // The clip id contains slashes - it is {camera}/{date}/{file} - so it travels as a query
 // parameter rather than in the path. A catch-all route segment cannot be followed by anything.
 // Legal hold. A POST rather than a GET because it changes what retention will do, and it is the
 // one thing on this page that can outlive the person who clicked it.
-app.MapPost("/api/clips/hold", (string id, bool release = false, string? reason = null) =>
+app.MapPost("/api/clips/hold", (HttpContext http, string id, bool release = false, string? reason = null) =>
 {
     var config = CamWatchConfig.Load();
 
@@ -181,9 +227,13 @@ app.MapPost("/api/clips/hold", (string id, bool release = false, string? reason 
         return Results.Ok(new { id, held = false });
     }
 
-    var hold = Holds.Place(path, reason);
+    // The hold's "by" field was written as a note to a future reader rather than a login, because
+    // when it was built there were no logins. There are now, and this is the whole point of
+    // having them: a year from now the question about a piece of protected evidence is who
+    // decided to protect it, and the answer should not be whatever they typed.
+    var hold = Holds.Place(path, reason, CamWatch.Web.Auth.NameOf(http.User));
     return Results.Ok(new { id, held = true, placed = hold.Placed, hold.Reason, hold.By });
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Operator);
 
 app.MapGet("/api/clips/thumb", async (
     string id, CamWatch.Web.ClipArchive archive, HttpContext http, CancellationToken ct) =>
@@ -203,7 +253,7 @@ app.MapGet("/api/clips/thumb", async (
         : "private, max-age=86400";
 
     return Results.File(jpeg, "image/jpeg");
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 
 /// The clip itself, range-served so the browser can seek without fetching the whole file.
 app.MapGet("/api/clips/video", (string id) =>
@@ -214,7 +264,7 @@ app.MapGet("/api/clips/video", (string id) =>
     // enableRangeProcessing is what makes seeking work at all: without it the browser has to
     // pull a 50 MB clip from the start to show a frame in the middle.
     return Results.File(clip.Path, "video/mp4", enableRangeProcessing: true);
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 
 // ------------------------------------------------------- the continuous timeline
 //
@@ -236,7 +286,7 @@ app.MapGet("/api/continuous/days", (string camera) =>
         camera = cam.Id,
         days = ContinuousIndex.DaysWithFootage(config, cam.Id).Select(d => d.ToString("yyyy-MM-dd"))
     });
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 
 /// One camera, one day: the segments, and the clips of the same day as markers on the same scale.
 app.MapGet("/api/continuous", (string camera, string date) =>
@@ -273,7 +323,7 @@ app.MapGet("/api/continuous", (string camera, string date) =>
             c.Id, c.Started, c.Seconds, c.TriggerAt, c.Trigger, c.Codec, indexed = c.FromSidecar, c.Recording
         })
     });
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 
 /// A segment, range-served, exactly as a clip is: seeking inside it must not refetch it.
 app.MapGet("/api/continuous/video", (string id) =>
@@ -282,7 +332,7 @@ app.MapGet("/api/continuous/video", (string id) =>
     if (ContinuousIndex.Find(CamWatchConfig.Load(), id) is not { } segment) return Results.NotFound();
 
     return Results.File(segment.Path, "video/mp4", enableRangeProcessing: true);
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 
 /// A run of frames as JPEG, for the footage this browser cannot decode. See FrameServer for why
 /// this is a run rather than a frame, and why it does not contradict the no-transcode rule.
@@ -316,16 +366,49 @@ app.MapGet("/api/frames", async (
     http.Response.Headers.CacheControl = "private, max-age=3600";
 
     return Results.File(run, CamWatch.Web.FrameServer.ContentType);
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 
 // ---------------------------------------------------------------- reading
 
-app.MapGet("/api/settings", () =>
+/// <summary>
+/// Everything the pages need to know about the fleet - and it answers differently depending on
+/// who is asking.
+///
+/// <para>The awkwardness is real and worth stating: the live wall cannot draw a tile without the
+/// camera list, and the camera list is also the part of this response that has kept the app on
+/// loopback. So the inventory a viewer needs to see a picture - id, name, and what the stream is -
+/// is separated from everything that describes how the site is run: where footage is written, the
+/// retention policy, the tuning, the validation problems, and how each camera's password is held.
+/// A viewer gets the first. An operator runs the place day to day and gets both, read-only; only
+/// an admin can write any of it, which is enforced on the writing endpoints and not here.</para>
+///
+/// <para>Note what is <i>never</i> in either version: a password. That was true before there were
+/// accounts and is not a thing roles made safe.</para>
+/// </summary>
+app.MapGet("/api/settings", (HttpContext http) =>
 {
+    var privileged = CamWatch.Web.Auth.AtLeast(http.User, UserRole.Operator);
+
     if (!CamWatchConfig.Exists())
-        return Results.Ok(new { configured = false, path = CamWatchConfig.ResolvePath() });
+        return Results.Ok(new { configured = false, path = privileged ? CamWatchConfig.ResolvePath() : null });
 
     var config = CamWatchConfig.Load();
+
+    if (!privileged)
+        return Results.Ok(new
+        {
+            configured = true,
+            cameras = config.Cameras.Select(c => new
+            {
+                c.Id,
+                c.Name,
+                c.Host,
+                c.Enabled,
+                record = c.Record is null ? null : new { c.Record.Width, c.Record.Height, c.Record.Codec },
+                view = c.View is null ? null : new { c.View.Width, c.View.Height, c.View.Codec },
+                live = CamWatch.Web.LiveStreamHub.Supports(c)
+            })
+        });
 
     return Results.Ok(new
     {
@@ -364,9 +447,14 @@ app.MapGet("/api/settings", () =>
             password = c.Password.Describe()
         })
     });
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 
-app.MapGet("/api/volumes", () => Results.Ok(StorageTarget.Volumes()));
+/// Every drive on the host with its size and free space. Admin, because it describes the machine
+/// rather than the footage, and because it is only ever used to choose a storage root.
+/// Every drive on the host with its size and free space. Admin, because it describes the machine
+/// rather than the footage, and because it is only ever used to choose a storage root.
+app.MapGet("/api/volumes", () => Results.Ok(StorageTarget.Volumes()))
+   .RequireAuthorization(CamWatch.Web.Auth.Admin);
 
 // Live feedback while the operator is still typing a path, so the page can say "that is the
 // system drive" before Save rather than after.
@@ -374,7 +462,7 @@ app.MapGet("/api/storage/check", (string path) =>
 {
     var config = CamWatchConfig.Exists() ? CamWatchConfig.Load() : null;
     return Results.Ok(StorageTarget.Check(path, config?.Storage.Root, config));
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
 // ---------------------------------------------------------------- writing
 
@@ -402,7 +490,7 @@ app.MapPost("/api/storage", (StorageUpdate update) =>
 
     updated.Save();
     return Results.Ok(new { saved = true, path = check.Path, warnings = check.Warnings });
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
 app.MapPost("/api/defaults", (RecordingOverrides defaults) =>
 {
@@ -413,7 +501,7 @@ app.MapPost("/api/defaults", (RecordingOverrides defaults) =>
 
     config.Save();
     return Results.Ok(new { saved = true });
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
 app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
 {
@@ -462,7 +550,7 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
         var kept = values?.Select(v => v.Trim()).Where(v => v.Length > 0).ToArray();
         return kept is { Length: > 0 } ? kept : null;
     }
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
 /// <summary>
 /// The event topics this camera advertises, each marked with what the built-in classifier makes
@@ -536,7 +624,7 @@ app.MapGet("/api/cameras/{id}/topics", async (string id, CancellationToken ct) =
             note = $"Could not read this camera's topics: {ex.Message.Trim()}"
         });
     }
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
 /// Re-enters a camera's password.
 ///
@@ -567,7 +655,7 @@ app.MapPost("/api/cameras/{id}/password", (string id, PasswordUpdate update) =>
 
     config.Save();
     return Results.Ok(new { saved = true, held = secret.Describe(), warnings });
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
 /// Probes a host and adds it. One field an installer already knows - an IP - and everything else
 /// discovered: which profile records, which feeds the wall, what the codec really is, whether the
@@ -627,7 +715,7 @@ app.MapPost("/api/cameras", async (CameraAdd add, CancellationToken ct) =>
         },
         result.Notes
     });
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
 /// Forgets a camera. Deliberately leaves its footage alone.
 ///
@@ -656,7 +744,7 @@ app.MapDelete("/api/cameras/{id}", (string id) =>
             ? "Its footage is still on disk and retention will no longer expire it. Delete the folder by hand when you mean to."
             : null
     });
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
 /// Writes frame rate, keyframe interval and bitrate to the camera itself.
 ///
@@ -704,9 +792,22 @@ app.MapPost("/api/cameras/{id}/encoder", async (string id, EncoderUpdate update,
         report.Problem,
         report.Advice
     });
-});
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
+
+// Checked here, after every endpoint is mapped, rather than trusted to a code review. See
+// Auth.UndecidedEndpoints for the endpoint this caught the first time it ran.
+if (CamWatch.Web.Auth.UndecidedEndpoints(((IEndpointRouteBuilder)app).DataSources)
+    is { Count: > 0 } undecided)
+{
+    Console.Error.WriteLine("\nCamWatch.Web refuses to start: these API endpoints do not say who may call them.\n");
+    foreach (var route in undecided) Console.Error.WriteLine($"  {route}");
+    Console.Error.WriteLine("\nGive each one .RequireAuthorization(Auth.Viewer|Operator|Admin), or " +
+                            ".AllowAnonymous() if it is genuinely public.\n");
+    return 1;
+}
 
 app.Run();
+return 0;
 
 static object Estimate(CamWatchConfig config)
 {

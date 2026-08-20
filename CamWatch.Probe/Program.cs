@@ -22,6 +22,7 @@ try
         ["retention", ..] => Retention_(args.Contains("--apply")),
         ["clips", ..] => Clips_(args),
         ["hold", ..] => Hold_(args),
+        ["users", ..] => UserCommands.Run(args),
         _ => Usage()
     };
 }
@@ -56,6 +57,13 @@ int Usage()
           retention --drill [days] [--disk gb]  run the policy against a backdated tree and watch it work
           clips [camera] [--days n] [--all]    browse the clip archive, newest first
           hold [clip-id] [reason]              stop retention deleting a clip  [--release] [--list]
+
+        Who can use the web app
+        """);
+
+    UserCommands.Usage();
+
+    Console.WriteLine("""
 
         Inspecting one camera (no config needed)
           discover [seconds]                   find ONVIF cameras via multicast (no credentials needed)

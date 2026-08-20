@@ -1,0 +1,317 @@
+using System.Net;
+using CamWatch.Probe;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Mvc;
+
+namespace CamWatch.Web;
+
+public sealed record SignInRequest(string Name, string Password);
+public sealed record SetupRequest(string Name, string Password);
+public sealed record ChangePasswordRequest(string Current, string Password);
+public sealed record UserWrite(string Name, string? Password, string? Role, bool? Disabled, bool? MustChange);
+
+/// <summary>
+/// Signing in, signing out, and managing who may.
+///
+/// <para>Kept out of <c>Program.cs</c> for the same reason the snapshot path and the live path
+/// are: it is one concern with its own rules, and one of those rules - the first-run flow - is
+/// the only place in the app that deliberately answers an unauthenticated caller.</para>
+/// </summary>
+public static class Sessions
+{
+    public static void MapSessionEndpoints(this WebApplication app)
+    {
+        // ------------------------------------------------------------ who am I
+
+        /// Answers for anonymous callers too, because the pages need to know whether to show a
+        /// sign-in form, a first-run form, or the site.
+        app.MapGet("/api/session", (HttpContext http, UserDirectory directory) =>
+        {
+            var users = directory.Current;
+            var account = Auth.NameOf(http.User) is { } name ? users.Find(name) : null;
+
+            return Results.Ok(new
+            {
+                signedIn = account is not null,
+
+                // The first-run form is only offered where it can actually be used - see Setup.
+                setupAvailable = !users.Configured && IsLocal(http),
+
+                // Named so somebody who has two configs on this machine can tell which set of
+                // logins they are looking at, the same way `config path` exists.
+                store = Users.ResolvePath(),
+
+                name = account?.Name,
+                role = account?.Role.ToString().ToLowerInvariant(),
+                mustChangePassword = account?.MustChangePassword ?? false,
+
+                can = new
+                {
+                    hold = Auth.AtLeast(http.User, UserRole.Operator),
+                    probeFleet = Auth.AtLeast(http.User, UserRole.Operator),
+                    administer = Auth.AtLeast(http.User, UserRole.Admin)
+                }
+            });
+        }).AllowAnonymous();
+
+        // ------------------------------------------------------------ signing in
+
+        app.MapPost("/api/session/signin", async (
+            [FromBody] SignInRequest request, HttpContext http,
+            UserDirectory directory, SignInThrottle throttle) =>
+        {
+            var users = directory.Current;
+            var result = users.Verify(request.Name ?? "", request.Password ?? "", throttle);
+
+            if (!result.Succeeded)
+            {
+                // 429 for a throttled attempt so the page can say how long, 401 otherwise. The
+                // *message* does not distinguish a bad name from a bad password - see SignInResult.
+                var code = result.Outcome == SignInOutcome.Throttled
+                    ? StatusCodes.Status429TooManyRequests
+                    : StatusCodes.Status401Unauthorized;
+
+                return Results.Json(new { error = result.Message }, statusCode: code);
+            }
+
+            var account = result.User!;
+
+            // Records the sign-in and re-hashes if the stored cost is below the current one; this
+            // is the only moment the plaintext exists to re-hash from.
+            directory.Save(users.SignedIn(account, request.Password));
+            account = directory.Current.Find(account.Name)!;
+
+            await http.SignInAsync(Auth.Scheme, Auth.PrincipalFor(account),
+                new AuthenticationProperties { IsPersistent = true });
+
+            return Results.Ok(new
+            {
+                name = account.Name,
+                role = account.Role.ToString().ToLowerInvariant(),
+                mustChangePassword = account.MustChangePassword
+            });
+        }).AllowAnonymous();
+
+        app.MapPost("/api/session/signout", async (HttpContext http) =>
+        {
+            await http.SignOutAsync(Auth.Scheme);
+            return Results.Ok(new { signedOut = true });
+        }).AllowAnonymous();
+
+        // ------------------------------------------------------------ first run
+
+        /// <summary>
+        /// Creates the very first administrator, and is the one endpoint that answers a caller who
+        /// has not signed in. Two conditions, both required, both checked here rather than trusted
+        /// from the page:
+        ///
+        /// <list type="bullet">
+        /// <item>there are no accounts at all - so this can never be a way to add one later;</item>
+        /// <item>the request came from this machine - so it is not a way in from the network.</item>
+        /// </list>
+        ///
+        /// The second is what makes the first safe. Anyone who can reach loopback here can already
+        /// read camwatch.json and run the recorder's own `users add`, which is strictly more power
+        /// than this grants, so refusing them would protect nothing and would only mean a fresh
+        /// install has no way to start.
+        /// </summary>
+        app.MapPost("/api/setup", async (
+            [FromBody] SetupRequest request, HttpContext http, UserDirectory directory) =>
+        {
+            var users = directory.Current;
+
+            if (users.Configured)
+                return Results.BadRequest(new { errors = new[] { "Accounts already exist. Sign in instead." } });
+
+            if (!IsLocal(http))
+                return Results.Json(
+                    new { errors = new[] { "The first account has to be created at the machine itself." } },
+                    statusCode: StatusCodes.Status403Forbidden);
+
+            var problems = Users.ValidateName(request.Name ?? "");
+            problems.AddRange(Users.ValidatePassword(request.Password ?? "", request.Name));
+            if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+
+            var account = Users.Create(request.Name, request.Password, UserRole.Admin);
+            directory.Save(users.With(account));
+
+            await http.SignInAsync(Auth.Scheme, Auth.PrincipalFor(account),
+                new AuthenticationProperties { IsPersistent = true });
+
+            return Results.Ok(new { name = account.Name, role = "admin" });
+        }).AllowAnonymous();
+
+        // ------------------------------------------------------------ my own password
+
+        /// Anyone may change their own, and must know the current one to do it - otherwise an
+        /// unattended browser is a permanent account takeover rather than a session someone
+        /// else can use until it expires.
+        app.MapPost("/api/session/password", async (
+            [FromBody] ChangePasswordRequest request, HttpContext http, UserDirectory directory) =>
+        {
+            var users = directory.Current;
+
+            if (Auth.NameOf(http.User) is not { } name || users.Find(name) is not { } account)
+                return Results.Unauthorized();
+
+            if (!users.Verify(name, request.Current ?? "").Succeeded)
+                return Results.BadRequest(new { errors = new[] { "That is not your current password." } });
+
+            var problems = Users.ValidatePassword(request.Password ?? "", name);
+            if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+
+            var updated = Users.WithPassword(account, request.Password, mustChange: false);
+            directory.Save(users.With(updated));
+
+            // The new stamp signs out every other session this account had open, including this
+            // one - so re-issue the cookie here or changing your password logs you out of the
+            // page you changed it on.
+            await http.SignInAsync(Auth.Scheme, Auth.PrincipalFor(updated),
+                new AuthenticationProperties { IsPersistent = true });
+
+            return Results.Ok(new { saved = true });
+        }).RequireAuthorization(Auth.Viewer);
+
+        // ------------------------------------------------------------ managing accounts
+
+        app.MapGet("/api/users", (UserDirectory directory) =>
+        {
+            var users = directory.Current;
+
+            return Results.Ok(new
+            {
+                store = Users.ResolvePath(),
+                warnings = users.Warnings(),
+                accounts = users.Accounts
+                    .OrderByDescending(a => a.Role).ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+                    .Select(a => new
+                    {
+                        a.Name,
+                        role = a.Role.ToString().ToLowerInvariant(),
+                        a.Created,
+                        a.LastSignIn,
+                        a.MustChangePassword,
+                        a.Disabled
+                        // Never the hash or the salt. There is nothing a page can do with them
+                        // except leak them into a cache.
+                    })
+            });
+        }).RequireAuthorization(Auth.Admin);
+
+        app.MapPost("/api/users", (
+            [FromBody] UserWrite write, HttpContext http, UserDirectory directory) =>
+        {
+            var users = directory.Current;
+            var existing = users.Find(write.Name ?? "");
+
+            var problems = new List<string>();
+            if (existing is null) problems.AddRange(Users.ValidateName(write.Name ?? ""));
+
+            if (write.Password is { Length: > 0 })
+                problems.AddRange(Users.ValidatePassword(write.Password, write.Name));
+            else if (existing is null)
+                problems.Add("a new account needs a password");
+
+            var role = ParseRole(write.Role) ?? existing?.Role ?? UserRole.Viewer;
+            if (write.Role is { Length: > 0 } && ParseRole(write.Role) is null)
+                problems.Add($"'{write.Role}' is not a role - use viewer, operator or admin");
+
+            if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+
+            // The last-administrator rules, in one place, because every one of them is a way to
+            // lock the site out of itself from a page rather than from the machine.
+            if (LastAdminProblem(users, existing, role, write.Disabled) is { } refusal)
+                return Results.BadRequest(new { errors = new[] { refusal } });
+
+            var account = existing is null
+                ? Users.Create(write.Name!, write.Password!, role, write.MustChange ?? true)
+                : existing;
+
+            if (existing is not null)
+            {
+                if (write.Password is { Length: > 0 })
+                    account = Users.WithPassword(account, write.Password, write.MustChange ?? true);
+
+                account = Users.WithRole(account, role);
+                if (write.Disabled is { } disabled) account = Users.WithDisabled(account, disabled);
+            }
+
+            directory.Save(users.With(account));
+
+            return Results.Ok(new
+            {
+                saved = true,
+                created = existing is null,
+                name = account.Name,
+                // Worth saying plainly: an admin resetting a password has just signed that person
+                // out of wherever they were, and they will not otherwise know why.
+                signedOut = existing is not null &&
+                            (write.Password is { Length: > 0 } || account.Stamp != existing.Stamp)
+            });
+        }).RequireAuthorization(Auth.Admin);
+
+        app.MapDelete("/api/users/{name}", (string name, HttpContext http, UserDirectory directory) =>
+        {
+            var users = directory.Current;
+
+            if (users.Find(name) is not { } account)
+                return Results.NotFound(new { errors = new[] { $"No account called '{name}'." } });
+
+            if (LastAdminProblem(users, account, null, null) is { } refusal)
+                return Results.BadRequest(new { errors = new[] { refusal } });
+
+            directory.Save(users.Without(name));
+
+            return Results.Ok(new
+            {
+                removed = true,
+                // The account is gone; what it did is not, and somebody reading a hold in a year
+                // needs to know the name they are looking at no longer resolves to anyone.
+                note = "Legal holds this account placed still name it, and still protect their footage."
+            });
+        }).RequireAuthorization(Auth.Admin);
+    }
+
+    /// <summary>
+    /// Whether the last enabled administrator is about to stop being one. Removing, suspending or
+    /// demoting them all look different from a page and are the same mistake.
+    /// </summary>
+    private static string? LastAdminProblem(Users users, UserAccount? subject, UserRole? newRole, bool? disabling)
+    {
+        if (subject is not { Role: UserRole.Admin, Disabled: false }) return null;
+
+        var losingIt = newRole is not null and not UserRole.Admin || disabling == true || newRole is null;
+        if (!losingIt) return null;
+
+        var others = users.Accounts.Count(a =>
+            a is { Role: UserRole.Admin, Disabled: false } &&
+            !string.Equals(a.Name, subject.Name, StringComparison.OrdinalIgnoreCase));
+
+        return others > 0
+            ? null
+            : $"'{subject.Name}' is the only administrator left. Make somebody else an administrator first, " +
+              "or nothing here could ever be changed again.";
+    }
+
+    private static UserRole? ParseRole(string? value) => value?.ToLowerInvariant() switch
+    {
+        "viewer" => UserRole.Viewer,
+        "operator" => UserRole.Operator,
+        "admin" => UserRole.Admin,
+        _ => null
+    };
+
+    /// <summary>
+    /// Whether this request came from the machine itself.
+    ///
+    /// <para>Deliberately the connection's own address and not the bind address or any forwarded
+    /// header: <c>X-Forwarded-For</c> is written by whoever is in front, and if nothing is in
+    /// front it is written by the caller. This app has no reverse proxy in its design, so trusting
+    /// that header would mean a header away from a first-run admin account.</para>
+    /// </summary>
+    private static bool IsLocal(HttpContext http)
+    {
+        var remote = http.Connection.RemoteIpAddress;
+        return remote is not null && IPAddress.IsLoopback(remote);
+    }
+}

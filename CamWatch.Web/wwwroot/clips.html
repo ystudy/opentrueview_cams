@@ -127,6 +127,7 @@
   footer{border-top:1px solid var(--line);padding-top:1rem;color:var(--muted);font-size:.78rem;
          display:flex;flex-direction:column;gap:.3rem}
 </style>
+<script src="/session.js"></script>
 </head>
 <body>
 <div class="wrap">
@@ -145,7 +146,7 @@
       <a href="/"><button class="ghost" type="button">Live wall</button></a>
       <a href="/review.html"><button class="ghost" type="button">Review</button></a>
       <a href="/health.html"><button class="ghost" type="button">Health</button></a>
-      <a href="/settings.html"><button class="ghost" type="button">Settings</button></a>
+      <a href="/settings.html" data-needs="admin"><button class="ghost" type="button">Settings</button></a>
     </div>
   </header>
 
@@ -183,7 +184,7 @@
         <span class="nm" id="playName"></span>
         <span class="meta2" id="playMeta"></span>
         <span class="spacer"></span>
-        <button class="ghost" type="button" id="playHold"></button>
+        <button class="ghost" type="button" id="playHold" data-needs="operator"></button>
         <a id="playReview"><button class="ghost" type="button">Open in review</button></a>
         <a id="playDownload" download><button class="ghost" type="button">Save a copy</button></a>
         <button class="ghost" type="button" id="playClose">Close</button>
@@ -480,11 +481,16 @@ load();
 // this in a year, not a field anything parses.
 
 function showHold(c) {
+  // Gone entirely for a viewer: session.js removes the controls a role cannot use, so anything
+  // that touches one has to tolerate its absence rather than assume the markup it was written
+  // against. Found by opening a clip as a viewer, which threw here and took the player with it.
   const button = $('#playHold');
+  if (!button) return;
+
   button.textContent = c.held ? 'Release hold' : 'Hold for evidence';
 }
 
-$('#playHold').addEventListener('click', async () => {
+$('#playHold')?.addEventListener('click', async () => {
   if (!current) return;
 
   const holding = !current.held;
