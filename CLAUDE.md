@@ -108,7 +108,8 @@ would drift, and the one in the UI would be the one people believed.
 - **The site does not have room for its own retention policy.** Measured at **189 GB/day**, the
   configured 30 days of clips wants **5.4 TB** against 1.7 TB free — full in about 9 days. See
   "The soak test"; this is a policy decision, not a bug, and it is now made against a measured
-  number rather than a ceiling.
+  number rather than a ceiling. **First lever pulled 2026-08-20: post-roll 30s → 10s** (see
+  below). The rest of the gap is still open.
 - **Reolink cameras leak RTSP sessions continuously, and it corrupts anything that does not defend
   against it.** Not only on reconnect, as first written up: `cam-32` pushed **15.7 million foreign
   RTP packets** down one twelve-hour session during the soak, about 364 a second, start to finish.
@@ -2239,6 +2240,32 @@ continuous floor of 3.1 Mbps (33 GB/day) is **1.7× the measured 19.3 GB/day**. 
 back to a pixel-rate rule of thumb where a camera does not report its bitrate, and VBR encoders
 undershoot their cap badly on a static night scene. The floor was never wrong in the direction that
 matters, but it is not tight.
+
+### Post-roll cut to 10s, 2026-08-20
+
+`config set defaults.postroll 10`, site-wide, no per-camera override shadowing it. The soak's own
+arithmetic is the argument: post-roll 30 plus a 20s merge window meant **no clip could be shorter
+than 50 seconds**, and none of the 1,523 clips was. A single second of motion cost fifty seconds of
+4K.
+
+At the measured 0.41 MB per second of main-stream footage, twenty seconds less tail on each of
+1,523 clips is **12.1 GB over the twelve hours — about 24 GB/day, roughly 14%** of the clip tier.
+
+Two things that estimate does not capture, and the reason the real figure has to be measured rather
+than predicted:
+
+- **It should be a little better than 14%**, because a shorter tail also un-merges: motion
+  recurring 35 seconds later now starts a new clip instead of extending the old one across the gap.
+- **And a little worse**, because each of those new clips carries its own 10s pre-roll, so a split
+  duplicates footage the merged version had once.
+
+The `measured` panel added the same night is exactly the instrument for settling it: run another
+night and compare GB/day. **What it costs** is twenty seconds of "what happened next" — someone
+leaving frame, a car pulling away. Pre-roll is untouched at 10s, so nothing is lost from *before*
+a trigger, which is the half that cannot be reconstructed.
+
+The 52 clips that ran into the ten-minute cap will barely change: continuous motion still merges
+regardless of the tail.
 
 ### Dusk doubles the clip rate across the whole fleet
 
