@@ -11,17 +11,17 @@ Two deliverables:
 
 ## Where things stand — read this first
 
-Last updated **2026-08-19**. Everything below this section is the accumulated detail; this is
-the state of play.
+Last updated **2026-08-20**, after the first overnight soak. Everything below this section is the
+accumulated detail; this is the state of play.
 
-**The git log is the other half of this document.** Each commit message explains why a change
-was made and what it cost to find out, at the same length as the sections below — `git log` is
-worth reading before starting, particularly the RTSP one, which fixed a bug that had been
-silently corrupting recordings.
+**The git log is the other half of this document.** Each commit message explains why a change was
+made and what it cost to find out, at the same length as the sections below — `git log` is worth
+reading before starting. The night of 2026-08-19/20 is thirteen commits and most of them are
+findings rather than features: read them in order and the soak tells its own story.
 
 **Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
-recorder and its CLI (36 files, ~10,100 lines). `CamWatch.Web` is five files, five pages and a
-shared player (~5,200 lines). **Zero NuGet dependencies**, and worth keeping that way.
+recorder and its CLI (37 files, ~10,700 lines). `CamWatch.Web` is five files, five pages and a
+shared player (~5,600 lines). **Zero NuGet dependencies**, and worth keeping that way.
 
 **Working and verified against the live fleet:**
 
@@ -48,11 +48,14 @@ would drift, and the one in the UI would be the one people believed.
 
 **Fleet state right now:**
 
-- Footage root is `V:\CamWatch`. It holds **~360 MB across 36 files** from verification runs —
-  real recordings, safe to delete if unwanted. Eleven of the fourteen cameras have written
-  something; the largest are `.23` (145 MB), `.26` (104 MB) and the two Reolinks that produced
-  the first pixel-triggered clips. Clip sidecars (`*.mp4.json`) and thumbnails (`*.mp4.jpg`) sit
-  beside their clips, so deleting a day folder takes all three.
+- Footage root is `V:\CamWatch`. It holds **88.6 GB across 3,563 files** spanning two day folders,
+  almost all of it from the twelve-hour soak — real recordings of a real property, and the raw
+  material for tuning anything about detection. Clip sidecars (`*.mp4.json`) and thumbnails
+  (`*.mp4.jpg`) sit beside their clips, so deleting a day folder takes all three. Nothing has
+  expired yet: the oldest is one day old against a 30-day policy.
+- **Post-roll is 10s as of 2026-08-20**, down from 30, which puts the shortest possible clip at
+  40s (pre 10 + post 10 + merge 20). That is the first of several levers against the measured
+  189 GB/day; the next run's `measured` panel will say what it bought.
 - **8 of 14 cameras are at a 1.0s keyframe interval.** Six refused: the four Reolinks and
   `.45` silently ignored the write, `.27` clamped to ~1.3s. Those six need their own web UI.
 - **Five cameras are pinned to `motionMode pixel`: the four Reolinks and `.45`.** The other nine
@@ -63,40 +66,51 @@ would drift, and the one in the UI would be the one people believed.
   never applies.
 - **Blue Iris is still running, deliberately** — it is a development asset, not a conflict.
 
-**Next, in the order that makes sense:**
+**Everything on the old next-step list is done**, as of the soak: live video on all fourteen
+cameras, the trigger audit, the clip index and archive, the review page, trigger topics on the
+settings page, and the soak itself. Two items were closed by being disproved rather than built —
+the WebRTC relay (browsers here decode HEVC substreams directly) and the MariaDB clip index (the
+footage tree already is the index). The detail for each is in its own section below.
 
-1. ~~MSE live video for the H.264 cameras.~~ **Done 2026-08-19** — and it covers **six**
-   cameras, not the four expected. See the live-video section.
-2. ~~Motion trigger auto-detection.~~ **Done 2026-08-19** — `auto` now audits the camera's own
-   detector against pixel detection and promotes the observer when the camera is shown to be
-   silent. See "Trigger source selection". What remains of next-step 18 is the ONNX tier.
-3. ~~Clip index + thumbnails.~~ **Done 2026-08-19** - a file-based index beside the footage
-   rather than the planned database, plus an archive browser at `/clips.html`.
-4. ~~Reviewing recorded footage.~~ **Done 2026-08-19** — `/review.html`: a timeline across both
-   tiers, slow motion and slow reverse, frame stepping, a time-of-day clock, and server-rendered
-   frames for the cameras this browser cannot decode, so it covers **all fourteen**. See
-   "Reviewing the footage".
-5. ~~Live video on the eight HEVC cameras.~~ **Done 2026-08-19 — the wall is now video on all
-   fourteen.** See "Live video on every camera" below. It also turned up a latent bug in the
-   recorder's HEVC files, which is the more important half.
-6. ~~Trigger topics and object classes in the settings UI.~~ **Done 2026-08-19** - and the page
-   reads the camera's advertised topic set rather than expecting anyone to type an ONVIF topic
-   from memory. Every admin setting now has a page. See "Trigger topics, read off the camera".
-7. ~~A soak test.~~ **Done overnight 2026-08-19/20** - twelve hours, whole fleet, clean shutdown,
-   nothing leaked. It found five defects and one number that changes how the site must be sized.
-   See "The soak test".
-8. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence
-   rules) to turn "something moved" into "a person moved". `PixelMotionDetector` is the seam it
-   plugs into and `TriggerAudit` is the pattern for deciding whether to believe it.
-9. ~~A WebRTC relay for the HEVC cameras.~~ **Very probably unnecessary now, and still the user's
-   call.** Its whole purpose was to reach browsers that cannot decode HEVC — and the browsers here
-   plainly can, at substream sizes, without any relay, transcode or external process. It is worth
-   reopening only if a real viewing machine on this property turns out to fail; the wall already
-   falls back to stills and remembers, so that failure will be visible rather than silent. This is
-   the last item that would add an external dependency *and* a transcode on the viewing path,
-   which is why it stays a decision rather than a default.
+**What is actually next, in the order that makes sense:**
 
-**Three things to be careful about:**
+1. **Decide the storage policy.** The site writes **189 GB/day** and holds 30 days of clips, which
+   wants 5.4 TB against 1.7 TB free — full in about nine days. Post-roll 30 → 10 was the first
+   lever (~14%). The rest is a choice between shorter clip retention, quietening the two cameras
+   diagnosed below, and the ~2 TB that comes back when Blue Iris retires. **This is a decision, not
+   a task**, and it is now made against a measured number: see "The soak test".
+2. **Two cameras want work in their own web UI, and the soak says exactly what.** `.26` fires its
+   own detector on changes CamWatch's cannot see at all — 35 clips an hour of nothing — so its
+   sensitivity wants lowering. `.23` is watching a parking-deck light dim every 231 seconds, which
+   wants a detection zone that excludes it. Between them they are a large share of the night's
+   storage. Neither is a code change.
+3. **Prove retention deletes.** It has run hundreds of times and correctly found nothing to do,
+   because the oldest footage is a day old. Backdate a tree of day folders and watch it work
+   before trusting it with a real fortnight. It is the last major path with no evidence behind it.
+4. **Another overnight run**, to measure what the post-roll change bought and to give the 6-hour
+   quiet-window verdict something to say. The `measured` panel makes this a comparison rather than
+   an estimate.
+5. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence rules)
+   to turn "something moved" into "a person moved". `PixelMotionDetector` is the seam it plugs
+   into and `TriggerAudit` is the pattern for deciding whether to believe it. The case for it is
+   stronger after the soak: **eight of fourteen cameras cannot be relied on to report their own
+   motion**, so a person/vehicle gate built on camera-side classification would rest on six.
+6. **Partial-frame lighting suppression in `FrameDifferencer`**, if the night rate still bites.
+   Whole-frame changes above 70% are already ignored; `.23`'s light is a *partial*-frame change and
+   slips through. The clips to design it against are on disk now, which is the only honest way to
+   build it — and a person in a white shirt also brightens a region, so it needs designing rather
+   than guessing.
+7. **Finish the time fix.** Unchanged and still real: the host is a working NTP server and the
+   cameras have never been pointed at it.
+
+**How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
+http://127.0.0.1:5087 for all five pages; `dotnet run --project CamWatch.Probe -- run` for the
+recorder. The soak's own measurements are kept in [`soak-2026-08-19/`](soak-2026-08-19/README.md) —
+a sample a minute, the run's log with the routine traffic stripped, and the closing per-camera
+tally — because the storage sizing, the audit's grace period and the Reolink packet flood are all
+argued from numbers in there.
+
+**Four things to be careful about:**
 
 - ~~Nothing has been soak-tested beyond a couple of minutes.~~ **Soaked for twelve hours overnight
   2026-08-19/20 and it held** — clean shutdown, nothing leaked, every camera within one segment of
@@ -124,8 +138,10 @@ would drift, and the one in the UI would be the one people believed.
 **Still true and still unfixed from earlier sessions:** camera clocks are up to 21 years out and
 three cameras are years adrift, which makes multi-angle review impossible today (see "Clock drift
 is real"). The host is now a working NTP server; the cameras have not been pointed at it. `.17`
-is on a trivial default password that travels in URLs, and it is the one camera with real
-person/vehicle classification.
+is on a trivial default password that travels in URLs, it is the one camera with real
+person/vehicle classification, and its ONVIF event service has now refused **every one of ~700
+subscription attempts** across a twelve-hour run. It wants a power cycle before anything else is
+concluded about it.
 
 ## Hard constraints
 
@@ -1173,7 +1189,8 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, self-test passes. Commands:
+`CamWatch.Probe` — builds clean, **83 self-test checks pass**, and has now run twelve hours
+against the whole fleet without leaking anything. Commands:
 
 ```
 Setting up
