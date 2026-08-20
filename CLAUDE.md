@@ -39,7 +39,7 @@ shared player (~5,200 lines). **Zero NuGet dependencies**, and worth keeping tha
 | **Reviewing footage** | **`/review.html`: a day timeline over both tiers, slow motion and slow reverse, frame stepping, a time-of-day clock — and it works on all 14 cameras** |
 | Health | `/health.html` and `config check --wire`; **14 of 14 healthy** |
 | Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls |
-| Self-test | **69 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **72 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -1350,7 +1350,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 69 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 72 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius, the trigger audit's verdicts in both directions, the archive
   listing with and without an index entry, and the continuous timeline's durations and gaps.
@@ -2009,11 +2009,20 @@ which is the truncation case the format already survives.
 
 Two things follow that are worth carrying:
 
-- **The archive's in-progress entries now behave.** A clip still being recorded appears in the
-  listing with no sidecar and a length of zero, because the sidecar is written when it closes.
-  Its thumbnail used to 503 and now renders, and the clip player recovers the real duration from
-  the file. It is still worth distinguishing "recording now" from "abandoned at zero length" in
-  the UI, which the file's write time can answer without opening it.
+- **The archive now says which clips are being recorded.** A clip in progress has no sidecar and
+  a length of zero, because the sidecar is written when it closes — which made it identical in
+  the listing to a clip whose recorder died. `ClipEntry.Recording` separates them from the
+  filesystem alone: **no sidecar plus a write in the last 30 seconds**. The card says
+  `● recording now` instead of `no index entry`, and since clips merge for as long as motion
+  continues — up to ten minutes — that is the state an incident unfolding *right now* is in.
+  Verified live during the soak: two of two hundred cards, exactly the two clips open at that
+  moment.
+- **Fixing the lock created a second bug immediately.** Thumbnails are rendered once and cached
+  beside the clip forever, so an in-progress clip — which previously failed to render at all —
+  would have had a permanent thumbnail taken from a second in, rather than from a trigger
+  position that is not known until the clip closes. A cached picture of the wrong moment is worse
+  than no picture, because nothing ever re-renders it. In-progress clips are therefore rendered
+  every time and never cached, with a 10-second cache header instead of a day.
 - **Test what a second process sees, not just what the writer did.** Everything about this
   recorder was verified by writing files and then reading them afterwards, and the one thing that
   never happened in 150-second runs was reading one *during*.

@@ -39,6 +39,14 @@ public sealed class ClipArchive(ILogger<ClipArchive> log)
     {
         var path = ThumbPathFor(clip);
 
+        // A clip still being recorded is rendered every time and never cached, and that is a
+        // direct consequence of clips becoming readable while open. Before that they simply
+        // failed here; now they succeed, and caching one would freeze the archive's picture of
+        // the incident at whatever was on screen a second in - the trigger position is not known
+        // until the recorder closes the clip and writes its sidecar. A permanent thumbnail of the
+        // wrong moment is worse than no thumbnail, because nothing ever re-renders it.
+        if (clip.Recording) return await RenderAsync(clip, ct);
+
         if (File.Exists(path))
         {
             try { return await File.ReadAllBytesAsync(path, ct); }

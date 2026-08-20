@@ -154,7 +154,7 @@ app.MapGet("/api/clips", (string? camera, string? from, string? to, int limit = 
         {
             c.Id, c.Camera, c.Started, c.Seconds, c.Bytes, c.Frames,
             c.Width, c.Height, c.Codec, c.Trigger, c.TriggerAt,
-            indexed = c.FromSidecar
+            indexed = c.FromSidecar, c.Recording
         }),
         cameras = config.Cameras.Where(c => c.Enabled).Select(c => new { c.Id, c.Name })
     });
@@ -175,8 +175,13 @@ app.MapGet("/api/clips/thumb", async (
         return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
 
     // A clip never changes once closed, so its thumbnail can be cached hard. This is the one
-    // place in the app where that is true - everything else here is live.
-    http.Response.Headers.CacheControl = "private, max-age=86400";
+    // place in the app where that is true - everything else here is live. A clip that is still
+    // recording is the exception to its own rule: it will look different in ten seconds, and it
+    // has no settled trigger position to render from yet.
+    http.Response.Headers.CacheControl = clip.Recording
+        ? "private, max-age=10"
+        : "private, max-age=86400";
+
     return Results.File(jpeg, "image/jpeg");
 });
 
@@ -245,7 +250,7 @@ app.MapGet("/api/continuous", (string camera, string date) =>
         segments = segments.Select(s => new { s.Id, s.Started, s.Seconds, s.Bytes }),
         clips = clips.Select(c => new
         {
-            c.Id, c.Started, c.Seconds, c.TriggerAt, c.Trigger, c.Codec, indexed = c.FromSidecar
+            c.Id, c.Started, c.Seconds, c.TriggerAt, c.Trigger, c.Codec, indexed = c.FromSidecar, c.Recording
         })
     });
 });

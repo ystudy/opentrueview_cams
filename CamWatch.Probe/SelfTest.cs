@@ -648,17 +648,36 @@ public static class SelfTest
                 Codec = "H265"
             });
 
-            // One without, as every clip recorded before this existed will be.
+            // One without, as every clip recorded before this existed will be. Its write time is
+            // pushed back, because "no sidecar" alone no longer says which kind of clip this is:
+            // one written minutes ago and never closed is an abandoned clip, and one written a
+            // second ago is a clip being recorded right now.
             var bare = Path.Combine(dir, $"192_168_20_22-{DateTime.Today:yyyyMMdd}-130000.mp4");
             File.WriteAllBytes(bare, new byte[2048]);
+            File.SetLastWriteTime(bare, DateTime.Now.AddMinutes(-10));
+
+            // And one being written right now: no sidecar yet, touched a moment ago.
+            var live = Path.Combine(dir, $"192_168_20_22-{DateTime.Today:yyyyMMdd}-140000.mp4");
+            File.WriteAllBytes(live, new byte[1024]);
 
             // And a stray file that is not a clip at all.
             File.WriteAllText(Path.Combine(dir, "notes.txt"), "not a clip");
 
             var clips = ClipIndex.Query(config);
 
-            Check("both clips are listed and nothing else is", clips.Count == 2, $"count={clips.Count}");
+            Check("every clip is listed and nothing else is", clips.Count == 3, $"count={clips.Count}");
             Check("newest first", clips[0].Started > clips[1].Started);
+
+            Check("a clip written a moment ago and not yet closed is marked as recording",
+                clips.Single(c => c.Path == live).Recording);
+
+            // The distinction that matters: both have no sidecar and no length, and only one of
+            // them is going to get better on its own.
+            Check("and one left unclosed long ago is not",
+                !clips.Single(c => c.Path == bare).Recording);
+
+            Check("a closed clip is never marked as recording",
+                !clips.Single(c => c.Path == indexed).Recording);
 
             var one = clips.Single(c => c.Path == indexed);
             Check("the sidecar carries what only the recorder knew",

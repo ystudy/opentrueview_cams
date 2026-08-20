@@ -35,6 +35,24 @@ public sealed record ClipEntry
     /// <summary>False when there was no sidecar and this was read off the file itself.</summary>
     [JsonIgnore] public bool FromSidecar { get; init; }
 
+    /// <summary>
+    /// Whether this clip is being written right now.
+    ///
+    /// <para>Answered from the filesystem alone, because the archive is the footage tree and
+    /// nothing else: a clip has no sidecar until it closes, so <b>no sidecar plus a write in the
+    /// last half-minute</b> is a clip in progress. Anything older than that with no sidecar is a
+    /// clip whose recorder died - a different thing entirely, and the two used to be
+    /// indistinguishable in the listing: both show a length of zero, because the length is one of
+    /// the things the sidecar carries.</para>
+    ///
+    /// <para>It matters most exactly when the archive matters most. A clip merges for as long as
+    /// motion continues, up to ten minutes, so an incident unfolding now is a zero-length entry
+    /// for as long as it lasts - and telling someone "this is recording" rather than showing them
+    /// a card that looks broken is the difference between watching it and losing confidence in
+    /// the archive.</para>
+    /// </summary>
+    [JsonIgnore] public bool Recording { get; init; }
+
     [JsonIgnore] public DateTimeOffset Ended => Started + TimeSpan.FromSeconds(Seconds);
 }
 
@@ -220,9 +238,17 @@ public static class ClipIndex
             Id = id,
             Started = stamp,
             Bytes = info.Length,
-            FromSidecar = false
+            FromSidecar = false,
+
+            // Still being written, as against abandoned at zero length. Half a minute is
+            // comfortably longer than the gap between fragments on the slowest camera here - 4 fps
+            // with a 4s keyframe interval - and far shorter than any clip worth calling stale.
+            Recording = DateTimeOffset.Now - new DateTimeOffset(info.LastWriteTime) < RecordingWindow
         };
     }
+
+    /// <summary>How recently a sidecar-less clip must have been written to count as in progress.</summary>
+    private static readonly TimeSpan RecordingWindow = TimeSpan.FromSeconds(30);
 
     private static DateTimeOffset? ParseStamp(string fileName)
     {
