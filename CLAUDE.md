@@ -119,6 +119,9 @@ footage tree already is the index). The detail for each is in its own section be
    clients are broken or read-only, so `config time all --apply` wants a scheduled task to re-seed
    them. See "The clocks, fixed".
 
+**Everything else that has been asked for is in "The backlog" below**, with priorities as the
+site gave them. That list is the product; the seven items above are the next moves.
+
 **How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
 http://127.0.0.1:5087 for all five pages; `dotnet run --project CamWatch.Probe -- run` for the
 recorder. The soak's own measurements are kept in [`soak-2026-08-19/`](soak-2026-08-19/README.md) —
@@ -163,6 +166,127 @@ is on a trivial default password that travels in URLs, it is the one camera with
 person/vehicle classification, and its ONVIF event service has now refused **every one of ~700
 subscription attempts** across a twelve-hour run. It wants a power cycle before anything else is
 concluded about it.
+
+## The backlog
+
+Requested 2026-08-20, priorities as given. This is the product wish-list; the numbered list above
+is what is next *now*. Each item carries a note on the seam it plugs into or the constraint that
+already shapes it, because on this project most of the work in any feature turns out to be
+something already written down somewhere in this file.
+
+### High
+
+**Legal hold: mark a clip undeletable.** Protects footage that matters for a future claim, and it
+is the legitimate exception to the standing rule that holding more than the written policy is a
+discovery problem. Two things make it harder than a flag:
+
+- It has to be honoured by **both** halves of `Retention.Sweep`, and the space pass is the one
+  that matters. Per `retention --drill`, this site fills on day nine and the space pass is the
+  policy actually in force from then on - so a hold that only blocked age expiry would protect
+  nothing here.
+- Retention deletes **whole directories**, which is the property the entire storage design rests
+  on ("expiry is a directory listing, not a walk of every file's timestamp across several
+  terabytes"). One held clip inside a day folder breaks that. The real design decision is whether
+  a held clip *moves* out of the day tree into a `hold/` folder, or whether retention learns a
+  slower per-file path for the days that contain one. Moving it is cheaper and makes the hold
+  visible on disk; it also means the clip stops being where the archive expects it, so
+  `ClipIndex` has to learn about it either way.
+
+**User management.** This is the gate on ever exposing the web app at all: `CamWatch.Web` is bound
+to **loopback deliberately** (next-step 16) precisely because there is no authentication, and it
+edits where footage is written and lists the camera inventory. Nothing about remote access,
+webserver settings or logging-who-did-what can honestly land before it.
+
+Buildable without breaking the zero-NuGet line: cookie authentication is in ASP.NET Core itself and
+`Rfc2898DeriveBytes` is in the framework, so no package is needed. Wants at least viewer /
+operator / admin, because the settings page can change the storage root and enter camera passwords
+and the review page cannot.
+
+### Medium
+
+**Export to MP4 for insurance or the police.** The recorder already writes fragmented MP4 that
+remuxes cleanly, and FFmpeg as a subprocess is permitted (linking is not), so a trim-and-remux
+export is close to free and stays inside the no-transcode rule. Three things it has to get right:
+spanning segment boundaries (`ContinuousIndex` already knows where the gaps are, and a gap must
+never be silently closed up); carrying the evidentiary metadata - camera, wall-clock start and end,
+what triggered it; and deciding what to do for a recipient who cannot decode HEVC, which is ten of
+the fourteen cameras. That last one is the only place a transcode could be justified, and it is a
+decision rather than a detail. Pairs with the legal hold: the export is what gets handed over, the
+hold is what stops the original expiring.
+
+**Record audio.** The Dahua units already return fully populated G.711 `AudioEncoderConfiguration`,
+so audio is live on them whether or not it is recorded. **Off by default and per-camera opt-in** -
+several states are two-party consent and it is a larger legal exposure than video, which is already
+written into the operational cautions. Technically it is a second RTP track through the
+depacketiser and a second track in `Fmp4Writer`'s `moov`/`moof`, which is real work; G.711 itself
+is trivial and carries no codec-licensing question.
+
+**Hardware accelerated decoding.** Worth being precise about where this would pay, because the
+recording path never decodes anything and never should. There are exactly two decoders in the
+system: the pixel motion detector, which runs at 160x90 and costs **0.8% of one core per camera**,
+so hardware acceleration would cost more in setup than it saves; and `FrameServer`, which renders
+runs of frames out of 4K HEVC for review and measures **377 ms for a single frame** at 960 px.
+That second one is the whole of the case.
+
+**Sort the cameras on the wall.** Currently the order is whatever order they are in
+`camwatch.json`, which is the order they were added. Wants a position or group per camera in the
+config so the wall, the review page and the archive all agree - a sort order that lives only in one
+page's JavaScript is a sort order that disagrees with the others.
+
+**Mouse-wheel zoom.** Note the precedent and the conflict: `/review.html` already binds the wheel
+to zooming the *timeline* about the cursor, so wheel-over-video and wheel-over-timeline have to be
+told apart. Worth knowing that zooming a substream tile is close to pointless - five cameras have
+nothing better than 352x240 - so zoom should pull the main stream, which is exactly the trade the
+two-tier design exists to make.
+
+**Server and machine state: CPU, GPU, RAM, disk, connections.** Most of this already exists as
+throwaway code: the soak sampled working set, handles, threads, TCP connections and CPU once a
+minute for twelve hours, and `soak-2026-08-19/` holds both the sampler's output and the shape it
+should take. Disk is already `StorageUsage` and `Retention.FreeBytes`. This is mostly promoting a
+test harness into the product. The connection count is the number worth watching: it is what would
+betray an RTSP session leak, and it is flat at 37 today.
+
+**Server time or camera time on the footage.** Directly on top of the clock work. CamWatch stamps
+every trigger with **our** clock on purpose, because a camera 3,130 days out would ask
+`PreRollBuffer` for a moment it never held - and that stays the default. What changed on 2026-08-20
+is that camera time became usable at all: fourteen of fourteen are now within six seconds. Two
+caveats for the UI: the burnt-in on-screen clock is still an hour behind on most units until
+November, and `ClockReading` already measures per-camera drift, so a viewer showing camera time
+should be able to say how far out that camera was.
+
+### Low
+
+**An event log: logins, camera failures, and what changed.** Depends on user management for the
+half about who did it. The shape is already known from the soak: the useful log is the one with the
+routine traffic stripped out, because twelve hours of healthy operation produced 45 error lines and
+all of them were in the first second.
+
+**Storage usage, graphed.** `StorageUsage.Measure` already walks the tree and returns bytes per
+tier per day, and `retention --drill` already answers "what does this policy cost me in thirty
+days". This is a rendering of numbers that exist rather than new measurement.
+
+**Webserver settings: port, firewall, whether the IP is public.** After user management, not
+before. The public-IP check is a genuinely good idea on this host specifically: it has working
+internet egress, which is why the NTP firewall rule had to be scoped to `192.168.20.0/24` rather
+than left open - an unscoped allow would have turned it into a public NTP reflector.
+
+**Click through to a camera's own web UI.** Cheap, and this fleet needs it more than most: six
+cameras need their encoder set by hand, `.26` needs its sensitivity lowered, `.23` wants a
+detection zone, and the four Reolinks can only have their clocks set in Reolink's own app. One
+caveat with teeth - `.17` hands out URLs with a working credential in them, so a link must be built
+from the host and never from a stored URI. `ProfilePicker.StripCredentials` is the precedent.
+
+**A calendar for finding a moment.** `/review.html` has the day timeline; what is missing is
+navigation *between* days. `ClipIndex` and `ContinuousIndex` already know exactly which days have
+footage and which have gaps, so a calendar that greys out the empty days is reading data that is
+already there.
+
+**Camera stats: bitrate, triggers, fps, resolution, codec, IP, MAC, name.** Most of it is already
+pinned in `camwatch.json` - codec, resolution, frame rate, GOP and bitrate are all recorded per
+profile - and `CameraHealth` measures the ones that matter on the wire rather than trusting ONVIF.
+Two genuinely missing: **MAC address**, which ONVIF's `GetNetworkInterfaces` returns and nothing
+here asks for; and **trigger counts**, which exist at runtime in the run summary and the trigger
+audit but are not persisted anywhere.
 
 ## Hard constraints
 
