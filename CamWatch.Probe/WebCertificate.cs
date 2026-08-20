@@ -186,8 +186,16 @@ public static class WebCertificate
         // indistinguishable from an attack to whoever looks next. So it is logged with the number
         // itself: somebody presented with an unexpected fingerprint can find out here whether this
         // machine made it, and when, and that is the whole question.
-        EventLog.Write(EventLog.CertificateReplaced, Actor.System, Fingerprint(made),
-            $"names {string.Join(", ", wanted)}; good until {made.NotAfter:yyyy-MM-dd}");
+        //
+        // Only for the site's own certificate. Writing one somewhere else is what the self-test
+        // does forty times a run, and the first version of this put all forty into the live
+        // event log at C:\ProgramData - a test writing into the production audit trail, which is
+        // a worse fault than the one it was testing for. A certificate written to another path is
+        // not this site's certificate and does not belong in this site's history.
+        if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(ResolvePath()),
+                StringComparison.OrdinalIgnoreCase))
+            EventLog.Write(EventLog.CertificateReplaced, Actor.System, Fingerprint(made),
+                $"names {string.Join(", ", wanted)}; good until {made.NotAfter:yyyy-MM-dd}");
 
         say?.Invoke($"made a web certificate naming {wanted.Count} name(s), good until {made.NotAfter:yyyy-MM-dd}");
 

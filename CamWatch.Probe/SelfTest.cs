@@ -2188,6 +2188,7 @@ public static class SelfTest
     private static void AnUnreadableCertificateIsReplacedRatherThanFatal()
     {
         var path = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}.pfx");
+        var before = EventLog.Read(days: 1, did: EventLog.CertificateReplaced).Count;
 
         try
         {
@@ -2198,6 +2199,13 @@ public static class SelfTest
 
             using var made = WebCertificate.Ensure(say: null, path: path);
             Check("and one is made in its place", made.HasPrivateKey);
+
+            // Found by running the self-test and then reading the live site's log: every
+            // certificate this file makes was being recorded in C:\ProgramData as though the site
+            // had replaced its own, forty entries per run. A test writing into the production
+            // audit trail is a worse fault than any it was checking for.
+            Check("and making one over here does not write into the site's own event log",
+                EventLog.Read(days: 1, did: EventLog.CertificateReplaced).Count == before);
         }
         finally
         {

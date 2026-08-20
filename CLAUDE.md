@@ -76,7 +76,7 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **Who can sign in** | **viewer / operator / admin — cookie authentication, no new dependency, `users` on the CLI and an accounts panel on the settings page** |
 | **HTTPS** | **`--urls https://...` and the certificate makes itself — fingerprint verified against the live socket, and plain HTTP off loopback is now refused** |
 | **What was done, and by whom** | **`log` and `/log.html` — sign-ins, holds, exports, and every change to the site; a run of refused sign-ins is called out rather than left to be spotted** |
-| Self-test | **285 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **286 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -1627,7 +1627,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **285 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **286 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1671,7 +1671,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <host> [user] [pass]  device info, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    285 checks + pre-roll accuracy table
+dotnet run -- selftest                    286 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP and the RTP clock
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
@@ -1926,7 +1926,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 285 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 286 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -4010,6 +4010,38 @@ by oversight: an administrator can already list every account, so nothing is rev
 usernames* and *somebody is guessing at this person's password*, which are different situations
 with different responses. Verified: `nosuchuser` and `wrongpassword` both appear, and the operator
 who could see neither gets a clean 403 rather than a broken page.
+
+### The first thing it caught was itself
+
+Written up because it is the shape this project keeps meeting and because it was found the only
+way it could have been - by running the tool and then reading the file it writes.
+
+The self-test makes about **forty certificates a run**, each into its own temp path, to pin that
+the fingerprint is stable and that a broken one is replaced. `WebCertificate.Create` logs a
+`certificate-replaced` event, correctly - and it logged to `EventLog.ResolvePath()`, which follows
+the config and therefore pointed at `C:\ProgramData\CamWatch\events.jsonl` no matter where the
+certificate itself was written. So **three self-test runs put 120 entries into the live site's
+audit trail**, every one of them claiming this machine had replaced its own web certificate, each
+with a fingerprint that was never served to anybody.
+
+Three things about it are worth keeping:
+
+- **A test writing into production state is a worse fault than the one it was testing for.** The
+  entries were not merely noise: an unexpected `certificate-replaced` is exactly what somebody
+  investigating a fingerprint mismatch would go looking for, and forty fabricated ones is the
+  worst possible answer to that question.
+- **The fix is a definition rather than a flag.** A certificate written to some other path is not
+  *this site's* certificate, so it has no business in this site's history. `Create` logs only when
+  the path it was given is the resolved one.
+- **The live log is the only place it was visible.** Every check passed, before and after. It was
+  found by running `log` against the real config to see what a day's testing had produced, which
+  is the same move that found the recorder's file lock during the soak: *look at what a second
+  reader sees, not only at what the writer did.*
+
+The 40 entries that existed at that point were deleted, and it is worth being explicit that this
+is not a precedent — every one of them was fabricated by a test in the preceding ten minutes, on a
+site whose log had never held a real event. The file has since been rebuilt from nothing and three
+further self-test runs leave it absent, which is the check now pinned.
 
 ### What it does not do
 
