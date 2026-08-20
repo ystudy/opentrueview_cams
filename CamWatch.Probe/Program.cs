@@ -18,6 +18,7 @@ try
         ["motion", var target, ..] => await MotionAsync(target, SecondsArg(args, 2) ?? 60, args),
         ["config", ..] => await ConfigCommands.RunAsync(args, cts.Token),
         ["run", ..] => await RunCommand.RunAsync(args, cts.Token),
+        ["retention", ..] when args.Contains("--drill") => Drill_(args),
         ["retention", ..] => Retention_(args.Contains("--apply")),
         ["clips", ..] => Clips_(args),
         _ => Usage()
@@ -51,6 +52,7 @@ int Usage()
           run [camera...] [--for secs]         record the configured fleet, supervised, until Ctrl+C
                                                motion clips off the main stream + continuous substream
           retention [--apply]                  show what the retention policy would delete (or do it)
+          retention --drill [days] [--disk gb]  run the policy against a backdated tree and watch it work
           clips [camera] [--days n] [--all]    browse the clip archive, newest first
 
         Inspecting one camera (no config needed)
@@ -159,6 +161,133 @@ int Retention_(bool apply)
                           $"{result.BytesFreed / 1024.0 / 1024 / 1024:0.0} GB.");
 
     return 0;
+}
+
+
+/// <summary>
+/// Runs the real retention policy against a tree of backdated day folders and prints what it
+/// did, day by day.
+///
+/// The policy has never deleted anything on this site - the oldest footage is a day old against
+/// a thirty-day rule - so "it has run hundreds of times without incident" is not evidence of
+/// anything. This is the cheapest honest way to find out, before a real fortnight finds out.
+/// </summary>
+int Drill_(string[] args)
+{
+    var config = CamWatchConfig.Load();
+
+    var days = args.Skip(1)
+                   .Select(a => int.TryParse(a, out var v) ? v : 0)
+                   .FirstOrDefault(v => v > 0);
+
+    if (days == 0) days = config.Storage.RetentionDays + 15;   // far enough past the cutoff to settle
+
+    var diskIndex = Array.IndexOf(args, "--disk");
+    var diskGb = diskIndex >= 0 && diskIndex + 1 < args.Length && double.TryParse(args[diskIndex + 1], out var gb)
+        ? gb
+        : (Retention.FreeBytes(config.Storage.Root) ?? 1000L * 1024 * 1024 * 1024) / 1024.0 / 1024 / 1024;
+
+    var cameras = config.Cameras.Count > 0 ? config.Cameras.Count : 14;
+    var perDay = cameras * (RetentionDrill.ClipsGbPerCameraDay + RetentionDrill.ContinuousGbPerCameraDay);
+
+    Console.WriteLine($"""
+        Retention drill - the real policy against a tree of backdated day folders
+
+          Fleet          {cameras} cameras writing {perDay:0.0} GB/day, as measured by the soak
+          Modelled disk  {diskGb:0} GB, floor {config.Storage.MinFreeGb} GB
+          Policy         clips {config.Storage.RetentionDays} days, continuous {config.Storage.ContinuousRetentionDays} days
+          Simulating     {days} days, one sweep per day
+
+        Footage is written at one byte per megabyte, so both sides of every comparison the sweep
+        makes are scaled alike and this costs a few MB and a second rather than several terabytes.
+
+          date        held        clips  cont  oldest  removed      free
+          ----------  ----------  -----  ----  ------  -------  --------
+        """);
+
+    var floorReported = false;
+    DrillResult? result = null;
+
+    try
+    {
+        result = RetentionDrill.Run(config, days, diskGb, onDay: day =>
+        {
+            Console.WriteLine($"  {day.Date:yyyy-MM-dd}  {Gb(day.BytesHeld),7:0.0} GB  " +
+                              $"{day.ClipDays,5}  {day.ContinuousDays,4}  {day.OldestAgeDays,5}d  " +
+                              $"{day.Removed,7}  {Gb(day.FreeBytes),5:0} GB");
+
+            foreach (var note in day.Notes)
+            {
+                var floor = note.Contains("free-space floor");
+
+                // The floor note repeats every day once the volume is full, and forty copies of
+                // it would bury the table it is annotating. Say it the day it starts.
+                if (floor && floorReported) continue;
+                if (!floor && !note.Contains("could not delete")) continue;
+
+                floorReported |= floor;
+                Console.WriteLine($"              ! {note}");
+            }
+        });
+
+        var last = result.Days[^1];
+        var settled = result.SteadyFrom;
+
+        Console.WriteLine();
+        Console.WriteLine($"  Oldest footage held   {last.OldestAgeDays} days, against a {config.Storage.RetentionDays}-day clip policy");
+        Console.WriteLine($"  Clip days held        {last.ClipDays}");
+        Console.WriteLine($"  Continuous days held  {last.ContinuousDays}, against {config.Storage.ContinuousRetentionDays}");
+
+        if (settled is not null && settled.Date != last.Date)
+            Console.WriteLine($"  Stopped growing on    {settled.Date:yyyy-MM-dd}, and held there for the rest of the run");
+
+        Console.WriteLine();
+
+        if (result.FirstSqueeze is { } squeeze)
+        {
+            var day = (squeeze.Date - result.Days[0].Date).Days + 1;
+
+            Console.WriteLine($"""
+                  The volume ran out on day {day} of {days} and the space pass took over: continuous
+                  footage first, oldest first, never today. That is retention failing safe rather
+                  than retention working - what it deletes from there on has not expired.
+
+                  So the policy in force is {last.ClipDays} days of clips and {last.ContinuousDays} of continuous, against the
+                  {config.Storage.RetentionDays} and {config.Storage.ContinuousRetentionDays} written down. The substream tier goes first and goes almost
+                  entirely: it is the expendable one by design, but a safety net that survives a
+                  day is not much of a safety net. Shorten the written retention to something
+                  that fits, quieten whatever is triggering, or find the space.
+                """);
+
+            // What would fit, from the same measured rate the drill is writing at. The whole
+            // difficulty of this decision has been that it was made against a ceiling nobody
+            // reaches and a floor everyone exceeds; a number is more use than either.
+            var clipRate = cameras * RetentionDrill.ClipsGbPerCameraDay;
+            var contRate = cameras * RetentionDrill.ContinuousGbPerCameraDay;
+            var budget = diskGb - config.Storage.MinFreeGb - contRate * config.Storage.ContinuousRetentionDays;
+            var fits = (int)Math.Floor(budget / clipRate);
+
+            Console.WriteLine(fits >= 1
+                ? $"\n  {fits} days of clips alongside the {config.Storage.ContinuousRetentionDays} of continuous would fit this volume with " +
+                  $"nothing\n  deleted early. Re-run with --disk to price a bigger one."
+                : $"\n  {config.Storage.ContinuousRetentionDays} days of continuous alone wants {contRate * config.Storage.ContinuousRetentionDays:0} GB of a {diskGb:0} GB volume, so the " +
+                  $"clip\n  policy has nowhere to go. The substream retention is what has to move first.");
+        }
+        else
+        {
+            Console.WriteLine($"  The policy fits: {Gb(last.BytesHeld):0} GB held at steady state, " +
+                              $"{Gb(last.FreeBytes):0} GB still free.");
+        }
+
+        return 0;
+    }
+    finally
+    {
+        if (result is not null)
+            try { Directory.Delete(result.Root, recursive: true); } catch { }
+    }
+
+    static double Gb(long bytes) => bytes / 1024.0 / 1024 / 1024;
 }
 
 int? SecondsArg(string[] a, int index) =>

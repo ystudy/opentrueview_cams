@@ -40,7 +40,8 @@ shared player (~5,600 lines). **Zero NuGet dependencies**, and worth keeping tha
 | Health | `/health.html` and `config check --wire`; **14 of 14 healthy** |
 | Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls, trigger topics - and the **measured** GB/day beside the predicted one |
 | **Soaked** | **12 hours, whole fleet, 2026-08-19/20: clean shutdown, nothing leaked, 1,523 clips and 2,004 segments, 88.6 GB** |
-| Self-test | **83 checks, all passing** — `dotnet run -- selftest` |
+| **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass** |
+| Self-test | **95 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -74,19 +75,25 @@ footage tree already is the index). The detail for each is in its own section be
 
 **What is actually next, in the order that makes sense:**
 
-1. **Decide the storage policy.** The site writes **189 GB/day** and holds 30 days of clips, which
-   wants 5.4 TB against 1.7 TB free — full in about nine days. Post-roll 30 → 10 was the first
-   lever (~14%). The rest is a choice between shorter clip retention, quietening the two cameras
-   diagnosed below, and the ~2 TB that comes back when Blue Iris retires. **This is a decision, not
-   a task**, and it is now made against a measured number: see "The soak test".
+1. **Decide the storage policy, and the drill has now priced it in days.** The site writes
+   **180-189 GB/day** and holds 30 days of clips, which wants 5.4 TB against 1.7 TB free.
+   `retention --drill` runs the real policy against backdated folders rather than arguing it from
+   arithmetic: **the volume fills on day nine**, the space pass takes over, and the policy in
+   force becomes **11 days of clips and 1 day of continuous**. Retiring Blue Iris does not fix
+   it - on the whole 3.6 TB it fills on day 21 and settles at 23 days, still with a one-day
+   safety net. **What fits at the measured rate is 8 days of clips today, 20 after Blue Iris
+   retires.** Still a decision, not a task, but now one with numbers on both sides. See
+   "Retention, finally exercised".
 2. **Two cameras want work in their own web UI, and the soak says exactly what.** `.26` fires its
    own detector on changes CamWatch's cannot see at all — 35 clips an hour of nothing — so its
    sensitivity wants lowering. `.23` is watching a parking-deck light dim every 231 seconds, which
    wants a detection zone that excludes it. Between them they are a large share of the night's
    storage. Neither is a code change.
-3. **Prove retention deletes.** It has run hundreds of times and correctly found nothing to do,
-   because the oldest footage is a day old. Backdate a tree of day folders and watch it work
-   before trusting it with a real fortnight. It is the last major path with no evidence behind it.
+3. ~~Prove retention deletes.~~ **Done 2026-08-20** as `retention --drill`, and it found a real
+   bug on the way: a dry run under space pressure named one folder and stopped, so the command
+   whose entire job is to say what a delete would cost was understating it. The space pass - the
+   half that deletes footage which has *not* expired - had never run anywhere, and is now pinned
+   four ways by the self-test. See "Retention, finally exercised".
 4. **Another overnight run**, to measure what the post-roll change bought and to give the 6-hour
    quiet-window verdict something to say. The `measured` panel makes this a comparison rather than
    an estimate.
@@ -114,16 +121,19 @@ argued from numbers in there.
 
 - ~~Nothing has been soak-tested beyond a couple of minutes.~~ **Soaked for twelve hours overnight
   2026-08-19/20 and it held** — clean shutdown, nothing leaked, every camera within one segment of
-  perfect rotation, 45 error lines in the whole run and all of them in the first second. What is
-  still untested is **retention actually deleting something**: the policy is 30 and 14 days and
-  the oldest footage on disk is one day old, so the sweep has run 12 times and correctly found
-  nothing to do. That path stays unexercised until either the fleet runs for a fortnight or
-  someone tests it against a tree of backdated folders.
+  perfect rotation, 45 error lines in the whole run and all of them in the first second.
+  ~~What is still untested is retention actually deleting something.~~ **Exercised 2026-08-20**
+  against a tree of backdated day folders - both clocks, and the space pass that had never run
+  anywhere - and it found a bug in the dry run while it was there. See "Retention, finally
+  exercised". What no drill can cover is retention deleting *this site's own* footage, and only
+  a fortnight of running provides that.
 - **The site does not have room for its own retention policy.** Measured at **189 GB/day**, the
   configured 30 days of clips wants **5.4 TB** against 1.7 TB free — full in about 9 days. See
   "The soak test"; this is a policy decision, not a bug, and it is now made against a measured
   number rather than a ceiling. **First lever pulled 2026-08-20: post-roll 30s → 10s** (see
-  below). The rest of the gap is still open.
+  below), and `retention --drill` has since put the whole thing beyond argument: it fills on
+  day nine, the space pass takes over, and what the site actually holds from then on is 11 days
+  of clips and 1 of continuous. See "Retention, finally exercised".
 - **Reolink cameras leak RTSP sessions continuously, and it corrupts anything that does not defend
   against it.** Not only on reconnect, as first written up: `cam-32` pushed **15.7 million foreign
   RTP packets** down one twelve-hour session during the soak, about 364 a second, start to finish.
@@ -1189,7 +1199,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **83 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **95 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1207,6 +1217,7 @@ dotnet run -- config check [cam] [--wire]  validate, then actually connect to ev
 Recording
 dotnet run -- run [cam...] [--for secs]    record the fleet: motion clips + continuous substream
 dotnet run -- retention [--apply]          what the retention policy would delete
+dotnet run -- retention --drill [days]     run the policy against a backdated tree and watch it work
 dotnet run -- clips [cam] [--days n]       browse the clip archive, newest first
 
 Inspecting one camera (no config needed)
@@ -1408,6 +1419,11 @@ argv, which is world-readable in the process list.
 - `ClipIndex.cs` — the archive, read from the footage tree: a sidecar per clip where one exists
   and a reconstruction from the file where it does not. Also the only place a clip id from a URL
   is turned into a path, so the traversal guard lives here and is pinned by the self-test.
+- `RetentionDrill.cs` - a tree of backdated day folders shaped like the real fleet, swept once
+  per simulated day by the real `Retention.Sweep`. Footage is written at one byte per megabyte,
+  so forty-five days of operation costs a few MB and a second. It is the only evidence retention
+  has ever had, and the sweep takes an injectable clock and free-space probe so that the space
+  pass - the half that deletes footage which has not expired - can be watched at all.
 - `StorageUsage.cs` — what the footage has actually cost, walked off the tree: bytes per tier per
   day, and a rate expressed per 24 hours of *recording* rather than per calendar day. Shared by
   `config check` and the settings page. See "So the storage figures are now measured".
@@ -1415,10 +1431,11 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 83 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 95 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
-  retention's blast radius, the trigger audit's verdicts in both directions, the archive
-  listing with and without an index entry, and the continuous timeline's durations and gaps.
+  retention's blast radius and its space pass in all four of its judgements, the trigger audit's
+  verdicts in both directions, the archive listing with and without an index entry, and the
+  continuous timeline's durations and gaps.
 
 `CamWatch.Web` is five files plus five pages, and it project-references the recorder so there is
 one implementation of everything, never two:
@@ -2380,6 +2397,103 @@ lighting change like `.23`'s. A test for "the brightness of a region moved witho
 moving" would catch both. It needs care — a person in a white shirt walking into frame also
 changes brightness over a region — so it wants designing against these clips rather than guessing,
 and the clips are now on disk to design against.
+
+## Retention, finally exercised
+
+Built 2026-08-20, and it closes the last major path in this project with no evidence behind it.
+Retention had run **hundreds of times against the live fleet and correctly found nothing to do
+every single time**, because the oldest footage on disk is a day old against a thirty-day policy.
+"It has never thrown" is not the same as "it works", and it is destructive in both directions: a
+sweep that deletes a day early destroys evidence, and one that deletes nothing fills the volume
+and stops the recorder.
+
+```
+retention --drill [days] [--disk gb]
+```
+
+`RetentionDrill` builds a tree of backdated day folders shaped like the real fleet - four clips
+with a sidecar and a thumbnail beside each, a `continuous` subfolder of segments, one folder per
+camera per day - and runs the **real** `Retention.Sweep` across it once per simulated day,
+advancing the clock. Forty-five days of operation in about a second.
+
+**Footage is written at one byte per megabyte.** Proving that a 5.4 TB policy does not fit a
+1.7 TB volume by writing 5.4 TB of zeroes is a test nobody runs twice, and the sweep does not care
+how big a file is: it compares folder sizes to each other and to a floor. Both sides of every
+comparison are scaled alike, so the ordering and the arithmetic are the ones the real fleet would
+produce. The free-space probe scales back up before answering, so the floor the sweep reads out of
+the config is the site's genuine `minFreeGb` in real gigabytes and not a model of one.
+
+**The first run of the drill was wrong by four times, and the reason is worth keeping.** Clip
+files were scaled and their sidecars and thumbnails were not, so 9 KB of thumbnail became 9 GB of
+model footage and the fleet appeared to write 706 GB/day instead of 180. It filled the volume on
+day three and looked entirely plausible doing it. **In a scaled model, everything scales or the
+model is about the thing you forgot.** The fix is also the honest answer: at one byte per
+megabyte a thumbnail rounds to nothing, which is exactly what the soak measured - 54 KB of
+thumbnails against 88.6 GB of footage.
+
+### What it took to make retention testable at all
+
+`Retention.Sweep` now takes a `SweepEnvironment` - a clock and a free-space probe - defaulting to
+the real ones. Age expiry was always testable by backdating a folder name. **The space pass was
+not, and it is the half that deletes footage which has not expired.** It only runs on a volume
+that is genuinely nearly full, so short of filling a real disk there was no way to watch any of
+its four judgements happen. All four are now pinned by the self-test, which is **95 checks**:
+
+| Judgement | Why it is the one that matters |
+|---|---|
+| The substream tier goes before any evidence | A day when nothing happened is worth less than the clips that recorded one |
+| Oldest first | The least-bad thing to lose |
+| **Today is never a candidate** | Deleting what is being written turns a full disk into a lost incident |
+| It stops the moment the floor is met | A sweep that keeps tidying past the point of need is deleting evidence for nothing |
+
+**A real bug fell out of making it drivable: a dry run under space pressure named one folder and
+stopped.** The loop broke after the first victim because nothing had actually been freed, so the
+condition could never change - correct as far as termination goes, and it meant `retention`
+answered *"what would this cost me"* with the first folder and none of the rest. **A destructive
+plan that understates itself is the wrong way round.** The dry run now carries its own running
+total of what it has decided to delete, and reports the whole plan.
+
+That total goes *through* the free-space probe rather than being added to its answer afterwards,
+which is not fussiness: a probe that models a volume rather than reading one measures footage in
+its own units, and a notional figure added on the far side of that conversion is a unit mismatch
+nothing would ever report. It was wrong that way for one build and every check still passed.
+
+### What the drill says about this site, and it is worse than the estimate
+
+Run against the real config - 14 cameras, the soak's measured 180 GB/day, `V:` with 1,668 GB free:
+
+```
+  date        held        clips  cont  oldest  removed      free
+  2026-07-15   1623.5 GB      9     9      8d        0     45 GB
+  2026-07-16   1648.3 GB     10     2      9d      113     20 GB
+              ! 113 further folder(s) removed to stay above the 20 GB free-space floor
+  2026-07-17   1641.9 GB     11     1     10d       40     27 GB
+  ...          unchanged for the remaining 34 days
+```
+
+**The volume fills on day nine and the space pass runs every day for ever after.** That figure was
+predicted independently in these notes from the soak's arithmetic - "full in about nine days" -
+and the drill reaches it by actually deleting folders, which is as close to corroboration as this
+project gets.
+
+**The policy in force becomes 11 days of clips and 1 day of continuous, against the 30 and 14
+written down.** Two things follow that the estimate never showed:
+
+- **The safety net is not degraded, it is gone.** The space pass sheds continuous footage first
+  regardless of age - correct, and by design - but under sustained pressure that means the tier
+  collapses to today and stays there. Fourteen days of substream retention becomes one. It is
+  worth deciding on purpose rather than discovering.
+- **Retiring Blue Iris is not enough.** Re-run against the whole 3.6 TB volume and it still fills,
+  on day 21, settling at 23 days of clips and the same single day of continuous.
+
+So the drill closes with what *would* fit at the measured rate: **8 days of clips today, 20 after
+Blue Iris retires**, alongside the configured 14 of continuous, with nothing deleted early. That
+is the decision next-step 1 has been waiting on, now stated in days rather than in terabytes.
+
+**And the fencepost is deliberate.** A thirty-day policy holds **31 dated folders**, because a
+folder dated exactly thirty days ago contains footage between 30 and 31 days old; expiring it that
+morning would bin evidence a few hours early. Retention errs by under a day in the direction that
+can be undone.
 
 ## Operational cautions
 

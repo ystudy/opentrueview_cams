@@ -5,6 +5,34 @@ namespace CamWatch.Probe;
 public sealed record SweepResult(int DirectoriesRemoved, long BytesFreed, List<string> Notes);
 
 /// <summary>
+/// The two facts a sweep needs from outside itself: what day it is, and how much room is left
+/// on the volume. Both are injectable, and the reason is the space pass.
+///
+/// Age expiry can be exercised by backdating a folder name. The space pass cannot - it only
+/// runs on a volume that is genuinely close to full, and it is the half of retention that
+/// deletes footage which has <i>not</i> expired. Until this existed there was no way to watch
+/// it work short of filling a real disk, so on this site it had run hundreds of times and
+/// never once had anything to do. An untested destructive path is not one to trust with a
+/// fortnight of evidence.
+/// </summary>
+public sealed record SweepEnvironment(Func<DateTime> Today, Func<string, long, long?> FreeBytes)
+{
+    /// <summary>
+    /// The real clock and the real volume. What every caller outside a drill uses.
+    ///
+    /// The second argument is what the sweep has decided to delete but has not deleted, which is
+    /// only ever non-zero on a dry run. It goes through the probe rather than being added to its
+    /// answer afterwards, because a probe that models a volume rather than reading one measures
+    /// footage in its own units - and a notional figure added on the far side of that conversion
+    /// is a unit mismatch nothing would report.
+    /// </summary>
+    public static readonly SweepEnvironment Real = new(
+        () => DateTime.Today,
+        (path, notionallyFreed) => Retention.FreeBytes(path) is { } free ? free + notionallyFreed : null);
+}
+
+
+/// <summary>
 /// Deletes old footage, on two rules that have to coexist:
 ///
 /// <list type="number">
@@ -29,18 +57,21 @@ public static class Retention
     /// A retention sweep that can be talked into deleting an arbitrary path is a much worse
     /// bug than one that occasionally leaves a folder behind.
     /// </summary>
-    public static SweepResult Sweep(CamWatchConfig config, bool dryRun = false)
+    public static SweepResult Sweep(CamWatchConfig config, bool dryRun = false, SweepEnvironment? env = null)
     {
+        env ??= SweepEnvironment.Real;
+
         var notes = new List<string>();
         var root = Path.GetFullPath(config.Storage.Root);
+        var today = env.Today();
 
         if (!Directory.Exists(root))
             return new SweepResult(0, 0, [$"storage root {root} does not exist yet"]);
 
         var folders = Enumerate(root, config).OrderBy(f => f.Date).ToList();
 
-        var clipCutoff = DateTime.Today.AddDays(-config.Storage.RetentionDays);
-        var continuousCutoff = DateTime.Today.AddDays(-config.Storage.ContinuousRetentionDays);
+        var clipCutoff = today.AddDays(-config.Storage.RetentionDays);
+        var continuousCutoff = today.AddDays(-config.Storage.ContinuousRetentionDays);
 
         var removed = 0;
         long freed = 0;
@@ -83,9 +114,19 @@ public static class Retention
         var floorBytes = config.Storage.MinFreeGb * 1024L * 1024 * 1024;
         var overAge = removed;
 
-        while (FreeBytes(root) is { } free && free < floorBytes)
+        // A real delete moves the volume's own free-space figure, so the loop re-reads it and
+        // stops the moment the floor is met. A dry run frees nothing, so it has to carry its own
+        // running total instead - otherwise the question "what would this cost me" is answered
+        // with the first folder and none of the rest, and a destructive plan that understates
+        // itself is the wrong way round.
+        long wouldFree = 0;
+
+        while (true)
         {
-            var victim = folders.Where(f => f.Date < DateTime.Today)
+            if (env.FreeBytes(root, dryRun ? wouldFree : 0) is not { } free) break;
+            if (free >= floorBytes) break;
+
+            var victim = folders.Where(f => f.Date < today)
                              .OrderByDescending(f => f.IsContinuous)   // substream first
                              .ThenBy(f => f.Date)                      // then oldest
                              .FirstOrDefault();
@@ -106,8 +147,7 @@ public static class Retention
 
             removed++;
             freed += victim.Bytes;
-
-            if (dryRun) break;   // nothing was actually freed, so the loop would never end
+            wouldFree += victim.Bytes;
         }
 
         if (removed > overAge)

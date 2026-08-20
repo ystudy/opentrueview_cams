@@ -55,8 +55,13 @@ public static class SelfTest
         ConfigSurvivesARoundTrip();
         OverridesBeatDefaultsAndDefaultsBeatNothing();
         SecretsRoundTrip();
+
+        Console.WriteLine("\n== Retention ==\n");
+
         RetentionOnlyTouchesDatedCameraFolders();
         ContinuousExpiresBeforeClips();
+        TheSpacePassShedsTheSubstreamTierFirst();
+        AFortnightOfOperationSettlesAtTheWrittenPolicy();
 
         Console.WriteLine("\n== Clip archive ==\n");
 
@@ -1009,6 +1014,146 @@ public static class SelfTest
         finally
         {
             try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+
+    /// <summary>
+    /// The space pass, which until now had never run anywhere. Age expiry can be exercised by
+    /// backdating a folder name; this half only fires on a volume that is genuinely nearly full,
+    /// and it is the half that deletes footage which has <i>not</i> expired. Everything it does
+    /// is a judgement about what is least bad to lose, so all four judgements are pinned here:
+    /// the substream tier goes before the evidence, the oldest goes before the newest, today is
+    /// never a candidate, and it stops the moment the floor is met rather than tidying onwards.
+    ///
+    /// One byte of file stands for one gigabyte of footage, so the floor the sweep reads out of
+    /// the config is the real <c>minFreeGb</c> and the arithmetic is the fleet's.
+    /// </summary>
+    private static void TheSpacePassShedsTheSubstreamTierFirst()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new CamWatchConfig
+            {
+                // Nothing here is anywhere near expiry: every folder is inside both windows, so
+                // anything deleted was deleted for space and for no other reason.
+                Storage = new StorageOptions
+                {
+                    Root = root, RetentionDays = 30, ContinuousRetentionDays = 14, MinFreeGb = 20
+                },
+                Cameras = { new CameraConfig { Id = "cam-22", Host = "192.168.20.22" } }
+            };
+
+            string Clips(int daysAgo) =>
+                Path.Combine(root, "cam-22", DateTime.Today.AddDays(-daysAgo).ToString("yyyy-MM-dd"));
+
+            string Continuous(int daysAgo) => Path.Combine(Clips(daysAgo), CamWatchConfig.ContinuousFolder);
+
+            foreach (var daysAgo in new[] { 0, 1, 2 })
+            {
+                Directory.CreateDirectory(Continuous(daysAgo));
+                File.WriteAllBytes(Path.Combine(Clips(daysAgo), "clip.mp4"), new byte[10]);
+                File.WriteAllBytes(Path.Combine(Continuous(daysAgo), "cont.mp4"), new byte[5]);
+            }
+
+            // 50 GB of volume against 45 GB written, so it opens 15 GB under the 20 GB floor.
+            const long Gb = 1024L * 1024 * 1024;
+            var env = new SweepEnvironment(
+                () => DateTime.Today,
+                (_, notionallyFreed) =>
+                    (50 - (RetentionDrill.DirectoryBytes(root) - notionallyFreed)) * Gb);
+
+            var plan = Retention.Sweep(config, dryRun: true, env);
+
+            Check("a dry run under space pressure costs the whole plan, not the first folder",
+                plan.Notes.Count(n => n.StartsWith("would delete")) == 3,
+                $"{plan.Notes.Count(n => n.StartsWith("would delete"))} folder(s) named");
+
+            Check("and a dry run deletes nothing", Directory.Exists(Clips(2)));
+
+            var result = Retention.Sweep(config, dryRun: false, env);
+
+            Check("the substream tier is shed before any evidence",
+                !Directory.Exists(Continuous(1)) && Directory.Exists(Clips(1))
+                    && File.Exists(Path.Combine(Clips(1), "clip.mp4")));
+
+            Check("the oldest day goes first when clips have to go at all",
+                !Directory.Exists(Clips(2)));
+
+            Check("today is never a candidate, however full the volume",
+                Directory.Exists(Clips(0)) && Directory.Exists(Continuous(0)));
+
+            Check("it stops at the floor rather than carrying on tidying",
+                RetentionDrill.DirectoryBytes(root) == 25 && result.DirectoriesRemoved == 3,
+                $"{result.DirectoriesRemoved} removed, {RetentionDrill.DirectoryBytes(root)} GB held");
+
+            Check("and it says the floor is what drove it",
+                result.Notes.Any(n => n.Contains("free-space floor")));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// A fortnight of operation, run for real against backdated folders. The policy has never
+    /// deleted anything on this site, so the only thing that had ever been established about it
+    /// is that it does not throw. What matters is that the tree stops growing at the written
+    /// policy and then stays there, day after day, rather than creeping or collapsing.
+    /// </summary>
+    private static void AFortnightOfOperationSettlesAtTheWrittenPolicy()
+    {
+        var config = new CamWatchConfig
+        {
+            Storage = new StorageOptions
+            {
+                Root = "unused - the drill supplies its own",
+                RetentionDays = 7,
+                ContinuousRetentionDays = 3,
+                MinFreeGb = 0
+            },
+            Cameras =
+            {
+                new CameraConfig { Id = "cam-22", Host = "192.168.20.22" },
+                new CameraConfig { Id = "cam-26", Host = "192.168.20.26" }
+            }
+        };
+
+        // Room to spare, so nothing here is the space pass - this is the age clock alone.
+        var drill = RetentionDrill.Run(config, days: 20, diskGb: 100_000);
+
+        try
+        {
+            var last = drill.Days[^1];
+
+            // Eight dates for a seven-day policy, and that fencepost is deliberate. A folder
+            // dated exactly seven days ago holds footage between seven and eight days old;
+            // deleting it on the seventh day would bin evidence a few hours early, which is the
+            // failure that cannot be undone. It expires the following day instead.
+            Check("the tree settles at the written clip policy",
+                last.ClipDays == config.Storage.RetentionDays + 1,
+                $"{last.ClipDays} day(s) held");
+
+            Check("and at the written continuous policy, separately",
+                last.ContinuousDays == config.Storage.ContinuousRetentionDays + 1,
+                $"{last.ContinuousDays} day(s) held");
+
+            Check("nothing older than the policy survives twenty days of sweeping",
+                last.OldestAgeDays == config.Storage.RetentionDays,
+                $"oldest is {last.OldestAgeDays} days");
+
+            Check("it settles rather than creeping",
+                drill.SteadyFrom is { } s && (last.Date - s.Date).TotalDays >= 10,
+                drill.SteadyFrom is null ? "never settled" : $"settled {drill.SteadyFrom.Date:yyyy-MM-dd}");
+
+            Check("and with room to spare the space pass never fires", !drill.SpacePassFired);
+        }
+        finally
+        {
+            try { Directory.Delete(drill.Root, recursive: true); } catch { }
         }
     }
 
