@@ -34,6 +34,7 @@ public static class ConfigCommands
             "rescan" => await RescanAsync(Opt(rest, 2) ?? "all", ct),
             "tune" => await TuneAsync(Opt(rest, 2) ?? "all", flags, ct),
             "check" => await CheckAsync(Opt(rest, 2), flags, ct),
+            "time" => await TimeAsync(Opt(rest, 2) ?? "all", flags, ct),
             var other => Unknown(other)
         };
     }
@@ -64,6 +65,10 @@ public static class ConfigCommands
                                                 confirm on the wire afterwards)
           config check [camera] [--wire]         validate the file, then actually connect
                                                 --wire also measures keyframes on the stream itself
+          config time [camera|all] [--apply]    read every camera's clock; point them at an NTP
+                                                server  [--server host] [--tz POSIX-TZ]
+                                                --manual sets the clock by hand instead, for
+                                                cameras whose own NTP client is broken
         """);
 
     // ------------------------------------------------------------------ init / path
@@ -559,6 +564,9 @@ public static class ConfigCommands
             case "motionthreshold":
                 updated = cam with { Tuning = tuning with { MotionThreshold = clear ? null : Dbl(value) } }; break;
 
+            case "clockmanual":
+                updated = cam with { ClockManual = clear ? null : Bool(value) }; break;
+
             case "objectclasses":
                 updated = cam with
                 {
@@ -683,6 +691,180 @@ public static class ConfigCommands
     ///
     /// Defaults to a dry run, because this changes the cameras and not just our own file.
     /// </summary>
+
+    // ------------------------------------------------------------------ time
+
+    /// <summary>
+    /// Reads every camera's clock, and optionally points them all at an NTP server this host has
+    /// just been shown to answer on.
+    ///
+    /// The survey that motivated it is in CLAUDE.md: three cameras years out, and two that were
+    /// merely wrong sitting 93 minutes apart, which makes an incident recorded on both
+    /// unreconstructable. Dry run by default, because it changes the cameras and not our own file.
+    /// </summary>
+    private static async Task<int> TimeAsync(string which, Flags flags, CancellationToken ct)
+    {
+        var config = CamWatchConfig.Load();
+
+        var targets = which.Equals("all", StringComparison.OrdinalIgnoreCase)
+            ? config.Cameras.Where(c => c.Enabled).ToList()
+            : config.Find(which) is { } one ? [one] : [];
+
+        if (targets.Count == 0) return NotFound(config, which);
+
+        var apply = flags.Has("apply");
+        var manual = flags.Has("manual");
+        var zone = flags.Value("tz") ?? CameraClock.PosixTimeZone(TimeZoneInfo.Local);
+        var server = flags.Value("server")
+                  ?? CameraClock.LocalAddressFacing(targets[0].Host)
+                  ?? "";
+
+        Console.WriteLine($"Host clock     {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
+        Console.WriteLine($"Timezone       {TimeZoneInfo.Local.Id} -> {zone}");
+
+        // Checked before anything is written, because a camera cannot tell you its time source is
+        // unreachable - it stays wrong and says nothing. Two cameras on this fleet have been in
+        // NTP mode and 74 seconds out for as long as anyone has looked, which is what that
+        // failure looks like from the outside.
+        if (server is { Length: > 0 } && !manual)
+        {
+            var answer = await CameraClock.ProbeNtpAsync(server, ct: ct);
+
+            Console.WriteLine(answer is { } offset
+                ? $"NTP server     {server} answered, {offset.TotalSeconds:+0.000;-0.000} s from this host"
+                : $"NTP server     {server} did NOT answer on UDP/123");
+
+            if (answer is null && apply)
+            {
+                Console.Error.WriteLine("""
+
+                    Refusing to point cameras at a time server that is not answering. On Windows
+                    client SKUs the NTP server provider ships disabled and there is no inbound
+                    UDP/123 rule, so both need setting - from an elevated prompt:
+
+                      reg add HKLM\SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\NtpServer /v Enabled /t REG_DWORD /d 1 /f
+                      reg add HKLM\SYSTEM\CurrentControlSet\Services\W32Time\Config /v AnnounceFlags /t REG_DWORD /d 5 /f
+                      net stop w32time && net start w32time
+                      netsh advfirewall firewall add rule name="NTP for cameras" dir=in action=allow protocol=UDP localport=123 remoteip=192.168.20.0/24
+
+                    Scope the firewall rule to the camera subnet. This host has working internet
+                    egress, so an unscoped UDP/123 allow turns it into a public NTP reflector.
+
+                    Pass --server <host> to use a different time source.
+                    """);
+                return 1;
+            }
+        }
+
+        Console.WriteLine(apply
+            ? manual
+                ? $"\nSetting the clock by hand on {targets.Count} camera(s), leaving them in Manual:\n"
+                : $"\nPointing {targets.Count} camera(s) at {server}:\n"
+            : "\nDry run - nothing will be changed. Add --apply to write.\n");
+
+        Console.WriteLine("  camera    host             mode     UTC drift    on its face  timezone");
+        Console.WriteLine("  --------  ---------------  -------  -----------  -----------  ------------------");
+
+        var dst = flags.Value("dst") switch
+        {
+            "on" or "true" => true,
+            "off" or "false" => false,
+            _ => (bool?)null
+        };
+
+        var request = new ClockRequest
+        {
+            NtpServer = server, TimeZone = zone, Apply = apply,
+            DaylightSavings = dst, Manual = manual
+        };
+
+        var applied = 0;
+        var ignored = 0;
+        var unreadable = 0;
+        var adrift = 0;
+
+        foreach (var cam in targets)
+        {
+            var report = await CameraClock.ApplyAsync(config, cam, request, ct);
+            var before = report.Before;
+
+            Console.WriteLine($"  {cam.Id,-8}  {cam.Host,-15}  {before.Mode,-7}  {before.DriftText,-11}  " +
+                              $"{LocalText(before),-11}  {Short(before.TimeZone)}");
+
+            if (!before.Reachable) unreadable++;
+            else if (!before.Aligned) adrift++;
+
+            foreach (var step in report.Plan) Console.WriteLine($"         {step}");
+
+            switch (report.Outcome)
+            {
+                case ClockOutcome.Applied:
+                    applied++;
+                    Console.WriteLine($"    ok   now {report.After.Mode}, TZ {report.After.TimeZone ?? "unset"}");
+                    break;
+
+                case ClockOutcome.Ignored:
+                    ignored++;
+                    Console.WriteLine($"    .    {report.Problem} - still {report.After.Mode}, " +
+                                      $"TZ {report.After.TimeZone ?? "unset"}");
+                    break;
+
+                case ClockOutcome.AlreadyRight:
+                    Console.WriteLine("    ok   already in step, on the right server, in the right zone");
+                    break;
+
+                case ClockOutcome.Failed or ClockOutcome.Skipped:
+                    Console.WriteLine($"    !    {report.Problem}");
+                    break;
+            }
+
+            if (report.Advice is { } advice) Console.WriteLine($"         {advice}");
+            if (report.Problem is { } p && report.Outcome == ClockOutcome.Planned)
+                Console.WriteLine($"    !    {p}");
+        }
+
+        Console.WriteLine();
+
+        if (unreadable > 0)
+            Console.WriteLine($"  {unreadable} camera(s) did not report a clock at all.");
+
+        if (!apply)
+        {
+            Console.WriteLine($"  {adrift} of {targets.Count} camera(s) are more than " +
+                              $"{ClockReading.Acceptable.TotalSeconds:0} s out of step with this host.");
+            Console.WriteLine("  Add --apply to point them at the NTP server above.");
+            return 0;
+        }
+
+        Console.WriteLine($"  {applied} updated, {ignored} accepted-but-ignored.");
+
+        // The settings taking is not the same as the clocks being right, and only one of those is
+        // worth anything. Same rule as the encoder: ONVIF is a statement of intent, and the only
+        // proof is measuring again afterwards.
+        if (applied > 0 && !manual)
+            Console.WriteLine("\n  Re-run 'config time' in a few minutes. The drift column closing is the\n" +
+                              "  proof; the readback above is only what the cameras claim.");
+
+        if (manual)
+            Console.WriteLine("\n  A camera in Manual drifts. Re-running 'config time <camera> --apply --manual'\n" +
+                              "  re-seeds anything more than " +
+                              $"{ClockReading.Acceptable.TotalSeconds:0} s out, which is what a scheduled task is for.");
+
+        return ignored > 0 ? 1 : 0;
+
+        // The factory strings run to fifty characters of transition rules that are identical on
+        // every camera of a given make. What differs, and what anyone reading this column is
+        // looking for, is the zone at the front of it.
+        static string Short(string? tz) => tz is null ? "unset" : tz.Split(',')[0];
+
+        // What the camera's own screen says, against what the wall says. A camera whose UTC is
+        // wrong but whose face is right has synced and then applied its zone backwards, which is
+        // a different fault from one that never synced and wants the opposite fix.
+        static string LocalText(ClockReading r) => r.LocalDrift is { } d
+            ? d.Duration() < TimeSpan.FromSeconds(60) ? "right" : $"{d.TotalHours:+0.0;-0.0} h"
+            : "-";
+    }
+
     private static async Task<int> TuneAsync(string which, Flags flags, CancellationToken ct)
     {
         var config = CamWatchConfig.Load();

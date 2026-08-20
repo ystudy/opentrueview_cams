@@ -38,10 +38,11 @@ shared player (~5,600 lines). **Zero NuGet dependencies**, and worth keeping tha
 | Clip archive | `/clips.html` and `clips` on the CLI; index beside the footage, thumbnails at the trigger |
 | **Reviewing footage** | **`/review.html`: a day timeline over both tiers, slow motion and slow reverse, frame stepping, a time-of-day clock — and it works on all 14 cameras** |
 | Health | `/health.html` and `config check --wire`; **14 of 14 healthy** |
+| **Clocks** | **14 of 14 within six seconds**, from three cameras 3,130-7,748 days out - `config time` |
 | Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls, trigger topics - and the **measured** GB/day beside the predicted one |
 | **Soaked** | **12 hours, whole fleet, 2026-08-19/20: clean shutdown, nothing leaked, 1,523 clips and 2,004 segments, 88.6 GB** |
 | **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass** |
-| Self-test | **100 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **114 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -112,8 +113,11 @@ footage tree already is the index). The detail for each is in its own section be
    one frame of trigger latency against a ten-second pre-roll. **It saves this site nothing yet**,
    because `.23`'s clips are cut by the camera's own detector and not by ours - which is exactly
    what makes next-step 2 a decision now rather than a camera-UI errand.
-7. **Finish the time fix.** Unchanged and still real: the host is a working NTP server and the
-   cameras have never been pointed at it.
+7. ~~Finish the time fix.~~ **Done 2026-08-20.** All fourteen cameras are now within six seconds
+   of this host, against three that were 3,130, 7,200 and 7,748 days out. What is left is a
+   consequence rather than a task: seven cameras keep their clocks by hand because their own NTP
+   clients are broken or read-only, so `config time all --apply` wants a scheduled task to re-seed
+   them. See "The clocks, fixed".
 
 **How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
 http://127.0.0.1:5087 for all five pages; `dotnet run --project CamWatch.Probe -- run` for the
@@ -150,9 +154,11 @@ argued from numbers in there.
   clamps. `config tune --verify` and the health page's `--wire` check both name them correctly;
   nothing in CamWatch can fix them.
 
-**Still true and still unfixed from earlier sessions:** camera clocks are up to 21 years out and
-three cameras are years adrift, which makes multi-angle review impossible today (see "Clock drift
-is real"). The host is now a working NTP server; the cameras have not been pointed at it. `.17`
+**Still true and still unfixed from earlier sessions:** `.17` is on a trivial default password that
+travels in URLs, it is the one camera with real person/vehicle classification, and its ONVIF event
+service has now refused **every one of ~700 subscription attempts** across a twelve-hour run. It
+wants a power cycle before anything else is concluded about it. (Camera clocks were on this list
+from the first day and came off it on 2026-08-20 - see "The clocks, fixed".)
 is on a trivial default password that travels in URLs, it is the one camera with real
 person/vehicle classification, and its ONVIF event service has now refused **every one of ~700
 subscription attempts** across a twelve-hour run. It wants a power cycle before anything else is
@@ -1297,7 +1303,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **100 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **114 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1311,6 +1317,7 @@ dotnet run -- config passwd <cam>          re-enter a password  [--machine] [--e
 dotnet run -- config rescan [cam|all]      re-read profiles after changing camera settings
 dotnet run -- config tune <cam|all> --gop auto [--apply]   write fps/GOP/bitrate to the camera
 dotnet run -- config check [cam] [--wire]  validate, then actually connect to every camera
+dotnet run -- config time [cam|all] [--apply]  read every camera's clock; point them at NTP
 
 Recording
 dotnet run -- run [cam...] [--for secs]    record the fleet: motion clips + continuous substream
@@ -1511,6 +1518,10 @@ argv, which is world-readable in the process list.
   set by hand.
 - `CameraTuner.cs` — writing fps / keyframe interval / bitrate to a camera and then finding out
   whether it did it. Shared by `config tune` and the settings page.
+- `CameraClock.cs` - reading and setting camera clocks, shared by `config time` and the health
+  page. Probes the NTP server over SNTP before pointing anything at it, seeds a badly wrong clock
+  by hand before handing it to NTP, compares time zones by meaning rather than by spelling, and
+  falls back to a hand-set clock on the three cameras whose own NTP client makes things worse.
 - `CameraHealth.cs` — the one implementation of "is this camera working", shared by `config check`
   and the health page. Everything it reports is measured on the wire; nothing is read back from
   the camera's own settings.
@@ -1529,7 +1540,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 100 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 114 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, and the
@@ -1757,7 +1768,10 @@ Audio note: the Dahua units return fully populated `AudioEncoderConfiguration` (
 i.e. audio is live on them. Given the two-party-consent exposure, audio should be switched
 off per-camera rather than merely ignored by the recorder.
 
-### Clock drift is real, and currently fatal to multi-angle review
+### Clock drift was real, and fatal to multi-angle review until 2026-08-20
+
+**Fixed the same day - see "The clocks, fixed" below.** The survey that follows is what it
+looked like before, and is kept because every number in it is an argument for something.
 
 `GetSystemDateAndTime` against every ONVIF-reachable camera, compared to host UTC:
 
@@ -1799,6 +1813,117 @@ Fix before recording anything: stand up an NTP server reachable from .20.x (the 
 itself is the obvious candidate — it has working upstream), point every camera at it, and
 set every camera's TZ to the property's actual zone rather than the factory CST+8.
 
+### The clocks, fixed - 2026-08-20
+
+The oldest unfixed problem on this fleet, and the one that made the multi-angle review this whole
+system exists for impossible. Before: **8 of 14 cameras more than five seconds out**, three of them
+by 3,130, 7,200 and 7,748 days, and `.21` and `.22` sitting 93 minutes apart. After:
+
+```
+  camera    host             mode     UTC drift    on its face  timezone
+  cam-17    192.168.20.17    NTP      under 1 s    -1.0 h       PST8PDT
+  cam-21    192.168.20.21    Manual   under 1 s    -1.0 h       PST+8:00:00PDT07:00:00
+  cam-23    192.168.20.23    NTP      -1 s         -1.0 h       PST8PDT
+  ...
+  14 of 14 within six seconds
+```
+
+```
+config time [camera|all] [--apply]    read every clock; point them at an NTP server
+                                      [--server host] [--tz POSIX-TZ] [--manual] [--dst on|off]
+```
+
+`CameraClock` is the shared implementation, the fourth thing extracted this way after probing,
+health and tuning. Dry run by default, because it changes the cameras and not our own file.
+
+**The host end was already done and the notes were wrong about it.** `w32time` is Running,
+`NtpServer` is `Enabled=1`, `AnnounceFlags=5`, there is an enabled inbound UDP/123 rule, and it is
+stratum 3 with a successful sync. The missing half was always the cameras. `config time` probes the
+server over SNTP - forty lines, no dependency - **before** writing anything, because a camera
+cannot tell you its time source is unreachable. It stays wrong and says nothing, which is exactly
+the state two cameras on this fleet were in.
+
+**CamWatch still never trusts a camera clock**, and none of this changes that: triggers are stamped
+with our clock because a camera 3,130 days out would ask `PreRollBuffer` for a moment it has never
+held. What camera time governs is the OSD burnt into the footage, the camera's own event
+timestamps, and whether two angles of one incident line up.
+
+#### Four ways a camera lied about its clock, all of them reported as success
+
+**1. The daylight-saving flag double-counts, and you cannot have both clocks right.** ONVIF's
+`DaylightSavings` reads like "is summer time in force", and a POSIX TZ string with transition rules
+in it already says that. Measured on cam-30, both ways, twice:
+
+| flag | its own screen | its UTC |
+|---|---|---|
+| on | **right** | **+60 min** |
+| off | -1.0 h | **right** |
+
+That firmware applies the rule *and* the flag, to the stored clock rather than to the display. UTC
+wins: it is what CamWatch compares, what ONVIF event timestamps carry, and what reconstruction
+needs. The cost is that most of the fleet's on-screen clock reads an hour behind until November,
+which is ugly and is burnt into the footage - a firmware fault worth knowing about rather than one
+worth breaking UTC for.
+
+**2. Cameras re-render the zone, and comparing the text calls that a refusal.** Send
+`PST8PDT,M3.2.0/2,M11.1.0/2` to a Hikvision and read back
+`PST+8:00:00PDT07:00:00,M3.2.0/02:00:00,M11.1.0/02:00:00`. Identical zone, spelled out. Compared as
+strings that is four cameras reported as accepted-but-ignored for ever, with the same setting
+re-pushed on every run - which is precisely the noise that hides a *real* ignored write.
+`CameraClock.SameZone` parses both to offsets and rules and compares those. Same lesson as the
+trigger topics: **a string assembled for a person to read must never be the string a machine
+matches on.**
+
+**3. Three cameras' own NTP client sets the clock wrong, by exactly the offset of this zone.**
+`.21`, `.22` and `.45` - the HS/Hikvision units. Seed them by hand and they read correctly; switch
+them to NTP and they jump **+7.0 h**, with their local time going the same way, because that
+firmware treats the time the server hands it as *local* and converts it to UTC a second time. This
+was found by making it worse: those three were fine before this session and the first fleet-wide
+apply put two of them 7 hours out.
+
+So `config time` tries NTP, measures, and puts the camera back into a hand-set clock if the
+measurement says the switch made things worse. The finding is then **pinned** rather than
+rediscovered - `config set cam-21 clockManual true` - because recomputing it would mean switching
+three cameras to NTP, watching them jump seven hours, and switching them back, on every single run.
+Same rule as the record profile: discover it once, write it down.
+
+**4. The Reolinks refuse the mode change**, accept the write, and report the old value - the third
+time this fleet has done that, after the encoder configuration and the motion topics. Their clocks
+are seeded and within six seconds, and **they will drift**, because nothing on them can be told to
+keep time. Treat a Reolink's ONVIF surface as read-only and largely decorative; the RTSP stream is
+the only part of it that is real.
+
+#### Two things that had to be built to get there
+
+**Seed the clock before handing it to NTP.** An NTP client that will not step a large offset is the
+classic way a camera sits years wrong while cheerfully reporting NTP mode. Every camera more than
+five seconds out gets the current UTC written straight onto it in Manual mode first, and is then
+switched to NTP - which is exactly what a person does in the camera's own web UI, and is what
+closed 3,130 and 7,748 days in one call each.
+
+**The POSIX TZ sign is west-positive**, the opposite of the UTC offset everyone else writes.
+Pacific is `PST8PDT`, not `PST-8`. Getting it backwards puts the fleet sixteen hours out rather
+than eight, and the strings differ by one character - so the self-test pins it, along with the zone
+comparison, at **114 checks**. `PosixTimeZone` derives the string from this host's own zone, so the
+site's zone is whatever the NVR is set to and nobody types anything.
+
+Incidental, and consistent with everything else known about that unit: **cam-45 drops roughly one
+device-service call in three.** One retry on a dropped connection turns "unfixable" into "needs
+asking twice". It is the same camera that accepts encoder settings and never applies them, and that
+the trigger audit caught advertising motion it never reports.
+
+#### What still needs doing
+
+- **The hand-set cameras drift.** `.21 .22 .45` and the four Reolinks are on Manual clocks now.
+  Re-running `config time all --apply` re-seeds anything more than five seconds out, so this wants
+  a scheduled task rather than a memory.
+- **On-screen time is an hour behind** on everything using the zone rules, until DST ends in
+  November. `cam-27` is stranger still - its UTC is right and its face reads +6 h. Both are
+  cosmetic against UTC and both are in the camera's own firmware.
+- **`config check` and `/health.html` now carry a clock row**, because a camera years out streams
+  perfectly, records perfectly and passes every other check on the page. It is a warning and not a
+  failure, since nothing CamWatch writes is wrong because of it.
+
 ## Next steps
 
 0. ~~Install a .NET SDK.~~ **Done 2026-08-18** — SDK 10.0.400 via winget. Build clean,
@@ -1814,8 +1939,10 @@ set every camera's TZ to the property's actual zone rather than the factory CST+
 4. ~~Set every camera's GOP to 1x its frame rate.~~ **Done 2026-08-19** via `config tune all
    --gop auto --apply`. 8 of 14 now measure ~1.00s on the wire, one clamped to 1.27s; the four
    Reolinks and `.45` refused it silently and need their own web UI. See the GOP section above.
-5. **Finish the time fix.** Host `w32time` is now a working NTP server (see above); the
-   cameras still need pointing at 192.168.20.19 and their timezones corrected off CST+8.
+5. ~~Finish the time fix.~~ **Done 2026-08-20** as `config time`. The host end turned out to have
+   been finished already - `w32time` running, the NtpServer provider enabled, an inbound UDP/123
+   rule in place and a successful sync - so the whole of what was left was the cameras. Fourteen
+   of fourteen are now within six seconds. See "The clocks, fixed".
 6. Choose the live-wall/motion profile **per camera** — the usable second/third stream
    differs per unit, and five cameras have nothing better than 352x240.
 7. Run `events` while walking in front of `.17` (the only unit advertising person/vehicle)

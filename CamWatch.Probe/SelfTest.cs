@@ -60,6 +60,12 @@ public static class SelfTest
         OverridesBeatDefaultsAndDefaultsBeatNothing();
         SecretsRoundTrip();
 
+        Console.WriteLine("\n== Camera clocks ==\n");
+
+        TheTimeZoneStringIsWestPositive();
+        ZonesAreComparedByMeaningNotBySpelling();
+        DriftIsJudgedAgainstWhatReviewNeeds();
+
         Console.WriteLine("\n== Retention ==\n");
 
         RetentionOnlyTouchesDatedCameraFolders();
@@ -1239,6 +1245,93 @@ public static class SelfTest
         {
             try { Directory.Delete(drill.Root, recursive: true); } catch { }
         }
+    }
+
+
+    /// <summary>
+    /// The POSIX TZ string, which has one trap that would put the whole fleet sixteen hours out
+    /// rather than eight: the offset is <b>west-positive</b>, the opposite sign to the UTC offset
+    /// everyone else writes. Pacific is PST8, not PST-8.
+    /// </summary>
+    private static void TheTimeZoneStringIsWestPositive()
+    {
+        if (FindZone("Pacific Standard Time") is not { } pacific)
+        {
+            Check("Pacific Standard Time is available to test against", false, "zone not installed");
+            return;
+        }
+
+        var tz = CameraClock.PosixTimeZone(pacific);
+
+        Check("Pacific is written the POSIX way round", tz.StartsWith("PST8PDT"), tz);
+
+        Check("with the US transition rules and no redundant summer offset",
+            tz == "PST8PDT,M3.2.0/2,M11.1.0/2", tz);
+
+        if (FindZone("W. Europe Standard Time") is { } berlin)
+            Check("and a zone east of Greenwich comes out negative",
+                CameraClock.PosixTimeZone(berlin).StartsWith("CET-1CEST"),
+                CameraClock.PosixTimeZone(berlin));
+    }
+
+    private static TimeZoneInfo? FindZone(string id)
+    {
+        try { return TimeZoneInfo.FindSystemTimeZoneById(id); } catch { return null; }
+    }
+
+    /// <summary>
+    /// Comparing zones by what they mean rather than by how they read.
+    ///
+    /// Every camera on this fleet re-renders what it is given: send <c>PST8PDT,M3.2.0/2,
+    /// M11.1.0/2</c> to a Hikvision and read back <c>PST+8:00:00PDT07:00:00,M3.2.0/02:00:00,
+    /// M11.1.0/02:00:00</c>. Compared as text that is a camera that ignored the write, and the
+    /// tool would report four cameras as accepted-but-ignored for ever while re-pushing a setting
+    /// that was never wrong - which is precisely the noise that hides a real ignored write.
+    /// </summary>
+    private static void ZonesAreComparedByMeaningNotBySpelling()
+    {
+        const string ours = "PST8PDT,M3.2.0/2,M11.1.0/2";
+
+        Check("a camera's spelled-out rendering is the same zone",
+            CameraClock.SameZone(ours, "PST+8:00:00PDT07:00:00,M3.2.0/02:00:00,M11.1.0/02:00:00"));
+
+        Check("and so is one that leaves the summer offset implied",
+            CameraClock.SameZone("PST+8:00:00PDT07:00:00,M3.2.0/2,M11.1.0/2", ours));
+
+        // The whole reason this cannot be a loose comparison: a sign error is eight hours of
+        // wrong timestamps and the strings differ by one character.
+        Check("the sign is not negotiable",
+            !CameraClock.SameZone(ours, "PST-8:00:00PDT-7:00:00,M3.2.0/02:00:00,M11.1.0/02:00:00"));
+
+        Check("nor is the factory zone this fleet shipped with",
+            !CameraClock.SameZone(ours, "CST-8"));
+
+        Check("nor are different transition dates",
+            !CameraClock.SameZone(ours, "PST8PDT,M3.2.0/2,M10.5.0/2"));
+
+        Check("an unset zone matches only another unset one",
+            CameraClock.SameZone(null, null) && !CameraClock.SameZone(null, ours));
+    }
+
+    /// <summary>
+    /// Five seconds is not a precision target - it is the point past which two cameras watching
+    /// one incident stop lining up. The survey that motivated all of this found `.21` and `.22`
+    /// 93 minutes apart.
+    /// </summary>
+    private static void DriftIsJudgedAgainstWhatReviewNeeds()
+    {
+        ClockReading At(TimeSpan drift) => new(DateTimeOffset.UtcNow, drift, "NTP", "PST8PDT", false, null);
+
+        Check("a second out is in step", At(TimeSpan.FromSeconds(1)).Aligned);
+        Check("a minute out is not", !At(TimeSpan.FromMinutes(1)).Aligned);
+        Check("and neither is a minute out the other way", !At(TimeSpan.FromMinutes(-1)).Aligned);
+
+        Check("a camera that never answered is never called aligned",
+            !ClockReading.Unknown.Aligned && !ClockReading.Unknown.Reachable);
+
+        Check("years out reads as years, not as seconds",
+            At(TimeSpan.FromDays(-3130)).DriftText == "-3130 days",
+            At(TimeSpan.FromDays(-3130)).DriftText);
     }
 
     private static void Check(string label, bool ok, string? detail = null)

@@ -58,6 +58,16 @@ public sealed record CameraConfig
     /// </summary>
     public string[]? TriggerTopics { get; init; }
 
+    /// <summary>
+    /// Set when this camera's own NTP client has been observed to set its clock wrong, so
+    /// 'config time' keeps it in Manual and re-seeds it instead of handing it back to NTP.
+    ///
+    /// Discovered rather than configured, and then pinned - the same rule the record profile
+    /// follows. Recomputing it every run would mean switching three cameras to NTP, watching
+    /// them jump seven hours, and switching them back, every single time.
+    /// </summary>
+    public bool? ClockManual { get; init; }
+
     [JsonIgnore]
     public string Display => string.IsNullOrWhiteSpace(Name) ? Id : $"{Name} ({Id})";
 }

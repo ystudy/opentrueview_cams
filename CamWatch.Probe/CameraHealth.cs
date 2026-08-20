@@ -87,6 +87,8 @@ public static class CameraHealth
             }
             : new HealthCheck("events", HealthState.Ok, cam.EventsUrl));
 
+        await CheckClockAsync(cam, pass, checks, ct);
+
         checks.Add(cam.View?.Uri is { Length: > 0 }
             ? new HealthCheck("substream", HealthState.Ok, cam.View.Summary)
             : new HealthCheck("substream", HealthState.Warn, "none")
@@ -100,6 +102,39 @@ public static class CameraHealth
             checks.Add(new HealthCheck("keyframes", HealthState.Skipped, "the stream did not open"));
 
         return report;
+    }
+
+    /// <summary>
+    /// How far this camera's clock is from ours, which is checked here because it is the one
+    /// fault on this fleet that nothing else would ever surface.
+    ///
+    /// A camera years out streams perfectly, records perfectly, and passes every other check on
+    /// this page. It only fails when someone tries to line its footage up against another
+    /// camera's, months later, in the one situation where that matters. Three cameras here were
+    /// between 3,130 and 7,748 days out and nothing in the system said a word about it.
+    ///
+    /// It is a warning rather than a failure: the recorder stamps triggers with our clock and
+    /// never with the camera's, so nothing CamWatch writes is wrong because of this.
+    /// </summary>
+    private static async Task CheckClockAsync(
+        CameraConfig cam, string pass, List<HealthCheck> checks, CancellationToken ct)
+    {
+        var url = cam.DeviceServiceUrl ?? OnvifDevice.DeviceUrlFor(cam.Host);
+        var clock = await CameraClock.ReadAsync(url, cam.Username, pass, ct);
+
+        if (!clock.Reachable)
+        {
+            checks.Add(new HealthCheck("clock", HealthState.Warn, "the camera did not report one"));
+            return;
+        }
+
+        checks.Add(clock.Aligned
+            ? new HealthCheck("clock", HealthState.Ok, $"{clock.Mode}, {clock.DriftText}")
+            : new HealthCheck("clock", HealthState.Warn,
+                $"{clock.DriftText} out of step with this host ({clock.Mode})")
+            {
+                Advice = $"config time {cam.Id} --apply"
+            });
     }
 
     private static async Task CheckOnvifAsync(
