@@ -213,6 +213,21 @@ public static class Auth
     public static string? NameOf(ClaimsPrincipal? user) =>
         user?.Identity?.IsAuthenticated == true ? user.Identity.Name : null;
 
+    /// <summary>
+    /// Who to write in the event log: the signed-in name, the role they held at the time, and the
+    /// address they came from.
+    ///
+    /// <para>The address is the <b>connection's</b>, never <c>X-Forwarded-For</c> - the same rule
+    /// <c>/api/setup</c> already follows, and for the same reason. That header is written by
+    /// whoever is in front, and when nothing is in front it is written by the caller. An audit
+    /// trail whose "from" column can be chosen by the person being audited is worse than one with
+    /// no such column, because it will be believed.</para>
+    /// </summary>
+    public static Actor ActorOf(HttpContext http, string? nameIfAnonymous = null) => new(
+        NameOf(http.User) ?? nameIfAnonymous ?? "anonymous",
+        NameOf(http.User) is null ? null : RoleOf(http.User).ToString().ToLowerInvariant(),
+        http.Connection.RemoteIpAddress?.ToString());
+
     // ------------------------------------------------------------------ start-up
 
     /// <summary>

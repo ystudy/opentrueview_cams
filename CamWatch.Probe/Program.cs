@@ -24,6 +24,7 @@ try
         ["hold", ..] => Hold_(args),
         ["users", ..] => UserCommands.Run(args),
         ["cert", ..] => CertCommand.Run(args),
+        ["log", ..] => LogCommand.Run(args),
         ["export", ..] => await ExportCommand.RunAsync(args, cts.Token),
         _ => Usage()
     };
@@ -66,6 +67,7 @@ int Usage()
 
     UserCommands.Usage();
     CertCommand.Usage();
+    LogCommand.Usage();
 
     Console.WriteLine("""
 
@@ -357,13 +359,27 @@ int Hold_(string[] args)
 
         if (release)
         {
-            Console.WriteLine(Holds.Release(path)
-                ? $"Released {id}. It expires on the normal policy from now on."
-                : $"{id} was not on hold.");
+            // Read it first: after the marker is gone, who placed it and why is unrecoverable,
+            // and that is the entry somebody would most want a year from now.
+            var releasing = Holds.Read(Holds.MarkerFor(path));
+
+            if (Holds.Release(path))
+            {
+                Console.WriteLine($"Released {id}. It expires on the normal policy from now on.");
+                EventLog.Write(EventLog.HoldReleased, Actor.AtTheConsole(), id, releasing?.Summary);
+            }
+            else
+            {
+                Console.WriteLine($"{id} was not on hold.");
+            }
+
             continue;
         }
 
-        var hold = Holds.Place(path, reason is { Length: > 0 } ? reason : null);
+        var hold = Holds.Place(path, reason is { Length: > 0 } ? reason : null,
+            by: Actor.AtTheConsole().Describe);
+
+        EventLog.Write(EventLog.HoldPlaced, Actor.AtTheConsole(), id, hold.Reason);
 
         Console.WriteLine($"Held {id}");
         Console.WriteLine($"  {hold.Summary}");

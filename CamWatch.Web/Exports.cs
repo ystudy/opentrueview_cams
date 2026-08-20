@@ -97,6 +97,15 @@ public static class Exports
                     plan.Camera, plan.From.LocalDateTime, plan.To.LocalDateTime,
                     result.Mode, result.Bytes / 1024.0 / 1024, Auth.NameOf(http.User));
 
+                // An export is the artefact that leaves the building, so this is the entry that
+                // matters most in the whole log: who took what, when, and - crucially - whether
+                // they acknowledged that it was spliced across time nothing was recorded.
+                EventLog.Write(EventLog.Exported, Auth.ActorOf(http), plan.Camera,
+                    $"{plan.From.LocalDateTime:yyyy-MM-dd HH:mm:ss} to {plan.To.LocalDateTime:HH:mm:ss}, " +
+                    $"{result.Seconds:0.#}s, {result.Bytes / 1024.0 / 1024:0.#} MB, {result.Mode}" +
+                    (plan.Gaps.Count > 0 ? $", SPLICED across {plan.Gaps.Count} gap(s)" : "") +
+                    (ask.Reason is { Length: > 0 } ? $" - {ask.Reason}" : ""));
+
                 // DeleteOnClose so the scratch file goes when the response finishes, whether it
                 // finished by being downloaded or by the client giving up half way.
                 var stream = new FileStream(result.Path, FileMode.Open, FileAccess.Read,

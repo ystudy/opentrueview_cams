@@ -100,6 +100,13 @@ public static class SelfTest
         WeakPasswordsAndAmbiguousNamesAreRefused();
         NamesThatDifferOnlyInCaseAreTheSameAccount();
 
+        Console.WriteLine("\n== The event log ==\n");
+
+        WhatWasDoneAndByWhomSurvivesTheRoundTrip();
+        TheConsoleIsNotAnAccount();
+        ALogCannotBeBrokenByTheThingItIsLogging();
+        NothingSecretEverReachesTheLog();
+
         Console.WriteLine("\n== The web certificate ==\n");
 
         ACertificateNamesEveryWayThisMachineIsReached();
@@ -1876,6 +1883,145 @@ public static class SelfTest
 
         Check("https anywhere in the binding is what calls for a certificate",
             WebExposure.WantsHttps(["http://127.0.0.1:5087", "https://0.0.0.0:5443"]));
+    }
+
+    // ------------------------------------------------------------------ the event log
+
+    private static void WhatWasDoneAndByWhomSurvivesTheRoundTrip()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}.jsonl");
+
+        try
+        {
+            var camera = new Actor("camera", "admin", "192.168.20.19");
+
+            EventLog.Write(EventLog.SignedIn, camera, "camera", path: path);
+            EventLog.Write(EventLog.HoldPlaced, camera, "cam-23/2026-08-20/clip.mp4", "claim 2026-114", path);
+            EventLog.Write(EventLog.HoldReleased, camera, "cam-23/2026-08-20/clip.mp4", path: path);
+
+            var all = EventLog.Read(path: path);
+
+            Check("everything written comes back", all.Count == 3);
+
+            Check("newest first, which is the order anybody reads a log in",
+                all[0].Did == EventLog.HoldReleased && all[2].Did == EventLog.SignedIn);
+
+            Check("who, what and why survive",
+                all[1] is { Who: "camera", Role: "admin", From: "192.168.20.19" } &&
+                all[1].What == "cam-23/2026-08-20/clip.mp4" && all[1].Note == "claim 2026-114");
+
+            Check("a slug filters exactly", EventLog.Read(did: EventLog.HoldPlaced, path: path).Count == 1);
+            Check("a name filters case-insensitively", EventLog.Read(who: "CAMERA", path: path).Count == 3);
+            Check("and a name that did nothing yields nothing", EventLog.Read(who: "nobody", path: path).Count == 0);
+
+            // The store is a directory listing away from being unreadable if one bad line stops
+            // the parse. It must not: the entries either side of it are still evidence.
+            File.AppendAllText(path, "{not json at all\n");
+            EventLog.Write(EventLog.SignedOut, camera, "camera", path: path);
+
+            Check("a corrupt line is skipped rather than ending the read",
+                EventLog.Read(path: path).Count == 4);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { /* best effort */ }
+        }
+    }
+
+    /// <summary>
+    /// Standing at this machine is strictly more power than any account grants, so "the console
+    /// did it" is a different fact from "an admin did it" - and a year from now nobody should have
+    /// to infer it from an absent address column.
+    /// </summary>
+    private static void TheConsoleIsNotAnAccount()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}.jsonl");
+
+        try
+        {
+            EventLog.Write(EventLog.AccountCreated, Actor.AtTheConsole(), "tester", path: path);
+            EventLog.Write(EventLog.SignedIn, new Actor("tester", "viewer", "192.168.20.44"), "tester", path: path);
+
+            var entries = EventLog.Read(path: path);
+
+            Check("the console says so on its face", entries[1] is { Console: true, From: null });
+            Check("and renders as itself", entries[1].Actor.EndsWith("(console)"));
+            Check("an account over the network does not", entries[0] is { Console: false, From: "192.168.20.44" });
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { /* best effort */ }
+        }
+    }
+
+    /// <summary>
+    /// An audit trail that can refuse the action it is auditing is worse than none at all:
+    /// releasing a hold must not fail because a log file could not be opened.
+    /// </summary>
+    private static void ALogCannotBeBrokenByTheThingItIsLogging()
+    {
+        // A path that cannot be a file, because a directory of that name is in the way.
+        var blocked = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(blocked);
+
+        try
+        {
+            Check("an unwritable log reports failure rather than throwing",
+                !EventLog.Write(EventLog.HoldReleased, Actor.System, "cam-23/x.mp4", path: blocked));
+
+            Check("and reading one that is not there is empty rather than an error",
+                EventLog.Read(path: Path.Combine(blocked, "nothing-here.jsonl")).Count == 0);
+        }
+        finally
+        {
+            try { Directory.Delete(blocked, true); } catch { /* best effort */ }
+        }
+    }
+
+    /// <summary>
+    /// The log is read by administrators and copied into tickets, so nothing that could be a
+    /// credential may reach it. There is no field for one - the check is that the endpoints which
+    /// handle secrets pass a description rather than a value, which is what these two stand in for.
+    /// </summary>
+    private static void NothingSecretEverReachesTheLog()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}.jsonl");
+        const string password = "an-administrators-passphrase";
+
+        try
+        {
+            // What the sign-in endpoint writes: the name as typed and the outcome, never the
+            // password.
+            //
+            // The outcome *does* say whether the name existed, which the response deliberately
+            // never does - and that is safe here for one specific reason rather than by
+            // oversight: this log is admin-only, and an administrator can already list every
+            // account. Nothing is revealed that /api/users does not already hand over, and the
+            // distinction is exactly what separates "somebody is guessing at usernames" from
+            // "somebody is guessing at this person's password", which are different situations
+            // with different responses.
+            EventLog.Write(EventLog.SignInRefused, new Actor("camera", null, "192.168.20.44"),
+                "camera", SignInOutcome.WrongPassword.ToString().ToLowerInvariant(), path);
+
+            // What the camera-password endpoint writes: how the secret is held, not what it is.
+            EventLog.Write(EventLog.CameraPasswordSet, Actor.AtTheConsole(), "cam-22",
+                Secret.Plain(password).Describe(), path);
+
+            var text = File.ReadAllText(path);
+
+            Check("no password reaches the file", !text.Contains(password));
+
+            Check("a refused sign-in records the outcome, which an admin may already know",
+                EventLog.Read(did: EventLog.SignInRefused, path: path) is [{ Note: "wrongpassword" }]);
+
+            Check("a camera password records how it is held, not the value",
+                EventLog.Read(did: EventLog.CameraPasswordSet, path: path)[0].Note is { Length: > 0 } held &&
+                !held.Contains(password));
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { /* best effort */ }
+        }
     }
 
     // ------------------------------------------------------------------ the web certificate

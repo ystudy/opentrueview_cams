@@ -14,10 +14,11 @@ Two deliverables:
 Last updated **2026-08-20**, at the end of the day that followed the first overnight soak.
 Everything below this section is the accumulated detail; this is the state of play.
 
-**Thirteen commits since the soak.** Four were features and each has its own section: **legal
+**Fourteen commits since the soak.** Five were features and each has its own section: **legal
 hold**, **user management** (the last High item on the backlog), **export to MP4** (the top Medium
-one) and **HTTPS** — which was not on the backlog at all, and was the last technical reason the
-wall could not go on the property network. The rest were findings, and two of them are faults the
+one), **HTTPS** — which was not on the backlog at all, and was the last technical reason the wall
+could not go on the property network — and **the event log**, which was the last item blocked on
+something else rather than on priority. The rest were findings, and two of them are faults the
 soak set up and this day's work walked into:
 
 - **`cam-17`'s parameter sets were growing without bound** — 6,600 copies of the same SPS by the
@@ -46,8 +47,8 @@ findings rather than features: read them in order and the soak tells its own sto
 after it are the day that followed.
 
 **Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
-recorder and its CLI (48 files, ~17,100 lines). `CamWatch.Web` is eight files, six pages and three
-shared scripts (~7,600 lines). **Zero NuGet dependencies**, and worth keeping that way — today's
+recorder and its CLI (50 files, ~17,600 lines). `CamWatch.Web` is eight files, seven pages and three
+shared scripts (~8,000 lines). **Zero NuGet dependencies**, and worth keeping that way — today's
 authentication, export and HTTPS all held that line, using `Rfc2898DeriveBytes`, ASP.NET's own
 cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subprocess.
 
@@ -74,7 +75,8 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass** |
 | **Who can sign in** | **viewer / operator / admin — cookie authentication, no new dependency, `users` on the CLI and an accounts panel on the settings page** |
 | **HTTPS** | **`--urls https://...` and the certificate makes itself — fingerprint verified against the live socket, and plain HTTP off loopback is now refused** |
-| Self-test | **261 checks, all passing** — `dotnet run -- selftest` |
+| **What was done, and by whom** | **`log` and `/log.html` — sign-ins, holds, exports, and every change to the site; a run of refused sign-ins is called out rather than left to be spotted** |
+| Self-test | **276 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -226,8 +228,14 @@ What remains on the backlog is genuinely a wish-list rather than a blocker.
     **What is left is the site's decision rather than a task: nothing has actually been put on the
     property network.** Two commands do it, and both are above.
 
+12. ~~An event log.~~ **Done 2026-08-20** - `log` on the CLI and `/log.html` for administrators.
+    Sign-ins and refusals, accounts, holds with what a release undid, exports with whether they
+    were spliced, every change to the site, and every start of the web app with its binding. See
+    "The event log", including why the recorder's own work is deliberately not in it and why the
+    page is admin-only rather than operator.
+
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
-site gave them. That list is the product; the eleven items above are the next moves.
+site gave them. That list is the product; the twelve items above are the next moves.
 
 **How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
 http://127.0.0.1:5087, which will offer to create the first administrator because none exists yet;
@@ -387,6 +395,11 @@ November, and `ClockReading` already measures per-camera drift, so a viewer show
 should be able to say how far out that camera was.
 
 ### Low
+
+~~**An event log: logins, camera failures, and what changed.**~~ **Done 2026-08-20 - see "The
+event log".** The prediction below was right about the shape and right about the day-one list: all
+five of those events are in it, and the *camera failures* half is deliberately not, for the reason
+the same paragraph gives. What follows is the case as it was made.
 
 **An event log: logins, camera failures, and what changed.** ~~Depends on user management for the
 half about who did it.~~ **Unblocked 2026-08-20** - accounts exist, and nothing is currently
@@ -591,6 +604,7 @@ dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <co
 | Config | `C:\ProgramData\CamWatch\camwatch.json` | all 14 cameras, written 2026-08-19 |
 | Accounts | `C:\ProgramData\CamWatch\users.json` | beside whichever config is in force; `users --path` prints it. **None created yet on this site** |
 | Web certificate | `C:\ProgramData\CamWatch\web-cert.pfx` | beside the config, same as accounts; `cert` prints its fingerprint. Machine-scope DPAPI, owner + Administrators only. **Made 2026-08-20 on this host** |
+| Event log | `C:\ProgramData\CamWatch\events.jsonl` | beside the config, not under the footage root - the root moving is one of the things it records. Bounded at 4 MB plus one rollover |
 | Footage root | `V:\CamWatch` | `storage.root`; change on the settings page or with `config set storage.root <path>` |
 | Motion clips | `{root}\{camera id}\{yyyy-MM-dd}\*.mp4` | kept `storage.retentionDays` (30) |
 | Continuous | `{root}\{camera id}\{yyyy-MM-dd}\continuous\cont-*.mp4` | kept `storage.continuousRetentionDays` (14) |
@@ -1587,7 +1601,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **261 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **276 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1623,12 +1637,15 @@ Serving the web app over HTTPS
 dotnet run -- cert [--path]               the certificate, what it names, and its fingerprint
 dotnet run -- cert --new [name...]        replace it - everyone who trusted the old one must re-trust
 
+What was done to this site
+dotnet run -- log [--days n]               sign-ins, holds, exports, and every change  [--who] [--did]
+
 Inspecting one camera (no config needed)
 dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked across VLANs)
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <host> [user] [pass]  device info, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    261 checks + pre-roll accuracy table
+dotnet run -- selftest                    276 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP and the RTP clock
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
@@ -1854,6 +1871,12 @@ argv, which is world-readable in the process list.
   worth stealing. Extracted out of `Users` when the certificate arrived: what would drift between
   two copies is which identities keep access to a private key, and the weaker copy would not
   announce itself.
+- `EventLog.cs` - what was done to this site and by whom, one JSON line per event beside the
+  config. A much shorter list than "everything that happened", on purpose: the soak proved that a
+  log of the routine is a log nobody opens. Never throws, because an audit trail that can refuse
+  the action it is auditing is worse than none. `LogCommand.cs` is the `log` verb - named `log`
+  because `events` is already the verb for a camera's ONVIF notifications, which are a different
+  thing entirely.
 - `Export.cs` - cutting a window or a clip out of the archive to hand to somebody, with a manifest
   written beside the file and into it. Refuses to splice across a gap unless that is acknowledged,
   cuts on the keyframe at or before the moment rather than after it, and reads its own output back
@@ -1873,7 +1896,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 261 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 276 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -1882,6 +1905,8 @@ argv, which is world-readable in the process list.
   both directions, whether the web app may listen where it is being asked to, and the web
   certificate - which it verifies by generating one and reading it back, the only way the
   fingerprint-instability bug could have been caught.
+  The event log is pinned four ways, including that it cannot break the thing it is logging and
+  that no password reaches the file.
 
 `CamWatch.Web` is eight files plus six pages, and it project-references the recorder so there is
 one implementation of everything, never two:
@@ -1911,9 +1936,10 @@ one implementation of everything, never two:
   the cameras this browser cannot decode. A run rather than a frame, because the seek and the
   process launch are the cost and the decoding is not. See the review section.
 
-Six pages: the wall at `/`, the archive at `/clips.html`, **review at `/review.html`**, health at
-`/health.html`, settings at `/settings.html`, and **sign-in at `/login.html`**, which is also the
-first-run form and the choose-your-own-password form. Two shared scripts: `wwwroot/review.js` is
+Seven pages: the wall at `/`, the archive at `/clips.html`, review at `/review.html`, health at
+`/health.html`, settings at `/settings.html`, sign-in at `/login.html` - which is also the
+first-run form and the choose-your-own-password form - and **the event log at `/log.html`**,
+which is administrators only. Two shared scripts: `wwwroot/review.js` is
 the transport — variable-speed playback both ways, frame stepping and the time-of-day scale — used
 by the review page and the clip player alike; `wwwroot/session.js` is loaded first by every page
 and puts the signed-in name in the header, removes the controls this role cannot use, and sends
@@ -3160,6 +3186,11 @@ not a login" because when it was built there were no logins; there are now, and 
 point of having them - a year from now the question about protected evidence is who decided to
 protect it, and the answer should not be whatever somebody typed.
 
+**And a release now leaves a trace too**, which the marker by itself could not: deleting it takes
+the note with it, so the only record of a hold having existed at all was its absence. `Holds.Read`
+is called before `Holds.Release` on both surfaces and what the release undid goes into the event
+log. See "The event log".
+
 ## Export
 
 Built 2026-08-20, the top Medium item off the backlog, and the other half of the legal hold: the
@@ -3692,7 +3723,9 @@ does not offer something it knows will fail.
 
 Three backlog items were explicitly waiting on this and are now unblocked: **remote access** and
 **webserver settings** (port, firewall, whether the IP is public), and the **event log**, whose
-"who did it" half had nowhere to come from. None of them is built.
+"who did it" half had nowhere to come from. The event log was built the same day - see "The event
+log" - and remote access is now only a decision, since HTTPS landed too. Webserver settings is
+still unbuilt.
 
 What it does **not** do:
 
@@ -3701,9 +3734,10 @@ What it does **not** do:
   indeed a site decision, and it is also not the thing a fourteen-camera property on an isolated
   VLAN can have. CamWatch makes its own instead, and plain HTTP off loopback is now refused rather
   than warned about.
-- **Nothing is logged.** Who signed in, who released a hold, who moved the storage root - none of
-  it is recorded anywhere except the hold's own marker. That is the event-log backlog item, and
-  this was its prerequisite rather than its implementation.
+- ~~**Nothing is logged.**~~ **Done 2026-08-20, two commits later - see "The event log".** Who
+  signed in, who released a hold and what it undid, who moved the storage root, who took an
+  export off the site. This feature was its prerequisite and it turned out to be the whole of it:
+  the log needed nothing from accounts except the name.
 - **No password reset without an administrator.** There is no mail on this host and no second
   channel, so a forgotten password is recovered by somebody standing at the machine running
   `users passwd`. For a fourteen-camera property that is the right amount of machinery.
@@ -3847,6 +3881,120 @@ key*, and the weaker of the two would not have announced itself.
   installed the old one has to install the new one. Two years is the life, so this is rare.
 - **The wall has still not been put on the property network.** Nothing here decides that; it
   removes the last technical reason not to.
+
+## The event log
+
+Built 2026-08-20, and it was the last backlog item blocked on something else rather than on
+priority. Until this morning there were no accounts, so the "who" half of *"logins, camera
+failures, and what changed"* had nowhere to come from. There are now, and this is the whole point
+of having had them: a year from now the question about protected evidence is who decided to
+protect it, and until this commit the only answer anywhere on the site was whatever somebody had
+typed into a hold's own marker.
+
+```
+log [--days n] [--who name] [--did slug]     what was done to this site, and by whom
+```
+
+and `/log.html`, **admin only**, with a filter and a day grouping. `EventLog.cs` and
+`LogCommand.cs` in the recorder; the page and the CLI read the same file.
+
+### What is in it is a much smaller list than "everything that happened"
+
+**The soak settled this before the feature existed.** Twelve hours of healthy operation produced
+45 error lines and all of them were in the first second, and this file already recorded the
+lesson: *the useful log is the one with the routine traffic stripped out.* So recording clips,
+sweeping retention, rotating a segment and reconnecting to a camera are **not** events. They are
+the job, and the footage tree already accounts for every one of them - which is the same argument
+that made the clip archive a directory listing rather than a database.
+
+What is here is the set of things that are **hard to reconstruct afterwards**:
+
+| | |
+|---|---|
+| Who signed in, and from where | and every refusal, with what was wrong |
+| Accounts | created, role changed, suspended, re-enabled, removed, password set |
+| Legal holds | placed, and released **with what the release undid** |
+| Exports | camera, window, size, and whether it was spliced across a gap |
+| The site | storage root moved, retention policy changed, camera added or removed, camera password set, encoder written |
+| The web app | every start, with the binding and whether it was encrypted |
+| The certificate | replaced, with the new fingerprint |
+
+### Five things that are not obvious
+
+**1. A release records what it undid.** `Holds.Read` is called *before* `Holds.Release`, because
+the marker carries who placed the hold and why, and the moment it is deleted that is gone for
+ever. A release with no record of what it cancelled is precisely the entry somebody would most
+want a year later. Both the page and the CLI do it.
+
+**2. "At the console" is its own fact, not a missing address.** Standing at this machine is
+strictly more power than any account grants - it is the reasoning behind the whole first-run
+design - so `Actor.Console` is a field rather than something inferred from a null `from` column. A
+year from now nobody should have to work that out from an absent value.
+
+```
+  2026-08-20 13:24:10  tester            hold-released    cam-22/2026-08-20/...041107.mp4
+                                                          placed 13:24 by tester - claim 2026-114
+  2026-08-20 13:23:41  Camera (console)  account-created  reviewer
+```
+
+**3. A run of refused sign-ins is computed, not left to the reader.** One wrong password is a
+typo; three against one account is the thing worth noticing, and it is invisible in a list where
+every single line is unremarkable. Three or more raises a banner on the page and a `!` line on the
+CLI. The threshold lives in one place per surface for now - **worth folding into the endpoint if a
+third reader ever appears**, which is the same reason `CameraHealth` is shared.
+
+**4. It never throws, and it cannot refuse the action it is auditing.** Releasing a hold must not
+fail because a log file was locked. Every write returns whether it landed and every caller ignores
+it. Pinned by the self-test, which points the log at a path a directory is sitting on.
+
+**5. The file is shared for reading while it is being written**, which is the soak's own lesson
+about the recorder applied one file further out: an exclusively-opened file is one nothing else on
+the machine can read, and the entire point of an audit trail is that somebody can read it while
+the thing being audited is still running. Two processes genuinely do write it - the recorder's CLI
+and the web app - so an append retries briefly on a sharing violation rather than dropping the
+entry. Verified: a `users add` at the console and a sign-in through the browser landed in one file
+seconds apart, in order.
+
+### Where it lives, and the one thing that decided that
+
+Beside `camwatch.json`, like `users.json` and `web-cert.pfx` - and specifically **not** under the
+footage root. One of the things it records is *the footage root moving*, and a log that relocates
+itself along with the thing it is logging would have a hole exactly where the interesting entry
+should be.
+
+Bounded at 4 MB with one rollover file, which at these rates is tens of thousands of entries. A
+log that grows for ever is a log nobody opens and eventually a disk nobody expected to fill.
+
+### Admin only, and the reason is not the obvious one
+
+An operator can place a hold and take an export, so letting them read their own trail looks
+reasonable. It is not: this log carries every username, the addresses they signed in from, and
+every refused attempt with **whether the name existed**. The rest of the design goes to real
+trouble to make an unknown username indistinguishable from a wrong password - the throttle, the
+identical message, the full hash against a throwaway salt measured at 0.99x - and handing over the
+list would undo all of it.
+
+**Recording that distinction is still right**, and it is safe for one specific reason rather than
+by oversight: an administrator can already list every account, so nothing is revealed that
+`/api/users` does not hand over anyway. And it is the difference between *somebody is guessing at
+usernames* and *somebody is guessing at this person's password*, which are different situations
+with different responses. Verified: `nosuchuser` and `wrongpassword` both appear, and the operator
+who could see neither gets a clean 403 rather than a broken page.
+
+### What it does not do
+
+- **Nothing the recorder does is logged.** `run` writes clips and segments and reports them in its
+  own summary; none of that reaches here, by the design above. If a *camera failure* log is ever
+  wanted - which was in the original backlog line - the seam is the supervisor's backoff, and the
+  hard part is not writing it but deciding which reconnect is worth an entry, on a fleet where one
+  Reolink pushed 15.7 million foreign packets down a healthy session.
+- **No retention or deletion entries.** Retention deletes by policy rather than by decision, and
+  an entry per swept folder would drown everything else. `retention --drill` is how that half is
+  answered.
+- **It is not tamper-evident.** Anyone who can write `events.jsonl` can rewrite it, and the ACL is
+  the owner plus Administrators. Making it append-only or signed is a different feature with a
+  different threat model, and on a single-tenant NVR the honest description is a record of what
+  happened, not a chain of custody.
 
 ## Operational cautions
 

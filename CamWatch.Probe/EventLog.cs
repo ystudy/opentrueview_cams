@@ -1,0 +1,273 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace CamWatch.Probe;
+
+/// <summary>Who did something. Not a login - a login is one of the two things this can be.</summary>
+/// <param name="Name">An account name, or the Windows user when somebody is at the console.</param>
+/// <param name="Role">Their role at the time, which is not necessarily their role now.</param>
+/// <param name="From">The address the request came from, or null for the command line.</param>
+/// <param name="Console">
+/// True when this came from the command line rather than the web app. Worth its own field rather
+/// than being inferred from a null address: standing at this machine is strictly more power than
+/// any account grants, so "the console did it" is a different fact from "an admin did it", and a
+/// year from now nobody should have to work that out from an absent column.
+/// </param>
+public sealed record Actor(string Name, string? Role = null, string? From = null, bool Console = false)
+{
+    /// <summary>The command line, named by whoever is signed into Windows.</summary>
+    public static Actor AtTheConsole()
+    {
+        var who = Environment.UserName is { Length: > 0 } name ? name : "?";
+        return new Actor(who, Role: null, From: null, Console: true);
+    }
+
+    /// <summary>Something CamWatch did by itself - a sweep, a renewal, a start-up.</summary>
+    public static readonly Actor System = new("camwatch", Role: null, From: null);
+
+    public string Describe => Console ? $"{Name} (console)" : Name;
+}
+
+/// <summary>One thing that happened, as it is written down.</summary>
+public sealed record LoggedEvent
+{
+    public DateTimeOffset At { get; init; }
+
+    /// <summary>A stable kebab slug from <see cref="EventLog"/>, never a sentence.</summary>
+    public string Did { get; init; } = "";
+
+    public string Who { get; init; } = "";
+    public string? Role { get; init; }
+    public string? From { get; init; }
+    public bool Console { get; init; }
+
+    /// <summary>What it was done to: a clip id, a camera id, an account name, a path.</summary>
+    public string? What { get; init; }
+
+    /// <summary>A sentence for a person. Never a value that could be a secret.</summary>
+    public string? Note { get; init; }
+
+    [JsonIgnore]
+    public string Actor => Console ? $"{Who} (console)" : Who;
+}
+
+/// <summary>
+/// What was done to this site, and by whom.
+///
+/// <para><b>Why now.</b> This was the last item on the backlog blocked on something else: until
+/// 2026-08-20 there were no accounts, so the "who" half had nowhere to come from. There are now,
+/// and the point of having them is that a year from now the question about protected evidence is
+/// who decided to protect it - and until this commit the only answer anywhere was whatever
+/// somebody typed into a hold's own marker.</para>
+///
+/// <para><b>What goes in it, and what deliberately does not.</b> The soak settled the shape of
+/// this: twelve hours of healthy operation produced 45 error lines and all of them were in the
+/// first second, so a log of everything is a log nobody opens. What belongs here is the small set
+/// of things that are <i>hard to reconstruct afterwards</i> - a hold released, the storage root
+/// moved, a camera removed, a password changed, a run of failed sign-ins, an export handed over,
+/// and the moment this app first listened on an address that was not loopback. Clips, segments,
+/// retention sweeps and camera reconnects are not events; they are the job, and the footage tree
+/// already records them.</para>
+///
+/// <para><b>It never throws and it never blocks anything.</b> Releasing a hold must not fail
+/// because a log file is locked, and an audit trail that can refuse the action it is auditing is
+/// worse than none. Every write returns whether it landed and callers carry on regardless.</para>
+///
+/// <para>Beside <c>camwatch.json</c> like the accounts and the certificate, and specifically
+/// <b>not</b> under the footage root - one of the events it records is the footage root moving,
+/// and a log that relocates itself when the thing it is logging changes is a log with a hole in
+/// it exactly where the interesting entry should be.</para>
+/// </summary>
+public static class EventLog
+{
+    // The vocabulary. Slugs rather than sentences, because the sentence is a rendering and this is
+    // the thing filtered on - the same distinction the trigger topics had to learn, where a string
+    // assembled for a person to read got matched on by a machine and matched nothing.
+    public const string SignedIn = "signed-in";
+    public const string SignInRefused = "sign-in-refused";
+    public const string SignedOut = "signed-out";
+
+    public const string AccountCreated = "account-created";
+    public const string AccountRemoved = "account-removed";
+    public const string AccountRoleChanged = "account-role-changed";
+    public const string AccountDisabled = "account-disabled";
+    public const string AccountEnabled = "account-enabled";
+    public const string PasswordChanged = "password-changed";
+
+    public const string HoldPlaced = "hold-placed";
+    public const string HoldReleased = "hold-released";
+    public const string Exported = "exported";
+
+    public const string StorageRootMoved = "storage-root-moved";
+    public const string RetentionChanged = "retention-changed";
+    public const string CameraAdded = "camera-added";
+    public const string CameraRemoved = "camera-removed";
+    public const string CameraPasswordSet = "camera-password-set";
+    public const string CameraTuned = "camera-tuned";
+
+    public const string WebStarted = "web-started";
+    public const string CertificateReplaced = "certificate-replaced";
+
+    /// <summary>
+    /// Where it stops growing. Two files, so the oldest half is still there when somebody asks
+    /// what happened last month - and bounded, because a file that grows for ever is a file
+    /// nobody opens and eventually a disk nobody expected to fill.
+    /// </summary>
+    public const long RollAtBytes = 4 * 1024 * 1024;
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        WriteIndented = false
+    };
+
+    private static readonly Lock Gate = new();
+
+    public static string ResolvePath()
+    {
+        if (Environment.GetEnvironmentVariable("CAMWATCH_EVENTLOG") is { Length: > 0 } explicitPath)
+            return Path.GetFullPath(explicitPath);
+
+        var beside = Path.GetDirectoryName(CamWatchConfig.ResolvePath());
+        return Path.Combine(beside ?? ".", "events.jsonl");
+    }
+
+    private static string RolledPath(string path) => path + ".1";
+
+    /// <summary>
+    /// Write one down. Returns false if it could not be written, which callers ignore on purpose:
+    /// see the class note.
+    /// </summary>
+    public static bool Write(
+        string did, Actor actor, string? what = null, string? note = null, string? path = null)
+    {
+        var entry = new LoggedEvent
+        {
+            At = DateTimeOffset.Now,
+            Did = did,
+            Who = actor.Name,
+            Role = actor.Role,
+            From = actor.From,
+            Console = actor.Console,
+            What = what,
+            Note = note
+        };
+
+        return Append(entry, path);
+    }
+
+    public static bool Append(LoggedEvent entry, string? path = null)
+    {
+        path ??= ResolvePath();
+
+        try
+        {
+            lock (Gate)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+                Roll(path);
+
+                var line = JsonSerializer.Serialize(entry, Json) + "\n";
+
+                // FileShare.ReadWrite, and this is the lesson the soak taught about the recorder
+                // rather than a detail: a file opened exclusively while it is being written is a
+                // file nothing else on the machine can read, and the whole point of an audit trail
+                // is that somebody else can read it while the thing being audited is still running.
+                // The other writer is the web app - the recorder's CLI and the server both append.
+                for (var attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        using var file = new FileStream(
+                            path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                        using var writer = new StreamWriter(file);
+                        writer.Write(line);
+                        return true;
+                    }
+                    catch (IOException) when (attempt < 4)
+                    {
+                        // Two processes appending at once. Rare, short, and worth waiting out
+                        // rather than dropping the entry.
+                        Thread.Sleep(20 * (attempt + 1));
+                    }
+                }
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void Roll(string path)
+    {
+        try
+        {
+            if (!File.Exists(path) || new FileInfo(path).Length < RollAtBytes) return;
+
+            var rolled = RolledPath(path);
+            if (File.Exists(rolled)) File.Delete(rolled);
+            File.Move(path, rolled);
+        }
+        catch
+        {
+            // A log that cannot roll is a log that grows, which is much the better failure of
+            // the two available here.
+        }
+    }
+
+    /// <summary>
+    /// Newest first. Reads the rolled half too, so a question about last month is not silently
+    /// answered with this month.
+    /// </summary>
+    public static List<LoggedEvent> Read(
+        int? days = null, string? who = null, string? did = null, int limit = 500, string? path = null)
+    {
+        path ??= ResolvePath();
+
+        var since = days is { } d ? DateTimeOffset.Now.Date.AddDays(-(d - 1)) : (DateTimeOffset?)null;
+        var found = new List<LoggedEvent>();
+
+        // Newest file first, and each file read backwards, so `limit` cuts the oldest rather than
+        // the newest - a listing that truncates the entries somebody is looking for is worse than
+        // one that says there are more.
+        foreach (var file in new[] { path, RolledPath(path) })
+        {
+            if (found.Count >= limit) break;
+            if (!File.Exists(file)) continue;
+
+            foreach (var line in ReadLines(file).AsEnumerable().Reverse())
+            {
+                if (found.Count >= limit) break;
+                if (line.Length == 0) continue;
+
+                LoggedEvent? entry;
+                try { entry = JsonSerializer.Deserialize<LoggedEvent>(line, Json); }
+                catch (JsonException) { continue; }
+
+                if (entry is null) continue;
+                if (since is { } start && entry.At < start) continue;
+                if (who is { Length: > 0 } && !string.Equals(entry.Who, who, StringComparison.OrdinalIgnoreCase)) continue;
+                if (did is { Length: > 0 } && !entry.Did.Contains(did, StringComparison.OrdinalIgnoreCase)) continue;
+
+                found.Add(entry);
+            }
+        }
+
+        return found;
+    }
+
+    /// <summary>Shared with the writer's file sharing, so reading never trips over a live append.</summary>
+    private static List<string> ReadLines(string file)
+    {
+        var lines = new List<string>();
+
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var reader = new StreamReader(stream);
+
+        while (reader.ReadLine() is { } line) lines.Add(line);
+
+        return lines;
+    }
+}

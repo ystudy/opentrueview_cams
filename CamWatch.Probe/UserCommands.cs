@@ -136,6 +136,7 @@ public static class UserCommands
 
         var mustChange = args.Contains("--must-change");
         users.With(Users.Create(name, password, role, mustChange)).Save();
+        EventLog.Write(EventLog.AccountCreated, Actor.AtTheConsole(), name, $"as {role.ToString().ToLowerInvariant()}");
 
         Console.WriteLine($"Created '{name}' as {role.ToString().ToLowerInvariant()}.");
         if (mustChange) Console.WriteLine("They will be asked to choose their own password at first sign-in.");
@@ -156,6 +157,7 @@ public static class UserCommands
         if (ReadPassword(args, name, confirm: true) is not { } password) return 1;
 
         users.With(Users.WithPassword(account, password, args.Contains("--must-change"))).Save();
+        EventLog.Write(EventLog.PasswordChanged, Actor.AtTheConsole(), name, "set at the console - every session it had open is now signed out");
 
         Console.WriteLine($"Password set for '{name}'.");
         Console.WriteLine("Every session that account had open is signed out.");
@@ -182,6 +184,10 @@ public static class UserCommands
 
         users.With(Users.WithRole(account, role)).Save();
 
+        if (account.Role != role)
+            EventLog.Write(EventLog.AccountRoleChanged, Actor.AtTheConsole(), name,
+                $"{account.Role.ToString().ToLowerInvariant()} -> {role.ToString().ToLowerInvariant()}");
+
         Console.WriteLine($"'{name}' is now {role.ToString().ToLowerInvariant()}.");
         if (account.Role != role) Console.WriteLine("It takes effect on their next click - they are not signed out.");
         return 0;
@@ -197,6 +203,10 @@ public static class UserCommands
         if (disabled && LastAdminRefusal(users, account, "suspend") is { } refusal) return refusal;
 
         users.With(Users.WithDisabled(account, disabled)).Save();
+
+        if (account.Disabled != disabled)
+            EventLog.Write(disabled ? EventLog.AccountDisabled : EventLog.AccountEnabled,
+                Actor.AtTheConsole(), name);
 
         Console.WriteLine(disabled
             ? $"'{name}' is suspended. Its record - including any legal holds it placed - is kept."
@@ -214,6 +224,9 @@ public static class UserCommands
         if (LastAdminRefusal(users, account, "remove") is { } refusal) return refusal;
 
         users.Without(name).Save();
+
+        EventLog.Write(EventLog.AccountRemoved, Actor.AtTheConsole(), account.Name,
+            $"was {account.Role.ToString().ToLowerInvariant()}; holds it placed still name it");
 
         Console.WriteLine($"Removed '{name}'.");
         Console.WriteLine("Note that legal holds it placed still name it, and still protect their footage.");

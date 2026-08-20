@@ -182,6 +182,13 @@ public static class WebCertificate
 
         Store(made, path, say);
 
+        // A new fingerprint invalidates every check anybody has made against the old one, which is
+        // indistinguishable from an attack to whoever looks next. So it is logged with the number
+        // itself: somebody presented with an unexpected fingerprint can find out here whether this
+        // machine made it, and when, and that is the whole question.
+        EventLog.Write(EventLog.CertificateReplaced, Actor.System, Fingerprint(made),
+            $"names {string.Join(", ", wanted)}; good until {made.NotAfter:yyyy-MM-dd}");
+
         say?.Invoke($"made a web certificate naming {wanted.Count} name(s), good until {made.NotAfter:yyyy-MM-dd}");
 
         // Round-tripped through the file so the private key is associated the way a loaded one

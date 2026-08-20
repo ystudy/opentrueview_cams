@@ -267,7 +267,18 @@ app.MapPost("/api/clips/hold", (HttpContext http, string id, bool release = fals
 
     if (release)
     {
+        // Read before releasing: the note says who placed it and why, and after the marker is
+        // gone that is unrecoverable. A release with no record of what it undid is the entry
+        // somebody would most want a year from now.
+        var releasing = Holds.Read(Holds.MarkerFor(path));
+
         Holds.Release(path);
+
+        EventLog.Write(EventLog.HoldReleased, CamWatch.Web.Auth.ActorOf(http), id,
+            releasing is null ? null : $"placed {releasing.Placed.LocalDateTime:yyyy-MM-dd HH:mm}" +
+                                       (releasing.By is { Length: > 0 } ? $" by {releasing.By}" : "") +
+                                       (releasing.Reason is { Length: > 0 } ? $" - {releasing.Reason}" : ""));
+
         return Results.Ok(new { id, held = false });
     }
 
@@ -276,6 +287,9 @@ app.MapPost("/api/clips/hold", (HttpContext http, string id, bool release = fals
     // having them: a year from now the question about a piece of protected evidence is who
     // decided to protect it, and the answer should not be whatever they typed.
     var hold = Holds.Place(path, reason, CamWatch.Web.Auth.NameOf(http.User));
+
+    EventLog.Write(EventLog.HoldPlaced, CamWatch.Web.Auth.ActorOf(http), id, hold.Reason);
+
     return Results.Ok(new { id, held = true, placed = hold.Placed, hold.Reason, hold.By });
 }).RequireAuthorization(CamWatch.Web.Auth.Operator);
 
@@ -510,7 +524,7 @@ app.MapGet("/api/storage/check", (string path) =>
 
 // ---------------------------------------------------------------- writing
 
-app.MapPost("/api/storage", (StorageUpdate update) =>
+app.MapPost("/api/storage", (StorageUpdate update, HttpContext http) =>
 {
     var config = CamWatchConfig.Load();
     var check = StorageTarget.Check(update.Root, config.Storage.Root, config);
@@ -533,6 +547,24 @@ app.MapPost("/api/storage", (StorageUpdate update) =>
     if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
 
     updated.Save();
+
+    var actor = CamWatch.Web.Auth.ActorOf(http);
+
+    // Two events, not one. Moving the storage root is the change that orphans footage at the old
+    // location - which retention then stops expiring, silently - and it should never be something
+    // somebody has to infer from a "settings saved" line.
+    if (!string.Equals(check.Path, config.Storage.Root, StringComparison.OrdinalIgnoreCase))
+        EventLog.Write(EventLog.StorageRootMoved, actor, check.Path,
+            $"was {config.Storage.Root}; footage already there is not moved and stops being expired");
+
+    if (update.RetentionDays != config.Storage.RetentionDays ||
+        update.ContinuousRetentionDays != config.Storage.ContinuousRetentionDays ||
+        update.MinFreeGb != config.Storage.MinFreeGb)
+        EventLog.Write(EventLog.RetentionChanged, actor, null,
+            $"clips {config.Storage.RetentionDays} -> {update.RetentionDays} days, " +
+            $"continuous {config.Storage.ContinuousRetentionDays} -> {update.ContinuousRetentionDays} days, " +
+            $"free floor {config.Storage.MinFreeGb} -> {update.MinFreeGb} GB");
+
     return Results.Ok(new { saved = true, path = check.Path, warnings = check.Warnings });
 }).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
@@ -676,7 +708,7 @@ app.MapGet("/api/cameras/{id}/topics", async (string id, CancellationToken ct) =
 /// password is how it is held, never what it is. Loopback-only binding is doing real work here -
 /// this endpoint accepts a credential in a request body, which is exactly the thing that should
 /// not be reachable from the property network without authentication in front of it.
-app.MapPost("/api/cameras/{id}/password", (string id, PasswordUpdate update) =>
+app.MapPost("/api/cameras/{id}/password", (string id, PasswordUpdate update, HttpContext http) =>
 {
     var config = CamWatchConfig.Load();
     var cam = config.Find(id);
@@ -698,6 +730,11 @@ app.MapPost("/api/cameras/{id}/password", (string id, PasswordUpdate update) =>
     if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
 
     config.Save();
+
+    // The camera and how the secret is held, never the secret. There is no field in a logged
+    // event that could carry one, and this is the endpoint where that has to stay true.
+    EventLog.Write(EventLog.CameraPasswordSet, CamWatch.Web.Auth.ActorOf(http), cam.Id, secret.Describe());
+
     return Results.Ok(new { saved = true, held = secret.Describe(), warnings });
 }).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
@@ -705,7 +742,7 @@ app.MapPost("/api/cameras/{id}/password", (string id, PasswordUpdate update) =>
 /// discovered: which profile records, which feeds the wall, what the codec really is, whether the
 /// keyframe interval will wreck pre-roll. Re-adding a configured camera refreshes it in place and
 /// keeps its id, its name and anything tuned by hand.
-app.MapPost("/api/cameras", async (CameraAdd add, CancellationToken ct) =>
+app.MapPost("/api/cameras", async (CameraAdd add, HttpContext http, CancellationToken ct) =>
 {
     if (string.IsNullOrWhiteSpace(add.Host))
         return Results.BadRequest(new { errors = new[] { "Give the camera's address." } });
@@ -743,6 +780,13 @@ app.MapPost("/api/cameras", async (CameraAdd add, CancellationToken ct) =>
 
     config.Save();
 
+    // One slug for both, because a re-add *is* an add - it refreshes the entry in place, which is
+    // the correct response to changing a camera's settings and is worth recording as the same
+    // kind of fact. Which of the two it was goes in the note, where it belongs.
+    EventLog.Write(EventLog.CameraAdded, CamWatch.Web.Auth.ActorOf(http), cam.Id,
+        (result.Updated ? "re-probed and refreshed in place" : $"added as {cam.Name}") +
+        $" at {cam.Host}; record {cam.Record?.Summary}, view {cam.View?.Summary}");
+
     return Results.Ok(new
     {
         saved = true,
@@ -767,7 +811,7 @@ app.MapPost("/api/cameras", async (CameraAdd add, CancellationToken ct) =>
 /// configured - and the two must agree, or removing a camera would either orphan footage that
 /// nothing will ever expire, or delete evidence as a side effect of tidying a list. Keeping it is
 /// the safe half of that: someone has to delete it on purpose.
-app.MapDelete("/api/cameras/{id}", (string id) =>
+app.MapDelete("/api/cameras/{id}", (string id, HttpContext http) =>
 {
     var config = CamWatchConfig.Load();
     var cam = config.Find(id);
@@ -775,6 +819,9 @@ app.MapDelete("/api/cameras/{id}", (string id) =>
 
     config.Cameras.RemoveAll(c => c.Id == cam.Id);
     config.Save();
+
+    EventLog.Write(EventLog.CameraRemoved, CamWatch.Web.Auth.ActorOf(http), cam.Id,
+        $"{cam.Name} at {cam.Host}; its footage stays on disk and stops being expired");
 
     var folder = Path.Combine(config.Storage.Root, cam.Id);
     var kept = Directory.Exists(folder);
@@ -799,7 +846,7 @@ app.MapDelete("/api/cameras/{id}", (string id) =>
 /// A dry run unless `apply` is set, because it changes the fleet and not just our own file. With
 /// `verify` it opens the stream afterwards and measures, which takes about twenty seconds and is
 /// the only way to catch a camera that reports the new value and keeps sending the old one.
-app.MapPost("/api/cameras/{id}/encoder", async (string id, EncoderUpdate update, CancellationToken ct) =>
+app.MapPost("/api/cameras/{id}/encoder", async (string id, EncoderUpdate update, HttpContext http, CancellationToken ct) =>
 {
     var config = CamWatchConfig.Load();
     var cam = config.Find(id);
@@ -825,6 +872,15 @@ app.MapPost("/api/cameras/{id}/encoder", async (string id, EncoderUpdate update,
     // what the camera reports, so a refusal is worth persisting too.
     if (update.Apply && report.Outcome is not TuneOutcome.Skipped) config.Save();
 
+    // Only a real write, never a dry run - the log is what was done to the fleet, and a dry run
+    // is by definition not that. The outcome goes in, because "accepted but ignored" is the
+    // answer on six of these fourteen cameras and is exactly what somebody re-reading this in a
+    // month needs to see rather than reconstruct.
+    if (update.Apply && report.Outcome is not TuneOutcome.Skipped)
+        EventLog.Write(EventLog.CameraTuned, CamWatch.Web.Auth.ActorOf(http), cam.Id,
+            $"{report.Plan} - {report.Outcome.ToString().ToLowerInvariant()}" +
+            (report.Wire is { Length: > 0 } ? $"; on the wire {report.Wire}" : ""));
+
     return Results.Ok(new
     {
         report.Camera,
@@ -849,6 +905,17 @@ if (CamWatch.Web.Auth.UndecidedEndpoints(((IEndpointRouteBuilder)app).DataSource
                             ".AllowAnonymous() if it is genuinely public.\n");
     return 1;
 }
+
+// The moment somebody put this on the network is the entry nobody can reconstruct afterwards,
+// and it is the one the whole exposure design turns on. Recorded whatever the binding, because
+// "it has only ever run on loopback" is a claim a log should be able to support as well as
+// refute.
+EventLog.Write(EventLog.WebStarted, Actor.System, string.Join(", ", listenOn),
+    WebExposure.PlainHttp(listenOn.Where(u => !WebExposure.IsLoopback(u))) is { Count: > 0 }
+        ? "off loopback and NOT encrypted - --insecure-http was passed"
+        : listenOn.Any(u => !WebExposure.IsLoopback(u))
+            ? "reachable from the network, over TLS"
+            : "loopback only");
 
 app.Run();
 return 0;

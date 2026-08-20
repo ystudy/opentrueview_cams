@@ -72,6 +72,19 @@ public static class Sessions
                     ? StatusCodes.Status429TooManyRequests
                     : StatusCodes.Status401Unauthorized;
 
+                // The name as typed and the outcome, never the password.
+                //
+                // The outcome says whether the name existed, which the *response* deliberately
+                // never does. That is safe here for one reason rather than by oversight: this log
+                // is admin-only, and an administrator can already list every account. Nothing is
+                // revealed that /api/users does not hand over anyway, and the distinction is
+                // exactly what separates "somebody is guessing at usernames" from "somebody is
+                // guessing at this person's password" - two different situations with two
+                // different responses.
+                EventLog.Write(EventLog.SignInRefused,
+                    Auth.ActorOf(http, nameIfAnonymous: request.Name ?? "?"),
+                    request.Name, result.Outcome.ToString().ToLowerInvariant());
+
                 return Results.Json(new { error = result.Message }, statusCode: code);
             }
 
@@ -85,6 +98,9 @@ public static class Sessions
             await http.SignInAsync(Auth.Scheme, Auth.PrincipalFor(account),
                 new AuthenticationProperties { IsPersistent = true });
 
+            EventLog.Write(EventLog.SignedIn, Auth.ActorOf(http, account.Name), account.Name,
+                account.MustChangePassword ? "must choose their own password before anything else" : null);
+
             return Results.Ok(new
             {
                 name = account.Name,
@@ -95,7 +111,14 @@ public static class Sessions
 
         app.MapPost("/api/session/signout", async (HttpContext http) =>
         {
+            // Read before signing out, or the actor is already anonymous by the time it is
+            // written down.
+            var actor = Auth.ActorOf(http);
+
             await http.SignOutAsync(Auth.Scheme);
+
+            if (actor.Role is not null) EventLog.Write(EventLog.SignedOut, actor, actor.Name);
+
             return Results.Ok(new { signedOut = true });
         }).AllowAnonymous();
 
@@ -145,6 +168,11 @@ public static class Sessions
             await http.SignInAsync(Auth.Scheme, Auth.PrincipalFor(account),
                 new AuthenticationProperties { IsPersistent = true });
 
+            // The first line in the log, and the one that dates everything after it: this is the
+            // moment the site stopped being open to whoever could reach it.
+            EventLog.Write(EventLog.AccountCreated, Auth.ActorOf(http, account.Name), account.Name,
+                "the first administrator, created at this machine on first run");
+
             return Results.Ok(new { name = account.Name, role = "admin" });
         }).AllowAnonymous();
 
@@ -178,10 +206,57 @@ public static class Sessions
             await http.SignInAsync(Auth.Scheme, Auth.PrincipalFor(updated),
                 new AuthenticationProperties { IsPersistent = true });
 
+            EventLog.Write(EventLog.PasswordChanged, Auth.ActorOf(http), name, "their own");
+
             return Results.Ok(new { saved = true });
         }).RequireAuthorization(Auth.Viewer);
 
         // ------------------------------------------------------------ managing accounts
+
+        // ------------------------------------------------------------ the event log
+
+        /// <summary>
+        /// What was done to this site, and by whom.
+        ///
+        /// <para><b>Admin, not operator</b>, and the reasoning is the one thing about this endpoint
+        /// that is not obvious. An operator can place a hold and take an export, so it is tempting
+        /// to let them read their own trail. But this log also carries a list of usernames and the
+        /// addresses they signed in from, and every refused sign-in - which is a slow way of
+        /// enumerating accounts and of spotting which one is worth guessing at. The rest of the
+        /// design goes to some trouble to stop an unknown username being distinguishable from a
+        /// known one; handing over the whole list would undo it.</para>
+        /// </summary>
+        app.MapGet("/api/log", (int days = 14, string? who = null, string? did = null, int limit = 500) =>
+        {
+            var entries = EventLog.Read(days, who, did, Math.Clamp(limit, 1, 2000));
+
+            return Results.Ok(new
+            {
+                path = EventLog.ResolvePath(),
+                days,
+                entries = entries.Select(e => new
+                {
+                    e.At,
+                    e.Did,
+                    e.Who,
+                    e.Role,
+                    e.From,
+                    e.Console,
+                    e.What,
+                    e.Note
+                }),
+
+                // A single wrong password is a typo; several against one account is the thing
+                // worth noticing, and it is invisible in a list of individually unremarkable
+                // lines. Computed here rather than in the page, so the CLI and the page cannot
+                // disagree about what counts as a run.
+                runs = entries
+                    .Where(e => e.Did == EventLog.SignInRefused)
+                    .GroupBy(e => e.What ?? "?", StringComparer.OrdinalIgnoreCase)
+                    .Where(g => g.Count() >= 3)
+                    .Select(g => new { name = g.Key, count = g.Count(), last = g.Max(e => e.At) })
+            });
+        }).RequireAuthorization(Auth.Admin);
 
         app.MapGet("/api/users", (UserDirectory directory) =>
         {
@@ -247,6 +322,33 @@ public static class Sessions
 
             directory.Save(users.With(account));
 
+            // One write can be several things at once - a role change and a password reset and a
+            // suspension - so each is logged separately rather than folded into an "account
+            // updated" that says nothing. A demotion and a password reset have entirely different
+            // consequences, and a log that cannot tell them apart is a log that answers no
+            // question anyone asks of it.
+            var actor = Auth.ActorOf(http);
+
+            if (existing is null)
+            {
+                EventLog.Write(EventLog.AccountCreated, actor, account.Name,
+                    $"as {account.Role.ToString().ToLowerInvariant()}");
+            }
+            else
+            {
+                if (existing.Role != account.Role)
+                    EventLog.Write(EventLog.AccountRoleChanged, actor, account.Name,
+                        $"{existing.Role.ToString().ToLowerInvariant()} -> {account.Role.ToString().ToLowerInvariant()}");
+
+                if (write.Password is { Length: > 0 })
+                    EventLog.Write(EventLog.PasswordChanged, actor, account.Name,
+                        "reset by an administrator - every session they had open is now signed out");
+
+                if (existing.Disabled != account.Disabled)
+                    EventLog.Write(account.Disabled ? EventLog.AccountDisabled : EventLog.AccountEnabled,
+                        actor, account.Name);
+            }
+
             return Results.Ok(new
             {
                 saved = true,
@@ -270,6 +372,9 @@ public static class Sessions
                 return Results.BadRequest(new { errors = new[] { refusal } });
 
             directory.Save(users.Without(name));
+
+            EventLog.Write(EventLog.AccountRemoved, Auth.ActorOf(http), account.Name,
+                $"was {account.Role.ToString().ToLowerInvariant()}; holds it placed still name it");
 
             return Results.Ok(new
             {
