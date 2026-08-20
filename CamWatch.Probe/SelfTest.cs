@@ -39,6 +39,10 @@ public static class SelfTest
         ADistantObjectTriggersAtTheDefault();
         SensorNoiseDoesNot();
         ALightingChangeIsSuppressed();
+        APartialLightingChangeIsSuppressed();
+        APaleObjectThatKeepsMovingStillTriggers();
+        ASubjectSizedChangeIsNeverHeld();
+        LightingInAnAlreadyMovingSceneIsNotSuppressed();
 
         Console.WriteLine("\n== Trigger audit ==\n");
 
@@ -327,6 +331,86 @@ public static class SelfTest
 
         Check("a whole-frame lighting change is suppressed, not recorded",
             r.Suppressed && !r.IsMotion, $"score {r.Score:P0}");
+    }
+
+
+    /// <summary>
+    /// The partial case: a light over part of the view, which the 70% whole-frame ceiling never
+    /// sees. On this fleet it is cam-23, dimming a parking deck every 231 seconds all night for
+    /// about 28 minutes of 4K an hour, and cam-29 and cam-30 at dusk over a quarter to a half of
+    /// the frame each.
+    ///
+    /// Both halves of the rule are pinned here, because either one alone is wrong: a change is
+    /// only lighting if it is one-signed <i>and</i> the scene is still again by the next frame.
+    /// </summary>
+    private static void APartialLightingChangeIsSuppressed()
+    {
+        var bg = Flat(140);
+        var dimmed = WithBlock(bg, 10, 10, 60, 20, 112);   // 8.3% of the frame, scaled to 0.8x
+
+        var differ = Settled(bg);
+
+        var held = differ.Push(dimmed);
+
+        Check("a large one-signed change is held rather than judged on the spot",
+            !held.IsMotion && !held.Suppressed, held.Reason);
+
+        var verdict = differ.Push(dimmed);   // nothing has changed since, so the scene is still
+
+        Check("a region that dims and then stays put is lighting, not motion",
+            verdict.Suppressed && !verdict.IsMotion, verdict.Reason);
+    }
+
+    /// <summary>
+    /// The case that makes the one-signed test dangerous on its own, and the reason the verdict
+    /// is held for a frame: something pale arriving in a dark scene brightens everything it
+    /// covers and darkens nothing, so it looks exactly like a lamp until it moves again.
+    /// </summary>
+    private static void APaleObjectThatKeepsMovingStillTriggers()
+    {
+        var bg = Flat(140);
+        var differ = Settled(bg);
+
+        differ.Push(WithBlock(bg, 10, 10, 60, 20, 230));           // arrives: large, one-signed
+        var moved = differ.Push(WithBlock(bg, 22, 10, 60, 20, 230)); // and then moves on
+
+        Check("a pale object that keeps moving still triggers, one frame late",
+            moved.IsMotion && !moved.Suppressed, moved.Reason);
+    }
+
+    /// <summary>
+    /// The safety argument, and the only one that really matters here. Nothing the size of a
+    /// subject is ever put to the lighting test at all: a person at moderate distance is 0.33%
+    /// of the frame and close up is 1.22%, against a floor of 3%. So the worst a mistuned
+    /// lighting rule can do is decline to suppress something.
+    /// </summary>
+    private static void ASubjectSizedChangeIsNeverHeld()
+    {
+        var bg = Flat(140);
+        var person = WithBlock(bg, 10, 10, 12, 12, 40);   // 1% of the frame, and one-signed
+
+        var r = Settled(bg).Push(person);
+
+        Check("a subject-sized change triggers at once, however one-signed it is",
+            r.IsMotion && !r.Suppressed, $"score {r.Score:P2}");
+    }
+
+    /// <summary>
+    /// A light changing in a scene that was already moving is not worth suppressing: the clip is
+    /// open either way, so there is nothing to save and a subject to risk.
+    /// </summary>
+    private static void LightingInAnAlreadyMovingSceneIsNotSuppressed()
+    {
+        var bg = Flat(140);
+        var differ = Settled(bg);
+
+        var moving = WithBlock(bg, 100, 60, 20, 20, 210);
+        differ.Push(moving);                                        // something is already moving
+
+        var thenDimmed = WithBlock(moving, 10, 10, 60, 20, 112);
+        var r = differ.Push(thenDimmed);
+
+        Check("a lighting change during motion is left alone", r.IsMotion && !r.Suppressed, r.Reason);
     }
 
     // ------------------------------------------------------------------ event classification

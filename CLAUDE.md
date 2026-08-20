@@ -41,7 +41,7 @@ shared player (~5,600 lines). **Zero NuGet dependencies**, and worth keeping tha
 | Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls, trigger topics - and the **measured** GB/day beside the predicted one |
 | **Soaked** | **12 hours, whole fleet, 2026-08-19/20: clean shutdown, nothing leaked, 1,523 clips and 2,004 segments, 88.6 GB** |
 | **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass** |
-| Self-test | **95 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **100 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -84,11 +84,14 @@ footage tree already is the index). The detail for each is in its own section be
    safety net. **What fits at the measured rate is 8 days of clips today, 20 after Blue Iris
    retires.** Still a decision, not a task, but now one with numbers on both sides. See
    "Retention, finally exercised".
-2. **Two cameras want work in their own web UI, and the soak says exactly what.** `.26` fires its
-   own detector on changes CamWatch's cannot see at all — 35 clips an hour of nothing — so its
-   sensitivity wants lowering. `.23` is watching a parking-deck light dim every 231 seconds, which
-   wants a detection zone that excludes it. Between them they are a large share of the night's
-   storage. Neither is a code change.
+2. **Two cameras want work, and there is now a choice about how.** `.26` fires its own detector on
+   changes CamWatch's cannot see at all - 35 clips an hour of nothing - so its sensitivity wants
+   lowering in its own web UI. `.23` is watching a parking-deck light dim every 231 seconds, and
+   as of 2026-08-20 **CamWatch's own detector ignores that light and still sees everything else**:
+   scored over its own footage, pixel detection triggers on 41-79% of its daytime clips and on
+   0 or 1 frames of its night ones. So `config set cam-23 motionMode pixel` is now an alternative
+   to a detection zone, priced from measurement - see "Telling a lamp from a person". Between them
+   the two cameras are a large share of the night's storage.
 3. ~~Prove retention deletes.~~ **Done 2026-08-20** as `retention --drill`, and it found a real
    bug on the way: a dry run under space pressure named one folder and stopped, so the command
    whose entire job is to say what a delete would cost was understating it. The space pass - the
@@ -102,11 +105,13 @@ footage tree already is the index). The detail for each is in its own section be
    into and `TriggerAudit` is the pattern for deciding whether to believe it. The case for it is
    stronger after the soak: **eight of fourteen cameras cannot be relied on to report their own
    motion**, so a person/vehicle gate built on camera-side classification would rest on six.
-6. **Partial-frame lighting suppression in `FrameDifferencer`**, if the night rate still bites.
-   Whole-frame changes above 70% are already ignored; `.23`'s light is a *partial*-frame change and
-   slips through. The clips to design it against are on disk now, which is the only honest way to
-   build it — and a person in a white shirt also brightens a region, so it needs designing rather
-   than guessing.
+6. ~~Partial-frame lighting suppression in `FrameDifferencer`.~~ **Done 2026-08-20**, designed
+   against the clips rather than guessed at, and the elegant theory it started from was wrong -
+   see "Telling a lamp from a person". The rule that survived the footage is: a change far larger
+   than any person, all of it moving one way, with the scene still on both sides of it. It costs
+   one frame of trigger latency against a ten-second pre-roll. **It saves this site nothing yet**,
+   because `.23`'s clips are cut by the camera's own detector and not by ours - which is exactly
+   what makes next-step 2 a decision now rather than a camera-UI errand.
 7. **Finish the time fix.** Unchanged and still real: the host is a working NTP server and the
    cameras have never been pointed at it.
 
@@ -1039,7 +1044,99 @@ distant one (0.33%) triggers, low-level sensor noise (0.00%) does not.
 
 **3. Whole-frame changes are suppressed.** Above 70% changed it is the IR cut filter switching
 at dusk, a security light, or headlights raking a wall — not a subject. Left in, every camera
-triggers twice a day at exactly the hours nobody is watching.
+triggers twice a day at exactly the hours nobody is watching. Partial-frame lighting - a lamp
+over part of the view - is a separate and harder case, and is handled below.
+
+### Telling a lamp from a person
+
+Built 2026-08-20, and it is next-step 6. `FrameDifferencer` has always suppressed whole-frame
+changes above 70% - the IR cut filter switching, headlights raking a wall - but cam-23's
+parking-deck light is a *partial*-frame change at 6.4-7.6% and slipped straight through, 23 clips
+an hour, all night. The soak's own note said this wanted designing against the clips rather than
+guessing, and the clips were on disk to design against. This is what they said.
+
+**The rule, in one line: a change far larger than any person, all of it moving the same way, with
+the scene still on both sides of it, is a light rather than a subject.**
+
+Measured on this fleet's own footage - five lighting events across three cameras, against fourteen
+consecutive frames of a real subject on cam-26:
+
+| | same sign | frame before | frame after |
+|---|---|---|---|
+| cam-23's light, x8 | **100%** | 0.00% | 0.00% |
+| cam-29 and cam-30 at dusk | **100%** | 0.00% | 0.00% |
+| cam-26, a real subject | **50-58%** | 1.2-3.7% | 1.2-3.7% |
+
+Both halves are needed and neither is sufficient. **One-signed** is the physics: a light going out
+darkens everything it lit and brightens nothing, while a subject crossing a scene darkens what it
+covers and brightens what it uncovers. But something pale arriving in a dark scene is one-signed
+too - the case CLAUDE.md warned about when it said this needed designing - so the verdict is
+**held for one frame** and only becomes suppression if the scene is still again. A step change in
+the scene is over by the next frame; a subject is not.
+
+**Stillness is required on both sides.** A light changing in a scene that is already moving is not
+worth suppressing: the clip is open regardless, so there is nothing to save and a subject to risk.
+
+**What it costs is one frame of trigger latency - 250 ms against a ten-second pre-roll - and only
+for changes that are one-signed and larger than any person.** Nothing else is delayed by anything.
+
+**The safety argument is the 3% floor, not the thresholds.** A person at moderate distance is
+0.33% of the frame and 1.22% close up; nothing that could be a subject is put to this test at all,
+so the worst a mistuned rule can do is decline to suppress. That is the same direction the
+whole-frame ceiling already errs in - it is 70%, not 40%. Pinned by the self-test, now **100
+checks**, in all four directions: the light is suppressed, a pale object that keeps moving still
+triggers one frame later, a subject-sized change is never held however one-signed, and a lighting
+change during motion is left alone.
+
+**The elegant theory was wrong, and the footage is what said so.** The first design fitted the
+brightness change against the starting brightness, on the reasoning that illumination is
+*multiplicative* - dim a lamp to 0.8x and every pixel it lit keeps 80% of what it had - while a
+flat object is *subtractive*, replacing whatever was there with its own colour whatever that was.
+That predicts a clean straight line for a lamp and a slope of -1 for a white shirt, and it would
+have separated the two beautifully. Against cam-23's actual light it scores **0.13 to 0.21**, and
+only 13-18% of the changed pixels land where the fitted scale says they should. The light does not
+scale the region uniformly; it lights part of it. Both numbers are still measured and reported by
+`motion --explain`, because seeing them is what settled it, but neither decides anything.
+
+```
+motion x --file <clip> --explain
+```
+
+shows every change large enough to be tested, with what the scene looked like on either side of
+it, and what the rule made of it. It is the instrument this was designed with:
+
+```
+  frame     at      area  same sign    R2   scale    before     after  verdict
+     44   11.0s   7.22 %     100 %  0.21   0.82x   0.00 %   7.22 %  motion
+     45   11.3s   7.22 %     100 %  0.21   0.82x   7.22 %   0.00 %  lighting
+```
+
+### And it does not save this site a byte, yet - which is the more useful finding
+
+**cam-23's clips are cut by the camera's own detector, not by ours.** Every sidecar on those
+23-an-hour clips reads `RuleEngine/CellMotionDetector/Motion`, because cam-23 is one of the six
+cameras whose own detector the soak found to be working, so `auto` stands our observer down
+entirely. Suppressing a light in a detector that is not the one pulling the trigger changes
+nothing at all.
+
+What it does is turn next-step 2 from "not a code change" into a choice with evidence behind it.
+Scored across cam-23's own clips, our detector and the camera's disagree exactly where it matters:
+
+| cam-23 clips | pixel detection triggers |
+|---|---|
+| Daytime (13:35, 17:00, 17:38, 18:03, 18:37) | **119 to 1,039 frames, 41-79% of each clip** |
+| Night (20:23 through 02:51, sampled every ninth clip) | **0 or 1 frames** - and every one of them carries a suppressed lighting event |
+
+So `config set cam-23 motionMode pixel` would keep the daytime detection and stop essentially all
+of the night's clips, and it is now a decision that can be made from numbers. It is **deliberately
+not applied here**: it swaps a working camera-side detector for ours on a live security camera,
+and that is the site's call rather than a build's. Worth a day's comparison first - the same
+`motion --file` sweep, run against a day's clips after the switch.
+
+The other eight cameras need no such decision, because pixel detection is *already* the trigger on
+all of them - the four Reolinks by pin, and `.17 .21 .22 .45` by the audit's promotion. On those
+the suppression is live from now on, and the 23:00 sweep found lighting events on cam-20 and
+cam-21 that will no longer cut a clip.
 
 ### Tuning it
 
@@ -1048,6 +1145,7 @@ Sensitivity cannot honestly be chosen at a desk. Two instruments:
 ```
 motion <camera> [secs]              live meter; walk in front of the camera
 motion x --file <clip.mp4>          score footage you already have, and get a suggested threshold
+motion x --file <clip.mp4> --explain  every large change, with what the lighting rule made of it
 ```
 
 `--file` answers the question that actually gets asked: *would this threshold have caught the
@@ -1199,7 +1297,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **95 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **100 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -1431,7 +1529,7 @@ argv, which is world-readable in the process list.
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept
   rather than smoothed. Owns the traversal guard for segment ids, pinned by the self-test.
-- `SelfTest.cs` — 95 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 100 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, and the
@@ -2437,7 +2535,8 @@ thumbnails against 88.6 GB of footage.
 the real ones. Age expiry was always testable by backdating a folder name. **The space pass was
 not, and it is the half that deletes footage which has not expired.** It only runs on a volume
 that is genuinely nearly full, so short of filling a real disk there was no way to watch any of
-its four judgements happen. All four are now pinned by the self-test, which is **95 checks**:
+its four judgements happen. All four are now pinned by the self-test, which was 95 checks when it was
+written and is 100 now:
 
 | Judgement | Why it is the one that matters |
 |---|---|

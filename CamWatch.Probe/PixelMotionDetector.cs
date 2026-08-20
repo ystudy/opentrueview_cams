@@ -34,13 +34,54 @@ public sealed record PixelMotionOptions
     /// </summary>
     public double GlobalChangeCeiling { get; init; } = 0.70;
 
+    /// <summary>
+    /// The floor above which a change is examined for being a lighting event rather than a
+    /// subject - and this number, not the agreement thresholds, is the safety argument.
+    ///
+    /// Three percent of the frame is roughly nine times a person at moderate distance (0.33%)
+    /// and two and a half times a person close to the camera (1.22%). Nothing that could be a
+    /// subject is ever put to the lighting test at all, so the worst a mistuned test can do is
+    /// fail to suppress. The suppression that already exists errs the same way: the whole-frame
+    /// ceiling is 70%, not 40%.
+    ///
+    /// cam-23's parking-deck light lands at 6.4-7.6%, comfortably above the floor and equally
+    /// comfortably beyond anything a person is worth in that view.
+    /// </summary>
+    public double PartialLightingArea { get; init; } = 0.03;
+
+    /// <summary>
+    /// How much of a large change has to move in one direction before it is treated as a
+    /// possible lighting event and held for a frame.
+    ///
+    /// A light going off darkens everything it lit and brightens nothing. A subject cannot do
+    /// that for long, because it uncovers whatever it was in front of. Measured on this fleet's
+    /// own footage: five lighting events across three cameras all scored 100%, and fourteen
+    /// consecutive frames of a real subject on cam-26 scored 50-58%. Ninety percent sits in a
+    /// gap so wide that the exact value is not the interesting part.
+    ///
+    /// On its own this would still not be safe - a pale subject stepping into a dark scene is
+    /// one-signed for a frame too - which is what the one-frame hold in FrameDifferencer is for.
+    /// </summary>
+    public double LightingSignAgreement { get; init; } = 0.90;
+
     /// <summary>Frames to discard while the decoder and the camera's exposure settle.</summary>
     public int WarmupFrames { get; init; } = 6;
 
     public int PixelCount => Width * Height;
 }
 
-public sealed record PixelMotion(DateTimeOffset Utc, double Score, bool Suppressed, string Reason);
+public sealed record PixelMotion(DateTimeOffset Utc, double Score, bool Suppressed, string Reason)
+{
+    public ChangeShape Shape { get; init; } = ChangeShape.None;
+
+    /// <summary>
+    /// Whether this frame actually triggers. Not derivable from the score any more: a large
+    /// one-signed change is held for a frame before it is judged, so a frame can carry a score
+    /// well over the threshold and still not be motion - either because it is about to be ruled
+    /// a lighting event, or because it already has been.
+    /// </summary>
+    public bool IsMotion { get; init; }
+}
 
 /// <summary>
 /// Motion detection for cameras that do not report any of their own.
@@ -271,7 +312,8 @@ public sealed class PixelMotionDetector : IDisposable
         var result = _differ.Push(current);
         LastScore = result.Score;
 
-        var evt = new PixelMotion(DateTimeOffset.UtcNow, result.Score, result.Suppressed, result.Reason);
+        var evt = new PixelMotion(DateTimeOffset.UtcNow, result.Score, result.Suppressed, result.Reason)
+            { Shape = result.Shape, IsMotion = result.IsMotion };
         Analysed?.Invoke(evt);
 
         if (result.Suppressed) { SuppressedFrames++; return; }

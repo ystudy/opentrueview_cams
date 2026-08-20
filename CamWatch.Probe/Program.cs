@@ -864,7 +864,7 @@ async Task<int> MotionAsync(string target, int seconds, string[] argv)
     // the camera right now. 'motion --file <clip>' answers "would this threshold have caught
     // the thing we missed", which is the question that actually gets asked.
     if (FlagText("file") is { } clipPath)
-        return await MotionFromFileAsync(clipPath, optionsForFile);
+        return await MotionFromFileAsync(clipPath, optionsForFile, argv.Contains("--explain"));
 
     Uri url;
     string user, pass;
@@ -940,8 +940,12 @@ async Task<int> MotionAsync(string target, int seconds, string[] argv)
         var filled = (int)Math.Round(Math.Min(1, e.Score / 0.08) * 40);
         var bar = new string('#', filled).PadRight(40, '.');
 
+        // Read off the detector's own verdict, not re-derived from the score: a large
+        // one-signed change is held for a frame before it is judged, so the meter would
+        // otherwise shout MOTION at the exact frames that are about to be ruled lighting.
         var tag = e.Suppressed ? "  <- lighting, suppressed"
-                : e.Score > options.AreaThreshold ? "  <- MOTION" : "";
+                : e.IsMotion ? "  <- MOTION"
+                : e.Score > options.AreaThreshold ? "  <- holding one frame" : "";
 
         Console.WriteLine($"  {DateTime.Now:HH:mm:ss}  {e.Score,7:P2}  {bar}{tag}");
     };
@@ -987,7 +991,7 @@ async Task<int> MotionAsync(string target, int seconds, string[] argv)
 }
 
 /// <summary>Scores a recorded clip frame by frame, so a threshold can be set from evidence.</summary>
-async Task<int> MotionFromFileAsync(string path, PixelMotionOptions options)
+async Task<int> MotionFromFileAsync(string path, PixelMotionOptions options, bool explain = false)
 {
     if (!File.Exists(path))
     {
@@ -1007,15 +1011,22 @@ async Task<int> MotionFromFileAsync(string path, PixelMotionOptions options)
 
     var scores = new List<double>();
     var motionRuns = 0;
+    var triggered = 0;
     var wasMotion = false;
+    var large = new List<(int Frame, PixelMotion Event)>();
 
     detector.Analysed += e =>
     {
         scores.Add(e.Score);
 
-        var isMotion = !e.Suppressed && e.Score > options.AreaThreshold;
-        if (isMotion && !wasMotion) motionRuns++;
-        wasMotion = isMotion;
+        // Every change big enough to be examined for lighting, kept so --explain can show the
+        // working. Tuning this by argument rather than by measurement is how the area threshold
+        // came to be wrong by three times in the direction that hides people.
+        if (e.Score >= options.PartialLightingArea) large.Add((scores.Count, e));
+
+        if (e.IsMotion) triggered++;
+        if (e.IsMotion && !wasMotion) motionRuns++;
+        wasMotion = e.IsMotion;
     };
 
     await detector.RunFromFileAsync(path, cts.Token);
@@ -1027,13 +1038,33 @@ async Task<int> MotionFromFileAsync(string path, PixelMotionOptions options)
     }
 
     var seconds = scores.Count / (double)options.Fps;
-    var moving = scores.Count(s => s > options.AreaThreshold && s < options.GlobalChangeCeiling);
+    var moving = triggered;
 
     Console.WriteLine($"== {scores.Count} frame(s), about {seconds:0}s of footage ==");
     Console.WriteLine($"  score range      {scores.Min():P2} to {scores.Max():P2}, median {Median(scores):P2}");
     Console.WriteLine($"  would trigger    {moving} frame(s) ({moving * 100.0 / scores.Count:0.0}% of the clip) " +
                       $"in {motionRuns} burst(s)");
-    Console.WriteLine($"  suppressed       {detector.SuppressedFrames} whole-frame lighting change(s)");
+    Console.WriteLine($"  suppressed       {detector.SuppressedFrames} lighting change(s)");
+
+    if (large.Count > 0)
+    {
+        var lit = large.Count(l => l.Event.Suppressed);
+        Console.WriteLine($"  large changes    {large.Count} frame(s) over {options.PartialLightingArea:P0} of the " +
+                          $"frame, {lit} of them judged lighting");
+    }
+
+    if (explain && large.Count > 0)
+    {
+        Console.WriteLine("\n  Every change large enough to be tested for lighting:\n");
+        Console.WriteLine("  frame     at      area  same sign    R2   scale    before     after  verdict");
+        Console.WriteLine("  -----  ------  --------  ---------  ----  ------  --------  --------  --------");
+
+        foreach (var (frame, e) in large)
+            Console.WriteLine($"  {frame,5}  {frame / (double)options.Fps,5:0.0}s  {e.Score,7:P2}  " +
+                              $"{e.Shape.SameSign,8:P0}  {e.Shape.Straightness,4:0.00}  " +
+                              $"{e.Shape.Scale,5:0.00}x  {Near(frame - 2),7:P2}  {Near(frame),7:P2}  " +
+                              $"{(e.Suppressed ? "lighting" : "motion")}");
+    }
 
     // A threshold that fires on nearly every frame is not detecting anything; it is just on.
     var busy = moving * 100.0 / scores.Count;
@@ -1046,6 +1077,8 @@ async Task<int> MotionFromFileAsync(string path, PixelMotionOptions options)
     });
 
     return 0;
+
+    double Near(int index) => index >= 0 && index < scores.Count ? scores[index] : 0;
 
     static double Median(List<double> xs)
     {
