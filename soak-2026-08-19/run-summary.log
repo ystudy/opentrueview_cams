@@ -1,0 +1,1866 @@
+CamWatch - 14 camera(s), writing to V:\CamWatch
+  retention   clips 30 days, continuous 14 days, floor 20 GB free
+  running     43200s
+
+  cam-17         ONVIF_ICAMERA D80A_WL
+    clips      4096x1944 H265 @ 20 fps, GOP 1.0s  pre 10s / post 30s / merge 20s / max 10m
+    continuous 1024x480 H265 @ 20 fps, GOP 4.0s  5m segments
+  cam-21         ONVIF HS-VST08G2-ISA-SL
+    clips      3840x2160 H265 @ 6 fps, GOP 1.0s  pre 10s / post 30s / merge 20s / max 10m
+    continuous 1280x720 H264 @ 30 fps, GOP 1.7s  5m segments
+  cam-22         HIKVISION DS-2CD2386G2-ISU/SL
+    clips      3840x2160 H265 @ 6 fps, GOP 1.0s  pre 10s / post 30s / merge 20s / max 10m
+    continuous 640x360 H265 @ 6 fps, GOP 2.7s  5m segments
+  cam-23         General IP Camera
+    clips      3840x2160 H265 @ 6 fps, GOP 1.0s  pre 10s / post 30s / merge 20s / max 10m
+    continuous 352x240 H265 @ 6 fps, GOP 2.0s  5m segments
+  cam-24         General IP Camera
+    clips      2688x1520 H265 @ 8 fps, GOP 1.0s  pre 10s / post 30s / merge 20s / max 10m
+    continuous 704x480 H264 @ 8 fps, GOP 2.0s  5m segments
+  cam-26         General IPC-Color4K-T-2.8mm
+    clips      3840x2160 H265 @ 6 fps, GOP 1.0s  pre 10s / post 30s / merge 20s / max 10m
+    continuous 704x480 H265 @ 30 fps, GOP 2.0s  5m segments
+  cam-27         HIKVISION DS-2CD2385FWD-I
+    clips      3840x2160 H265 @ 6 fps, GOP 1.0s  pre 10s / post 30s / merge 20s / max 10m
+    continuous 320x240 H265 @ 6 fps, GOP 2.7s  5m segments
+  cam-29         General VD-2T81-AS
+    clips      3840x2160 H265 @ 6 fps, GOP 1.0s  pre 10s / post 30s / merge 20s / max 10m
+    continuous 352x240 H265 @ 6 fps, GOP 2.7s  5m segments
+  cam-30         General VD-2T81-AS
+    clips      3840x2160 H265 @ 7 fps, GOP 1.0s  pre 10s / post 30s / merge 20s / max 10m
+    continuous 352x240 H265 @ 7 fps, GOP 2.3s  5m segments
+  cam-45         ONVIF HS-AST08G2-IA
+    clips      1920x1080 H265 @ 4 fps, GOP 1.0s  pre 10s / post 30s / merge 20s / max 10m
+    continuous 320x240 H265 @ 4 fps, GOP 4.0s  5m segments
+  cam-20         IPC
+    clips      3072x1728 H264 @ 4 fps, GOP 2.5s  pre 10s / post 30s / merge 20s / max 10m
+    continuous 640x360 H264 @ 4 fps, GOP 2.5s  5m segments
+  cam-25         IPC
+    clips      2560x1440 H264 @ 4 fps, GOP 2.5s  pre 10s / post 30s / merge 20s / max 10m
+    continuous 640x360 H264 @ 4 fps, GOP 2.5s  5m segments
+  cam-31         IPC
+    clips      2560x1440 H264 @ 4 fps, GOP 2.5s  pre 10s / post 30s / merge 20s / max 10m
+    continuous 640x360 H264 @ 4 fps, GOP 2.5s  5m segments
+  cam-32         IPC
+    clips      2560x1440 H264 @ 6 fps, GOP 1.7s  pre 15s / post 30s / merge 20s / max 10m
+    continuous 640x360 H264 @ 7 fps, GOP 1.4s  5m segments
+
+  storage     continuous 3.1 Mbps -> ~0.47 TB over 14 days (this is written whatever happens)
+              clips up to 73.5 Mbps -> ~23.83 TB over 30 days if every camera triggered constantly
+              1.72 TB free now
+
+[16:11:45] cam-21  clips  events: subscribed
+[16:11:45] cam-17  clips  events: subscribed
+[16:11:45] cam-22  clips  events: subscribed
+[16:11:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 5s
+[16:11:45] cam-27  clips  events: subscribed
+[16:11:45] cam-26  clips  events: subscribed
+[16:11:45] cam-45  clips  events: subscribed
+[16:11:45] cam-21  clips  stream: H265, keepalive GET_PARAMETER every 30s
+[16:11:46] cam-30  clips  events: subscribed
+[16:11:46] cam-45  clips  stream: H265, keepalive GET_PARAMETER every 30s
+[16:11:46] cam-24  clips  events: subscribed
+[16:11:46] cam-23  clips  events: subscribed
+[16:11:46] cam-22  clips  stream: H265, keepalive GET_PARAMETER every 30s
+[16:11:46] cam-22  cont   continuous: H265, 5m segments
+[16:11:46] cam-29  clips  events: subscribed
+[16:11:46] cam-21  cont   continuous: H264, 5m segments
+[16:11:46] cam-20  clips  stream: H264, keepalive GET_PARAMETER every 30s
+[16:11:46] cam-25  clips  stream: H264, keepalive GET_PARAMETER every 30s
+[16:11:46] cam-17  clips  stream: H265, keepalive GET_PARAMETER every 30s
+[16:11:47] cam-20  cont   continuous: H264, 5m segments
+[16:11:47] cam-17  cont   continuous: H265, 5m segments
+[16:11:47] cam-24  clips  stream: H265, keepalive GET_PARAMETER every 30s
+[16:11:47] cam-45  cont   continuous: H265, 5m segments
+[16:11:47] cam-26  clips  stream: H265, keepalive GET_PARAMETER every 30s
+[16:11:47] cam-27  cont   continuous: H265, 5m segments
+[16:11:47] cam-25  cont   continuous: H264, 5m segments
+[16:11:47] cam-31  clips  stream: H264, keepalive GET_PARAMETER every 30s
+[16:11:47] cam-30  clips  stream: H265, keepalive GET_PARAMETER every 30s
+[16:11:47] cam-30  cont   continuous: H265, 5m segments
+[16:11:47] cam-32  cont   continuous: H264, 5m segments
+[16:11:47] cam-31  cont   continuous: H264, 5m segments
+[16:11:47] cam-32  clips  stream: H264, keepalive GET_PARAMETER every 30s
+[16:11:48] cam-26  cont   continuous: H265, 5m segments
+[16:11:48] cam-23  cont   continuous: H265, 5m segments
+[16:11:48] cam-23  clips  stream: H265, keepalive GET_PARAMETER every 30s
+[16:11:48] cam-24  cont   continuous: H264, 5m segments
+[16:11:48] cam-27  clips  stream: H265, keepalive GET_PARAMETER every 30s
+[16:11:49] cam-29  cont   continuous: H265, 5m segments
+[16:11:49] cam-29  clips  stream: H265, keepalive GET_PARAMETER every 30s
+[16:11:50] cam-17  clips  events: subscribed
+[16:11:51] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 10s
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5865840] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5865840] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: Last message repeated 8 times
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: Last message repeated 3 times
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: Last message repeated 3 times
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: Last message repeated 2 times
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: Last message repeated 3 times
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af5ec4bc0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] non-existing PPS 0 referenced
+[16:11:54] cam-21  cont   motion/ffmpeg: [h264 @ 0000017af58999c0] no frame!
+[16:11:54] cam-21  cont   motion/ffmpeg: [vist#0:0/h264 @ 0000017af5865840] [dec:h264 @ 0000017af5865a00] Error submitting packet to decoder: Invalid data found when processing input
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febb4500] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 2 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 2 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 5 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: Last message repeated 3 times
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd1180] PPS id out of range: 0
+[16:11:54] cam-17  cont   motion/ffmpeg: [hevc @ 00000269febd0d80] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3965c0] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b2d80] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b19c0] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b2d80] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b19c0] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b2d80] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b19c0] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b2d80] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b19c0] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b2d80] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: Last message repeated 2 times
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b19c0] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b2d80] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b19c0] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b2d80] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b19c0] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b2d80] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b19c0] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b2d80] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: Last message repeated 4 times
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b19c0] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b2d80] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b19c0] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b2d80] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b19c0] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b2d80] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b19c0] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: Last message repeated 2 times
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b2d80] PPS id out of range: 0
+[16:11:54] cam-26  cont   motion/ffmpeg: Last message repeated 1 times
+[16:11:54] cam-26  cont   motion/ffmpeg: [hevc @ 0000027c6f3b19c0] PPS id out of range: 0
+[16:11:55] cam-27  cont   motion/ffmpeg: [hevc @ 000001ca6ac54640] PPS id out of range: 0
+[16:11:55] cam-27  cont   motion/ffmpeg: Last message repeated 11 times
+[16:11:55] cam-27  cont   motion/ffmpeg: [hevc @ 000001ca6ac86400] PPS id out of range: 0
+[16:12:02] cam-17  clips  events: subscribed
+[16:12:02] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 20s
+[16:12:22] cam-17  clips  events: subscribed
+[16:12:22] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 40s
+[16:12:45] cam-23  audit  its own detector fired, so it is real - pixel observation stopped
+[16:12:45] cam-26  audit  its own detector fired, so it is real - pixel observation stopped
+[16:12:45] cam-29  audit  its own detector fired, so it is real - pixel observation stopped
+[16:12:45] cam-30  audit  its own detector fired, so it is real - pixel observation stopped
+[16:13:02] cam-17  clips  events: subscribed
+[16:13:02] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:13:45] cam-27  audit  its own detector fired, so it is real - pixel observation stopped
+[16:14:02] cam-17  clips  events: subscribed
+[16:14:02] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:15:02] cam-17  clips  events: subscribed
+[16:15:02] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:16:03] cam-17  clips  events: subscribed
+[16:16:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:17:03] cam-17  clips  events: subscribed
+[16:17:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:18:03] cam-17  clips  events: subscribed
+[16:18:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:19:03] cam-17  clips  events: subscribed
+[16:19:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:20:03] cam-17  clips  events: subscribed
+[16:20:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:21:03] cam-17  clips  events: subscribed
+[16:21:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:21:45] cam-17  audit! motion was seen on 4 separate occasions and this camera reported none of it, so its event service is advertisement without substance. Pixel detection is now cutting clips for the rest of this run
+                          pin it with: config set cam-17 motionMode pixel
+[16:21:45] cam-21  audit! motion was seen on 5 separate occasions and this camera reported none of it, so its event service is advertisement without substance. Pixel detection is now cutting clips for the rest of this run
+                          pin it with: config set cam-21 motionMode pixel
+[16:22:03] cam-17  clips  events: subscribed
+[16:22:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:23:03] cam-17  clips  events: subscribed
+[16:23:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:24:03] cam-17  clips  events: subscribed
+[16:24:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:25:03] cam-17  clips  events: subscribed
+[16:25:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:26:03] cam-17  clips  events: subscribed
+[16:26:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:27:03] cam-17  clips  events: subscribed
+[16:27:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:27:45] cam-45  audit! motion was seen on 3 separate occasions and this camera reported none of it, so its event service is advertisement without substance. Pixel detection is now cutting clips for the rest of this run
+                          pin it with: config set cam-45 motionMode pixel
+[16:28:03] cam-17  clips  events: subscribed
+[16:28:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:29:03] cam-17  clips  events: subscribed
+[16:29:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:30:03] cam-17  clips  events: subscribed
+[16:30:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:31:03] cam-17  clips  events: subscribed
+[16:31:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:32:03] cam-17  clips  events: subscribed
+[16:32:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:32:45] cam-22  audit! motion was seen on 3 separate occasions and this camera reported none of it, so its event service is advertisement without substance. Pixel detection is now cutting clips for the rest of this run
+                          pin it with: config set cam-22 motionMode pixel
+[16:33:03] cam-17  clips  events: subscribed
+[16:33:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:34:03] cam-17  clips  events: subscribed
+[16:34:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:35:03] cam-17  clips  events: subscribed
+[16:35:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:36:03] cam-17  clips  events: subscribed
+[16:36:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:37:03] cam-17  clips  events: subscribed
+[16:37:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:38:03] cam-17  clips  events: subscribed
+[16:38:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:39:03] cam-17  clips  events: subscribed
+[16:39:03] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:40:04] cam-17  clips  events: subscribed
+[16:40:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:40:45] cam-24  audit  its own detector fired, so it is real - pixel observation stopped
+[16:41:04] cam-17  clips  events: subscribed
+[16:41:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:42:04] cam-17  clips  events: subscribed
+[16:42:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:43:04] cam-17  clips  events: subscribed
+[16:43:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:44:04] cam-17  clips  events: subscribed
+[16:44:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:45:04] cam-17  clips  events: subscribed
+[16:45:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:46:04] cam-17  clips  events: subscribed
+[16:46:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:47:04] cam-17  clips  events: subscribed
+[16:47:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:48:04] cam-17  clips  events: subscribed
+[16:48:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:49:04] cam-17  clips  events: subscribed
+[16:49:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:50:04] cam-17  clips  events: subscribed
+[16:50:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:51:04] cam-17  clips  events: subscribed
+[16:51:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:52:04] cam-17  clips  events: subscribed
+[16:52:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:53:04] cam-17  clips  events: subscribed
+[16:53:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:54:04] cam-17  clips  events: subscribed
+[16:54:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:55:04] cam-17  clips  events: subscribed
+[16:55:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:56:04] cam-17  clips  events: subscribed
+[16:56:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:57:04] cam-17  clips  events: subscribed
+[16:57:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:58:04] cam-17  clips  events: subscribed
+[16:58:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[16:59:04] cam-17  clips  events: subscribed
+[16:59:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:00:04] cam-17  clips  events: subscribed
+[17:00:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:01:04] cam-17  clips  events: subscribed
+[17:01:04] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:02:04] cam-17  clips  events: subscribed
+[17:02:09] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 5s
+[17:02:14] cam-17  clips  events: subscribed
+[17:02:14] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 10s
+[17:02:24] cam-17  clips  events: subscribed
+[17:02:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 20s
+[17:02:44] cam-17  clips  events: subscribed
+[17:02:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 40s
+[17:03:24] cam-17  clips  events: subscribed
+[17:03:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:04:24] cam-17  clips  events: subscribed
+[17:04:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:05:24] cam-17  clips  events: subscribed
+[17:05:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:06:24] cam-17  clips  events: subscribed
+[17:06:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:07:24] cam-17  clips  events: subscribed
+[17:07:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:08:24] cam-17  clips  events: subscribed
+[17:08:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:09:24] cam-17  clips  events: subscribed
+[17:09:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:10:24] cam-17  clips  events: subscribed
+[17:10:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:11:24] cam-17  clips  events: subscribed
+[17:11:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:12:24] cam-17  clips  events: subscribed
+[17:12:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:13:24] cam-17  clips  events: subscribed
+[17:13:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:14:24] cam-17  clips  events: subscribed
+[17:14:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:15:24] cam-17  clips  events: subscribed
+[17:15:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:16:24] cam-17  clips  events: subscribed
+[17:16:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:17:24] cam-17  clips  events: subscribed
+[17:17:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:18:24] cam-17  clips  events: subscribed
+[17:18:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:19:24] cam-17  clips  events: subscribed
+[17:19:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:20:24] cam-17  clips  events: subscribed
+[17:20:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:21:24] cam-17  clips  events: subscribed
+[17:21:24] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:22:25] cam-17  clips  events: subscribed
+[17:22:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:23:25] cam-17  clips  events: subscribed
+[17:23:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:24:25] cam-17  clips  events: subscribed
+[17:24:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:25:25] cam-17  clips  events: subscribed
+[17:25:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:26:25] cam-17  clips  events: subscribed
+[17:26:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:27:25] cam-17  clips  events: subscribed
+[17:27:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:28:25] cam-17  clips  events: subscribed
+[17:28:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:29:25] cam-17  clips  events: subscribed
+[17:29:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:30:25] cam-17  clips  events: subscribed
+[17:30:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:31:25] cam-17  clips  events: subscribed
+[17:31:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:32:25] cam-17  clips  events: subscribed
+[17:32:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:33:25] cam-17  clips  events: subscribed
+[17:33:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:34:25] cam-17  clips  events: subscribed
+[17:34:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:35:25] cam-17  clips  events: subscribed
+[17:35:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:36:25] cam-17  clips  events: subscribed
+[17:36:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:37:25] cam-17  clips  events: subscribed
+[17:37:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:38:25] cam-17  clips  events: subscribed
+[17:38:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:39:25] cam-17  clips  events: subscribed
+[17:39:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:40:25] cam-17  clips  events: subscribed
+[17:40:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:41:25] cam-17  clips  events: subscribed
+[17:41:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:42:25] cam-17  clips  events: subscribed
+[17:42:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:43:25] cam-17  clips  events: subscribed
+[17:43:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:44:25] cam-17  clips  events: subscribed
+[17:44:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:45:25] cam-17  clips  events: subscribed
+[17:45:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:46:25] cam-17  clips  events: subscribed
+[17:46:25] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:47:25] cam-17  clips  events: subscribed
+[17:47:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:48:26] cam-17  clips  events: subscribed
+[17:48:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:49:26] cam-17  clips  events: subscribed
+[17:49:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:50:26] cam-17  clips  events: subscribed
+[17:50:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:51:26] cam-17  clips  events: subscribed
+[17:51:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:52:26] cam-17  clips  events: subscribed
+[17:52:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:53:26] cam-17  clips  events: subscribed
+[17:53:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:54:26] cam-17  clips  events: subscribed
+[17:54:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:55:26] cam-17  clips  events: subscribed
+[17:55:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:56:26] cam-17  clips  events: subscribed
+[17:56:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:57:26] cam-17  clips  events: subscribed
+[17:57:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:58:26] cam-17  clips  events: subscribed
+[17:58:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[17:59:26] cam-17  clips  events: subscribed
+[17:59:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:00:26] cam-17  clips  events: subscribed
+[18:00:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:01:26] cam-17  clips  events: subscribed
+[18:01:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:02:26] cam-17  clips  events: subscribed
+[18:02:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:03:26] cam-17  clips  events: subscribed
+[18:03:26] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:04:27] cam-17  clips  events: subscribed
+[18:04:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:05:27] cam-17  clips  events: subscribed
+[18:05:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:06:27] cam-17  clips  events: subscribed
+[18:06:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:07:27] cam-17  clips  events: subscribed
+[18:07:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:08:27] cam-17  clips  events: subscribed
+[18:08:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:09:27] cam-17  clips  events: subscribed
+[18:09:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:10:27] cam-17  clips  events: subscribed
+[18:10:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:11:27] cam-17  clips  events: subscribed
+[18:11:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:12:27] cam-17  clips  events: subscribed
+[18:12:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:13:27] cam-17  clips  events: subscribed
+[18:13:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:14:27] cam-17  clips  events: subscribed
+[18:14:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:15:27] cam-17  clips  events: subscribed
+[18:15:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:16:27] cam-17  clips  events: subscribed
+[18:16:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:17:27] cam-17  clips  events: subscribed
+[18:17:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:18:27] cam-17  clips  events: subscribed
+[18:18:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:19:27] cam-17  clips  events: subscribed
+[18:19:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:20:27] cam-17  clips  events: subscribed
+[18:20:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:21:27] cam-17  clips  events: subscribed
+[18:21:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:22:27] cam-17  clips  events: subscribed
+[18:22:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:23:27] cam-17  clips  events: subscribed
+[18:23:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:24:27] cam-17  clips  events: subscribed
+[18:24:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:25:27] cam-17  clips  events: subscribed
+[18:25:27] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:26:27] cam-17  clips  events: subscribed
+[18:26:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:27:28] cam-17  clips  events: subscribed
+[18:27:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:28:28] cam-17  clips  events: subscribed
+[18:28:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:29:28] cam-17  clips  events: subscribed
+[18:29:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:30:28] cam-17  clips  events: subscribed
+[18:30:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:31:28] cam-17  clips  events: subscribed
+[18:31:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:32:28] cam-17  clips  events: subscribed
+[18:32:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:33:28] cam-17  clips  events: subscribed
+[18:33:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:34:28] cam-17  clips  events: subscribed
+[18:34:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:35:28] cam-17  clips  events: subscribed
+[18:35:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:36:28] cam-17  clips  events: subscribed
+[18:36:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:37:28] cam-17  clips  events: subscribed
+[18:37:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:38:28] cam-17  clips  events: subscribed
+[18:38:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:39:28] cam-17  clips  events: subscribed
+[18:39:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:40:28] cam-17  clips  events: subscribed
+[18:40:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:41:28] cam-17  clips  events: subscribed
+[18:41:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:42:28] cam-17  clips  events: subscribed
+[18:42:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:43:28] cam-17  clips  events: subscribed
+[18:43:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:44:28] cam-17  clips  events: subscribed
+[18:44:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:45:28] cam-17  clips  events: subscribed
+[18:45:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:46:28] cam-17  clips  events: subscribed
+[18:46:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:47:28] cam-17  clips  events: subscribed
+[18:47:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:48:28] cam-17  clips  events: subscribed
+[18:48:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:49:28] cam-17  clips  events: subscribed
+[18:49:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:50:29] cam-17  clips  events: subscribed
+[18:50:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:51:29] cam-17  clips  events: subscribed
+[18:51:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:52:29] cam-17  clips  events: subscribed
+[18:52:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:53:29] cam-17  clips  events: subscribed
+[18:53:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:54:29] cam-17  clips  events: subscribed
+[18:54:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:55:29] cam-17  clips  events: subscribed
+[18:55:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:56:29] cam-17  clips  events: subscribed
+[18:56:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:57:29] cam-17  clips  events: subscribed
+[18:57:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:58:29] cam-17  clips  events: subscribed
+[18:58:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[18:59:29] cam-17  clips  events: subscribed
+[18:59:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:00:29] cam-17  clips  events: subscribed
+[19:00:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:01:29] cam-17  clips  events: subscribed
+[19:01:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:02:29] cam-17  clips  events: subscribed
+[19:02:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:03:29] cam-17  clips  events: subscribed
+[19:03:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:04:29] cam-17  clips  events: subscribed
+[19:04:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:05:29] cam-17  clips  events: subscribed
+[19:05:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:06:29] cam-17  clips  events: subscribed
+[19:06:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:07:29] cam-17  clips  events: subscribed
+[19:07:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:08:29] cam-17  clips  events: subscribed
+[19:08:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:09:29] cam-17  clips  events: subscribed
+[19:09:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:10:29] cam-17  clips  events: subscribed
+[19:10:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:11:29] cam-17  clips  events: subscribed
+[19:11:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:12:29] cam-17  clips  events: subscribed
+[19:12:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:13:29] cam-17  clips  events: subscribed
+[19:13:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:14:29] cam-17  clips  events: subscribed
+[19:14:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:15:29] cam-17  clips  events: subscribed
+[19:15:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:16:30] cam-17  clips  events: subscribed
+[19:16:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:17:30] cam-17  clips  events: subscribed
+[19:17:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:18:30] cam-17  clips  events: subscribed
+[19:18:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:19:30] cam-17  clips  events: subscribed
+[19:19:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:20:30] cam-17  clips  events: subscribed
+[19:20:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:21:30] cam-17  clips  events: subscribed
+[19:21:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:22:30] cam-17  clips  events: subscribed
+[19:22:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:23:30] cam-17  clips  events: subscribed
+[19:23:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:24:30] cam-17  clips  events: subscribed
+[19:24:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:25:30] cam-17  clips  events: subscribed
+[19:25:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:26:30] cam-17  clips  events: subscribed
+[19:26:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:27:30] cam-17  clips  events: subscribed
+[19:27:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:28:30] cam-17  clips  events: subscribed
+[19:28:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:29:30] cam-17  clips  events: subscribed
+[19:29:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:30:30] cam-17  clips  events: subscribed
+[19:30:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:31:30] cam-17  clips  events: subscribed
+[19:31:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:32:30] cam-17  clips  events: subscribed
+[19:32:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:33:30] cam-17  clips  events: subscribed
+[19:33:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:34:30] cam-17  clips  events: subscribed
+[19:34:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:35:30] cam-17  clips  events: subscribed
+[19:35:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:36:30] cam-17  clips  events: subscribed
+[19:36:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:37:30] cam-17  clips  events: subscribed
+[19:37:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:38:30] cam-17  clips  events: subscribed
+[19:38:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:39:31] cam-17  clips  events: subscribed
+[19:39:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:40:31] cam-17  clips  events: subscribed
+[19:40:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:41:31] cam-17  clips  events: subscribed
+[19:41:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:42:31] cam-17  clips  events: subscribed
+[19:42:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:43:31] cam-17  clips  events: subscribed
+[19:43:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:44:31] cam-17  clips  events: subscribed
+[19:44:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:45:31] cam-17  clips  events: subscribed
+[19:45:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:46:31] cam-17  clips  events: subscribed
+[19:46:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:47:31] cam-17  clips  events: subscribed
+[19:47:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:48:31] cam-17  clips  events: subscribed
+[19:48:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:49:31] cam-17  clips  events: subscribed
+[19:49:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:50:31] cam-17  clips  events: subscribed
+[19:50:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:51:31] cam-17  clips  events: subscribed
+[19:51:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:52:31] cam-17  clips  events: subscribed
+[19:52:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:53:31] cam-17  clips  events: subscribed
+[19:53:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:54:31] cam-17  clips  events: subscribed
+[19:54:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:55:31] cam-17  clips  events: subscribed
+[19:55:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:56:31] cam-17  clips  events: subscribed
+[19:56:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:57:31] cam-17  clips  events: subscribed
+[19:57:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:58:31] cam-17  clips  events: subscribed
+[19:58:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[19:59:31] cam-17  clips  events: subscribed
+[19:59:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:00:31] cam-17  clips  events: subscribed
+[20:00:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:01:31] cam-17  clips  events: subscribed
+[20:01:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:02:31] cam-17  clips  events: subscribed
+[20:02:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:03:31] cam-17  clips  events: subscribed
+[20:03:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:04:31] cam-17  clips  events: subscribed
+[20:04:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:05:31] cam-17  clips  events: subscribed
+[20:05:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:06:31] cam-17  clips  events: subscribed
+[20:06:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:07:31] cam-17  clips  events: subscribed
+[20:07:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:08:32] cam-17  clips  events: subscribed
+[20:08:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:09:32] cam-17  clips  events: subscribed
+[20:09:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:10:32] cam-17  clips  events: subscribed
+[20:10:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:11:32] cam-17  clips  events: subscribed
+[20:11:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:12:32] cam-17  clips  events: subscribed
+[20:12:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:13:32] cam-17  clips  events: subscribed
+[20:13:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:14:32] cam-17  clips  events: subscribed
+[20:14:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:15:32] cam-17  clips  events: subscribed
+[20:15:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:16:32] cam-17  clips  events: subscribed
+[20:16:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:17:32] cam-17  clips  events: subscribed
+[20:17:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:18:32] cam-17  clips  events: subscribed
+[20:18:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:19:32] cam-17  clips  events: subscribed
+[20:19:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:20:32] cam-17  clips  events: subscribed
+[20:20:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:21:32] cam-17  clips  events: subscribed
+[20:21:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:22:32] cam-17  clips  events: subscribed
+[20:22:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:23:32] cam-17  clips  events: subscribed
+[20:23:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:24:32] cam-17  clips  events: subscribed
+[20:24:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:25:32] cam-17  clips  events: subscribed
+[20:25:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:26:32] cam-17  clips  events: subscribed
+[20:26:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:27:32] cam-17  clips  events: subscribed
+[20:27:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:28:32] cam-17  clips  events: subscribed
+[20:28:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:29:32] cam-17  clips  events: subscribed
+[20:29:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:30:32] cam-17  clips  events: subscribed
+[20:30:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:31:32] cam-17  clips  events: subscribed
+[20:31:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:32:32] cam-17  clips  events: subscribed
+[20:32:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:33:33] cam-17  clips  events: subscribed
+[20:33:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:34:33] cam-17  clips  events: subscribed
+[20:34:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:35:33] cam-17  clips  events: subscribed
+[20:35:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:36:33] cam-17  clips  events: subscribed
+[20:36:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:37:33] cam-17  clips  events: subscribed
+[20:37:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:38:33] cam-17  clips  events: subscribed
+[20:38:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:39:33] cam-17  clips  events: subscribed
+[20:39:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:40:33] cam-17  clips  events: subscribed
+[20:40:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:41:33] cam-17  clips  events: subscribed
+[20:41:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:42:33] cam-17  clips  events: subscribed
+[20:42:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:43:33] cam-17  clips  events: subscribed
+[20:43:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:44:33] cam-17  clips  events: subscribed
+[20:44:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:45:33] cam-17  clips  events: subscribed
+[20:45:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:46:33] cam-17  clips  events: subscribed
+[20:46:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:47:33] cam-17  clips  events: subscribed
+[20:47:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:48:33] cam-17  clips  events: subscribed
+[20:48:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:49:33] cam-17  clips  events: subscribed
+[20:49:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:50:33] cam-17  clips  events: subscribed
+[20:50:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:51:33] cam-17  clips  events: subscribed
+[20:51:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:52:33] cam-17  clips  events: subscribed
+[20:52:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:53:33] cam-17  clips  events: subscribed
+[20:53:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:54:34] cam-17  clips  events: subscribed
+[20:54:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:55:34] cam-17  clips  events: subscribed
+[20:55:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:56:34] cam-17  clips  events: subscribed
+[20:56:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:57:34] cam-17  clips  events: subscribed
+[20:57:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:58:34] cam-17  clips  events: subscribed
+[20:58:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[20:59:34] cam-17  clips  events: subscribed
+[20:59:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:00:34] cam-17  clips  events: subscribed
+[21:00:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:01:34] cam-17  clips  events: subscribed
+[21:01:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:02:34] cam-17  clips  events: subscribed
+[21:02:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:03:34] cam-17  clips  events: subscribed
+[21:03:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:04:34] cam-17  clips  events: subscribed
+[21:04:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:05:34] cam-17  clips  events: subscribed
+[21:05:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:06:34] cam-17  clips  events: subscribed
+[21:06:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:07:34] cam-17  clips  events: subscribed
+[21:07:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:08:34] cam-17  clips  events: subscribed
+[21:08:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:09:34] cam-17  clips  events: subscribed
+[21:09:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:10:34] cam-17  clips  events: subscribed
+[21:10:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:11:34] cam-17  clips  events: subscribed
+[21:11:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:12:34] cam-17  clips  events: subscribed
+[21:12:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:13:34] cam-17  clips  events: subscribed
+[21:13:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:14:34] cam-17  clips  events: subscribed
+[21:14:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:15:35] cam-17  clips  events: subscribed
+[21:15:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:16:35] cam-17  clips  events: subscribed
+[21:16:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:17:35] cam-17  clips  events: subscribed
+[21:17:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:18:35] cam-17  clips  events: subscribed
+[21:18:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:19:35] cam-17  clips  events: subscribed
+[21:19:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:20:35] cam-17  clips  events: subscribed
+[21:20:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:21:35] cam-17  clips  events: subscribed
+[21:21:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:22:35] cam-17  clips  events: subscribed
+[21:22:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:23:35] cam-17  clips  events: subscribed
+[21:23:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:24:35] cam-17  clips  events: subscribed
+[21:24:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:25:35] cam-17  clips  events: subscribed
+[21:25:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:26:35] cam-17  clips  events: subscribed
+[21:26:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:27:35] cam-17  clips  events: subscribed
+[21:27:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:28:35] cam-17  clips  events: subscribed
+[21:28:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:29:35] cam-17  clips  events: subscribed
+[21:29:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:30:35] cam-17  clips  events: subscribed
+[21:30:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:31:35] cam-17  clips  events: subscribed
+[21:31:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:32:35] cam-17  clips  events: subscribed
+[21:32:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:33:35] cam-17  clips  events: subscribed
+[21:33:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:34:35] cam-17  clips  events: subscribed
+[21:34:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:35:35] cam-17  clips  events: subscribed
+[21:35:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:36:35] cam-17  clips  events: subscribed
+[21:36:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:37:35] cam-17  clips  events: subscribed
+[21:37:35] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:38:36] cam-17  clips  events: subscribed
+[21:38:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:39:36] cam-17  clips  events: subscribed
+[21:39:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:40:36] cam-17  clips  events: subscribed
+[21:40:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:41:36] cam-17  clips  events: subscribed
+[21:41:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:42:36] cam-17  clips  events: subscribed
+[21:42:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:43:36] cam-17  clips  events: subscribed
+[21:43:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:44:36] cam-17  clips  events: subscribed
+[21:44:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:45:36] cam-17  clips  events: subscribed
+[21:45:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:46:36] cam-17  clips  events: subscribed
+[21:46:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:47:36] cam-17  clips  events: subscribed
+[21:47:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:48:36] cam-17  clips  events: subscribed
+[21:48:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:49:36] cam-17  clips  events: subscribed
+[21:49:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:50:36] cam-17  clips  events: subscribed
+[21:50:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:51:36] cam-17  clips  events: subscribed
+[21:51:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:52:36] cam-17  clips  events: subscribed
+[21:52:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:53:36] cam-17  clips  events: subscribed
+[21:53:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:54:36] cam-17  clips  events: subscribed
+[21:54:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:55:36] cam-17  clips  events: subscribed
+[21:55:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:56:36] cam-17  clips  events: subscribed
+[21:56:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:57:36] cam-17  clips  events: subscribed
+[21:57:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:58:36] cam-17  clips  events: subscribed
+[21:58:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[21:59:36] cam-17  clips  events: subscribed
+[21:59:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:00:36] cam-17  clips  events: subscribed
+[22:00:36] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:01:37] cam-17  clips  events: subscribed
+[22:01:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:02:37] cam-17  clips  events: subscribed
+[22:02:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:03:37] cam-17  clips  events: subscribed
+[22:03:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:04:37] cam-17  clips  events: subscribed
+[22:04:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:05:37] cam-17  clips  events: subscribed
+[22:05:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:06:37] cam-17  clips  events: subscribed
+[22:06:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:07:37] cam-17  clips  events: subscribed
+[22:07:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:08:37] cam-17  clips  events: subscribed
+[22:08:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:09:37] cam-17  clips  events: subscribed
+[22:09:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:10:37] cam-17  clips  events: subscribed
+[22:10:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:11:37] cam-17  clips  events: subscribed
+[22:11:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:12:37] cam-17  clips  events: subscribed
+[22:12:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:13:37] cam-17  clips  events: subscribed
+[22:13:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:14:37] cam-17  clips  events: subscribed
+[22:14:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:15:37] cam-17  clips  events: subscribed
+[22:15:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:16:37] cam-17  clips  events: subscribed
+[22:16:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:17:37] cam-17  clips  events: subscribed
+[22:17:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:18:37] cam-17  clips  events: subscribed
+[22:18:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:19:37] cam-17  clips  events: subscribed
+[22:19:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:20:37] cam-17  clips  events: subscribed
+[22:20:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:21:37] cam-17  clips  events: subscribed
+[22:21:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:22:37] cam-17  clips  events: subscribed
+[22:22:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:23:37] cam-17  clips  events: subscribed
+[22:23:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:24:37] cam-17  clips  events: subscribed
+[22:24:37] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:25:38] cam-17  clips  events: subscribed
+[22:25:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:26:38] cam-17  clips  events: subscribed
+[22:26:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:27:38] cam-17  clips  events: subscribed
+[22:27:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:28:38] cam-17  clips  events: subscribed
+[22:28:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:29:38] cam-17  clips  events: subscribed
+[22:29:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:30:38] cam-17  clips  events: subscribed
+[22:30:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:31:38] cam-17  clips  events: subscribed
+[22:31:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:32:38] cam-17  clips  events: subscribed
+[22:32:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:33:38] cam-17  clips  events: subscribed
+[22:33:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:34:38] cam-17  clips  events: subscribed
+[22:34:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:35:38] cam-17  clips  events: subscribed
+[22:35:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:36:38] cam-17  clips  events: subscribed
+[22:36:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:37:38] cam-17  clips  events: subscribed
+[22:37:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:38:38] cam-17  clips  events: subscribed
+[22:38:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:39:38] cam-17  clips  events: subscribed
+[22:39:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:40:38] cam-17  clips  events: subscribed
+[22:40:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:41:38] cam-17  clips  events: subscribed
+[22:41:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:42:38] cam-17  clips  events: subscribed
+[22:42:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:43:38] cam-17  clips  events: subscribed
+[22:43:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:44:38] cam-17  clips  events: subscribed
+[22:44:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:45:38] cam-17  clips  events: subscribed
+[22:45:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:46:38] cam-17  clips  events: subscribed
+[22:46:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:47:38] cam-17  clips  events: subscribed
+[22:47:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:48:38] cam-17  clips  events: subscribed
+[22:48:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:49:38] cam-17  clips  events: subscribed
+[22:49:38] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:50:39] cam-17  clips  events: subscribed
+[22:50:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:51:39] cam-17  clips  events: subscribed
+[22:51:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:52:39] cam-17  clips  events: subscribed
+[22:52:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:53:39] cam-17  clips  events: subscribed
+[22:53:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:54:39] cam-17  clips  events: subscribed
+[22:54:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:55:39] cam-17  clips  events: subscribed
+[22:55:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:56:39] cam-17  clips  events: subscribed
+[22:56:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:57:39] cam-17  clips  events: subscribed
+[22:57:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:58:39] cam-17  clips  events: subscribed
+[22:58:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[22:59:39] cam-17  clips  events: subscribed
+[22:59:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:00:39] cam-17  clips  events: subscribed
+[23:00:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:01:39] cam-17  clips  events: subscribed
+[23:01:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:02:39] cam-17  clips  events: subscribed
+[23:02:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:03:39] cam-17  clips  events: subscribed
+[23:03:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:04:39] cam-17  clips  events: subscribed
+[23:04:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:05:39] cam-17  clips  events: subscribed
+[23:05:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:06:39] cam-17  clips  events: subscribed
+[23:06:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:07:39] cam-17  clips  events: subscribed
+[23:07:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:08:39] cam-17  clips  events: subscribed
+[23:08:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:09:39] cam-17  clips  events: subscribed
+[23:09:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:10:39] cam-17  clips  events: subscribed
+[23:10:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:11:39] cam-17  clips  events: subscribed
+[23:11:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:12:39] cam-17  clips  events: subscribed
+[23:12:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:13:39] cam-17  clips  events: subscribed
+[23:13:39] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:14:39] cam-17  clips  events: subscribed
+[23:14:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:15:40] cam-17  clips  events: subscribed
+[23:15:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:16:40] cam-17  clips  events: subscribed
+[23:16:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:17:40] cam-17  clips  events: subscribed
+[23:17:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:18:40] cam-17  clips  events: subscribed
+[23:18:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:19:40] cam-17  clips  events: subscribed
+[23:19:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:20:40] cam-17  clips  events: subscribed
+[23:20:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:21:40] cam-17  clips  events: subscribed
+[23:21:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:22:40] cam-17  clips  events: subscribed
+[23:22:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:23:40] cam-17  clips  events: subscribed
+[23:23:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:24:40] cam-17  clips  events: subscribed
+[23:24:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:25:40] cam-17  clips  events: subscribed
+[23:25:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:26:40] cam-17  clips  events: subscribed
+[23:26:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:27:40] cam-17  clips  events: subscribed
+[23:27:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:28:40] cam-17  clips  events: subscribed
+[23:28:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:29:40] cam-17  clips  events: subscribed
+[23:29:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:30:40] cam-17  clips  events: subscribed
+[23:30:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:31:40] cam-17  clips  events: subscribed
+[23:31:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:32:40] cam-17  clips  events: subscribed
+[23:32:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:33:40] cam-17  clips  events: subscribed
+[23:33:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:34:40] cam-17  clips  events: subscribed
+[23:34:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:35:40] cam-17  clips  events: subscribed
+[23:35:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:36:40] cam-17  clips  events: subscribed
+[23:36:40] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:37:41] cam-17  clips  events: subscribed
+[23:37:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:38:41] cam-17  clips  events: subscribed
+[23:38:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:39:41] cam-17  clips  events: subscribed
+[23:39:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:40:41] cam-17  clips  events: subscribed
+[23:40:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:41:41] cam-17  clips  events: subscribed
+[23:41:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:42:41] cam-17  clips  events: subscribed
+[23:42:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:43:41] cam-17  clips  events: subscribed
+[23:43:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:44:41] cam-17  clips  events: subscribed
+[23:44:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:45:41] cam-17  clips  events: subscribed
+[23:45:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:46:41] cam-17  clips  events: subscribed
+[23:46:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:47:41] cam-17  clips  events: subscribed
+[23:47:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:48:41] cam-17  clips  events: subscribed
+[23:48:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:49:41] cam-17  clips  events: subscribed
+[23:49:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:50:41] cam-17  clips  events: subscribed
+[23:50:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:51:41] cam-17  clips  events: subscribed
+[23:51:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:52:41] cam-17  clips  events: subscribed
+[23:52:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:53:41] cam-17  clips  events: subscribed
+[23:53:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:54:41] cam-17  clips  events: subscribed
+[23:54:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:55:41] cam-17  clips  events: subscribed
+[23:55:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:56:41] cam-17  clips  events: subscribed
+[23:56:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:57:41] cam-17  clips  events: subscribed
+[23:57:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:58:41] cam-17  clips  events: subscribed
+[23:58:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[23:59:41] cam-17  clips  events: subscribed
+[23:59:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:00:41] cam-17  clips  events: subscribed
+[00:00:41] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:01:42] cam-17  clips  events: subscribed
+[00:01:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:02:42] cam-17  clips  events: subscribed
+[00:02:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:03:42] cam-17  clips  events: subscribed
+[00:03:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:04:42] cam-17  clips  events: subscribed
+[00:04:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:05:42] cam-17  clips  events: subscribed
+[00:05:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:06:42] cam-17  clips  events: subscribed
+[00:06:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:07:42] cam-17  clips  events: subscribed
+[00:07:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:08:42] cam-17  clips  events: subscribed
+[00:08:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:09:42] cam-17  clips  events: subscribed
+[00:09:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:10:42] cam-17  clips  events: subscribed
+[00:10:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:11:42] cam-17  clips  events: subscribed
+[00:11:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:12:42] cam-17  clips  events: subscribed
+[00:12:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:13:42] cam-17  clips  events: subscribed
+[00:13:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:14:42] cam-17  clips  events: subscribed
+[00:14:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:15:42] cam-17  clips  events: subscribed
+[00:15:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:16:42] cam-17  clips  events: subscribed
+[00:16:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:17:42] cam-17  clips  events: subscribed
+[00:17:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:18:42] cam-17  clips  events: subscribed
+[00:18:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:19:42] cam-17  clips  events: subscribed
+[00:19:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:20:42] cam-17  clips  events: subscribed
+[00:20:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:21:42] cam-17  clips  events: subscribed
+[00:21:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:22:42] cam-17  clips  events: subscribed
+[00:22:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:23:42] cam-17  clips  events: subscribed
+[00:23:42] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:24:43] cam-17  clips  events: subscribed
+[00:24:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:25:43] cam-17  clips  events: subscribed
+[00:25:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:26:43] cam-17  clips  events: subscribed
+[00:26:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:27:43] cam-17  clips  events: subscribed
+[00:27:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:28:43] cam-17  clips  events: subscribed
+[00:28:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:29:43] cam-17  clips  events: subscribed
+[00:29:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:30:43] cam-17  clips  events: subscribed
+[00:30:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:31:43] cam-17  clips  events: subscribed
+[00:31:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:32:43] cam-17  clips  events: subscribed
+[00:32:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:33:43] cam-17  clips  events: subscribed
+[00:33:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:34:43] cam-17  clips  events: subscribed
+[00:34:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:35:43] cam-17  clips  events: subscribed
+[00:35:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:36:43] cam-17  clips  events: subscribed
+[00:36:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:37:43] cam-17  clips  events: subscribed
+[00:37:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:38:43] cam-17  clips  events: subscribed
+[00:38:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:39:43] cam-17  clips  events: subscribed
+[00:39:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:40:43] cam-17  clips  events: subscribed
+[00:40:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:41:43] cam-17  clips  events: subscribed
+[00:41:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:42:43] cam-17  clips  events: subscribed
+[00:42:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:43:43] cam-17  clips  events: subscribed
+[00:43:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:44:43] cam-17  clips  events: subscribed
+[00:44:43] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:45:44] cam-17  clips  events: subscribed
+[00:45:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:46:44] cam-17  clips  events: subscribed
+[00:46:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:47:44] cam-17  clips  events: subscribed
+[00:47:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:48:44] cam-17  clips  events: subscribed
+[00:48:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:49:44] cam-17  clips  events: subscribed
+[00:49:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:50:44] cam-17  clips  events: subscribed
+[00:50:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:51:44] cam-17  clips  events: subscribed
+[00:51:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:52:44] cam-17  clips  events: subscribed
+[00:52:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:53:44] cam-17  clips  events: subscribed
+[00:53:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:54:44] cam-17  clips  events: subscribed
+[00:54:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:55:44] cam-17  clips  events: subscribed
+[00:55:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:56:44] cam-17  clips  events: subscribed
+[00:56:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:57:44] cam-17  clips  events: subscribed
+[00:57:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:58:44] cam-17  clips  events: subscribed
+[00:58:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[00:59:44] cam-17  clips  events: subscribed
+[00:59:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:00:44] cam-17  clips  events: subscribed
+[01:00:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:01:44] cam-17  clips  events: subscribed
+[01:01:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:02:44] cam-17  clips  events: subscribed
+[01:02:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:03:44] cam-17  clips  events: subscribed
+[01:03:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:04:44] cam-17  clips  events: subscribed
+[01:04:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:05:44] cam-17  clips  events: subscribed
+[01:05:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:06:44] cam-17  clips  events: subscribed
+[01:06:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:07:44] cam-17  clips  events: subscribed
+[01:07:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:08:44] cam-17  clips  events: subscribed
+[01:08:44] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:09:45] cam-17  clips  events: subscribed
+[01:09:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:10:45] cam-17  clips  events: subscribed
+[01:10:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:11:45] cam-17  clips  events: subscribed
+[01:11:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:12:45] cam-17  clips  events: subscribed
+[01:12:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:13:45] cam-17  clips  events: subscribed
+[01:13:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:14:45] cam-17  clips  events: subscribed
+[01:14:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:15:45] cam-17  clips  events: subscribed
+[01:15:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:16:45] cam-17  clips  events: subscribed
+[01:16:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:17:45] cam-17  clips  events: subscribed
+[01:17:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:18:45] cam-17  clips  events: subscribed
+[01:18:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:19:45] cam-17  clips  events: subscribed
+[01:19:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:20:45] cam-17  clips  events: subscribed
+[01:20:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:21:45] cam-17  clips  events: subscribed
+[01:21:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:22:45] cam-17  clips  events: subscribed
+[01:22:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:23:45] cam-17  clips  events: subscribed
+[01:23:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:24:45] cam-17  clips  events: subscribed
+[01:24:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:25:45] cam-17  clips  events: subscribed
+[01:25:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:26:45] cam-17  clips  events: subscribed
+[01:26:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:27:45] cam-17  clips  events: subscribed
+[01:27:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:28:45] cam-17  clips  events: subscribed
+[01:28:45] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:29:45] cam-17  clips  events: subscribed
+[01:29:52] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 5s
+[01:29:57] cam-17  clips  events: subscribed
+[01:29:57] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 10s
+[01:30:07] cam-17  clips  events: subscribed
+[01:30:13] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 5s
+[01:30:18] cam-17  clips  events: subscribed
+[01:30:18] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 10s
+[01:30:28] cam-17  clips  events: subscribed
+[01:30:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 20s
+[01:30:48] cam-17  clips  events: subscribed
+[01:30:48] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 40s
+[01:31:28] cam-17  clips  events: subscribed
+[01:31:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:32:28] cam-17  clips  events: subscribed
+[01:32:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:33:28] cam-17  clips  events: subscribed
+[01:33:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:34:28] cam-17  clips  events: subscribed
+[01:34:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:35:28] cam-17  clips  events: subscribed
+[01:35:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:36:28] cam-17  clips  events: subscribed
+[01:36:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:37:28] cam-17  clips  events: subscribed
+[01:37:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:38:28] cam-17  clips  events: subscribed
+[01:38:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:39:28] cam-17  clips  events: subscribed
+[01:39:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:40:28] cam-17  clips  events: subscribed
+[01:40:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:41:28] cam-17  clips  events: subscribed
+[01:41:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:42:28] cam-17  clips  events: subscribed
+[01:42:28] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:43:29] cam-17  clips  events: subscribed
+[01:43:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:44:29] cam-17  clips  events: subscribed
+[01:44:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:45:29] cam-17  clips  events: subscribed
+[01:45:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:46:29] cam-17  clips  events: subscribed
+[01:46:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:47:29] cam-17  clips  events: subscribed
+[01:47:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:48:29] cam-17  clips  events: subscribed
+[01:48:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:49:29] cam-17  clips  events: subscribed
+[01:49:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:50:29] cam-17  clips  events: subscribed
+[01:50:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:51:29] cam-17  clips  events: subscribed
+[01:51:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:52:29] cam-17  clips  events: subscribed
+[01:52:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:53:29] cam-17  clips  events: subscribed
+[01:53:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:54:29] cam-17  clips  events: subscribed
+[01:54:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:55:29] cam-17  clips  events: subscribed
+[01:55:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:56:29] cam-17  clips  events: subscribed
+[01:56:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:57:29] cam-17  clips  events: subscribed
+[01:57:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:58:29] cam-17  clips  events: subscribed
+[01:58:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[01:59:29] cam-17  clips  events: subscribed
+[01:59:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:00:29] cam-17  clips  events: subscribed
+[02:00:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:01:29] cam-17  clips  events: subscribed
+[02:01:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:02:29] cam-17  clips  events: subscribed
+[02:02:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:03:29] cam-17  clips  events: subscribed
+[02:03:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:04:29] cam-17  clips  events: subscribed
+[02:04:29] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:05:30] cam-17  clips  events: subscribed
+[02:05:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:06:30] cam-17  clips  events: subscribed
+[02:06:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:07:30] cam-17  clips  events: subscribed
+[02:07:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:08:30] cam-17  clips  events: subscribed
+[02:08:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:09:30] cam-17  clips  events: subscribed
+[02:09:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:10:30] cam-17  clips  events: subscribed
+[02:10:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:11:30] cam-17  clips  events: subscribed
+[02:11:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:12:30] cam-17  clips  events: subscribed
+[02:12:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:13:30] cam-17  clips  events: subscribed
+[02:13:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:14:30] cam-17  clips  events: subscribed
+[02:14:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:15:30] cam-17  clips  events: subscribed
+[02:15:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:16:30] cam-17  clips  events: subscribed
+[02:16:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:17:30] cam-17  clips  events: subscribed
+[02:17:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:18:30] cam-17  clips  events: subscribed
+[02:18:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:19:30] cam-17  clips  events: subscribed
+[02:19:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:20:30] cam-17  clips  events: subscribed
+[02:20:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:21:30] cam-17  clips  events: subscribed
+[02:21:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:22:30] cam-17  clips  events: subscribed
+[02:22:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:23:30] cam-17  clips  events: subscribed
+[02:23:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:24:30] cam-17  clips  events: subscribed
+[02:24:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:25:30] cam-17  clips  events: subscribed
+[02:25:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:26:30] cam-17  clips  events: subscribed
+[02:26:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:27:30] cam-17  clips  events: subscribed
+[02:27:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:28:30] cam-17  clips  events: subscribed
+[02:28:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:29:30] cam-17  clips  events: subscribed
+[02:29:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:30:30] cam-17  clips  events: subscribed
+[02:30:30] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:31:31] cam-17  clips  events: subscribed
+[02:31:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:32:31] cam-17  clips  events: subscribed
+[02:32:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:33:31] cam-17  clips  events: subscribed
+[02:33:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:34:31] cam-17  clips  events: subscribed
+[02:34:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:35:31] cam-17  clips  events: subscribed
+[02:35:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:36:31] cam-17  clips  events: subscribed
+[02:36:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:37:31] cam-17  clips  events: subscribed
+[02:37:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:38:31] cam-17  clips  events: subscribed
+[02:38:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:39:31] cam-17  clips  events: subscribed
+[02:39:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:40:31] cam-17  clips  events: subscribed
+[02:40:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:41:31] cam-17  clips  events: subscribed
+[02:41:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:42:31] cam-17  clips  events: subscribed
+[02:42:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:43:31] cam-17  clips  events: subscribed
+[02:43:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:44:31] cam-17  clips  events: subscribed
+[02:44:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:45:31] cam-17  clips  events: subscribed
+[02:45:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:46:31] cam-17  clips  events: subscribed
+[02:46:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:47:31] cam-17  clips  events: subscribed
+[02:47:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:48:31] cam-17  clips  events: subscribed
+[02:48:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:49:31] cam-17  clips  events: subscribed
+[02:49:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:50:31] cam-17  clips  events: subscribed
+[02:50:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:51:31] cam-17  clips  events: subscribed
+[02:51:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:52:31] cam-17  clips  events: subscribed
+[02:52:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:53:31] cam-17  clips  events: subscribed
+[02:53:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:54:31] cam-17  clips  events: subscribed
+[02:54:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:55:31] cam-17  clips  events: subscribed
+[02:55:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:56:31] cam-17  clips  events: subscribed
+[02:56:31] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:57:32] cam-17  clips  events: subscribed
+[02:57:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:58:32] cam-17  clips  events: subscribed
+[02:58:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[02:59:32] cam-17  clips  events: subscribed
+[02:59:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:00:32] cam-17  clips  events: subscribed
+[03:00:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:01:32] cam-17  clips  events: subscribed
+[03:01:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:02:32] cam-17  clips  events: subscribed
+[03:02:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:03:32] cam-17  clips  events: subscribed
+[03:03:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:04:32] cam-17  clips  events: subscribed
+[03:04:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:05:32] cam-17  clips  events: subscribed
+[03:05:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:06:32] cam-17  clips  events: subscribed
+[03:06:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:07:32] cam-17  clips  events: subscribed
+[03:07:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:08:32] cam-17  clips  events: subscribed
+[03:08:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:09:32] cam-17  clips  events: subscribed
+[03:09:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:10:32] cam-17  clips  events: subscribed
+[03:10:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:11:32] cam-17  clips  events: subscribed
+[03:11:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:12:32] cam-17  clips  events: subscribed
+[03:12:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:13:32] cam-17  clips  events: subscribed
+[03:13:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:14:32] cam-17  clips  events: subscribed
+[03:14:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:15:32] cam-17  clips  events: subscribed
+[03:15:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:16:32] cam-17  clips  events: subscribed
+[03:16:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:17:32] cam-17  clips  events: subscribed
+[03:17:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:18:32] cam-17  clips  events: subscribed
+[03:18:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:19:32] cam-17  clips  events: subscribed
+[03:19:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:20:32] cam-17  clips  events: subscribed
+[03:20:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:21:32] cam-17  clips  events: subscribed
+[03:21:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:22:32] cam-17  clips  events: subscribed
+[03:22:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:23:32] cam-17  clips  events: subscribed
+[03:23:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:24:32] cam-17  clips  events: subscribed
+[03:24:32] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:25:33] cam-17  clips  events: subscribed
+[03:25:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:26:33] cam-17  clips  events: subscribed
+[03:26:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:27:33] cam-17  clips  events: subscribed
+[03:27:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:28:33] cam-17  clips  events: subscribed
+[03:28:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:29:33] cam-17  clips  events: subscribed
+[03:29:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:30:33] cam-17  clips  events: subscribed
+[03:30:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:31:33] cam-17  clips  events: subscribed
+[03:31:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:32:33] cam-17  clips  events: subscribed
+[03:32:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:33:33] cam-17  clips  events: subscribed
+[03:33:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:34:33] cam-17  clips  events: subscribed
+[03:34:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:35:33] cam-17  clips  events: subscribed
+[03:35:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:36:33] cam-17  clips  events: subscribed
+[03:36:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:37:33] cam-17  clips  events: subscribed
+[03:37:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:38:33] cam-17  clips  events: subscribed
+[03:38:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:39:33] cam-17  clips  events: subscribed
+[03:39:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:40:33] cam-17  clips  events: subscribed
+[03:40:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:41:33] cam-17  clips  events: subscribed
+[03:41:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:42:33] cam-17  clips  events: subscribed
+[03:42:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:43:33] cam-17  clips  events: subscribed
+[03:43:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:44:33] cam-17  clips  events: subscribed
+[03:44:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:45:33] cam-17  clips  events: subscribed
+[03:45:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:46:33] cam-17  clips  events: subscribed
+[03:46:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:47:33] cam-17  clips  events: subscribed
+[03:47:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:48:33] cam-17  clips  events: subscribed
+[03:48:33] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:49:34] cam-17  clips  events: subscribed
+[03:49:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:50:34] cam-17  clips  events: subscribed
+[03:50:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:51:34] cam-17  clips  events: subscribed
+[03:51:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:52:34] cam-17  clips  events: subscribed
+[03:52:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:53:34] cam-17  clips  events: subscribed
+[03:53:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:54:34] cam-17  clips  events: subscribed
+[03:54:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:55:34] cam-17  clips  events: subscribed
+[03:55:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:56:34] cam-17  clips  events: subscribed
+[03:56:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:57:34] cam-17  clips  events: subscribed
+[03:57:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:58:34] cam-17  clips  events: subscribed
+[03:58:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[03:59:34] cam-17  clips  events: subscribed
+[03:59:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[04:00:34] cam-17  clips  events: subscribed
+[04:00:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[04:01:34] cam-17  clips  events: subscribed
+[04:01:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[04:02:34] cam-17  clips  events: subscribed
+[04:02:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[04:03:34] cam-17  clips  events: subscribed
+[04:03:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[04:04:34] cam-17  clips  events: subscribed
+[04:04:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[04:05:34] cam-17  clips  events: subscribed
+[04:05:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[04:06:34] cam-17  clips  events: subscribed
+[04:06:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[04:07:34] cam-17  clips  events: subscribed
+[04:07:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[04:08:34] cam-17  clips  events: subscribed
+[04:08:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[04:09:34] cam-17  clips  events: subscribed
+[04:09:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[04:10:34] cam-17  clips  events: subscribed
+[04:10:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[04:11:34] cam-17  clips  events: subscribed
+[04:11:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[04:11:46] cam-32  clips  warning: dropped 15708158 RTP packets from other sources - this camera is replaying stale sessions onto our connection
+
+== Session ==
+  cam-17         clips 107 ( 3119.3 MB)  continuous 144 segment(s) ( 1132.8 MB)  5892 event(s)
+  cam-21         clips 182 (12481.3 MB)  continuous 144 segment(s) ( 1354.2 MB)  5093 event(s)
+  cam-22         clips 147 ( 6512.0 MB)  continuous 144 segment(s) (  164.5 MB)  1385 event(s)
+  cam-23         clips 159 ( 6977.6 MB)  continuous 144 segment(s) (  368.4 MB)  10695 event(s)
+  cam-24         clips 125 ( 4152.4 MB)  continuous 144 segment(s) (  523.9 MB)  2144 event(s)
+  cam-26         clips 207 ( 8978.7 MB)  continuous 144 segment(s) ( 2646.8 MB)  2807 event(s)
+  cam-27         clips  52 ( 4243.1 MB)  continuous 144 segment(s) (   54.1 MB)  1273 event(s)
+  cam-29         clips  84 ( 1090.4 MB)  continuous 144 segment(s) (   53.2 MB)  1291 event(s)
+  cam-30         clips  32 ( 1810.9 MB)  continuous 144 segment(s) (   69.1 MB)   681 event(s)
+  cam-45         clips  88 ( 1598.2 MB)  continuous 143 segment(s) (   67.0 MB)  6956 event(s)
+  cam-20         clips 198 ( 7417.9 MB)  continuous 143 segment(s) (  518.8 MB)   499 event(s)
+  cam-25         clips 103 (21839.4 MB)  continuous 143 segment(s) (  432.2 MB)  16856 event(s)
+  cam-31         clips  36 ( 1385.1 MB)  continuous 143 segment(s) (  405.9 MB)   100 event(s)
+  cam-32         clips   3 (    5.4 MB)  continuous 143 segment(s) (  816.7 MB)    12 event(s)
+  cam-17         trigger audit: ! motion seen on 139 occasion(s), reported by the camera 0 times. Pin it: config set cam-17 motionMode pixel
+  cam-21         trigger audit: its own detector fired 5x - working
+  cam-22         trigger audit: its own detector fired 48x - working
+  cam-23         trigger audit: its own detector fired 9850x - working
+  cam-24         trigger audit: its own detector fired 1066x - working
+  cam-26         trigger audit: its own detector fired 1044x - working
+  cam-27         trigger audit: its own detector fired 248x - working
+  cam-29         trigger audit: its own detector fired 338x - working
+  cam-30         trigger audit: its own detector fired 92x - working
+  cam-45         trigger audit: ! motion seen on 194 occasion(s), reported by the camera 0 times. Pin it: config set cam-45 motionMode pixel

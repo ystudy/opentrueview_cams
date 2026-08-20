@@ -1,0 +1,60 @@
+[04:11:09] cam-20  clips  motion: pixel
+[04:11:10] cam-23  clips  motion: RuleEngine/CellMotionDetector/Motion
+[04:11:10] cam-23  clips  motion: VideoSource/MotionAlarm
+[04:11:11] cam-23  clips  motion: RuleEngine/CellMotionDetector/Motion
+[04:11:11] cam-23  clips  motion: VideoSource/MotionAlarm
+[04:11:12] cam-23  clips  motion: RuleEngine/CellMotionDetector/Motion
+[04:11:12] cam-23  clips  motion: VideoSource/MotionAlarm
+[04:11:12] cam-45  clips  motion: pixel
+[04:11:14] cam-21  cont   continuous: wrote cont-20260820-040612.mp4 - 5.0m, 6050 frames, 9.1 MB
+[04:11:26] cam-45  clips  motion: pixel
+[04:11:34] cam-17  clips  events: subscribed
+[04:11:34] cam-17  clips  events: [ter:BlockedThreadUpperLimit] - retrying in 60s
+[04:11:46] cam-32  cont   continuous: wrote cont-20260820-041013.mp4 - 1.6m, 653 frames, 1.8 MB
+[04:11:46] cam-31  cont   continuous: wrote cont-20260820-041032.mp4 - 1.2m, 295 frames, 0.7 MB
+[04:11:46] cam-30  cont   continuous: wrote cont-20260820-041052.mp4 - 0.9m, 378 frames, 0.1 MB
+[04:11:46] cam-20  cont   continuous: wrote cont-20260820-040938.mp4 - 2.1m, 519 frames, 1.5 MB
+[04:11:46] cam-25  cont   continuous: wrote cont-20260820-040959.mp4 - 1.8m, 427 frames, 1.1 MB
+[04:11:46] cam-45  cont   continuous: wrote cont-20260820-041105.mp4 - 0.7m, 165 frames, 0.1 MB
+[04:11:46] cam-27  cont   continuous: wrote cont-20260820-040957.mp4 - 1.8m, 655 frames, 0.1 MB
+[04:11:46] cam-32  clips  warning: dropped 15708158 RTP packets from other sources - this camera is replaying stale sessions onto our connection
+[04:11:46] cam-24  cont   continuous: wrote cont-20260820-041030.mp4 - 1.3m, 608 frames, 0.5 MB
+[04:11:46] cam-23  cont   continuous: wrote cont-20260820-040738.mp4 - 4.1m, 1487 frames, 1.5 MB
+[04:11:46] cam-22  cont   continuous: wrote cont-20260820-040855.mp4 - 2.8m, 1025 frames, 0.6 MB
+[04:11:46] cam-17  cont   continuous: wrote cont-20260820-041008.mp4 - 1.6m, 1177 frames, 1.3 MB
+[04:11:46] cam-45  clips  clip: closed 192_168_20_45-20260820-040814.mp4 at shutdown - 904 frames
+[04:11:46] cam-17  clips  clip: closed 192_168_20_17-20260820-041107.mp4 at shutdown - 597 frames
+[04:11:46] cam-20  clips  clip: closed 192_168_20_20-20260820-030956.mp4 at shutdown - 76 frames
+[04:11:46] cam-23  clips  clip: closed 192_168_20_23-20260820-041107.mp4 at shutdown - 299 frames
+[04:11:46] cam-21  cont   continuous: wrote cont-20260820-041114.mp4 - 0.5m, 646 frames, 0.9 MB
+[04:11:46] cam-25  clips  clip: closed 192_168_20_25-20260820-040603.mp4 at shutdown - 1419 frames
+[04:11:46] cam-29  cont   continuous: wrote cont-20260820-040959.mp4 - 1.8m, 645 frames, 0.1 MB
+[04:11:46] cam-22  clips  clip: closed 192_168_20_22-20260820-041107.mp4 at shutdown - 297 frames
+[04:11:46] cam-26  cont   continuous: wrote cont-20260820-040938.mp4 - 2.1m, 3837 frames, 7.8 MB
+[04:11:46] cam-21  clips  clip: closed 192_168_20_21-20260820-041106.mp4 at shutdown - 302 frames
+
+== Session ==
+  cam-17         clips 107 ( 3119.3 MB)  continuous 144 segment(s) ( 1132.8 MB)  5892 event(s)
+  cam-21         clips 182 (12481.3 MB)  continuous 144 segment(s) ( 1354.2 MB)  5093 event(s)
+  cam-22         clips 147 ( 6512.0 MB)  continuous 144 segment(s) (  164.5 MB)  1385 event(s)
+  cam-23         clips 159 ( 6977.6 MB)  continuous 144 segment(s) (  368.4 MB)  10695 event(s)
+  cam-24         clips 125 ( 4152.4 MB)  continuous 144 segment(s) (  523.9 MB)  2144 event(s)
+  cam-26         clips 207 ( 8978.7 MB)  continuous 144 segment(s) ( 2646.8 MB)  2807 event(s)
+  cam-27         clips  52 ( 4243.1 MB)  continuous 144 segment(s) (   54.1 MB)  1273 event(s)
+  cam-29         clips  84 ( 1090.4 MB)  continuous 144 segment(s) (   53.2 MB)  1291 event(s)
+  cam-30         clips  32 ( 1810.9 MB)  continuous 144 segment(s) (   69.1 MB)   681 event(s)
+  cam-45         clips  88 ( 1598.2 MB)  continuous 143 segment(s) (   67.0 MB)  6956 event(s)
+  cam-20         clips 198 ( 7417.9 MB)  continuous 143 segment(s) (  518.8 MB)   499 event(s)
+  cam-25         clips 103 (21839.4 MB)  continuous 143 segment(s) (  432.2 MB)  16856 event(s)
+  cam-31         clips  36 ( 1385.1 MB)  continuous 143 segment(s) (  405.9 MB)   100 event(s)
+  cam-32         clips   3 (    5.4 MB)  continuous 143 segment(s) (  816.7 MB)    12 event(s)
+  cam-17         trigger audit: ! motion seen on 139 occasion(s), reported by the camera 0 times. Pin it: config set cam-17 motionMode pixel
+  cam-21         trigger audit: its own detector fired 5x - working
+  cam-22         trigger audit: its own detector fired 48x - working
+  cam-23         trigger audit: its own detector fired 9850x - working
+  cam-24         trigger audit: its own detector fired 1066x - working
+  cam-26         trigger audit: its own detector fired 1044x - working
+  cam-27         trigger audit: its own detector fired 248x - working
+  cam-29         trigger audit: its own detector fired 338x - working
+  cam-30         trigger audit: its own detector fired 92x - working
+  cam-45         trigger audit: ! motion seen on 194 occasion(s), reported by the camera 0 times. Pin it: config set cam-45 motionMode pixel
