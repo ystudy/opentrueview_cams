@@ -11,17 +11,31 @@ Two deliverables:
 
 ## Where things stand — read this first
 
-Last updated **2026-08-20**, after the first overnight soak. Everything below this section is the
-accumulated detail; this is the state of play.
+Last updated **2026-08-20**, at the end of the day that followed the first overnight soak.
+Everything below this section is the accumulated detail; this is the state of play.
+
+**The three things that landed today**, in order, each with its own section below: **legal hold**,
+then **user management** (the last High item on the backlog), then **export to MP4** (the top
+Medium one). Export found a recorder bug on the way — `cam-17`'s parameter sets were growing
+without bound — which is fixed in the last commit.
+
+**One thing is open and wants answering before the next overnight run:** `cam-20` and `cam-32` are
+currently recording segments in which every packet carries `pts 0`. It is not any of today's
+changes (proven by A/B against a stashed build) and it is not the fourteen — just the two
+Reolinks. See "Open: the two Reolinks are currently recording frozen timestamps"; it is next-step
+10 and it is the first thing to look at.
 
 **The git log is the other half of this document.** Each commit message explains why a change was
 made and what it cost to find out, at the same length as the sections below — `git log` is worth
 reading before starting. The night of 2026-08-19/20 is thirteen commits and most of them are
-findings rather than features: read them in order and the soak tells its own story.
+findings rather than features: read them in order and the soak tells its own story. The four after
+it are today's.
 
 **Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
-recorder and its CLI (37 files, ~10,700 lines). `CamWatch.Web` is five files, five pages and a
-shared player (~5,600 lines). **Zero NuGet dependencies**, and worth keeping that way.
+recorder and its CLI (44 files, ~15,800 lines). `CamWatch.Web` is eight files, six pages and three
+shared scripts (~7,500 lines). **Zero NuGet dependencies**, and worth keeping that way — today's
+authentication and export both held that line, using `Rfc2898DeriveBytes`, ASP.NET's own cookie
+scheme and FFmpeg as a subprocess.
 
 **Working and verified against the live fleet:**
 
@@ -53,11 +67,17 @@ would drift, and the one in the UI would be the one people believed.
 
 **Fleet state right now:**
 
-- Footage root is `V:\CamWatch`. It holds **88.6 GB across 3,563 files** spanning two day folders,
+- Footage root is `V:\CamWatch`. It holds **89 GB across 5,134 files** spanning two day folders,
   almost all of it from the twelve-hour soak — real recordings of a real property, and the raw
   material for tuning anything about detection. Clip sidecars (`*.mp4.json`) and thumbnails
-  (`*.mp4.jpg`) sit beside their clips, so deleting a day folder takes all three. Nothing has
-  expired yet: the oldest is one day old against a 30-day policy.
+  (`*.mp4.jpg`) sit beside their clips, so deleting a day folder takes all three. The file count
+  is up ~1,570 on the soak's own 3,563 purely because thumbnails are rendered on first view and
+  kept — a day of browsing the archive is what that looks like. Nothing has expired yet: the
+  oldest is one day old against a 30-day policy.
+- **No accounts exist yet**, so `C:\ProgramData\CamWatch\users.json` does not exist and the web
+  app runs open on loopback — which is the deliberate first-run state. It will refuse to start
+  anywhere but loopback until somebody runs `users add <name> admin`. Nothing was created here on
+  purpose: the first administrator's name and password are the site's to choose.
 - **Post-roll is 10s as of 2026-08-20**, down from 30, which puts the shortest possible clip at
   40s (pre 10 + post 10 + merge 20). That is the first of several levers against the measured
   189 GB/day; the next run's `measured` panel will say what it bought.
@@ -76,6 +96,11 @@ cameras, the trigger audit, the clip index and archive, the review page, trigger
 settings page, and the soak itself. Two items were closed by being disproved rather than built —
 the WebRTC relay (browsers here decode HEVC substreams directly) and the MariaDB clip index (the
 footage tree already is the index). The detail for each is in its own section below.
+
+**And both High items on the backlog are now done too** — legal hold and user management — along
+with the top Medium one, export. What is left on the backlog is genuinely a wish-list rather than
+a blocker: the nearest thing to a gate now is **HTTPS**, which is what still stops the web app
+being put on the property network even though it has authentication in front of it.
 
 **What is actually next, in the order that makes sense:**
 
@@ -150,8 +175,14 @@ footage tree already is the index). The detail for each is in its own section be
 site gave them. That list is the product; the ten items above are the next moves.
 
 **How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
-http://127.0.0.1:5087 for all six pages; `dotnet run --project CamWatch.Probe -- run` for the
-recorder. The soak's own measurements are kept in [`soak-2026-08-19/`](soak-2026-08-19/README.md) —
+http://127.0.0.1:5087, which will offer to create the first administrator because none exists yet;
+`dotnet run --project CamWatch.Probe -- run` for the recorder.
+
+**Testing against the fleet without touching the site.** Copy `camwatch.json` somewhere scratch,
+point `CAMWATCH_CONFIG` at the copy and `config set storage.root` at a scratch folder, and the
+real recorder runs against the real cameras while writing nothing into `V:\CamWatch` and no
+accounts into `C:\ProgramData`. That is how today's live verification was done, and it is worth
+doing that way — the archive on `V:` is real footage of a real property. The soak's own measurements are kept in [`soak-2026-08-19/`](soak-2026-08-19/README.md) —
 a sample a minute, the run's log with the routine traffic stripped, and the closing per-camera
 tally — because the storage sizing, the audit's grace period and the Reolink packet flood are all
 argued from numbers in there.
@@ -3222,7 +3253,7 @@ parameter sets inline and never depends on reading them out of a container. Stil
 end to end. Decided by attempting rather than by inspecting which camera it came from, which is
 the rule this project already applies to every decode question.
 
-### Bounding the parameter sets
+## Bounding the parameter sets
 
 Fixed 2026-08-20, the commit after export. **A parameter set is now identified by the id it
 declares, not by its bytes.**
@@ -3264,7 +3295,7 @@ cannot be read. 209 checks to 219.
 evidence archive is not a thing to rewrite to fix a field, and those files still play. They still
 cannot be *joined* by FFmpeg's concat demuxer, which is why export keeps its MPEG-TS fallback.
 
-### Open: the two Reolinks are currently recording frozen timestamps
+## Open: the two Reolinks are currently recording frozen timestamps
 
 Noticed 2026-08-20 while verifying the above, **not caused by it**, and not yet explained. Recording
 it here because it is the kind of thing that is invisible until somebody needs the footage.

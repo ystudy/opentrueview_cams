@@ -61,7 +61,8 @@ public static class Sessions
             UserDirectory directory, SignInThrottle throttle) =>
         {
             var users = directory.Current;
-            var result = users.Verify(request.Name ?? "", request.Password ?? "", throttle);
+            var password = request.Password ?? "";
+            var result = users.Verify(request.Name ?? "", password, throttle);
 
             if (!result.Succeeded)
             {
@@ -78,7 +79,7 @@ public static class Sessions
 
             // Records the sign-in and re-hashes if the stored cost is below the current one; this
             // is the only moment the plaintext exists to re-hash from.
-            directory.Save(users.SignedIn(account, request.Password));
+            directory.Save(users.SignedIn(account, password));
             account = directory.Current.Find(account.Name)!;
 
             await http.SignInAsync(Auth.Scheme, Auth.PrincipalFor(account),
@@ -128,11 +129,17 @@ public static class Sessions
                     new { errors = new[] { "The first account has to be created at the machine itself." } },
                     statusCode: StatusCodes.Status403Forbidden);
 
-            var problems = Users.ValidateName(request.Name ?? "");
-            problems.AddRange(Users.ValidatePassword(request.Password ?? "", request.Name));
+            // Named locals rather than the nullable fields, so what is validated and what is
+            // hashed are provably the same two strings. Both validators reject empty, so a missing
+            // field cannot reach Create.
+            var name = request.Name ?? "";
+            var password = request.Password ?? "";
+
+            var problems = Users.ValidateName(name);
+            problems.AddRange(Users.ValidatePassword(password, name));
             if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
 
-            var account = Users.Create(request.Name, request.Password, UserRole.Admin);
+            var account = Users.Create(name, password, UserRole.Admin);
             directory.Save(users.With(account));
 
             await http.SignInAsync(Auth.Scheme, Auth.PrincipalFor(account),
@@ -157,10 +164,12 @@ public static class Sessions
             if (!users.Verify(name, request.Current ?? "").Succeeded)
                 return Results.BadRequest(new { errors = new[] { "That is not your current password." } });
 
-            var problems = Users.ValidatePassword(request.Password ?? "", name);
+            var password = request.Password ?? "";
+
+            var problems = Users.ValidatePassword(password, name);
             if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
 
-            var updated = Users.WithPassword(account, request.Password, mustChange: false);
+            var updated = Users.WithPassword(account, password, mustChange: false);
             directory.Save(users.With(updated));
 
             // The new stamp signs out every other session this account had open, including this
