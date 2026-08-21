@@ -22,8 +22,16 @@ camera's own web UI**, **the running order the wall shows**, **where the storage
 camera's MAC address**, and — 2026-08-21 — **camera time on the footage**, **hardware accelerated
 decoding** and **trigger counts**. Each has its own section below.
 
-**What is left that is code is two things: recording audio and the ONNX tier.** Everything else on
-the list belongs to the site or is a measurement.
+**The site asked on 2026-08-21 for this to run on Linux, and that is now next-step 4 — the biggest
+buildable item on the list and where a fresh session should start.** It already *builds* there:
+both projects publish for `linux-x64` with zero warnings, every Windows call is guarded, and there
+is no drive-letter parsing anywhere. What is left is a list of small platform-specific answers, in
+order, in **"Running it on Linux"**. Merely asking the question found a real defect — off Windows,
+`SecureFile` protected nothing and both callers suppressed the warning — so treat the remaining
+unknowns as unknowns.
+
+**The other code items are recording audio and the ONNX tier.** Everything else on the list belongs
+to the site or is a measurement.
 
 **2026-08-21 found three fleet facts nothing had reported before**, all from `triggers` and
 `config check` rather than from new hardware:
@@ -170,17 +178,18 @@ cameras, the trigger audit, the clip index and archive, the review page, trigger
 settings page, and the soak itself. Three items have now been closed by being disproved rather than
 built — the WebRTC relay (browsers here decode HEVC substreams directly), the MariaDB clip index
 (the footage tree already is the index), and hardware accelerated decoding (software is the fastest
-of five methods on this host, and three of the others win a naive benchmark by producing nothing).
+of nine on this host, and five of the others win a naive benchmark by producing nothing).
 The detail for each is in its own section below.
 
 **And there is no longer a technical reason the wall cannot go on the property network.** Both
 High backlog items are done, the top Medium one is done, and HTTPS — which was never on the
 backlog and turned out to be the last gate — is done. What remains on the list below is a decision
 the site owns, a camera setting the site owns, a job for somebody at the property, one long
-measurement, one large feature, and a wish-list.
+measurement, **a port to Linux the site has now asked for**, one large feature, and a wish-list.
 
-**What is actually next, in the order that makes sense. Items 1, 2 and 5 belong to the site;
-item 3 is a measurement; only 4 and 6 are code:**
+**What is actually next, in the order that makes sense. Items 1, 2 and 6 belong to the site;
+item 3 is a measurement; 4, 5 and 7 are code, and item 4 — Linux — is the one the site has just
+asked for:**
 
 1. **Decide the storage policy, and the drill has now priced it in days.** The site writes
    **180-189 GB/day** and holds 30 days of clips, which wants 5.4 TB against 1.7 TB free.
@@ -236,7 +245,20 @@ item 3 is a measurement; only 4 and 6 are code:**
    **Power-cycle the three Reolinks first**, or the run measures the repair rather than the fleet.
    And `machine --watch` is now the sampler, so the run needs no throwaway harness this time.
 
-4. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence rules)
+4. **Make it run on Linux — asked for 2026-08-21, and the largest buildable item on this list.**
+   It already *builds*: both projects publish for `linux-x64` with zero warnings, every Windows
+   call is guarded, and there is no drive-letter parsing anywhere. What is left is a list of small
+   platform-specific answers, ordered in "Running it on Linux" below — **default paths first,
+   because a wrong one is an install that cannot write its own config**, then camera passwords,
+   which are the only thing that gets *worse* there because DPAPI is Windows-only and the fallback
+   is plaintext. Then `/proc/meminfo`, a firewall probe, a systemd unit, and the NTP advice.
+
+   **The step that settles it is running the self-test and then `config check` on a Linux box —
+   and that box has to be on `192.168.20.0/24`**, because the camera VLAN is isolated. A container
+   or VM here with a bridged NIC would do. Asking whether it would run there is already what found
+   the `SecureFile` defect, so the remaining unknowns are worth taking seriously rather than
+   assumed away.
+5. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence rules)
    to turn "something moved" into "a person moved". **The only large feature still outstanding.**
    `PixelMotionDetector` is the seam it plugs into and `TriggerAudit` is the pattern for deciding
    whether to believe it. The case for it is stronger after the soak: **eight of fourteen cameras
@@ -244,7 +266,7 @@ item 3 is a measurement; only 4 and 6 are code:**
    classification would rest on six. It is also the only item here that needs something fetched
    from outside — a model file — which is worth agreeing before starting rather than during.
 
-5. **Put the wall on the property network, when the site wants it.** Nothing technical is in the
+6. **Put the wall on the property network, when the site wants it.** Nothing technical is in the
    way any more. Two commands, and both belong to whoever runs the site:
 
    ```
@@ -255,7 +277,7 @@ item 3 is a measurement; only 4 and 6 are code:**
    `/machine.html` answers every question that stands in front of that decision, and its
    "what would happen if I bound it here" box runs the real rules against a proposed binding.
 
-6. **The backlog is down to one item that is code: recording audio.** Camera time, hardware
+7. **The backlog is down to one item that is code: recording audio.** Camera time, hardware
    decoding and trigger counts all came off it on 2026-08-21 - the second by being disproved and
    the third by being re-scoped to what the sidecars can honestly answer. Audio is real work and a
    real legal exposure: off by default and per-camera opt-in, because several states are two-party
@@ -4647,7 +4669,11 @@ the unknown is how a fleet gets described from part of its data. Nine self-test 
 
 ## Running it on Linux
 
-Asked 2026-08-21. **Both projects cross-compile for `linux-x64` with zero errors and zero
+**Decided 2026-08-21: this is a wanted feature, not a hypothetical.** The site asked for it after
+the assessment below, so what was a portability survey is now a work item - it is next-step 4, and
+the ordered plan is at the end of this section.
+
+**Both projects cross-compile for `linux-x64` with zero errors and zero
 warnings**, and almost all of the system is portable already - but **it has never been run there**,
 and this file's own standing rule applies: *"it has never thrown" is not the same as "it works"*.
 There is no WSL and no Docker on this host, so that could not be settled here.
@@ -4713,6 +4739,86 @@ UHD 770 has full HEVC decode and VAAPI is how Intel's media driver exposes it. S
 list is now derived from `ffmpeg -hwaccels` rather than hard-coded, **a Linux install would try it
 without anything being changed**, and would either pin it or say why not. That is the whole point
 of having built the measurement rather than the feature.
+
+### The plan, in order
+
+Nothing here is large. It is a list of small platform-specific answers, and the reason it is worth
+doing in this order is that the first two are the only ones that can lose something.
+
+**Done already, 2026-08-21:**
+
+- Both projects publish for `linux-x64`, zero warnings. `InvariantGlobalization` is already on,
+  which is what keeps a minimal container from needing ICU.
+- `SecureFile` hardens to **0600** off Windows instead of doing nothing, and `ReadableByOthers`
+  answers on both platforms. See above - this was the defect the question found.
+
+**1. Default paths, and it is the one that must be got right first.** A wrong default here is an
+install that cannot write its own config, or one that writes footage into `/`. Two constants:
+
+- `CamWatchConfig.InstalledPath` - `CommonApplicationData` is `/usr/share` on Linux, which is
+  root-only. Wants **`/etc/camwatch/camwatch.json`**. Everything else follows it already -
+  `Users`, `WebCertificate`, `EventLog`, `ClockHistory` and `DecodeBench` all resolve *beside the
+  config*, which is a deliberate invariant and should stay one.
+- `StorageOptions.Root` - `./clips` off Windows today, which for a systemd unit is wherever the
+  scheduler happened to start it. Wants an absolute default: **`/var/lib/camwatch/footage`**.
+
+Footage must not land under `/etc`. That is the whole reason these are two constants and not one.
+
+**2. Camera passwords, which is the only thing that gets *worse* on Linux.** DPAPI is Windows-only,
+so `Secret.Protect` falls back to plaintext with a warning - and a `camwatch.json` full of plaintext
+camera passwords is what that class exists to prevent. **The `env` encoding already exists and is
+the answer**: `config passwd <cam> --env VAR`, with the variable supplied by systemd's
+`EnvironmentFile`. What is missing is that it is a fallback nobody reads about rather than the
+documented default. Worth considering going further and **refusing** `plain` off Windows unless
+somebody asks for it explicitly, the same way the web app refuses plain HTTP off loopback: the
+remedy is cheap, and a password written in the clear cannot be un-written.
+
+A `secret-tool`/libsecret backend is the closer equivalent of DPAPI and is a real piece of work.
+It would be a subprocess, like FFmpeg, so it holds the zero-NuGet line.
+
+**3. `MachineState.PhysicalMemory` from `/proc/meminfo`** - `MemTotal` and `MemAvailable`, a few
+lines, and it already reports "unknown" rather than failing so this is an improvement rather than
+a fix.
+
+**4. `WebServerInfo`'s firewall row.** `netsh` has no single equivalent - `ufw`, `firewalld` and
+bare `nftables` are three answers. **The existing design is already the right shape for that**: it
+reports whether the firewall is *running*, refuses to reason about whether one port is open, and
+hands over the command. So this is detecting which of the three is present and printing the
+matching command, still scoped to the camera subnet:
+
+```
+ufw allow from 192.168.20.0/24 to any port 123 proto udp
+```
+
+**5. `config time`'s NTP advice is `w32tm`, `reg add` and `netsh`.** It is advice text rather than
+code, and wrong advice is worse than none - it wants a `chrony` / `systemd-timesyncd` equivalent
+for the "make this host answer NTP for the cameras" half.
+
+**6. The footage volume marker on `/machine.html`.** `Path.GetPathRoot` returns `/` for everything
+on Linux, so the `<- footage` tag would mark the root mount rather than the real one. Wants the
+longest matching mount point out of `DriveInfo.GetDrives()`. Cosmetic, and last for that reason.
+
+**7. A systemd unit, replacing the scheduled-task section under "Paths".** It is also where the
+password environment variables from item 2 arrive, so the two want writing together.
+
+**8. Then run it, which is the only step that settles anything.** In order: `selftest` first - 386
+checks, and the 0600 one only executes there - then `config check` against the fleet, then a
+recording run. **That needs a machine on `192.168.20.0/24`**, because the camera VLAN is isolated
+and nothing on `.10.x` can reach it; a container or VM on this host with a bridged NIC would do,
+or a second box on the camera network. Installing WSL here would need a reboot and is the site's
+call, not a build's.
+
+**One thing that is a note rather than a task: case sensitivity.** Linux filesystems are
+case-sensitive and several id comparisons are `OrdinalIgnoreCase`. It is safe as written, and worth
+knowing why rather than rediscovering it: **paths are always built from `cam.Id` in the config**,
+never matched case-insensitively against what is on disk, so the tree stays internally consistent.
+The two ignore-case comparisons that touch real paths - retention's "is this folder a configured
+camera" and the legal-hold `StartsWith` - both err towards *keeping* footage, which is the correct
+direction for both.
+
+**And FFmpeg has to be on `PATH`**, as it does here. Note the standing licence rule still applies:
+a distribution's `ffmpeg` package may be a `--enable-gpl` build, which is fine to invoke as a
+subprocess and carries obligations if ever shipped alongside the product.
 
 ## Decoding for review, measured
 
