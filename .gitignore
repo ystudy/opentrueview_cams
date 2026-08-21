@@ -14,3 +14,6 @@ camwatch-src.zip
 # machine- or user-scoped, so they are useless elsewhere and pointless here),
 # and the real one lives at %ProgramData%\CamWatch\camwatch.json anyway.
 camwatch.json
+
+# The Browser pane launcher: per-machine, and the scratch entry names a session temp path.
+.claude/launch.json
