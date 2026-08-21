@@ -16,6 +16,7 @@ namespace CamWatch.Probe;
 public sealed class Fmp4Writer
 {
     private const uint TrackId = 1;
+    private const uint AudioTrackId = 2;
 
     private readonly Stream _output;
     private readonly bool _hevc;
@@ -25,6 +26,51 @@ public sealed class Fmp4Writer
     private uint _sequence;
     private ulong _baseDecodeTime;
 
+    /// <summary>
+    /// The audio track, when one was asked for. Null means a video-only file, byte for byte
+    /// what this writer produced before audio existed - which is what every camera without an
+    /// audio track, and every camera whose owner has not opted in, still gets.
+    /// </summary>
+    private readonly AudioTrack? _audio;
+
+    private ulong _audioBaseDecodeTime;
+
+    /// <summary>
+    /// Places the first audio sample on the timeline, relative to the first video sample.
+    ///
+    /// <para>Both tracks start at zero unless told otherwise, so audio that begins a fraction of
+    /// a second after the video - which it always does, because the pre-roll reaches back to a
+    /// keyframe and the audio buffer holds whatever it holds - would be pulled forward to sit
+    /// under the wrong pictures. On a ten-second pre-roll the error is however far apart the two
+    /// buffers happen to start, and it is audible.</para>
+    ///
+    /// <para>tfdt is exactly the box for this: the audio track simply begins later. Nothing is
+    /// invented, no silence is fabricated, and the file says truthfully that the sound starts
+    /// when it starts.</para>
+    /// </summary>
+    public void StartAudioAt(TimeSpan afterVideoStart)
+    {
+        if (_audio is null || afterVideoStart <= TimeSpan.Zero) return;
+
+        _audioBaseDecodeTime = (ulong)(afterVideoStart.TotalSeconds * _audio.Timescale);
+    }
+
+    /// <summary>What the audio track is, or null. Fixed for the life of the file.</summary>
+    public sealed record AudioTrack(AudioKind Kind, uint Timescale, int Channels, byte[] Config)
+    {
+        /// <summary>Bits per sample. G.711 is 8; AAC declares 16 by convention.</summary>
+        public ushort SampleSize => Kind == AudioKind.Aac ? (ushort)16 : (ushort)8;
+
+        public string SampleEntryType => Kind switch
+        {
+            AudioKind.Pcma => "alaw",
+            AudioKind.Pcmu => "ulaw",
+            _ => "mp4a"
+        };
+    }
+
+    public bool HasAudio => _audio is not null;
+
     public int Width { get; }
     public int Height { get; }
     public string Codec => _hevc ? "H265" : "H264";
@@ -32,9 +78,10 @@ public sealed class Fmp4Writer
 
     public Fmp4Writer(
         Stream output, string codec, IReadOnlyList<byte[]> parameterSets,
-        int width = 0, int height = 0, uint timescale = 90000)
+        int width = 0, int height = 0, uint timescale = 90000, AudioTrack? audio = null)
     {
         _output = output;
+        _audio = audio;
         _hevc = codec.Contains("265", StringComparison.OrdinalIgnoreCase)
              || codec.Equals("HEVC", StringComparison.OrdinalIgnoreCase);
         _parameterSets = parameterSets;
@@ -87,7 +134,9 @@ public sealed class Fmp4Writer
         Ascii("iso5"), U32(512),
         Ascii("iso5"), Ascii("iso6"), Ascii("mp41"));
 
-    private byte[] Moov() => Box("moov", Mvhd(), Trak(), Mvex());
+    private byte[] Moov() => _audio is null
+        ? Box("moov", Mvhd(), Trak(), Mvex())
+        : Box("moov", Mvhd(), Trak(), AudioTrak(), Mvex());
 
     private byte[] Mvhd() => FullBox("mvhd", 0, 0,
         U32(0), U32(0),             // creation, modification
@@ -98,7 +147,10 @@ public sealed class Fmp4Writer
         U16(0), Zeros(8),
         UnityMatrix(),
         Zeros(24),
-        U32(TrackId + 1));
+
+        // next_track_ID: one past the highest in the file, or a player that adds a track picks
+        // an id already in use.
+        U32(_audio is null ? TrackId + 1 : AudioTrackId + 1));
 
     private byte[] Trak() => Box("trak", Tkhd(), Mdia());
 
@@ -142,18 +194,151 @@ public sealed class Fmp4Writer
         FullBox("stsz", 0, 0, U32(0), U32(0)),
         FullBox("stco", 0, 0, U32(0)));
 
+    // ------------------------------------------------------------ the audio track
+
+    private byte[] AudioTrak() => Box("trak", AudioTkhd(), AudioMdia());
+
+    /// <summary>
+    /// Same shape as the video tkhd with three differences that matter: the track id, a volume
+    /// of 1.0 rather than 0, and a width and height of zero. A sound track with a picture size
+    /// makes some players lay out a blank video pane for it.
+    /// </summary>
+    private byte[] AudioTkhd() => FullBox("tkhd", 0, 0x000007,
+        U32(0), U32(0),
+        U32(AudioTrackId),
+        U32(0),
+        U32(0),                     // duration
+        Zeros(8),
+        U16(0), U16(1),             // layer, alternate_group 1 - the sound group
+        U16(0x0100), U16(0),        // volume 1.0
+        UnityMatrix(),
+        U32(0), U32(0));            // no picture
+
+    private byte[] AudioMdia() => Box("mdia",
+
+        // The media timescale is the sampling rate, so durations are sample counts and nothing
+        // has to be rescaled. It is emphatically not the video timescale: at 90000 an 8 kHz
+        // track would play eleven times too fast, and the file would look entirely normal.
+        FullBox("mdhd", 0, 0,
+            U32(0), U32(0),
+            U32(_audio!.Timescale),
+            U32(0),
+            U16(0x55C4),            // 'und'
+            U16(0)),
+
+        FullBox("hdlr", 0, 0, U32(0), Ascii("soun"), Zeros(12), Ascii("CamWatch\0")),
+
+        Box("minf",
+            FullBox("smhd", 0, 0, U16(0), U16(0)),   // balance centre
+            Box("dinf", FullBox("dref", 0, 0, U32(1), FullBox("url ", 0, 1))),
+            Box("stbl",
+                FullBox("stsd", 0, 0, U32(1), AudioSampleEntry()),
+                FullBox("stts", 0, 0, U32(0)),
+                FullBox("stsc", 0, 0, U32(0)),
+                FullBox("stsz", 0, 0, U32(0), U32(0)),
+                FullBox("stco", 0, 0, U32(0)))));
+
+    /// <summary>
+    /// AudioSampleEntry. The 4CC is the format: <c>alaw</c> and <c>ulaw</c> carry G.711 with no
+    /// further description, and <c>mp4a</c> needs an esds saying what is inside it.
+    /// </summary>
+    private byte[] AudioSampleEntry()
+    {
+        var body = Concat(
+        [
+            Zeros(6), U16(1),                       // reserved, data_reference_index
+            U32(0), U32(0),                         // version/revision/vendor
+            U16((ushort)Math.Clamp(_audio!.Channels, 1, 2)),
+            U16(_audio.SampleSize),
+            U16(0), U16(0),                         // pre_defined, reserved
+
+            // 16.16 fixed point. A rate above 65535 cannot be expressed here, which is why the
+            // mdhd timescale above is the one that actually governs playback speed.
+            U32(Math.Min(_audio.Timescale, 65535) << 16)
+        ]);
+
+        return _audio.Kind == AudioKind.Aac
+            ? Box("mp4a", body, Esds())
+            : Box(_audio.SampleEntryType, body);
+    }
+
+    /// <summary>
+    /// The ES descriptor, which is where AAC says what it is.
+    ///
+    /// <para>Three nested descriptors, each a tag byte, a length, and a payload - and the length
+    /// is what catches people out: it is a variable-length integer, and while every AAC config
+    /// on this fleet is short enough for one byte, writing it as a fixed byte would produce a
+    /// file that is correct here and wrong on the first camera that sends a longer one.</para>
+    ///
+    /// <para>objectTypeIndication 0x40 is MPEG-4 audio and streamType 0x15 is AudioStream; both
+    /// are constants rather than choices. The decoder-specific info is the AudioSpecificConfig
+    /// the camera put in its fmtp, which carries the real sample rate and channel count.</para>
+    /// </summary>
+    private byte[] Esds()
+    {
+        var dsi = Descriptor(0x05, _audio!.Config);                 // DecoderSpecificInfo
+
+        var dcd = Descriptor(0x04, Concat(
+        [
+            new byte[] { 0x40 },                                   // MPEG-4 audio
+            new byte[] { 0x15 },                                   // AudioStream
+            new byte[] { 0, 0, 0 },                                // buffer size, unknown
+            U32(0), U32(0),                                        // max and average bitrate
+            dsi
+        ]));
+
+        var sl = Descriptor(0x06, [0x02]);                         // SLConfig: MP4 framing
+
+        var es = Descriptor(0x03, Concat(
+        [
+            U16((ushort)AudioTrackId),
+            new byte[] { 0x00 },                                   // no flags
+            dcd,
+            sl
+        ]));
+
+        return FullBox("esds", 0, 0, es);
+    }
+
+    /// <summary>An MPEG-4 descriptor: tag, a variable-length size, then the payload.</summary>
+    private static byte[] Descriptor(byte tag, byte[] payload)
+    {
+        var size = new List<byte>();
+        var value = payload.Length;
+
+        do
+        {
+            size.Insert(0, (byte)(value & 0x7F));
+            value >>= 7;
+        }
+        while (value > 0);
+
+        for (var i = 0; i < size.Count - 1; i++) size[i] |= 0x80;   // continuation bit
+
+        return Concat([[tag], size.ToArray(), payload]);
+    }
+
     /// <summary>
     /// mvex is what declares the file fragmented. Without it a player reads the empty sample
     /// table above, concludes the track has no samples, and shows nothing at all - the file
     /// opens perfectly and plays zero frames.
     /// </summary>
-    private static byte[] Mvex() => Box("mvex",
+    private byte[] Mvex() => _audio is null
+        ? Box("mvex", Trex(TrackId))
+        : Box("mvex", Trex(TrackId), Trex(AudioTrackId));
+
+    /// <summary>
+    /// One per track, and <b>both are required</b>. A trex missing for a track that has trafs
+    /// is the audio-track version of omitting mvex entirely: the file opens, the video plays,
+    /// and the audio track is silently ignored by anything that reads the spec strictly.
+    /// </summary>
+    private static byte[] Trex(uint track) =>
         FullBox("trex", 0, 0,
-            U32(TrackId),
+            U32(track),
             U32(1),         // default_sample_description_index
             U32(0),         // default_sample_duration
             U32(0),         // default_sample_size
-            U32(0)));       // default_sample_flags
+            U32(0));        // default_sample_flags
 
     private byte[] SampleEntry()
     {
@@ -304,7 +489,13 @@ public sealed class Fmp4Writer
     /// back to a flat 25 fps and a 4 fps camera's timeline advances six times too fast for the
     /// player to keep up with.
     /// </param>
-    public void WriteFragment(IReadOnlyList<EncodedFrame> frames, uint? nextRtpTimestamp = null)
+    /// <param name="audio">
+    /// Audio access units to interleave into this fragment, in order. Ignored when the writer
+    /// has no audio track - a caller that hands audio to a video-only file has made a mistake
+    /// somewhere earlier, and silently writing it into a track that does not exist would hide it.
+    /// </param>
+    public void WriteFragment(IReadOnlyList<EncodedFrame> frames, uint? nextRtpTimestamp = null,
+                              IReadOnlyList<AudioFrame>? audio = null)
     {
         if (frames.Count == 0) return;
 
@@ -326,22 +517,41 @@ public sealed class Fmp4Writer
         else if (samples.Count == 1 && samples[0].Duration == 0)
             samples[0] = samples[0] with { Duration = _timescale / 25 };
 
+        // Audio samples, when there is a track for them. Duration is the sample count the
+        // depacketiser reported rather than a timestamp difference: at 8 kHz a G.711 packet is
+        // exactly 320 samples and saying so is better than deriving it and inheriting the
+        // camera's jitter on a track where a few samples of drift accumulates audibly.
+        var audioSamples = new List<(uint Duration, byte[] Data, bool Key)>();
+
+        if (_audio is not null && audio is { Count: > 0 })
+            foreach (var au in audio)
+                audioSamples.Add(((uint)au.Samples, au.Data, true));   // every audio sample is a sync sample
+
         _sequence++;
 
-        var mdatPayload = Concat(samples.Select(s => s.Data).ToList());
-        var mdat = Box("mdat", mdatPayload);
+        var videoBytes = Concat(samples.Select(s => s.Data).ToList());
+        var audioBytes = Concat(audioSamples.Select(s => s.Data).ToList());
+        var mdat = Box("mdat", videoBytes, audioBytes);
 
         // trun's data_offset is measured from the first byte of the moof, so the moof has to be
         // built once to learn its own size before the offset can be filled in. Building it
         // twice is simpler and less fragile than patching bytes after the fact.
-        var provisional = Moof(samples, 0);
-        var moof = Moof(samples, provisional.Length + 8);
+        //
+        // With two tracks there are two offsets into one mdat, and the second is the first plus
+        // however many bytes of video went in front of it. Getting that wrong does not fail: the
+        // audio track reads video bytes as audio and plays as noise, which is the single most
+        // likely way this whole feature goes wrong quietly.
+        var provisional = Moof(samples, 0, audioSamples, 0);
+        var header = provisional.Length + 8;
+
+        var moof = Moof(samples, header, audioSamples, header + videoBytes.Length);
 
         _output.Write(moof);
         _output.Write(mdat);
         _output.Flush();
 
         foreach (var s in samples) _baseDecodeTime += s.Duration;
+        foreach (var s in audioSamples) _audioBaseDecodeTime += s.Duration;
     }
 
     private static uint Delta(uint from, uint to)
@@ -352,13 +562,27 @@ public sealed class Fmp4Writer
         return d > uint.MaxValue / 2 ? 0 : d;
     }
 
-    private byte[] Moof(List<(uint Duration, byte[] Data, bool Key)> samples, int dataOffset) =>
-        Box("moof",
-            FullBox("mfhd", 0, 0, U32(_sequence)),
-            Box("traf",
-                FullBox("tfhd", 0, 0x020000, U32(TrackId)),     // default-base-is-moof
-                FullBox("tfdt", 1, 0, U64(_baseDecodeTime)),
-                Trun(samples, dataOffset)));
+    private byte[] Moof(List<(uint Duration, byte[] Data, bool Key)> samples, int dataOffset,
+                        List<(uint Duration, byte[] Data, bool Key)>? audioSamples = null,
+                        int audioOffset = 0)
+    {
+        var video = Box("traf",
+            FullBox("tfhd", 0, 0x020000, U32(TrackId)),         // default-base-is-moof
+            FullBox("tfdt", 1, 0, U64(_baseDecodeTime)),
+            Trun(samples, dataOffset));
+
+        // A fragment with no audio in it gets no audio traf at all, rather than an empty one.
+        // An empty traf is legal and some players treat a zero-sample run as a gap in the track.
+        if (audioSamples is not { Count: > 0 })
+            return Box("moof", FullBox("mfhd", 0, 0, U32(_sequence)), video);
+
+        var sound = Box("traf",
+            FullBox("tfhd", 0, 0x020000, U32(AudioTrackId)),
+            FullBox("tfdt", 1, 0, U64(_audioBaseDecodeTime)),
+            Trun(audioSamples, audioOffset));
+
+        return Box("moof", FullBox("mfhd", 0, 0, U32(_sequence)), video, sound);
+    }
 
     private static byte[] Trun(List<(uint Duration, byte[] Data, bool Key)> samples, int dataOffset)
     {

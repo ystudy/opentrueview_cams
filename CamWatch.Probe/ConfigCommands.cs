@@ -552,6 +552,10 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                     Camera keys:  name  host  username  enabled
                                   preRoll  postRoll  mergeWindow  maxClipMinutes
                                   continuous  segmentMinutes
+                                  recordAudio     record this camera's sound as well as its
+                                                  picture. Off unless set, per camera, and no
+                                                  site default - several states are two-party
+                                                  consent, so it is a decision per camera
                                   objectClasses   e.g. Human,Vehicle   ('any' to clear)
                                   triggerTopics   e.g. CrossLineDetection   ('auto' to clear)
 
@@ -657,6 +661,8 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                 updated = cam with { Tuning = tuning with { MaxClipMinutes = clear ? null : Int(value) } }; break;
             case "continuous":
                 updated = cam with { Tuning = tuning with { Continuous = clear ? null : Bool(value) } }; break;
+            case "recordaudio":
+                updated = cam with { Tuning = tuning with { RecordAudio = clear ? null : Bool(value) } }; break;
             case "segmentminutes":
                 updated = cam with { Tuning = tuning with { SegmentMinutes = clear ? null : Int(value) } }; break;
             case "motionmode":
@@ -750,13 +756,22 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                 // does not change, and losing it to one refused call would be a silent downgrade.
                 var mac = await dev.GetMacAddressAsync(ct) ?? cam.Mac;
 
+                // Asked on the wire for the same reason the MAC is, and kept when the camera
+                // will not say. This is a second place that builds a camera entry - config add
+                // is the other - and the two are already one drift away from disagreeing about
+                // what a camera is. Worth collapsing into CameraProvision the next time either
+                // is touched for anything larger than a field.
+                var audio = await CameraProvision.DescribeAudioAsync(
+                                choice.Record.StreamUri, cam.Username, cam.Password, ct) ?? cam.Audio;
+
                 Replace(config, cam with
                 {
                     Record = after,
                     View = choice.View is null ? null : ProfilePicker.ToRef(choice.View),
                     EventsUrl = dev.EventsUrl ?? cam.EventsUrl,
                     DeviceServiceUrl = url,
-                    Mac = mac
+                    Mac = mac,
+                    Audio = audio
                 });
 
                 if (before is null || before.Summary != after.Summary)

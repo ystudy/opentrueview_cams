@@ -147,6 +147,7 @@ public static class SelfTest
 
         TheArchiveListsClipsWithAndWithoutAnIndexEntry();
         TheArchiveNarrowsByTimeOfDay();
+        AudioIsReadAndWrittenCorrectly();
         WhetherAnythingIsActuallyBeingRecorded();
         TheTimelineMeasuresSegmentsAndKeepsTheGaps();
         ADayWithClipsAndNoSubstreamIsStillADayWithFootage();
@@ -851,6 +852,137 @@ public static class SelfTest
 
         Check("a missing environment variable reveals nothing rather than empty",
             Secret.FromEnv("CAMWATCH_SELFTEST_ABSENT").Reveal() is null);
+    }
+
+    /// <summary>
+    /// Recording audio: reading it off the wire and putting it in the file.
+    ///
+    /// <para>Fixtures rather than cameras, because the failures worth pinning are the ones a
+    /// camera cannot conveniently produce - a packet carrying several access units, a config
+    /// that declares a rate the payload type contradicts, and a file with two tracks in it.</para>
+    /// </summary>
+    private static void AudioIsReadAndWrittenCorrectly()
+    {
+        // The rate comes from the rtpmap, never the payload type. This is cam-23's own SDP
+        // shape: RFC 3551 fixes payload type 0 as PCMU at 8000 Hz and the camera says 16000
+        // beside it. Read the standard instead of the camera and that camera records at half
+        // speed with every other number still looking right.
+        var odd = Sdp.Parse(string.Join("\r\n",
+            "m=audio 0 RTP/AVP 0",
+            "a=rtpmap:0 PCMU/16000",
+            "a=control:trackID=2")).Single();
+
+        Check("an audio rtpmap beats the payload type's standard rate",
+            odd is { IsAudio: true, Codec: "PCMU", ClockRate: 16000 },
+            odd.Codec + "/" + odd.ClockRate);
+
+        var stereo = Sdp.Parse(string.Join("\r\n",
+            "m=audio 0 RTP/AVP 8",
+            "a=rtpmap:8 PCMA/8000/2")).Single();
+
+        Check("and the channel count is read when the camera gives one", stereo.Channels == 2);
+
+        // G.711: the payload is the samples, nothing else.
+        var g711 = AudioDepacketiser.For(odd)!;
+        var unit = g711.Push(new byte[640], 1000, DateTimeOffset.Now).Single();
+
+        Check("a G.711 packet is one access unit of one sample per byte",
+            g711.Kind == AudioKind.Pcmu && unit.Samples == 640 && unit.Data.Length == 640);
+
+        // AAC: the AU headers say where the units are. Two units in one packet with 13-bit
+        // sizes means a 32-bit header section, so the payload starts four bytes in. Reading
+        // sizelength wrongly shifts every boundary, which is why it comes from the fmtp.
+        var aacMedia = Sdp.Parse(string.Join("\r\n",
+            "m=audio 0 RTP/AVP 97",
+            "a=rtpmap:97 MPEG4-GENERIC/16000",
+            "a=fmtp:97 mode=AAC-hbr; sizelength=13; indexlength=3; indexdeltalength=3; config=1408"))
+            .Single();
+
+        var aac = (AacDepacketiser)AudioDepacketiser.For(aacMedia)!;
+
+        Check("the AudioSpecificConfig is taken from the fmtp when the camera sends one",
+            aac.Config is [0x14, 0x08]);
+
+        byte[] payload = [0x00, 0x20, 0x00, 0x18, 0x00, 0x28, 1, 2, 3, 4, 5, 6, 7, 8];
+        var units = aac.Push(payload, 5000, DateTimeOffset.Now).ToList();
+
+        Check("an AAC packet carrying two access units yields two", units.Count == 2);
+
+        Check("with the sizes the AU headers declared",
+            units.Count == 2 && units[0].Data.Length == 3 && units[1].Data.Length == 5);
+
+        Check("and the second one a frame later, not at the same instant",
+            units.Count == 2 && units[1].RtpTimestamp == units[0].RtpTimestamp + 1024);
+
+        Check("a config the camera did not send is derived from the declared rate",
+            AacDepacketiser.AudioSpecificConfig(16000, 1) is [0x14, 0x08]);
+
+        var noAudio = Fmp4Boxes(null);
+
+        Check("a video-only file has one trak and one trex, exactly as before audio existed",
+            Count(noAudio, "trak") == 1 && Count(noAudio, "trex") == 1);
+
+        Check("and no sound handler at all", !noAudio.Contains("soun"));
+
+        var withAac = Fmp4Boxes(new Fmp4Writer.AudioTrack(AudioKind.Aac, 16000, 1, [0x14, 0x08]));
+
+        Check("an audio file has two traks and two trex boxes",
+            Count(withAac, "trak") == 2 && Count(withAac, "trex") == 2);
+
+        Check("AAC gets an mp4a sample entry with an esds inside it",
+            withAac.Contains("mp4a") && withAac.Contains("esds"));
+
+        Check("and a sound media header rather than a video one",
+            withAac.Contains("smhd") && withAac.Contains("soun"));
+
+        // G.711 describes itself; an esds would be describing a codec with nothing to say.
+        var withAlaw = Fmp4Boxes(new Fmp4Writer.AudioTrack(AudioKind.Pcma, 8000, 1, []));
+
+        Check("G.711 gets its own sample entry and no esds",
+            withAlaw.Contains("alaw") && !withAlaw.Contains("esds"));
+
+        Check("and mu-law is a different entry from A-law, not the same one",
+            Fmp4Boxes(new Fmp4Writer.AudioTrack(AudioKind.Pcmu, 8000, 1, [])).Contains("ulaw"));
+
+        var config = new CamWatchConfig
+        {
+            Defaults = new RecordingOverrides { Continuous = true },
+            Cameras =
+            {
+                new CameraConfig { Id = "cam-1", Host = "h" },
+                new CameraConfig { Id = "cam-2", Host = "h", Tuning = new RecordingOverrides { RecordAudio = true } }
+            }
+        };
+
+        Check("audio is off on a camera nobody opted in",
+            !config.AudioEnabledFor(config.Cameras[0]));
+
+        Check("and on for the one that was, without the other inheriting it",
+            config.AudioEnabledFor(config.Cameras[1]) && !config.AudioEnabledFor(config.Cameras[0]),
+            "a legal exposure must not spread by inheritance");
+
+        static string Fmp4Boxes(Fmp4Writer.AudioTrack? audio)
+        {
+            using var buffer = new MemoryStream();
+
+            byte[] sps = [0x67, 0x42, 0xc0, 0x1e, 0xd9, 0x00, 0xf0, 0x11, 0x7e, 0xf0, 0x11, 0x00, 0x00,
+                          0x03, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00, 0x32, 0x0f, 0x16, 0x2e, 0x48];
+            byte[] pps = [0x68, 0xcb, 0x83, 0xcb, 0x20];
+
+            new Fmp4Writer(buffer, "H264", [sps, pps], audio: audio).WriteInitSegment();
+
+            // Box names are ASCII inside the binary; one byte per character means a 4CC search
+            // cannot straddle a boundary.
+            return string.Concat(buffer.ToArray().Select(b => (char)b));
+        }
+
+        static int Count(string haystack, string box)
+        {
+            var n = 0;
+            for (var i = haystack.IndexOf(box, StringComparison.Ordinal); i >= 0;
+                 i = haystack.IndexOf(box, i + 1, StringComparison.Ordinal)) n++;
+            return n;
+        }
     }
 
     /// <summary>

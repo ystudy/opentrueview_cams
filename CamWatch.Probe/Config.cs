@@ -39,6 +39,19 @@ public sealed record CameraConfig
     /// </summary>
     public string? Mac { get; init; }
 
+    /// <summary>
+    /// What audio this camera offered on its record stream, as the SDP described it - e.g.
+    /// <c>PCMA 8000 Hz</c>. Null means it offered none, or has not been probed since this was
+    /// added.
+    ///
+    /// <para>Recorded so the settings page can say "this would record silence" before somebody
+    /// ticks the box. Three of the fourteen here offer no audio track at all and a fourth offers
+    /// one only on its main stream, and none of that is visible from the ONVIF
+    /// AudioEncoderConfiguration - which several of them populate fully while sending nothing.
+    /// The standing rule again: ONVIF is a statement of intent, the SDP is what arrives.</para>
+    /// </summary>
+    public string? Audio { get; init; }
+
     public string Username { get; init; } = "";
     public Secret Password { get; init; } = Secret.Plain("");
 
@@ -145,6 +158,21 @@ public sealed record RecordingOverrides
     /// </summary>
     public bool? Continuous { get; init; }
 
+    /// <summary>
+    /// Record the camera's audio alongside its video. <b>Off unless explicitly set.</b>
+    ///
+    /// <para>Per camera and never site-wide-by-default, because this is a legal exposure rather
+    /// than a preference. Several states are two-party consent: recording a conversation nobody
+    /// consented to is a different kind of wrong from recording a picture of a car park, and it
+    /// is not something a site should acquire by upgrading. A camera over a lobby desk and a
+    /// camera over a car park are different decisions and the setting is per camera so they can
+    /// be made differently.</para>
+    ///
+    /// <para>Nullable like every other override so that "not set" stays distinct from "set to
+    /// false" - but unlike the others, the fallback is false rather than a site default.</para>
+    /// </summary>
+    public bool? RecordAudio { get; init; }
+
     /// <summary>Length of each continuous file. Shorter costs more files; longer loses more to a power cut.</summary>
     public int? SegmentMinutes { get; init; }
 
@@ -169,7 +197,7 @@ public sealed record RecordingOverrides
     public bool IsEmpty =>
         PreRollSeconds is null && PostRollSeconds is null &&
         MergeWindowSeconds is null && MaxClipMinutes is null &&
-        Continuous is null && SegmentMinutes is null &&
+        Continuous is null && SegmentMinutes is null && RecordAudio is null &&
         MotionMode is null && MotionThreshold is null;
 }
 
@@ -303,6 +331,10 @@ public sealed record CamWatchConfig
             PostRoll = TimeSpan.FromSeconds(Pick(o?.PostRollSeconds, d.PostRollSeconds, 10)),
             MergeWindow = TimeSpan.FromSeconds(Pick(o?.MergeWindowSeconds, d.MergeWindowSeconds, 20)),
             MaxClipLength = TimeSpan.FromMinutes(Pick(o?.MaxClipMinutes, d.MaxClipMinutes, 10)),
+
+            // Deliberately not through Pick: audio takes no site default, so that opting one
+            // camera in cannot opt the rest in by inheritance.
+            RecordAudio = AudioEnabledFor(cam),
             ObjectClasses = cam.ObjectClasses,
             TriggerTopics = cam.TriggerTopics,
             OutputDirectory = outputDirectory
@@ -333,6 +365,13 @@ public sealed record CamWatchConfig
     /// have to switch it off fourteen times. Detection is unaffected either way: the substream is
     /// pulled and watched regardless, and only the writing is in question.</para>
     /// </summary>
+    /// <summary>
+    /// Whether this camera's audio is recorded. Defaults to <b>false</b> and takes no site-wide
+    /// default at all: a per-camera decision with a legal consequence should have to be made per
+    /// camera, and a site default is exactly how one gets made once and inherited fourteen times.
+    /// </summary>
+    public bool AudioEnabledFor(CameraConfig cam) => cam.Tuning?.RecordAudio ?? false;
+
     public bool ContinuousEnabledFor(CameraConfig cam) =>
         cam.Tuning?.Continuous ?? Defaults.Continuous ?? false;
 

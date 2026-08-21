@@ -133,6 +133,33 @@ public static class CameraProvision
     /// clip ids and eventually database rows. The last octet is the thing installers already use
     /// to talk about these cameras, so lead with that.
     /// </summary>
+    /// <summary>
+    /// What audio the record stream offers, as one short line, or null if it offers none or
+    /// would not say. Never throws: a camera is addable whether or not this works.
+    /// </summary>
+    internal static async Task<string?> DescribeAudioAsync(
+        string? streamUri, string user, Secret password, CancellationToken ct)
+    {
+        if (streamUri is not { Length: > 0 } uri) return null;
+        if (password.Reveal(_ => { }) is not { } pass) return null;
+
+        try
+        {
+            using var probe = new RtspClient(new Uri(uri), user, pass);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(TimeSpan.FromSeconds(8));
+
+            await probe.ConnectAsync(limit.Token);
+
+            var audio = (await probe.DescribeAsync(limit.Token)).FirstOrDefault(m => m.IsAudio);
+            return audio?.Summary;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public static string MakeId(CamWatchConfig config, string host, string vendor, CameraConfig? existing)
     {
         if (existing is not null) return existing.Id;

@@ -2,6 +2,13 @@ namespace CamWatch.Probe;
 
 public sealed record ClipOptions
 {
+    /// <summary>
+    /// Record the camera's audio track as well. Off unless a site has opted this camera in -
+    /// see <see cref="CamWatchConfig.AudioEnabledFor"/> for why this is per camera and has no
+    /// site-wide default.
+    /// </summary>
+    public bool RecordAudio { get; init; }
+
     /// <summary>How far back from the trigger a clip should reach.</summary>
     public TimeSpan PreRoll { get; init; } = TimeSpan.FromSeconds(10);
 
@@ -363,7 +370,14 @@ public sealed class ClipRecorder(
         using var client = new RtspClient(rtspUrl, user, pass);
         await client.ConnectAsync(ct);
 
-        var video = (await client.DescribeAsync(ct)).FirstOrDefault(m => m.IsVideo)
+        // Described once and kept. DESCRIBE is only valid before the session enters the SETUP
+        // state, and asking a second time to find the audio track cost cam-24 every clip it
+        // should have recorded: "455 Method Not Valid in This State", a reconnect, and the same
+        // thing again for ever. Dahua enforces the state machine; the D80A and the Reolinks do
+        // not, so the fault was invisible on two of the three cameras it was tested against.
+        var media = await client.DescribeAsync(ct);
+
+        var video = media.FirstOrDefault(m => m.IsVideo)
             ?? throw new RtspException("No video media in the SDP.");
 
         DepacketiserBase depack = video.Codec?.ToUpperInvariant() switch
@@ -380,6 +394,42 @@ public sealed class ClipRecorder(
         rtpClock.Log += m => Log?.Invoke("clip: " + m);
 
         await client.SetupAsync(video, ct);
+
+        // Audio, only where a site has opted this camera in. Set up after video so video keeps
+        // channel 0 and nothing about the existing path moves.
+        AudioDepacketiser? audioDepack = null;
+        var audioChannel = -1;
+        Fmp4Writer.AudioTrack? audioTrack = null;
+
+        if (options.RecordAudio)
+        {
+            var audioMedia = media.FirstOrDefault(m => m.IsAudio);
+
+            if (audioMedia is null)
+            {
+                // Said once, at info level, rather than silently: a site that ticked the box and
+                // gets a silent file should be told the camera offers nothing rather than left
+                // to wonder whether the recorder is broken. Three cameras here are like this.
+                Log?.Invoke("audio: asked for, but this stream offers none");
+            }
+            else if (AudioDepacketiser.For(audioMedia) is not { } made)
+            {
+                Log?.Invoke($"audio: {audioMedia.Codec} is not a format this can record - video only");
+            }
+            else
+            {
+                audioDepack = made;
+                await client.SetupAsync(audioMedia, ct, channel: 2);
+                audioChannel = client.Interleaved[audioMedia];
+
+                audioTrack = new Fmp4Writer.AudioTrack(
+                    made.Kind, (uint)made.ClockRate, made.Channels,
+                    (made as AacDepacketiser)?.Config ?? []);
+
+                Log?.Invoke($"audio: {made.Kind} {made.ClockRate} Hz, {made.Channels} ch - RECORDING");
+            }
+        }
+
         await client.PlayAsync(ct);
 
         Log?.Invoke($"stream: {video.Codec}, keepalive {client.KeepaliveMethod} " +
@@ -391,6 +441,13 @@ public sealed class ClipRecorder(
         FileStream? file = null;
         var gop = new List<EncodedFrame>();
         string? path = null;
+
+        // Audio is buffered the same way video is, because a clip that reaches ten seconds back
+        // for its pictures and starts its sound at the trigger is a clip where somebody speaks
+        // and the words land under the wrong footage.
+        var audioBuffer = new List<AudioFrame>();
+        var audioPending = new List<AudioFrame>();
+        var audioStarted = false;
         DateTimeOffset clipStart = default;
         DateTimeOffset clipTrigger = default;
         DateTimeOffset closeAt = default;
@@ -404,6 +461,33 @@ public sealed class ClipRecorder(
         {
             await foreach (var packet in client.ReadPacketsAsync(ct))
             {
+                // Audio first, and never through the video depacketiser. The two arrive on one
+                // socket and telling them apart by channel is the only thing that keeps a
+                // G.711 packet out of an H.265 access unit.
+                if (packet.Channel == audioChannel && audioDepack is not null)
+                {
+                    var arrived = DateTimeOffset.UtcNow;
+
+                    foreach (var au in audioDepack.Push(packet.Payload, packet.Timestamp, arrived))
+                    {
+                        if (writer is null)
+                        {
+                            // Not recording yet: hold it for a pre-roll, trimmed to the same
+                            // window the video buffer keeps.
+                            audioBuffer.Add(au);
+
+                            var cutoff = arrived - (options.PreRoll + TimeSpan.FromSeconds(10));
+                            if (audioBuffer.Count > 0 && audioBuffer[0].Utc < cutoff)
+                                audioBuffer.RemoveAll(a => a.Utc < cutoff);
+                        }
+                        else audioPending.Add(au);
+                    }
+
+                    continue;
+                }
+
+                if (packet.Channel != 0) continue;
+
                 if (depack.Push(packet.Payload, packet.Marker, packet.Timestamp, DateTimeOffset.UtcNow)
                     is not { } raw) continue;
 
@@ -436,7 +520,7 @@ public sealed class ClipRecorder(
                         $"{rtspUrl.Host.Replace('.', '_')}-{stamp}{suffix}.mp4");
 
                     file = Fmp4Writer.CreateOutput(path);
-                    writer = new Fmp4Writer(file, video.Codec!, depack.ParameterSets);
+                    writer = new Fmp4Writer(file, video.Codec!, depack.ParameterSets, audio: audioTrack);
 
                     if (writer.Width == 0 || writer.Height == 0)
                     {
@@ -451,7 +535,21 @@ public sealed class ClipRecorder(
                     // The pre-roll is written as one fragment. That is legal because
                     // PreRollBuffer guarantees it begins on a keyframe, and a fragment may
                     // span several GOPs so long as its first sample is a sync sample.
-                    writer.WriteFragment(preRoll);
+                    // The audio that belongs to those same pictures, and no earlier.
+                    var preRollAudio = audioTrack is null
+                        ? []
+                        : audioBuffer.Where(a => a.Utc >= preRoll[0].Utc).ToList();
+
+                    if (preRollAudio.Count > 0)
+                    {
+                        writer.StartAudioAt(preRollAudio[0].Utc - preRoll[0].Utc);
+                        audioStarted = true;
+                    }
+
+                    writer.WriteFragment(preRoll, audio: preRollAudio);
+
+                    audioBuffer.Clear();
+                    audioPending.Clear();
 
                     clipStart = preRoll[0].Utc;
                     clipTrigger = triggeredAt;
@@ -479,8 +577,18 @@ public sealed class ClipRecorder(
 
                 if (frame.IsKeyframe && gop.Count > 0)
                 {
-                    writer.WriteFragment(gop);
+                    // A clip that opened before any audio had arrived still has to place its
+                    // first sound correctly, so the offset is set on whichever fragment carries
+                    // it rather than only on the first.
+                    if (!audioStarted && audioPending.Count > 0)
+                    {
+                        writer.StartAudioAt(audioPending[0].Utc - clipStart);
+                        audioStarted = true;
+                    }
+
+                    writer.WriteFragment(gop, audio: audioPending);
                     gop.Clear();
+                    audioPending.Clear();
                 }
 
                 gop.Add(frame);
@@ -494,7 +602,12 @@ public sealed class ClipRecorder(
                 // ---- close it ----------------------------------------------------
                 if (DateTimeOffset.UtcNow < closeAt && !tooLong) continue;
 
-                if (gop.Count > 0) { writer.WriteFragment(gop); gop.Clear(); }
+                if (gop.Count > 0 || audioPending.Count > 0)
+                {
+                    writer.WriteFragment(gop, audio: audioPending);
+                    gop.Clear();
+                    audioPending.Clear();
+                }
 
                 var length = frame.Utc - clipStart;
                 file!.Dispose();
@@ -524,7 +637,7 @@ public sealed class ClipRecorder(
             // everything already flushed is playable.
             if (writer is not null && file is not null)
             {
-                if (gop.Count > 0) writer.WriteFragment(gop);
+                if (gop.Count > 0) writer.WriteFragment(gop, audio: audioPending);
                 file.Dispose();
 
                 Clips.Add(Finish(new ClipResult(path!, clipStart, clipFrames, writer.FragmentsWritten, clipBytes, trigger)

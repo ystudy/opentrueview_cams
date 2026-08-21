@@ -701,7 +701,17 @@ function renderCameras() {
         <div class="row">
           <label class="row" style="gap:.5rem"><input type="checkbox" data-f="enabled" ${c.enabled?'checked':''}><span>Enabled</span></label>
           <label class="row" style="gap:.5rem"><input type="checkbox" data-f="continuous" ${c.continuous?'checked':''}><span>Keep the substream</span></label>
+          <label class="row" style="gap:.5rem"><input type="checkbox" data-f="recordAudio" ${c.recordAudio?'checked':''}><span>Record audio</span></label>
         </div>
+        <p class="inherit" style="margin:0">
+          ${c.audioOffered
+            ? `This camera offers <b>${esc(c.audioOffered)}</b>.`
+            : 'This camera offers no audio track, so this would record silence.'}
+          Off unless you switch it on, per camera and with no site-wide default &mdash; recording
+          sound is a different legal exposure from recording pictures, and several states are
+          two-party consent. A camera over a desk and a camera over a car park are not the same
+          decision.
+        </p>
         <p class="inherit" style="margin:0">Off by default. The substream is watched for motion
            either way &mdash; this only decides whether it is also <b>written to disk</b> as a safety net.
            It is ${c.view ? c.view.width + '×' + c.view.height : 'low resolution'}, which is too poor to

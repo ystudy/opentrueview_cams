@@ -713,6 +713,12 @@ app.MapGet("/api/settings", (HttpContext http) =>
             record = c.Record is null ? null : new { c.Record.Width, c.Record.Height, c.Record.Codec, c.Record.Fps, gop = c.Record.GopSeconds },
             view = c.View is null ? null : new { c.View.Width, c.View.Height, c.View.Codec, c.View.Fps, gop = c.View.GopSeconds },
             continuous = config.ContinuousEnabledFor(c),
+            recordAudio = config.AudioEnabledFor(c),
+
+            // What the camera last said it offers, so the page can say "this would record
+            // silence" rather than letting somebody tick a box on one of the three cameras here
+            // that send no audio at all and wonder later why the clips have none.
+            audioOffered = c.Audio,
             // Whether the wall should open a video tile for this camera or poll its snapshots.
             // Decided here because "can a browser decode this" is fleet knowledge, not page logic.
             live = CamWatch.Web.LiveStreamHub.Supports(c),
@@ -921,6 +927,11 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
         MaxClipMinutes = update.MaxClipMinutes,
         Continuous = update.Continuous,
         SegmentMinutes = update.SegmentMinutes,
+
+        // Absent is false rather than "inherit", unlike every other override here: audio takes
+        // no site default, so there is nothing to inherit from and a null would silently mean
+        // off anyway. Saying so explicitly keeps the stored file honest about what was chosen.
+        RecordAudio = update.RecordAudio ?? false,
 
         // Empty means "inherit", which is not the same as any of the modes - and 'auto' is a
         // real choice rather than the absence of one, now that it audits the camera's detector.
@@ -1371,7 +1382,7 @@ record StorageUpdate(string Root, int RetentionDays, int ContinuousRetentionDays
 record CameraUpdate(
     string? Name, bool Enabled,
     int? PreRollSeconds, int? PostRollSeconds, int? MergeWindowSeconds, int? MaxClipMinutes,
-    bool? Continuous, int? SegmentMinutes,
+    bool? Continuous, int? SegmentMinutes, bool? RecordAudio,
     string? MotionMode, double? MotionThreshold,
 
     // Both live on the camera rather than in its tuning, because they describe what this camera
