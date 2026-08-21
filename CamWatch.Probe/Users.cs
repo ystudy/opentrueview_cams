@@ -233,19 +233,11 @@ public sealed record Users
             warnings.Add($"{Accounts.Count(a => a.MustChangePassword)} account(s) still on a password " +
                          "an administrator chose, never used by their owner");
 
-        if (OperatingSystem.IsWindows() && File.Exists(path))
-        {
-            try
-            {
-                var rules = new FileInfo(path).GetAccessControl()
-                    .GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier));
-
-                if (rules.Count > 3)
-                    warnings.Add($"{path} is readable by more accounts than it should be - " +
-                                 "it holds password verifiers");
-            }
-            catch { /* not fatal; the file still works */ }
-        }
+        // Asked of SecureFile, which is what set the mode, and asked on every platform. The
+        // Windows-only version of this check meant a Linux install's account store could be
+        // world-readable with nothing to say so.
+        if (SecureFile.ReadableByOthers(path) is true)
+            warnings.Add($"{path} is readable by more than its owner - it holds password verifiers");
 
         return warnings;
     }

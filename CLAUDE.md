@@ -109,7 +109,7 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **382 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **386 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -290,6 +290,7 @@ invisible from the writing side:
 | looking for a MAC across four vendors | a namespace split that reads as a fleet-wide refusal |
 | reading a camera's own clock beside its overlay | twelve cameras passing a clock check about the wrong number |
 | timing every decoder without counting frames | the five fastest produced no picture at all |
+| asking whether it would run on Linux | the account store and a private key unprotected there, silently |
 | summarising what cut the clips | a camera reporting motion under a topic nobody had recorded |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
@@ -2062,7 +2063,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **382 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **386 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -2111,7 +2112,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    382 checks + pre-roll accuracy table
+dotnet run -- selftest                    386 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
@@ -2342,10 +2343,13 @@ argv, which is world-readable in the process list.
   a browser matches, and gives each one a single spelling so the fingerprint stays put - see
   "HTTPS, and the one number". `CertCommand.cs` is the `cert` verb, and it exists mostly to print
   that fingerprint next to an explanation of the only thing it is for.
-- `SecureFile.cs` - an ACL of the owner plus Administrators, on the two files that hold something
-  worth stealing. Extracted out of `Users` when the certificate arrived: what would drift between
-  two copies is which identities keep access to a private key, and the weaker copy would not
-  announce itself.
+- `SecureFile.cs` - the owner plus Administrators on Windows, mode 0600 everywhere else, on the two
+  files that hold something worth stealing. Extracted out of `Users` when the certificate arrived:
+  what would drift between two copies is which identities keep access to a private key, and the
+  weaker copy would not announce itself. **It did exactly that off Windows until 2026-08-21**, where
+  it protected nothing and both callers suppressed the warning - see "Running it on Linux".
+  `ReadableByOthers` is the question asked of the same class that sets the mode, for the same
+  reason.
 - `EventLog.cs` - what was done to this site and by whom, one JSON line per event beside the
   config. A much shorter list than "everything that happened", on purpose: the soak proved that a
   log of the routine is a log nobody opens. Never throws, because an audit trail that can refuse
@@ -2402,7 +2406,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 382 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 386 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -4640,6 +4644,75 @@ last clip's end, which assumes nothing, and is floored so one clip cannot report
 state, and so is one whose recorder died. It gets its own column rather than being folded into
 either, and the pixel share is computed over what is known - because a total that quietly absorbs
 the unknown is how a fleet gets described from part of its data. Nine self-test checks, 366 to 375.
+
+## Running it on Linux
+
+Asked 2026-08-21. **Both projects cross-compile for `linux-x64` with zero errors and zero
+warnings**, and almost all of the system is portable already - but **it has never been run there**,
+and this file's own standing rule applies: *"it has never thrown" is not the same as "it works"*.
+There is no WSL and no Docker on this host, so that could not be settled here.
+
+```
+dotnet publish CamWatch.Probe -r linux-x64 --self-contained false
+dotnet publish CamWatch.Web   -r linux-x64 --self-contained false
+```
+
+Both target `net10.0` rather than `net10.0-windows`, every Windows call is behind an
+`OperatingSystem.IsWindows()` guard with the platform attributes to match, and there is **no
+drive-letter parsing anywhere** - paths go through `Path` and volumes through `DriveInfo`.
+
+**What is portable is the whole of the interesting part**: the RTSP client and both depacketisers,
+the fMP4 writer, `PreRollBuffer`, both recorders, retention and the drill, the clip and continuous
+indexes, holds, export, the trigger audit, pixel detection, accounts and PBKDF2, the event log, the
+clock history, the decode benchmark, and every page. FFmpeg is a subprocess, which is the same
+subprocess there. Connections come from `IPGlobalProperties` and processes from `Process`, both of
+which work.
+
+### Three things degrade, and one of them was doing so silently
+
+**1. `SecureFile.Harden` returned `false` on anything but Windows - and both callers suppressed the
+warning there.** So a Linux install wrote `users.json` (password verifiers) and `web-cert.pfx`
+(a private key) with whatever the umask gave them, typically world-readable, and **nothing said a
+word**. That is exactly the fault this file names elsewhere: a secret that quietly stopped being
+protected is worse than one that was never claimed to be.
+
+It compounds, which is why it matters more on Linux than the equivalent would on Windows: **DPAPI
+is Windows-only too**, so on Windows the key is wrapped *and* restricted, and on Linux the file
+mode is the only thing protecting an **unwrapped** private key. **Fixed 2026-08-21**:
+`File.SetUnixFileMode` to **0600**, which is in the framework and holds the zero-NuGet line the
+same way reaching DPAPI by P/Invoke does. Deliberately not 0640 with a group - there is no
+equivalent of the Administrators rule, and a service account that needs to read this should *own*
+it rather than be let in through a group somebody else can also be added to. `ReadableByOthers`
+now answers on both platforms and lives beside the thing that sets the mode, so the check and the
+setting cannot drift.
+
+**2. Camera passwords fall back to plaintext.** `Secret` already warns loudly, which is right, but
+a `camwatch.json` full of plaintext camera passwords is what that whole class exists to prevent.
+**The answer on Linux is the `env` encoding, which already exists** - `config passwd <cam> --env
+VAR` - with the variable supplied by systemd's `EnvironmentFile` or a secrets manager. Worth making
+that the documented default there rather than a fallback nobody reads about. A libsecret or
+gnome-keyring backend would be the closer equivalent and is a real piece of work.
+
+**3. The machine panel loses two rows.** Physical memory comes from `GlobalMemoryStatusEx`
+(`/proc/meminfo` would be a few lines) and the firewall state from `netsh` (there is no single
+equivalent - `ufw`, `firewalld` and bare `nftables` are three different answers, and the existing
+design of *reporting whether it is running and handing over the command* is the right shape for
+that too). Both already report "unknown" rather than failing.
+
+### Two things need a decision rather than code
+
+**`Environment.SpecialFolder.CommonApplicationData` is `/usr/share` on Linux**, which is root-only,
+so the default config path would not be writable by a service user. `/etc/camwatch` for the config
+and `/var/lib/camwatch` for everything that follows it is the conventional answer, and
+`CAMWATCH_CONFIG` already overrides it today. The default footage root is `./clips` off Windows,
+which for a systemd unit is wherever it happened to be started - it wants an absolute default.
+
+**And the decode verdict would genuinely differ.** `vaapi` is the Linux video acceleration API and
+the reason `machine --decode` finds nothing to use on this host is partly that it is Windows: the
+UHD 770 has full HEVC decode and VAAPI is how Intel's media driver exposes it. Since the candidate
+list is now derived from `ffmpeg -hwaccels` rather than hard-coded, **a Linux install would try it
+without anything being changed**, and would either pin it or say why not. That is the whole point
+of having built the measurement rather than the feature.
 
 ## Decoding for review, measured
 

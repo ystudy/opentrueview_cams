@@ -109,6 +109,7 @@ public static class SelfTest
         TheAccountStoreRoundTrips();
         TheWebAppWillNotGoOnTheNetworkWithoutAccounts();
         APasswordIsNotPutOnTheNetworkInTheClear();
+        ASecretFileIsRestrictedOnEveryPlatform();
         APreviewMustNotBeWrongInTheReassuringDirection();
         ALinkToACameraNeverCarriesItsCredential();
         ACameraSaysWhichCameraItIs();
@@ -1400,6 +1401,46 @@ public static class SelfTest
         Check("years out reads as years, not as seconds",
             At(TimeSpan.FromDays(-3130)).DriftText == "-3130 days",
             At(TimeSpan.FromDays(-3130)).DriftText);
+    }
+
+    /// <summary>
+    /// The two files that hold something worth stealing must end up readable by their owner and
+    /// nobody else - on whatever this is running on. Until 2026-08-21 the answer off Windows was
+    /// "no protection at all, and no warning either".
+    /// </summary>
+    private static void ASecretFileIsRestrictedOnEveryPlatform()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "camwatch-secret-" + Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            File.WriteAllText(path, "a password verifier");
+
+            Check("a secret file can be restricted here", SecureFile.Harden(path));
+
+            // The question and the setting live together on purpose: a check that asked the
+            // filesystem one way while something else set it another is how the two drift.
+            Check("and afterwards nothing but its owner can read it",
+                SecureFile.ReadableByOthers(path) is false,
+                $"{SecureFile.ReadableByOthers(path)}");
+
+            if (!OperatingSystem.IsWindows())
+                Check("which on Unix means mode 0600",
+                    File.GetUnixFileMode(path) == (UnixFileMode.UserRead | UnixFileMode.UserWrite),
+                    $"{File.GetUnixFileMode(path)}");
+
+            // Never an exception, and never a claim it worked. Callers report the false and carry
+            // on, because stopping the recorder over a permissions failure would be worse.
+            Check("a file that is not there cannot be hardened, and says so rather than throwing",
+                !SecureFile.Harden(Path.Combine(path, "no", "such", "file")));
+
+            Check("and its readability is unknown rather than false",
+                SecureFile.ReadableByOthers(path + "-absent") is null);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { }
+        }
     }
 
     /// <summary>

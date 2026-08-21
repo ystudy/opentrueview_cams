@@ -250,7 +250,11 @@ public static class WebCertificate
         if (File.Exists(path)) File.Replace(tmp, path, null);
         else File.Move(tmp, path);
 
-        if (!SecureFile.Harden(path) && OperatingSystem.IsWindows())
+        // On every platform, not only Windows. This used to be suppressed elsewhere, which meant
+        // that on Linux - where the key is also stored unwrapped, because DPAPI is Windows-only -
+        // the file's permissions were the only protection it had and a failure to set them said
+        // nothing at all.
+        if (!SecureFile.Harden(path))
             say?.Invoke($"could not restrict permissions on {path}, and it holds a private key - check who can read it");
     }
 
