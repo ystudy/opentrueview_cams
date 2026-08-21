@@ -193,12 +193,27 @@ public sealed record RecordingOverrides
     /// </summary>
     public double? MotionThreshold { get; init; }
 
+    /// <summary>
+    /// Parts of this camera's picture that pixel detection leaves alone, as fractions of the
+    /// frame. Null or empty watches all of it.
+    ///
+    /// <para>Deliberately per camera and with <b>no site default</b>, unlike almost everything
+    /// else here. A zone is a statement about one view - where the palm is, where the fence
+    /// runs - and there is no such thing as a fleet-wide answer to that. A site default would
+    /// be a way to blind fourteen cameras with one edit.</para>
+    ///
+    /// <para>Aim it with <c>motion &lt;camera&gt; --map</c>, which says where the change
+    /// actually is rather than how much of it there was.</para>
+    /// </summary>
+    public MotionRegion[]? MotionIgnore { get; init; }
+
     [JsonIgnore]
     public bool IsEmpty =>
         PreRollSeconds is null && PostRollSeconds is null &&
         MergeWindowSeconds is null && MaxClipMinutes is null &&
         Continuous is null && SegmentMinutes is null && RecordAudio is null &&
-        MotionMode is null && MotionThreshold is null;
+        MotionMode is null && MotionThreshold is null &&
+        (MotionIgnore is null || MotionIgnore.Length == 0);
 }
 
 public sealed record StorageOptions
@@ -407,7 +422,13 @@ public sealed record CamWatchConfig
     public PixelMotionOptions PixelMotionFor(CameraConfig cam)
     {
         var threshold = cam.Tuning?.MotionThreshold ?? Defaults.MotionThreshold;
-        return threshold is { } t ? new PixelMotionOptions { AreaThreshold = t } : new PixelMotionOptions();
+
+        // The zone is read from the camera and never from the defaults - see
+        // RecordingOverrides.MotionIgnore for why there is deliberately no site-wide one.
+        var ignore = cam.Tuning?.MotionIgnore ?? [];
+
+        var options = new PixelMotionOptions { IgnoreRegions = ignore };
+        return threshold is { } t ? options with { AreaThreshold = t } : options;
     }
 
     /// <summary>
@@ -537,6 +558,21 @@ public sealed record CamWatchConfig
             if (string.IsNullOrWhiteSpace(cam.Host)) problems.Add($"camera '{cam.Id}' has no host");
             if (cam.Enabled && cam.Record?.Uri is null or "")
                 problems.Add($"camera '{cam.Id}' is enabled but has no record stream URL - re-run 'config add {cam.Host}'");
+
+            // A zone is invisible in the footage - what it suppresses simply never happens - so
+            // an unusable one has to be caught here or it is never caught at all.
+            if (cam.Tuning?.MotionIgnore is { Length: > 0 } ignore)
+            {
+                var mask = Mask.Build(ignore, 160, 90);
+
+                if (mask.WatchedPixels == 0)
+                    problems.Add($"camera '{cam.Id}' has a motion zone covering the whole picture, so pixel " +
+                                 "detection can never fire. Clear it with 'config set " +
+                                 $"{cam.Id} motionIgnore -', or say 'motionMode off' if that is the intent");
+
+                foreach (var r in ignore.Where(r => r.Width <= 0 || r.Height <= 0))
+                    problems.Add($"camera '{cam.Id}' has a motion zone region with no area ({r.Format()})");
+            }
         }
 
         if (Storage.RetentionDays <= 0) problems.Add("storage.retentionDays must be at least 1");

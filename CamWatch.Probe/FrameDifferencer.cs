@@ -63,6 +63,14 @@ public sealed class FrameDifferencer(PixelMotionOptions options)
     private DiffResult? _held;
     private double _before;
 
+    /// <summary>
+    /// The parts of the picture this camera is told to leave alone. Built once from the
+    /// options rather than per frame, and a no-op unless a zone is configured.
+    /// </summary>
+    private readonly Mask _mask = Mask.Build(options.IgnoreRegions, options.Width, options.Height);
+
+    public Mask Mask => _mask;
+
     public double LastScore { get; private set; }
 
     /// <summary>Frames seen, including the reference frame and any discarded during warm-up.</summary>
@@ -91,22 +99,34 @@ public sealed class FrameDifferencer(PixelMotionOptions options)
 
         var threshold = options.PixelThreshold;
         var changed = 0;
+        var masked = _mask.Any && _mask.Width * _mask.Height == frame.Length;
 
         for (var i = 0; i < frame.Length; i++)
         {
+            if (masked && !_mask.Watch(i)) continue;
+
             var d = frame[i] - _previous[i];
             if (d < 0) d = -d;
             if (d > threshold) changed++;
         }
 
+        // Two denominators, and the reasoning for each is on Mask.WatchedPixels and
+        // Mask.TotalPixels. In one line: 'score' answers how big the moving thing was, which is
+        // a fact about the picture, so it is measured against the whole of it; 'coverage'
+        // answers whether everything visible changed at once, which is a fact about what is
+        // being watched. With no zone configured the two are identical and nothing below
+        // behaves any differently than it did before zones existed.
         var score = (double)changed / frame.Length;
+        var watched = masked ? _mask.WatchedPixels : frame.Length;
+        var coverage = watched > 0 ? (double)changed / watched : 0;
+
         LastScore = score;
 
         // Measured before the reference frame is overwritten, and only for changes far larger
         // than a subject could be - see PartialLightingArea for why that floor is the whole
         // safety argument.
         var shape = score >= options.PartialLightingArea
-            ? Measure(frame, _previous, threshold)
+            ? Measure(frame, _previous, threshold, masked ? _mask : null)
             : ChangeShape.None;
 
         frame.CopyTo(_previous);
@@ -115,7 +135,7 @@ public sealed class FrameDifferencer(PixelMotionOptions options)
         // the IR cut filter switching at dusk, a security light, headlights raking a wall.
         // Left in, every camera on the site triggers twice a day at exactly the hours when
         // nobody is looking, and the archive fills with pictures of an empty car park.
-        if (score >= options.GlobalChangeCeiling)
+        if (coverage >= options.GlobalChangeCeiling)
         {
             _held = null;
             return new DiffResult(score, false, true, "whole frame changed - lighting, not motion")
@@ -179,13 +199,18 @@ public sealed class FrameDifferencer(PixelMotionOptions options)
     /// for the record rather than for the decision - how well they fit being scaled by one
     /// factor. See <see cref="ChangeShape.Straightness"/> for what the footage said about that.
     /// </summary>
-    private static ChangeShape Measure(ReadOnlySpan<byte> frame, byte[] previous, int threshold)
+    private static ChangeShape Measure(ReadOnlySpan<byte> frame, byte[] previous, int threshold, Mask? mask)
     {
         long n = 0, positive = 0;
         double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
 
         for (var i = 0; i < frame.Length; i++)
         {
+            // An ignored region takes no part in deciding whether a change was a lighting
+            // event either. A palm thrashing in one corner is not evidence about the sign of
+            // whatever is happening in the rest of the picture.
+            if (mask is not null && !mask.Watch(i)) continue;
+
             var d = frame[i] - previous[i];
             if (d > -threshold && d < threshold) continue;
 

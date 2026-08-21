@@ -53,6 +53,19 @@ public static class SelfTest
         ASubjectSizedChangeIsNeverHeld();
         LightingInAnAlreadyMovingSceneIsNotSuppressed();
 
+        Console.WriteLine("\n== Detection zones ==\n");
+
+        ARegionRoundTripsThroughText();
+        AMalformedRegionIsRefusedRatherThanGuessed();
+        ARegionOffTheEdgeIsClampedNotRefused();
+        AZoneIgnoresWhatIsInsideIt();
+        AZoneChangesNothingOutsideIt();
+        TheThresholdKeepsItsMeaningWhenAZoneIsAdded();
+        DuskIsStillSuppressedUnderAZone();
+        AZoneCoveringEverythingIsRefused();
+        AnEmptyZoneWatchesEverything();
+        TheMapFindsWhereTheChangeIs();
+
         Console.WriteLine("\n== Trigger audit ==\n");
 
         AWorkingDetectorEndsObservation();
@@ -400,6 +413,192 @@ public static class SelfTest
         var r = Settled(bg).Push(noisy);
 
         Check("low-level sensor noise does not trigger", !r.IsMotion, $"score {r.Score:P2}");
+    }
+
+    // ------------------------------------------------------------------ detection zones
+
+    /// <summary>A zone that ignores the bottom-right quarter, as cam-25's palm needs.</summary>
+    private static PixelMotionOptions WithZone(params MotionRegion[] ignore) =>
+        MotionDefaults with { IgnoreRegions = ignore };
+
+    private static void ARegionRoundTripsThroughText()
+    {
+        var ok = MotionRegion.TryParse("0.563,0.556,0.313,0.444", out var r, out _);
+        var again = MotionRegion.TryParse(r.Format(), out var r2, out _);
+
+        Check("a region survives being written down and read back",
+            ok && again && r == r2, $"{r.Format()} -> {r2.Format()}");
+    }
+
+    private static void AMalformedRegionIsRefusedRatherThanGuessed()
+    {
+        var three = MotionRegion.TryParse("0.5,0.5,0.5", out _, out var p1);
+        var words = MotionRegion.TryParse("bottom right", out _, out var p2);
+        var flat = MotionRegion.TryParse("0.5,0.5,0,0.4", out _, out var p3);
+
+        Check("three numbers is not a region", !three, p1);
+        Check("words are not a region", !words, p2);
+        Check("a region with no area is refused", !flat, p3);
+    }
+
+    /// <summary>
+    /// Dragging a rectangle off the edge of a picture means "to the edge", which is what anybody
+    /// drawing one intends. Refusing it would make the commonest gesture in the editor an error.
+    /// </summary>
+    private static void ARegionOffTheEdgeIsClampedNotRefused()
+    {
+        var ok = MotionRegion.TryParse("0.8,0.8,0.5,0.5", out var r, out var problem);
+
+        Check("a region drawn past the edge is clamped to it",
+            ok && Math.Abs(r.Right - 1) < 1e-9 && Math.Abs(r.Bottom - 1) < 1e-9,
+            ok ? r.Format() : problem);
+    }
+
+    /// <summary>
+    /// The point of the whole feature: something moving inside the zone does not trigger.
+    /// Sized well above the threshold so this cannot pass by being too small to matter.
+    /// </summary>
+    private static void AZoneIgnoresWhatIsInsideIt()
+    {
+        var bg = Flat();
+
+        // 1.9% of the frame: comfortably over the 0.25% trigger and deliberately under the 3%
+        // floor where the lighting test takes over, so this measures the zone and nothing else.
+        var moved = WithBlock(bg, 130, 70, 20, 14);
+
+        var without = Settled(bg).Push(moved);
+        var with = Settled(bg, WithZone(new MotionRegion(0.75, 0.66, 0.25, 0.34))).Push(moved);
+
+        Check("without a zone, a change in the corner is motion",
+            without.IsMotion, $"score {without.Score:P2}");
+
+        Check("with a zone over that corner, the same change is not",
+            !with.IsMotion && with.Score == 0, $"score {with.Score:P2}");
+    }
+
+    private static void AZoneChangesNothingOutsideIt()
+    {
+        var bg = Flat();
+        var moved = WithBlock(bg, 20, 20, 8, 6);   // top-left, well away from the zone
+
+        var without = Settled(bg).Push(moved);
+        var with = Settled(bg, WithZone(new MotionRegion(0.75, 0.66, 0.25, 0.34))).Push(moved);
+
+        Check("a subject outside the zone still triggers",
+            with.IsMotion, $"score {with.Score:P2}");
+
+        Check("and scores exactly what it did before the zone existed",
+            Math.Abs(with.Score - without.Score) < 1e-12,
+            $"{without.Score:P3} -> {with.Score:P3}");
+    }
+
+    /// <summary>
+    /// The denominator decision, pinned. Measuring the trigger against the watched area instead
+    /// of the whole frame would make every threshold quietly stricter the moment a zone was
+    /// added - so adding a zone would change the camera's behaviour in the part of the scene it
+    /// was supposed to leave alone. A person is 0.33% of the picture because of where they are
+    /// standing, not because of how much of the picture anybody is watching.
+    /// </summary>
+    private static void TheThresholdKeepsItsMeaningWhenAZoneIsAdded()
+    {
+        var bg = Flat();
+
+        // 0.33% of the frame - a person at moderate distance, the case the default exists for.
+        var distant = WithBlock(bg, 20, 20, 4, 12);
+
+        var half = Settled(bg, WithZone(new MotionRegion(0.5, 0, 0.5, 1))).Push(distant);
+        var none = Settled(bg).Push(distant);
+
+        Check("a distant person scores the same with half the picture ignored",
+            Math.Abs(half.Score - none.Score) < 1e-12 && half.IsMotion,
+            $"{none.Score:P2} vs {half.Score:P2}");
+    }
+
+    /// <summary>
+    /// The trap on the other side of that decision, and the one that would have gone unnoticed.
+    /// The whole-frame lighting ceiling is 70%; mask 40% of the picture and a dusk transition
+    /// that changes every remaining pixel is only 60% of the <i>frame</i>, so it would sail
+    /// through as motion on exactly the cameras somebody had just tuned. It has to be measured
+    /// against what is being watched.
+    /// </summary>
+    private static void DuskIsStillSuppressedUnderAZone()
+    {
+        var bg = Flat(90);
+        var lit = Flat(200);
+
+        var zone = WithZone(new MotionRegion(0, 0, 0.4, 1));   // 40% of the picture ignored
+        var r = Settled(bg, zone).Push(lit);
+
+        Check("dusk is still suppressed when a zone hides part of the frame",
+            r.Suppressed && !r.IsMotion, $"score {r.Score:P0}, reason: {r.Reason}");
+    }
+
+    private static void AZoneCoveringEverythingIsRefused()
+    {
+        var config = new CamWatchConfig
+        {
+            Cameras =
+            [
+                new CameraConfig
+                {
+                    Id = "cam-blind", Host = "10.0.0.1",
+                    Record = new ProfileRef { Uri = "rtsp://10.0.0.1/main" },
+                    Tuning = new RecordingOverrides { MotionIgnore = [new MotionRegion(0, 0, 1, 1)] }
+                }
+            ]
+        };
+
+        var problems = config.Validate();
+
+        Check("a zone covering the whole picture is a validation failure",
+            problems.Any(p => p.Contains("whole picture")),
+            problems.Count > 0 ? problems[0] : "no problem reported");
+    }
+
+    private static void AnEmptyZoneWatchesEverything()
+    {
+        var mask = Mask.Build([], 160, 90);
+
+        Check("no zone means every pixel is watched",
+            !mask.Any && mask.WatchedPixels == 160 * 90, $"{mask.WatchedPixels} watched");
+    }
+
+    /// <summary>
+    /// The instrument the zone is aimed with. A map that pointed at the wrong corner would be
+    /// worse than no map, because it reads as measurement.
+    /// </summary>
+    private static void TheMapFindsWhereTheChangeIs()
+    {
+        var map = new MotionMap(MotionDefaults);
+        var bg = Flat();
+
+        // Something flickering in the bottom-right, and nothing anywhere else.
+        for (var i = 0; i < 20; i++)
+            map.Add(i % 2 == 0 ? WithBlock(bg, 120, 60, 30, 25) : bg);
+
+        var suggestion = map.Suggest();
+
+        Check("the map suggests the corner the change was actually in",
+            suggestion is not null && suggestion.X > 0.5 && suggestion.Y > 0.4,
+            suggestion?.Format() ?? "nothing suggested");
+
+        Check("and reports that region carries almost all of the change",
+            suggestion is not null && map.ShareIn(suggestion) > 0.9,
+            suggestion is null ? "-" : $"{map.ShareIn(suggestion):P0}");
+
+        // Change spread evenly is not a zone problem, and offering one would be advising
+        // somebody to blind the camera a bit at a time.
+        var even = new MotionMap(MotionDefaults);
+        var rng = new Random(1);
+        for (var i = 0; i < 20; i++)
+        {
+            var f = (byte[])bg.Clone();
+            for (var j = 0; j < f.Length; j++) f[j] = (byte)(110 + (rng.Next(2) == 0 ? 40 : 0));
+            even.Add(f);
+        }
+
+        Check("evenly spread change suggests no zone at all",
+            even.Suggest() is null, even.Suggest()?.Format() ?? "none");
     }
 
     private static void ALightingChangeIsSuppressed()

@@ -74,9 +74,34 @@ The first two look identical on disk and could not be more different.
 - **`V:\CamWatch` holds 93 GB across 3,651 clips.** Seven of them have no sidecar, from a hard
   kill during the migration - they play, and have lost their trigger position.
 
-**Fifteen commits this session. The backlog is empty of code.** Audio was the last item and it is
-done. What remains on the list below is a decision the site owns, a camera setting the site owns,
-a job for somebody at the property, one long measurement, and the ONNX tier.
+**Seventeen commits this session. The backlog is empty of code.** Audio was the last item on it;
+**detection zones came after it, from a question rather than the list**, and they are the first
+thing here that acts on *where* something changed rather than how much. What remains below is a
+decision the site owns, a camera setting the site owns, a job for somebody at the property, one
+long measurement, and the ONNX tier.
+
+### Read this if you touch pixel detection: it was running at a sixth of its stated rate
+
+Found 2026-08-21 while building the zone map, and it is a fleet-wide defect that had been there
+since the detector was written. The detector feeds FFmpeg a raw elementary stream, which carries
+no timestamps, so FFmpeg stamped it at its own default of **25 fps** while the cameras send 4 to
+20 - and the `fps=4` filter then kept 4 frames of every 25. Measured on `cam-25`'s substream fed
+exactly as the detector feeds it: **119 frames in, 19 out.**
+
+So live detection ran at **0.64 fps**, sampling a subject once every 1.6 seconds, while every log
+line said `4 fps`. **`motion --file` was always correct** - a file has real timestamps - which is
+why nothing looked wrong: the instrument everybody tuned with was the one that worked.
+
+**It was worst exactly where it mattered most.** The severity tracks the camera's own frame rate,
+so a 20 fps camera came out near 3.2 fps by accident and looked fine, while the 4 fps cameras got
+a sixth of the intended rate - and the 4 fps cameras are the four Reolinks, pinned to
+`motionMode pixel` precisely because they report no motion of their own.
+
+Fixed by using the `fps` filter for file input only and decimating live frames on arrival time
+after decoding, which is the only place it can be done - dropping encoded frames corrupts
+everything after them until the next IDR. Now 3.2 fps on a 4 fps camera and 3.9 on a 20 fps one.
+**Whether the 0.25% threshold still wants what it wanted at a sixth of the sample rate is an open
+question for the overnight run.** See "Detection zones".
 
 ### Linux is done, and it is the thing a fresh session most needs to know
 
@@ -88,7 +113,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **465 of 465, on both platforms** |
+| Self-test | **481 of 481** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `camwatch` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `CamWatch.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -185,6 +210,8 @@ correctly on screen.
 | **Is it recording** | **REC / watching / not recording, on the wall and health, from the footage tree and a heartbeat** |
 | **Starting and stopping it** | **a panel on `/machine.html`; the stop closes open clips before it goes** |
 | Pixel motion detection | verified producing real clips on `.20` and `.25` |
+| **Detection zones** | **parts of a picture left alone, drawn on the settings page - `motion --map` says where to put one** |
+| **How fast it looks** | **4 fps, as it always said. It had been 0.64 - see "Detection zones"** |
 | Trigger audit | `auto` measures whether a camera's own detector works instead of assuming it |
 | Two-clock retention | clips 30 days, continuous 14 days, verified |
 | Live wall | `dotnet run --project CamWatch.Web` → http://127.0.0.1:5087 |
@@ -208,7 +235,7 @@ correctly on screen.
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **465 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **481 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -322,8 +349,22 @@ asked for:**
    directions.** Looking at *where* in the frame the changes fall says the cause is a palm tree in
    the bottom-right corner, and 0.9% neither stops it nor is safe: in a windy minute the palm
    alone still triggers ~55% of frames at that setting, while 0.9% is already above a distant
-   person at 0.33%. **What `.25` needs is a detection zone, which does not exist yet.** See
-   "What cam-20 and cam-25 are actually triggering on".
+   person at 0.33%. **What `.25` needs is a detection zone** - see "What cam-20 and cam-25 are
+   actually triggering on".
+
+   **And zones were built the same day, so this item is now one command rather than a decision
+   with no remedy behind it.** On the live recorder, ignoring the palm takes `cam-25` from 181
+   motion events in three minutes to 35, and from a clip that never closes to one that does:
+
+   ```
+   config set cam-25 motionIgnore "0.563,0.556,0.313,0.444"     the palm, 14% of the frame
+   config set cam-20 motionIgnore "0,0,1,0.167"                 the road beyond the fence
+   ```
+
+   **Still not applied**, and still for the same reason: a zone is a promise to stop looking
+   somewhere and that is the site's promise to make. But it is now a promise with a picture to
+   draw it on - `/settings.html` - and a measurement behind it. What it is worth in GB/day is the
+   overnight run in item 3, not a three-minute one. See "Detection zones".
 
    The other two, and there is now a choice about how. `.26` fires its own detector on
    changes CamWatch's cannot see at all - 35 clips an hour of nothing - so its sensitivity wants
@@ -462,6 +503,8 @@ question is what found both:
 | adding audio to a Dahua | a second DESCRIBE after SETUP, which cost that camera every clip |
 | editing a file with a perl one-liner | **my own edit double-encoding five characters, and the check I ran to be sure passing anyway** |
 | asking *where* in the frame, not how much | **the threshold this file recommends for `.25` cannot work at any setting** |
+| counting the frames a new report was built on | **pixel detection running at 0.64 fps for its whole life, while saying 4** |
+| drawing a rectangle and reading back where it landed | a drag measured against the border box and drawn against the padding box |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -2119,6 +2162,7 @@ Sensitivity cannot honestly be chosen at a desk. Two instruments:
 
 ```
 motion <camera> [secs]              live meter; walk in front of the camera
+motion <camera> [secs] --map        where in the frame the change is, and what ignoring it buys
 motion x --file <clip.mp4>          score footage you already have, and get a suggested threshold
 motion x --file <clip.mp4> --explain  every large change, with what the lighting rule made of it
 ```
@@ -2302,19 +2346,25 @@ subjects appear:
 | cam-25 (palm, 14% of frame) | 40 | **9** |
 | cam-20 (background road, 17% of frame) | 15 | **3** |
 
-### So the fix is a detection zone, and there isn't one
+### ~~So the fix is a detection zone, and there isn't one~~ There is now
 
-`motionThreshold` is the only knob — there is **no zone support anywhere in the codebase**, and
-`.23` was already recorded as wanting one. That makes three cameras, and this is the first time the
-missing feature has been priced: on these two it is worth roughly a 4-5x cut in triggers **with no
-loss of detection**, against a threshold change that cannot achieve it at any setting.
+**Built the same day - see "Detection zones" below.** `motionThreshold` was the only knob, `.23`
+was already recorded as wanting a zone, and this was the first time the missing feature had been
+priced: on these two cameras worth roughly a 4-5x cut in triggers **with no loss of detection**,
+against a threshold change that cannot achieve it at any setting. Measured afterwards on the live
+recorder, `cam-25` goes from 181 motion events in three minutes to 35, and from a clip that never
+closes to one that does.
 
-Until it exists, the honest options are per camera and both are the site's:
+What remains is per camera and still the site's, but the technical half is done:
 
-- **cam-25** — move or cut back the palm, or accept the storage. A threshold change is not
-  available here, and this file should stop implying it is.
-- **cam-20** — nothing on the property is at fault; it is watching a public road. A zone is the
-  only clean answer, and its threshold has more headroom than `.25`'s in the meantime.
+- **cam-25** — the palm is 14% of the frame in the bottom-right corner, and ignoring it is one
+  `config set` or one drag on the settings page. Moving or cutting back the palm is the other
+  answer and the more permanent one.
+- **cam-20** — nothing on the property is at fault; it is watching a public road beyond the fence.
+  The top 17% of the frame is the region.
+
+Neither is applied to the live config here, for the reason every tuning decision on this fleet is
+left alone: a zone is a promise to stop looking somewhere, and that is the site's promise to make.
 
 **And the general lesson is the one this project keeps relearning, one layer further in:** a
 detector reports *how much* changed, and every remedy in this file so far has been aimed at that
@@ -2331,6 +2381,225 @@ and the reason `motion cam-20` works while raw FFmpeg does not. A second capture
 also left an MP4 with no `moov` atom and nothing could read it — which is exactly why the recorder
 writes fragmented MP4 and a useful reminder of what the plain container costs.
 
+
+## Detection zones
+
+Built 2026-08-21, immediately after the finding above, because that finding ended with "the fix
+is a detection zone, and there isn't one". `MotionZone.cs` and `MotionMap.cs` in the recorder,
+`ZoneFrame.cs` and a drawing editor on the settings page, `config set <cam> motionIgnore` and
+`motion <cam> --map` on the command line.
+
+```
+config set <camera> motionIgnore "x,y,w,h[;x,y,w,h]"   parts of the picture to leave alone
+config set <camera> motionIgnore -                     watch all of it again
+motion <camera> --map [secs]                           where the change actually is
+```
+
+**It is the first thing in this system that acts on _where_ something changed.** Every number
+pixel detection has ever produced is one score per frame, so every remedy anybody reached for was
+a threshold - and on two cameras here no threshold can work, because the thing triggering them
+outscores a person. The information that says so was in the differencer the whole time and was
+being discarded one frame at a time.
+
+### Ignore, not watch-here, and that is a safety argument
+
+The same feature could have been "only look here", which is the more natural thing to say out
+loud. It is the wrong default direction. An empty or mistyped watch-here list means the camera
+watches **nothing**, silently - and a camera recording nothing is the quietest failure this system
+has, the one it took a twelve-hour soak and a purpose-built audit to catch four cameras doing. An
+empty or mistyped ignore list means the camera watches everything, which is what it did before
+anybody touched it.
+
+Every real case on this fleet is "ignore that bit" in any event: a palm on `.25`, a public road on
+`.20`, a lamp on `.23`.
+
+Refusals follow the same direction. A zone covering the whole picture is refused by `config set`,
+by the API and by `config check`, naming `motionMode off` as the honest way to say that. One
+unparseable rectangle refuses the **whole** edit rather than saving the rest, because a zone that
+quietly ignores less than it was told to is this feature's own failure mode, one level up.
+
+**Per camera, and deliberately with no site default** - unlike almost every other override here. A
+zone is a statement about one view, and a site default would be a way to blind fourteen cameras
+with one edit.
+
+### Two denominators, and one of them was a trap
+
+A masked pixel comes out of the numerator. Which total it is measured against depends on the
+question, and using one number for both would have broken something silently either way:
+
+| | measured against | because |
+|---|---|---|
+| **the trigger threshold** | the **whole frame** | a person is 0.33% of the picture because of where they are standing, not because of how much of it anybody is watching. Measure the trigger against the watched area and every threshold silently tightens the moment a zone is added - so adding a zone would change behaviour in the part of the scene it was supposed to leave alone |
+| **the lighting ceiling** | the **watched area** | mask 40% of a picture and a dusk transition that changes every remaining pixel is only 60% of the *frame*, under the 70% ceiling - so the IR cut filter would sail through as motion on exactly the cameras somebody had just tuned |
+
+Both are pinned by the self-test, including the dusk one, which is the half nobody would have
+noticed until a November evening.
+
+Fractions of the frame rather than pixels, because the analysis grid is a tuning parameter and a
+zone stored in 160x90 units would quietly mean somewhere else the day it changed. A pixel is
+ignored when its **centre** falls inside a rectangle - the ordinary rasterisation rule, chosen
+because it is predictable rather than because it rounds the safe way; rounding "safely" would make
+a small region round away to nothing.
+
+### `motion --map`, which is the instrument the zone is aimed with
+
+Shipping the zone without a way to point it would have been half a feature. `--map` collects where
+the changed pixels are, folds them onto a coarse grid, suggests a rectangle and **replays the
+frames it actually saw through the real differencer** with and without it:
+
+```
+  each cell is its share of every changed pixel in the sample
+
+      .    .    .  0.7  1.1    .  0.9  3.3    .    .    .    .    .    .    .    .
+      .    .    .    .  1.1    .    .  2.0    .    .    .    .    .    .    .    .
+      ...
+      .    .    .    .    .    .    .    .    .    .  6.4  8.4  7.4  5.3  2.0    .
+      .    .    .    .    .    .    .    .    .  7.8  9.2  6.8    .    .    .    .
+
+== the region worth ignoring ==
+
+  0.563,0.556,0.313,0.444      the bottom-right, 14 % of the frame
+  it carries 84 % of all the change in this sample
+
+                        now      with it ignored
+  frames triggering    85 %       17 %
+  bursts                 19         31
+  median score        0.74 %      0.10 %
+```
+
+Through the real `FrameDifferencer` rather than by subtracting the heat, because the question is
+what the *recorder* would have done - and the recorder holds one-signed changes for a frame,
+suppresses whole-frame lighting and warms up first. A tally that skipped all that would be an
+estimate of a different program.
+
+It **declines to suggest anything** when the change is spread evenly, and says so. A zone is a
+promise to stop looking somewhere; offering one for a camera whose change is genuinely all over
+the picture is advising somebody to blind it a bit at a time.
+
+Collection is opt-in - the recorder walks these same pixels fourteen times over per frame and has
+no use for a heatmap.
+
+### Drawing it, and the canvas that had to be right
+
+Nobody can aim a rectangle in fractions, so the settings page has an editor: drag on the picture,
+a cross to remove, a live "watching 86% of the picture" readout. The hidden text field stays the
+single source of truth and carries the same string the CLI takes, to the same `Mask.Parse`, so the
+two cannot come to disagree about what a zone means.
+
+**The obvious canvas is the wall's snapshot, and it is the wrong one.** Cameras on this fleet
+ignore the profile on a snapshot request - asked for `cam-23`'s substream, the camera returns the
+same **3840x2160** main-stream JPEG it returns for the main profile. Meanwhile that camera's
+substream is **352x240**, which is 4:3, and the detector scales it to 160x90, which is 16:9. So
+the detector's picture is that substream stretched, and a rectangle drawn on a main-stream
+snapshot is a rectangle in a different coordinate space. Nothing would look wrong. The zone would
+simply cover the wrong part of the scene - and a zone covering the wrong part of the scene is
+invisible by construction, because what it suppresses never happens.
+
+So `ZoneFrame` pulls the substream itself over the same `RtspClient` the recorder uses, takes a
+keyframe and the frame after it, and scales it to 640x360 - **the same stretch `scale=160:90`
+applies**, aspect ratio and all. A 4:3 substream therefore looks slightly wide in the editor, and
+that is correct rather than a bug: it is the shape the differencer works in and the shape a zone's
+fractions refer to. Loaded only when a card is opened, and cached for 20s, because otherwise
+visiting the settings page opens an RTSP session to all fourteen cameras.
+
+**Honest footnote: the misalignment did not actually materialise on the cameras checked.** Compared
+against `cam-23`'s main-stream snapshot, the cars and the kerb line land within a few pixels, so
+that camera's substream is the same field of view squashed rather than cropped, and the snapshot
+would have worked. The point is that this is now true by construction rather than by luck on the
+two cameras somebody happened to test.
+
+Two smaller things the editor had to get right, both found by driving it:
+
+- **A click is not a region.** Without a minimum size a stray click adds a rectangle that ignores
+  nothing and cannot be seen in order to be removed.
+- **The drag was reading a coordinate space two pixels wide of the one it drew in.** The picture
+  box has a 1px border and its bounding rect includes it, while the overlay is `inset:0` and the
+  rectangles are positioned in percentages of *that*. 0.4% of error, invisible, and exactly the
+  drift this whole feature exists to prevent. Both now read the same element, so it is structural
+  rather than something to keep in step.
+
+### What it is worth, measured on the live fleet
+
+The `motion` meter on `cam-25`, same camera, minutes apart:
+
+| | frames triggering | bursts |
+|---|---|---|
+| no zone | **110 of 129 (85%)** | 1, continuous |
+| the palm ignored (14% of the frame) | **8 of 137 (6%)** | 2, discrete |
+
+And the **real recorder**, three minutes each way against a scratch footage root:
+
+| | motion events | clips |
+|---|---|---|
+| no zone | **181** in 180s - one a second | 1, and it **never closed** |
+| the palm ignored | **35** | 2, and the first **closed at 117s** |
+
+That second table is the one that matters, and the byte column is deliberately absent from it: in
+a three-minute window with genuine activity in the car park, both runs recorded most of the time
+and the sizes were within 4% of each other. **What changed is that clips can end.** Without the
+zone `cam-25` is in the state the archive shows - one clip merging into the next until it hits the
+ten-minute cap, 210 MB at a time. With it, motion stops for long enough that a clip closes. The
+storage saving is real but it is an overnight measurement, not a three-minute one, and it belongs
+with next-step 3.
+
+`motion --file` honours the camera's zone too, so the offline tuning tool and the live recorder
+agree: the same recorded clip scores 31% of frames in 78 bursts without the zone and 7.3% in 16
+with it.
+
+**Sixteen self-test checks**, 465 to 481, including that a subject outside the zone scores exactly
+what it scored before the zone existed, that dusk is still suppressed under one, that a region
+drawn off the edge is clamped rather than refused, and that an evenly-changing scene is offered no
+zone at all.
+
+### And it found that pixel detection had been running at a sixth of its stated rate
+
+Not a zone bug - a fleet-wide one, found because `--map` made the frame count worth looking at.
+`motion cam-25 60` analysed **36 frames in 60 seconds** while the log line beside it said
+`analysing 160x90 grey at 4 fps`.
+
+The detector feeds FFmpeg a **raw elementary stream over a pipe**, which carries no timestamps -
+that is what makes it elementary - so FFmpeg stamps it at its own default of **25 fps**. The
+cameras here send 4 to 20. Asking `fps=4` of a 4 fps stream that FFmpeg believes is 25 fps does not
+pass every frame, it keeps 4 of every 25. Measured directly on `cam-25`'s substream, fed exactly as
+the detector feeds it:
+
+```
+119 frames in  ->  19 frames out
+```
+
+So live pixel detection has been running at **0.64 fps since the day it was written**, sampling a
+subject once every 1.6 seconds. Every file-based measurement in this document is unaffected - a
+file has real timestamps, so `motion --file` was always correct - which is why nothing ever looked
+wrong: the instrument used for tuning was the one that worked.
+
+**It cannot be fixed by decimating before FFmpeg**, which is the obvious move: every non-keyframe
+is a delta from its predecessor, so dropping encoded frames corrupts everything after them until
+the next IDR. Decimation has to happen after decoding, and after decoding we are the ones holding a
+clock. The `fps` filter is now used for **file** input only, where it does what it says, and live
+frames are decimated on arrival time - which is the right clock here and breaks no rule, because
+nothing the detector produces is ever written to a file.
+
+The tolerance is 90% of the interval rather than 100%, and that matters: a camera sending exactly
+4 fps into a 250 ms gate has half its frames arrive a millisecond early and dropped, halving the
+rate again - the same mistake one layer down.
+
+| | before | after |
+|---|---|---|
+| `cam-25`, 4 fps camera | 0.6 fps analysed | **3.2 fps** |
+| `cam-17`, 20 fps camera | ~3.2 fps | **3.9 fps**, held there by the decimator |
+
+**The severity tracked the camera's frame rate, and it was worst where it mattered most.** A 20 fps
+camera came out near 3.2 fps by accident and looked fine. A 4 fps camera got a sixth of the
+intended rate - and the 4 fps cameras are the four Reolinks, which are pinned to `motionMode pixel`
+precisely because they report no motion of their own. The cameras most dependent on this detector
+were the ones it was sampling least.
+
+**What it changes about detection is worth stating rather than assuming.** Six times as many
+samples means consecutive frames are closer in time, so a moving subject displaces less between
+them and scores *lower* per frame - while being sampled far more often and triggering far sooner.
+The trigger is now up to 250 ms behind an event rather than up to 1.6 s. Whether the 0.25%
+threshold wants revisiting on that basis is a question for the overnight run in next-step 3, which
+now has a fifth thing to measure.
 
 ## Blue Iris is the incumbent, and it is running right now
 
@@ -2397,7 +2666,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **465 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **481 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -2407,6 +2676,9 @@ dotnet run -- config add <host> [u] [p]    probe a camera and add it  [--name] [
 dotnet run -- config add-subnet 192.168.20 scan a /24 and add everything that answers
 dotnet run -- config list | show <cam>     what is configured
 dotnet run -- config set <key> <value>     site setting; three words for a per-camera one
+dotnet run -- config set <cam> motionIgnore "x,y,w,h[;...]"
+                                           parts of the picture pixel detection leaves alone.
+                                           Aim it with 'motion <cam> --map'; '-' clears it
 dotnet run -- config order <cam> <n>       move a camera in the order every page shows
 dotnet run -- config passwd <cam>          re-enter a password  [--machine] [--env VAR]
 dotnet run -- config rescan [cam|all]      re-read profiles after changing camera settings
@@ -2448,7 +2720,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    465 checks + pre-roll accuracy table
+dotnet run -- selftest                    481 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -2641,6 +2913,17 @@ argv, which is world-readable in the process list.
   segment**, not per run, or a recorder up for a month files everything under the day it
   started and retention-by-directory has nothing to work with. It prints the storage
   consequences of the plan before it starts, because that is the number the admin owns.
+- `MotionZone.cs` - the parts of a picture pixel detection is told to leave alone: a rectangle in
+  fractions of the frame, and the mask that rasterises a list of them onto the analysis grid.
+  **Ignore-here rather than watch-here**, because an empty watch-here list blinds a camera in
+  silence and an empty ignore list changes nothing. Owns the two denominators that keep a zone
+  from quietly changing the threshold's meaning or breaking dusk suppression - see "Detection
+  zones", which is the one part of this worth reading before touching it.
+- `MotionMap.cs` - where the change is rather than how much of it there was, and the instrument
+  the zone is aimed with. Folds the changed pixels onto a coarse grid, suggests a rectangle, and
+  replays the frames it saw through the **real** `FrameDifferencer` to say what ignoring it would
+  buy. Declines to suggest anything when the change is spread evenly, because a zone is a promise
+  to stop looking somewhere. Opt-in: the recorder has no use for a heatmap.
 - `TriggerAudit.cs` — decides at runtime whether a camera's own detector actually works, using
   pixel detection as the instrument, and promotes the observer to a trigger when the camera is
   shown to be silent. Pure and clock-injected, so the self-test can drive nine hours through it
@@ -2764,7 +3047,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 465 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 481 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -2797,6 +3080,12 @@ one implementation of everything, never two:
 - `Exports.cs` — planning an export and handing the file back as a download, shared with the
   `export` verb through `Export`. Two at a time at most: an H.264 re-encode will use every core it
   is given and the recorder is on this box.
+- `ZoneFrame.cs` - one frame of a camera's substream in exactly the geometry pixel detection works
+  in, for drawing a zone on. **Not the snapshot path**, which on this fleet answers a substream
+  request with the main-stream picture - and on the 4:3 substreams that is a different coordinate
+  space, so a rectangle drawn on it would cover the wrong part of the scene with nothing looking
+  wrong. Pulls the substream over `RtspClient` and applies the same aspect-breaking stretch the
+  detector does.
 - `SnapshotProxy.cs` — the stills path: per-camera pacing, a 900 ms cache, FFmpeg downscaling as
   a subprocess, and snapshot URIs resolved at runtime so `.17`'s plaintext password never
   reaches disk.
@@ -3507,7 +3796,7 @@ the trigger audit caught advertising motion it never reports.
     | Per-camera recording: pre/post/merge, max clip | `RecordingOverrides`, per camera or site |
     | Continuous: on/off, segment length | `Tuning.Continuous`, `SegmentMinutes` |
     | Retention: clip days, continuous days, free floor | `StorageOptions` |
-    | **Motion mode + pixel threshold** | done |
+    | **Motion mode + pixel threshold + detection zone** | done - the zone is drawn on the substream as the detector sees it |
     | Camera encoder: fps, GOP, bitrate | **done** - shares `CameraTuner` with `config tune`, verifies on the wire |
     | Health: reachable, codec agrees, GOP on wire | **done** - `/health.html`, shares `CameraHealth` with `config check` |
     | Review: scrub a day, slow motion both ways, frame step | **done** - `/review.html`, shares `ContinuousIndex`/`ClipIndex` with the CLI |

@@ -100,6 +100,7 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 });
 
 builder.Services.AddSingleton<CamWatch.Web.SnapshotProxy>();
+builder.Services.AddSingleton<CamWatch.Web.ZoneFrame>();
 builder.Services.AddSingleton<CamWatch.Web.LiveStreamHub>();
 builder.Services.AddSingleton<CamWatch.Web.ClipArchive>();
 builder.Services.AddSingleton<CamWatch.Web.FrameServer>();
@@ -725,6 +726,12 @@ app.MapGet("/api/settings", (HttpContext http) =>
             motionMode = config.MotionModeFor(c),
             motionModeSet = c.Tuning?.MotionMode,
             motionThreshold = c.Tuning?.MotionThreshold,
+
+            // As text, in the same form the CLI takes, so there is one spelling of a zone.
+            motionIgnore = c.Tuning?.MotionIgnore is { Length: > 0 } z ? Mask.Format(z) : "",
+            motionWatched = c.Tuning?.MotionIgnore is { Length: > 0 } z2
+                ? Mask.Build(z2, 160, 90).WatchedFraction
+                : 1.0,
             c.TriggerTopics,
             c.ObjectClasses,
             tuning = c.Tuning,
@@ -733,6 +740,29 @@ app.MapGet("/api/settings", (HttpContext http) =>
         })
     });
 }).RequireAuthorization(CamWatch.Web.Auth.Viewer);
+
+/// One frame of a camera's substream, in the geometry pixel detection works in, to draw a
+/// detection zone on. Admin, because it is part of changing how the site records.
+///
+/// Not the snapshot endpoint above: cameras here answer a substream snapshot request with their
+/// main-stream picture, which on the 4:3 substreams is a different coordinate space entirely.
+/// See ZoneFrame.
+app.MapGet("/api/cameras/{id}/zoneframe", async (
+    string id, CamWatch.Web.ZoneFrame frames, CancellationToken ct, bool force = false) =>
+{
+    if (!CamWatchConfig.Exists()) return Results.NotFound();
+
+    var cam = CamWatchConfig.Load().Find(id);
+    if (cam is null) return Results.NotFound();
+
+    var jpeg = await frames.GetAsync(cam, force, ct);
+
+    // 503 rather than 404, for the same reason the snapshot path does it: the camera exists and
+    // is expected back, and the page says "no picture" rather than "no camera".
+    return jpeg is null
+        ? Results.StatusCode(503)
+        : Results.File(jpeg, "image/jpeg");
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
 /// Every drive on the host with its size and free space. Admin, because it describes the machine
 /// rather than the footage, and because it is only ever used to choose a storage root.
@@ -919,6 +949,31 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
     var cam = config.Find(id);
     if (cam is null) return Results.NotFound(new { errors = new[] { $"No camera '{id}'." } });
 
+    // Parsed before anything is changed, and a rectangle that will not parse refuses the whole
+    // save. Saving the half that was understood would leave a camera watching a region somebody
+    // believes it is ignoring, which is the one outcome this feature must never produce.
+    MotionRegion[]? zone = null;
+
+    if (update.MotionIgnore is not null)
+    {
+        var zoneProblems = new List<string>();
+        var regions = Mask.Parse(update.MotionIgnore, zoneProblems);
+
+        if (zoneProblems.Count > 0) return Results.BadRequest(new { errors = zoneProblems });
+
+        if (regions.Count > 0 && Mask.Build(regions, 160, 90).WatchedPixels == 0)
+            return Results.BadRequest(new
+            {
+                errors = new[]
+                {
+                    $"That zone covers the whole picture, so {cam.Id} would never detect motion " +
+                    "again. Set motion mode to 'off' if that is what you mean."
+                }
+            });
+
+        zone = regions.Count == 0 ? null : regions.ToArray();
+    }
+
     var tuning = (cam.Tuning ?? new RecordingOverrides()) with
     {
         PreRollSeconds = update.PreRollSeconds,
@@ -936,7 +991,10 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
         // Empty means "inherit", which is not the same as any of the modes - and 'auto' is a
         // real choice rather than the absence of one, now that it audits the camera's detector.
         MotionMode = string.IsNullOrWhiteSpace(update.MotionMode) ? null : update.MotionMode,
-        MotionThreshold = update.MotionThreshold
+        MotionThreshold = update.MotionThreshold,
+
+        // Null in the request means the page did not send a zone at all, so keep the stored one.
+        MotionIgnore = update.MotionIgnore is null ? cam.Tuning?.MotionIgnore : zone
     };
 
     var updated = cam with
@@ -1384,6 +1442,11 @@ record CameraUpdate(
     int? PreRollSeconds, int? PostRollSeconds, int? MergeWindowSeconds, int? MaxClipMinutes,
     bool? Continuous, int? SegmentMinutes, bool? RecordAudio,
     string? MotionMode, double? MotionThreshold,
+
+    // The same "x,y,w,h;x,y,w,h" text the CLI takes, parsed by the same Mask.Parse, so the page
+    // and 'config set' cannot come to disagree about what a zone means. Null leaves the stored
+    // zone alone; empty clears it.
+    string? MotionIgnore,
 
     // Both live on the camera rather than in its tuning, because they describe what this camera
     // says rather than how we record it. Empty means "use the built-in classification", which is

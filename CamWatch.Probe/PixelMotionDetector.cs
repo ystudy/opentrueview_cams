@@ -67,6 +67,17 @@ public sealed record PixelMotionOptions
     /// <summary>Frames to discard while the decoder and the camera's exposure settle.</summary>
     public int WarmupFrames { get; init; } = 6;
 
+    /// <summary>
+    /// Parts of the picture to leave alone. Empty means watch all of it, which is the default
+    /// and the behaviour everything here had before zones existed.
+    ///
+    /// This exists because on this fleet the largest triggers are not subjects and no threshold
+    /// can separate them: cam-25 has a palm a few metres from the lens scoring 1.5-3.5% against
+    /// a person's 0.33-1.22%, so the noise outscores the signal and the only thing that tells
+    /// them apart is <i>where</i> they are. See <see cref="MotionRegion"/> and <see cref="Mask"/>.
+    /// </summary>
+    public IReadOnlyList<MotionRegion> IgnoreRegions { get; init; } = [];
+
     public int PixelCount => Width * Height;
 }
 
@@ -209,12 +220,31 @@ public sealed class PixelMotionDetector : IDisposable
         var input = inputOverride
                     ?? $"-flags low_delay -probesize 32 -analyzeduration 500000 -f {_codec} -i pipe:0";
 
+        var live = inputOverride is null;
+        _isFile = !live;
+
+        // The fps filter is for file input only, and putting it on the live pipe was throwing
+        // away five frames in six.
+        //
+        // A raw elementary stream carries no timestamps - that is what makes it elementary - so
+        // FFmpeg stamps it at its own default of 25 fps. The cameras here send 4 to 20. Asking
+        // fps=4 of a 4 fps stream that FFmpeg believes is 25 fps therefore does not pass every
+        // frame, it keeps 4 of every 25: measured on cam-25's substream, 119 frames in and
+        // *19* out. Detection was running at 0.64 fps while the log line said 4, so a subject
+        // was sampled once every 1.6 seconds.
+        //
+        // It cannot be fixed by decimating before FFmpeg either, which is the obvious move:
+        // every non-keyframe is a delta from its predecessor, so dropping encoded frames
+        // corrupts everything after them until the next IDR. Decimation has to happen after
+        // decoding, and after decoding we are the ones holding a clock - see Decimate.
+        //
+        // A file has real timestamps, so there the filter does exactly what it says.
+        var rate = live ? "" : $"fps={_options.Fps},";
+
         var args =
             $"-hide_banner -loglevel error {input} -an " +
-            $"-vf fps={_options.Fps},scale={_options.Width}:{_options.Height},format=gray " +
+            $"-vf {rate}scale={_options.Width}:{_options.Height},format=gray " +
             $"-f rawvideo pipe:1";
-
-        var live = inputOverride is null;
 
         var psi = new ProcessStartInfo("ffmpeg", args)
         {
@@ -301,13 +331,57 @@ public sealed class PixelMotionDetector : IDisposable
                 got += n;
             }
 
+            if (Decimate()) continue;
+
             Compare(frame);
         }
     }
 
+    private DateTimeOffset _lastAnalysed = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// Whether to skip this decoded frame to hold the analysis rate, for live input only.
+    ///
+    /// Live frames arrive at whatever rate the camera sends - 4 fps on the Reolinks, 20 on
+    /// cam-17 - and analysing all of cam-17's would cost five times what was budgeted for it.
+    /// Arrival time is the right clock here and the no-jitter rule does not apply: nothing this
+    /// produces is written to a file, and a detector does not care that a frame was 30 ms late.
+    ///
+    /// The tolerance matters. A camera sending exactly 4 fps into a 250 ms gate will have half
+    /// its frames arrive a millisecond early and be dropped, halving the rate again - the same
+    /// class of mistake as the one above. Ninety percent of the interval leaves room for
+    /// ordinary jitter while still holding the rate on a faster camera.
+    /// </summary>
+    private bool Decimate()
+    {
+        if (_isFile || _options.Fps <= 0) return false;
+
+        var now = DateTimeOffset.UtcNow;
+        var gap = TimeSpan.FromSeconds(0.9 / _options.Fps);
+
+        if (_lastAnalysed != DateTimeOffset.MinValue && now - _lastAnalysed < gap) return true;
+
+        _lastAnalysed = now;
+        return false;
+    }
+
+    private bool _isFile;
+
+    /// <summary>
+    /// Every analysed frame, as decoded greyscale. Only <c>motion --map</c> subscribes.
+    ///
+    /// <b>The array is the decoder's own buffer and is overwritten by the next frame</b>, so a
+    /// subscriber that keeps it must copy. Handing out the live buffer rather than a copy is
+    /// deliberate: the recorder runs this loop for fourteen cameras at once, and it must not
+    /// pay an allocation per frame for a diagnostic nobody has switched on.
+    /// </summary>
+    public event Action<byte[]>? Decoded;
+
     private void Compare(byte[] current)
     {
         FramesAnalysed++;
+
+        Decoded?.Invoke(current);
 
         var result = _differ.Push(current);
         LastScore = result.Score;

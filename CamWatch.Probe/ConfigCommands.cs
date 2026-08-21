@@ -56,6 +56,10 @@ public static class ConfigCommands
           config show <camera>                  everything known about one camera
           config set <key> <value>              site setting, e.g. storage.retentionDays 45
           config set <camera> <key> <value>     per-camera setting, e.g. gate preRoll 15
+          config set <camera> motionIgnore "x,y,w,h[;x,y,w,h]"
+                                                parts of the picture pixel detection leaves
+                                                alone, as fractions of the frame. Aim it with
+                                                'motion <camera> --map'.  '-' clears it
           config passwd <camera> [pass]         re-enter a camera's password  [--machine]
                                                 --env VAR names an environment variable to read it
                                                 from, which is how to hold a password off Windows
@@ -351,6 +355,16 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         };
 
         Console.WriteLine($"    motion from {sources}{Origin(cam.Tuning?.MotionMode is null ? null : 1)}");
+
+        if (cam.Tuning?.MotionIgnore is { Length: > 0 } zone)
+        {
+            var mask = Mask.Build(zone, 160, 90);
+            Console.WriteLine($"    ignoring    {zone.Length} region(s), watching {mask.WatchedFraction:P0} " +
+                              "of the picture   (camera override)");
+            foreach (var region in zone)
+                Console.WriteLine($"                {region.Format(),-24} {region.Describe()}");
+        }
+
         if (mode == "auto" && onvif && cam.EventsUrl is not null)
             Console.WriteLine("                (auto trusts the event service exists; if it never fires, " +
                               $"set 'motionMode pixel')");
@@ -669,6 +683,59 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                 updated = cam with { Tuning = tuning with { MotionMode = clear ? null : value.ToLowerInvariant() } }; break;
             case "motionthreshold":
                 updated = cam with { Tuning = tuning with { MotionThreshold = clear ? null : Dbl(value) } }; break;
+
+            case "motionignore":
+            {
+                if (clear || value.Equals("none", StringComparison.OrdinalIgnoreCase))
+                {
+                    updated = cam with { Tuning = tuning with { MotionIgnore = null } };
+                    break;
+                }
+
+                var problems = new List<string>();
+                var regions = Mask.Parse(value, problems);
+
+                // One unreadable rectangle refuses the whole edit rather than saving the rest.
+                // A zone that silently ignores less than it was told to is the failure this
+                // feature exists to prevent, one level up.
+                if (problems.Count > 0)
+                {
+                    foreach (var p in problems) Console.Error.WriteLine($"! {p}");
+                    return 2;
+                }
+
+                if (regions.Count == 0)
+                {
+                    Console.Error.WriteLine("No regions in that. Use '-' or 'none' to clear the zone.");
+                    return 2;
+                }
+
+                var mask = Mask.Build(regions, 160, 90);
+                if (mask.WatchedPixels == 0)
+                {
+                    Console.Error.WriteLine(
+                        $"That zone covers the whole picture, so {cam.Id} would never detect motion again. " +
+                        "Use 'motionMode off' if that is what you mean - it says so out loud.");
+                    return 2;
+                }
+
+                updated = cam with { Tuning = tuning with { MotionIgnore = regions.ToArray() } };
+
+                Console.WriteLine($"{cam.Id} ignores {regions.Count} region(s), " +
+                                  $"leaving {mask.WatchedFraction:P0} of the picture watched:");
+                foreach (var r in regions) Console.WriteLine($"    {r.Format(),-28} {r.Describe()}");
+
+                if (mask.WatchedFraction < 0.10)
+                    Console.WriteLine("  ! that is very little of the picture - check it with " +
+                                      $"'motion {cam.Id} --map'");
+
+                Console.WriteLine("\n  The threshold still means the same thing: a fraction of the whole picture, " +
+                                  "\n  not of what is left, so nothing outside the zone changes behaviour.");
+
+                Replace(config, updated);
+                config.Save();
+                return 0;
+            }
 
             case "clockmanual":
                 updated = cam with { ClockManual = clear ? null : Bool(value) }; break;

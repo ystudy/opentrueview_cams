@@ -165,6 +165,32 @@
   .topic .is-trigger{color:var(--confirmed);font-family:"IBM Plex Mono",monospace;font-size:.68rem}
   .topic .not-trigger{color:var(--muted);font-family:"IBM Plex Mono",monospace;font-size:.68rem}
 
+  /* Detection zones. Drawn over the substream rather than the main stream on purpose: the
+     substream is the picture the detector actually sees, and on several cameras here the two
+     are framed differently enough that a rectangle placed on one is wrong on the other. */
+  .zone-wrap{display:flex;gap:.8rem;margin:.4rem 0 .2rem;flex-wrap:wrap}
+  .zone-pic{position:relative;flex:1 1 22rem;max-width:32rem;aspect-ratio:16/9;
+            background:var(--surface-2);border:1px solid var(--line);border-radius:6px;
+            overflow:hidden;cursor:crosshair;touch-action:none;user-select:none}
+  /* fill, not contain. The frame arrives already stretched to 16:9 by ZoneFrame, matching what
+     scale=160:90 does in the detector, so it must fill the box exactly - letterboxing it would
+     put the picture's coordinates and the zone's fractions in different spaces. */
+  .zone-pic img{width:100%;height:100%;object-fit:fill;display:block}
+  .zone-none{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+             color:var(--muted);font-family:"IBM Plex Mono",monospace;font-size:.75rem;
+             text-align:center;padding:1rem}
+  .zone-overlay{position:absolute;inset:0;pointer-events:none}
+  .zone-rect{position:absolute;border:1.5px solid var(--refused);
+             background:repeating-linear-gradient(45deg,transparent,transparent 5px,
+                        color-mix(in srgb,var(--refused) 28%,transparent) 5px,
+                        color-mix(in srgb,var(--refused) 28%,transparent) 10px)}
+  .zone-rect button{position:absolute;top:-1px;right:-1px;pointer-events:auto;cursor:pointer;
+                    font:inherit;font-size:.62rem;line-height:1;padding:.15rem .3rem;
+                    border:none;background:var(--refused);color:#fff;border-radius:0 0 0 4px}
+  .zone-side{flex:1 1 14rem;min-width:12rem}
+  .zone-list{display:flex;flex-direction:column;gap:.2rem;font-family:"IBM Plex Mono",monospace;
+             font-size:.7rem;color:var(--ink-2)}
+
   /* accounts */
   .users{display:flex;flex-direction:column;gap:.5rem}
   .user{background:var(--surface);border:1px solid var(--line);border-radius:7px;
@@ -685,6 +711,34 @@ function renderCameras() {
                    value="${c.motionThreshold != null ? (c.motionThreshold * 100).toFixed(2) : ''}" placeholder="inherit (0.25)"></label>
         </div>
 
+        <p class="eyebrow" style="margin:.6rem 0 0">Parts of the picture to ignore</p>
+        <p class="inherit" style="margin:0">Drag on the picture to mark something that moves and is
+           never a subject &mdash; a tree, a road beyond the fence, a flag. Some things cannot be
+           handled by the threshold at all: a palm close to the lens scores several times what a
+           person does, so the only thing telling them apart is where they are.
+           <b>The threshold is unchanged by this</b> &mdash; it still means a fraction of the whole
+           picture, so nothing outside the marked areas behaves any differently.</p>
+
+        <div class="zone-wrap">
+          <div class="zone-pic" data-zonepic>
+            <img data-zoneimg alt="" hidden>
+            <div class="zone-none" data-zoneempty>loading the substream&hellip;</div>
+            <div class="zone-overlay" data-zoneoverlay></div>
+          </div>
+          <div class="zone-side">
+            <div data-zonelist class="zone-list"></div>
+            <p class="hint" data-zonenote></p>
+            <div class="row">
+              <button class="ghost" data-zoneclear>Clear all</button>
+              <button class="ghost" data-zoneshot>Refresh picture</button>
+            </div>
+            <p class="hint">To find what is triggering a camera, run
+               <code>motion ${esc(c.id)} --map</code> at the console &mdash; it reports where the
+               change actually was and suggests a region.</p>
+          </div>
+        </div>
+        <input type="hidden" data-f="motionIgnore" value="${esc(c.motionIgnore ?? '')}">
+
         <div class="grid">
           <label><span class="lab">Trigger topics</span>
             <input type="text" data-f="triggerTopics" value="${esc((c.triggerTopics ?? []).join(', '))}"
@@ -787,6 +841,7 @@ function renderCameras() {
     d.querySelector('[data-preview]').addEventListener('click', () => tune(d, false));
     d.querySelector('[data-apply]').addEventListener('click', () => tune(d, true));
     d.querySelector('[data-topics]').addEventListener('click', () => readTopics(d));
+    wireZone(d);
 
     // The frames box is only meaningful when the interval is being set explicitly.
     const gop = d.querySelector('[data-e="gop"]');
@@ -794,6 +849,185 @@ function renderCameras() {
       d.querySelector('[data-e="gopFrames"]').disabled = gop.value !== 'frames';
     });
   });
+}
+
+/* ------------------------------------------------------------------ detection zones
+
+   Drawing rather than typing, because the zone is a statement about a place and nobody can
+   aim one in fractions. The hidden motionIgnore field stays the single source of truth - the
+   picture edits it and the save reads it - so the page cannot get out of step with itself,
+   and the same text goes to the same parser the CLI uses.                                    */
+
+function zoneRegions(d) {
+  const raw = d.querySelector('[data-f="motionIgnore"]').value.trim();
+  if (!raw) return [];
+
+  return raw.split(';').map(s => s.split(',').map(Number))
+            .filter(v => v.length === 4 && v.every(n => Number.isFinite(n)))
+            .map(([x, y, w, h]) => ({ x, y, w, h }));
+}
+
+function zoneWrite(d, regions) {
+  const round = n => Math.round(n * 1000) / 1000;
+
+  d.querySelector('[data-f="motionIgnore"]').value =
+    regions.map(r => [r.x, r.y, r.w, r.h].map(round).join(',')).join(';');
+
+  zoneDraw(d);
+}
+
+function zoneDraw(d) {
+  const regions = zoneRegions(d);
+  const overlay = d.querySelector('[data-zoneoverlay]');
+  const list = d.querySelector('[data-zonelist]');
+  const note = d.querySelector('[data-zonenote]');
+
+  overlay.innerHTML = '';
+  regions.forEach((r, i) => {
+    const el = document.createElement('div');
+    el.className = 'zone-rect';
+    el.style.left = (r.x * 100) + '%';
+    el.style.top = (r.y * 100) + '%';
+    el.style.width = (r.w * 100) + '%';
+    el.style.height = (r.h * 100) + '%';
+
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.textContent = '×';
+    x.title = 'remove this region';
+    x.addEventListener('click', ev => {
+      ev.stopPropagation();
+      const left = zoneRegions(d);
+      left.splice(i, 1);
+      zoneWrite(d, left);
+    });
+
+    el.appendChild(x);
+    overlay.appendChild(el);
+  });
+
+  list.innerHTML = regions.length
+    ? regions.map((r, i) =>
+        `<span>${i + 1}. ${(r.w * r.h * 100).toFixed(0)}% of the frame</span>`).join('')
+    : '<span>nothing ignored — the whole picture is watched</span>';
+
+  // Overlap is not double-counted: what matters is how much is left, so it is measured by
+  // sampling the same grid the detector uses rather than by adding the rectangles up.
+  let watched = 0;
+  for (let gy = 0; gy < 90; gy++)
+    for (let gx = 0; gx < 160; gx++) {
+      const cx = (gx + 0.5) / 160, cy = (gy + 0.5) / 90;
+      if (!regions.some(r => cx >= r.x && cx < r.x + r.w && cy >= r.y && cy < r.y + r.h)) watched++;
+    }
+
+  const share = watched / 14400;
+  note.textContent = regions.length
+    ? `watching ${(share * 100).toFixed(0)}% of the picture`
+    : '';
+  note.style.color = share < 0.10 ? 'var(--refused)' : '';
+
+  if (regions.length && watched === 0)
+    note.textContent = 'this covers the whole picture — the camera could never detect motion';
+}
+
+function wireZone(d) {
+  const pic = d.querySelector('[data-zonepic]');
+  const img = d.querySelector('[data-zoneimg]');
+  const empty = d.querySelector('[data-zoneempty]');
+  const id = d.dataset.id;
+
+  // The substream through the detector's own geometry, not the snapshot path - cameras here
+  // answer a substream snapshot request with their main-stream picture, and on the 4:3
+  // substreams that is a different coordinate space. See ZoneFrame.
+  const load = force => {
+    empty.hidden = false;
+    empty.textContent = 'pulling a frame from the substream…';
+    img.src = `/api/cameras/${encodeURIComponent(id)}/zoneframe`
+            + (force ? `?force=true&t=${Date.now()}` : '');
+  };
+
+  img.addEventListener('load', () => { img.hidden = false; empty.hidden = true; });
+  img.addEventListener('error', () => {
+    img.hidden = true;
+    empty.hidden = false;
+    empty.textContent = 'no picture from this camera — the areas below still apply';
+  });
+
+  d.querySelector('[data-zoneshot]').addEventListener('click', () => load(true));
+  d.querySelector('[data-zoneclear]').addEventListener('click', () => zoneWrite(d, []));
+
+  // Drag to draw. Pointer events so a tablet works, and the state is recorded before capture is
+  // attempted - setPointerCapture throws on an inactive pointer, and with the capture first
+  // that throw would skip the assignment and kill drawing silently. Same ordering bug the wall's
+  // pan had.
+  let start = null;
+  let ghost = null;
+
+  // Measured against the overlay, not the picture box. The box has a 1px border and its
+  // bounding rect includes it, while the overlay is inset:0 and the drawn rectangles are
+  // positioned in percentages of it - so reading the drag from the box put the pointer and the
+  // rectangles in coordinate spaces two pixels apart. Small, and exactly the kind of drift this
+  // whole feature exists to avoid; reading both from the same element makes it structural
+  // rather than something to keep in step.
+  const overlay = d.querySelector('[data-zoneoverlay]');
+
+  const at = ev => {
+    const box = overlay.getBoundingClientRect();
+    return {
+      x: Math.min(1, Math.max(0, (ev.clientX - box.left) / box.width)),
+      y: Math.min(1, Math.max(0, (ev.clientY - box.top) / box.height))
+    };
+  };
+
+  pic.addEventListener('pointerdown', ev => {
+    if (ev.button !== 0) return;
+    start = at(ev);
+
+    try { pic.setPointerCapture(ev.pointerId); } catch { /* best effort */ }
+
+    ghost = document.createElement('div');
+    ghost.className = 'zone-rect';
+    overlay.appendChild(ghost);
+    ev.preventDefault();
+  });
+
+  pic.addEventListener('pointermove', ev => {
+    if (!start || !ghost) return;
+    const now = at(ev);
+    ghost.style.left = (Math.min(start.x, now.x) * 100) + '%';
+    ghost.style.top = (Math.min(start.y, now.y) * 100) + '%';
+    ghost.style.width = (Math.abs(now.x - start.x) * 100) + '%';
+    ghost.style.height = (Math.abs(now.y - start.y) * 100) + '%';
+  });
+
+  const finish = ev => {
+    if (!start) return;
+    const now = at(ev);
+    const r = {
+      x: Math.min(start.x, now.x), y: Math.min(start.y, now.y),
+      w: Math.abs(now.x - start.x), h: Math.abs(now.y - start.y)
+    };
+
+    start = null;
+    ghost = null;
+
+    // A click is not a zero-sized region. Without this a stray click on the picture adds a
+    // rectangle that ignores nothing and cannot be seen to be removed.
+    if (r.w < 0.02 || r.h < 0.02) { zoneDraw(d); return; }
+
+    zoneWrite(d, zoneRegions(d).concat([r]));
+  };
+
+  pic.addEventListener('pointerup', finish);
+  pic.addEventListener('pointercancel', () => { start = null; zoneDraw(d); });
+
+  zoneDraw(d);
+
+  // Only when the card is opened. Loading eagerly would open an RTSP session to all fourteen
+  // cameras every time somebody visits the settings page - against a fleet that is also
+  // recording, and for a picture nobody has asked to see.
+  d.addEventListener('toggle', () => { if (d.open && !img.src) load(false); });
+  if (d.open) load(false);
 }
 
 // Writing to the camera, then finding out whether it did it. Three ways a camera can decline,
@@ -1039,6 +1273,11 @@ async function saveCamera(d) {
     // Shown as a percentage because "0.25% of the frame" is what the threshold means to a person;
     // stored as a fraction because that is what the detector compares against.
     motionThreshold: numOrNull(f('motionThreshold')) === null ? null : numOrNull(f('motionThreshold')) / 100,
+
+    // The same text the CLI takes, parsed server-side by the same Mask.Parse. Always sent, so
+    // clearing every region on the picture actually clears the stored zone - an omitted field
+    // means "leave it alone", which is not what an empty canvas means.
+    motionIgnore: f('motionIgnore').value,
 
     // Comma-separated because a topic override is a list of fragments to match, and an empty
     // field means "use the built-in classification" rather than "trigger on nothing".

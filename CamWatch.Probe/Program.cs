@@ -1268,11 +1268,21 @@ async Task<int> MotionAsync(string target, int seconds, string[] argv)
         return null;
     }
 
-    var optionsForFile = new PixelMotionOptions
+    // A configured camera's own tuning is the starting point, and flags override it. Without
+    // this the meter showed the built-in 0.25% while the recorder used whatever the camera was
+    // set to, so the instrument for tuning a camera was the one thing not reading its tuning.
+    var configured = CamWatchConfig.Exists() ? CamWatchConfig.Load() : null;
+    var camera = configured?.Find(target);
+
+    var baseOptions = camera is not null && configured is not null
+        ? configured.PixelMotionFor(camera)
+        : new PixelMotionOptions();
+
+    var optionsForFile = baseOptions with
     {
-        AreaThreshold = FlagValue("threshold") ?? 0.0025,
-        PixelThreshold = (int)(FlagValue("pixel") ?? 18),
-        Fps = (int)(FlagValue("fps") ?? 4)
+        AreaThreshold = FlagValue("threshold") ?? baseOptions.AreaThreshold,
+        PixelThreshold = (int)(FlagValue("pixel") ?? baseOptions.PixelThreshold),
+        Fps = (int)(FlagValue("fps") ?? baseOptions.Fps)
     };
 
     // Tuning against recorded footage, rather than against whatever happens to be in front of
@@ -1285,7 +1295,7 @@ async Task<int> MotionAsync(string target, int seconds, string[] argv)
     string user, pass;
     var label = target;
 
-    if (CamWatchConfig.Exists() && CamWatchConfig.Load().Find(target) is { } cam)
+    if (camera is { } cam)
     {
         if (cam.View?.Uri is not { Length: > 0 } viewUri)
         {
@@ -1312,18 +1322,26 @@ async Task<int> MotionAsync(string target, int seconds, string[] argv)
             : new Uri($"rtsp://{target}:554/");
     }
 
-    var options = new PixelMotionOptions
-    {
-        AreaThreshold = FlagValue("threshold") ?? 0.0025,
-        PixelThreshold = (int)(FlagValue("pixel") ?? 18),
-        Fps = (int)(FlagValue("fps") ?? 4)
-    };
+    var options = optionsForFile;
+    var mapping = argv.Contains("--map");
 
-    Console.WriteLine($"Motion detection preview - {label}");
+    Console.WriteLine($"Motion detection {(mapping ? "map" : "preview")} - {label}");
     Console.WriteLine($"  rtsp        {url}");
     Console.WriteLine($"  trigger     above {options.AreaThreshold:P1} of the frame changing by " +
                       $"{options.PixelThreshold}/255");
-    Console.WriteLine($"  watching    {seconds}s. Walk in front of the camera.\n");
+
+    if (options.IgnoreRegions.Count > 0)
+    {
+        var configuredMask = Mask.Build(options.IgnoreRegions, options.Width, options.Height);
+        Console.WriteLine($"  zone        ignoring {options.IgnoreRegions.Count} region(s), " +
+                          $"watching {configuredMask.WatchedFraction:P0} of the picture");
+        foreach (var r in options.IgnoreRegions)
+            Console.WriteLine($"              {r.Format(),-24} {r.Describe()}");
+    }
+
+    Console.WriteLine(mapping
+        ? $"  mapping     {seconds}s, then reporting where the change was.\n"
+        : $"  watching    {seconds}s. Walk in front of the camera.\n");
 
     using var client = new RtspClient(url, user, pass);
     await client.ConnectAsync(cts.Token);
@@ -1345,12 +1363,25 @@ async Task<int> MotionAsync(string target, int seconds, string[] argv)
     using var detector = new PixelMotionDetector(video.Codec!, options);
     detector.Log += m => Console.WriteLine($"  {m}");
 
+    // The map is collected over the *whole* picture even when a zone is already configured -
+    // otherwise a second hot spot could never be found, because the first zone would be hiding
+    // the evidence for it.
+    var map = mapping ? new MotionMap(options with { IgnoreRegions = [] }) : null;
+    if (map is not null) detector.Decoded += f => map.Add(f);
+
     var bursts = 0;
     var inMotion = false;
     DateTimeOffset lastMotion = default;
 
     detector.Analysed += e =>
     {
+        if (mapping)
+        {
+            // A line per frame would be three hundred lines of meter in front of the answer.
+            if (detector.FramesAnalysed % 20 == 0) Console.Write(".");
+            return;
+        }
+
         // A 40-column meter, log-ish so the quiet end is still readable.
         var filled = (int)Math.Round(Math.Min(1, e.Score / 0.08) * 40);
         var bar = new string('#', filled).PadRight(40, '.');
@@ -1392,17 +1423,83 @@ async Task<int> MotionAsync(string target, int seconds, string[] argv)
         try { await analysis; } catch (OperationCanceledException) { }
     }
 
-    Console.WriteLine($"\n== {detector.FramesAnalysed} frame(s) analysed ==");
+    Console.WriteLine($"\n\n== {detector.FramesAnalysed} frame(s) analysed ==");
     Console.WriteLine($"  motion frames    {detector.MotionFrames}  in roughly {bursts} burst(s)");
     Console.WriteLine($"  suppressed       {detector.SuppressedFrames} (whole-frame lighting changes)");
     Console.WriteLine($"  dropped          {detector.FramesDropped} (decoder behind; detection only)");
 
     if (detector.FramesAnalysed == 0)
         Console.WriteLine("\n  Nothing decoded. Check ffmpeg is on PATH - it is used as a subprocess for this.");
+    else if (map is not null)
+        ReportMap(map, options, camera?.Id ?? target);
     else if (detector.MotionFrames == 0)
         Console.WriteLine($"\n  Never triggered. Lower the threshold: motion {target} {seconds} --threshold 0.001");
 
     return 0;
+}
+
+/// <summary>
+/// Prints where the change was and what ignoring it would buy. The before/after is replayed
+/// through the real differencer rather than estimated, because "40 bursts becomes 9" is the
+/// only line here that decides anything.
+/// </summary>
+void ReportMap(MotionMap map, PixelMotionOptions options, string cameraId)
+{
+    if (map.ChangedPixels == 0)
+    {
+        Console.WriteLine("\n  Nothing changed at all in that sample, so there is nothing to map. " +
+                          "Run it while whatever is triggering the camera is happening.");
+        return;
+    }
+
+    const int columns = 16, rows = 9;
+    var grid = map.Grid(columns, rows);
+
+    Console.WriteLine("\n== where the change was ==\n");
+    Console.WriteLine("  each cell is its share of every changed pixel in the sample\n");
+
+    for (var r = 0; r < rows; r++)
+    {
+        var line = "  ";
+        for (var c = 0; c < columns; c++)
+        {
+            var share = grid[r, c];
+            // Blank rather than "0.0" for cells carrying essentially nothing: the shape of the
+            // hot region is the finding, and a wall of zeroes hides it.
+            line += share < 0.005 ? "    ." : $"{share * 100,5:F1}";
+        }
+        Console.WriteLine(line);
+    }
+
+    if (map.Truncated)
+        Console.WriteLine($"\n  (replay covers the first {1200 / options.Fps}s of the sample)");
+
+    var suggestion = map.Suggest(columns, rows);
+
+    if (suggestion is null)
+    {
+        Console.WriteLine("\n  The change is spread across the picture rather than concentrated, so a zone is " +
+                          "\n  not the right tool here - there is nowhere to stop looking that would not also " +
+                          "\n  stop it seeing subjects. Tune the threshold instead, or look at what is moving.");
+        return;
+    }
+
+    var before = map.Score(options.IgnoreRegions);
+    var combined = options.IgnoreRegions.Concat([suggestion]).ToList();
+    var after = map.Score(combined);
+
+    Console.WriteLine($"\n== the region worth ignoring ==\n");
+    Console.WriteLine($"  {suggestion.Format(),-28} {suggestion.Describe()}");
+    Console.WriteLine($"  it carries {map.ShareIn(suggestion):P0} of all the change in this sample\n");
+
+    Console.WriteLine($"                        now      with it ignored");
+    Console.WriteLine($"  frames triggering   {before.MotionShare,5:P0}      {after.MotionShare,5:P0}");
+    Console.WriteLine($"  bursts              {before.Bursts,5}      {after.Bursts,5}");
+    Console.WriteLine($"  median score        {before.Median,5:P2}      {after.Median,5:P2}");
+
+    Console.WriteLine($"\n  Check it against the picture before applying it - this says where the change is, " +
+                      "\n  not what it was. To apply:\n");
+    Console.WriteLine($"    config set {cameraId} motionIgnore \"{Mask.Format(combined)}\"");
 }
 
 /// <summary>Scores a recorded clip frame by frame, so a threshold can be set from evidence.</summary>
