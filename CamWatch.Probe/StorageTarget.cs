@@ -42,6 +42,13 @@ public static class StorageTarget
             {
                 if (!d.IsReady || d.DriveType is not (DriveType.Fixed or DriveType.Network)) continue;
 
+                // A volume with no size is a pseudo-filesystem, not somewhere footage could go -
+                // /sys/kernel/tracing and friends, which .NET reports as Fixed and which listed as
+                // "0.0 GB total, 0.0 GB free" on the machine panel. Windows has no equivalent, so
+                // this only ever fires off it; the panel is a place to decide where footage lives,
+                // and a row that can never be the answer is noise on it.
+                if (d.TotalSize <= 0) continue;
+
                 result.Add(new VolumeInfo(
                     d.Name,
                     string.IsNullOrWhiteSpace(d.VolumeLabel) ? "(no label)" : d.VolumeLabel,

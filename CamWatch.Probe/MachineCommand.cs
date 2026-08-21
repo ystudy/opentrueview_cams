@@ -141,12 +141,26 @@ public static class MachineCommand
 
         Console.WriteLine("\n== Volumes ==\n");
 
+        // Two columns sized for "C:\" and "Vid1", which is what a Windows volume looks like. A
+        // Linux mount point is the name *and* has no separate label, so the pair came out as
+        // "/usr/lib/wsl/drivers /usr/lib/wsl/dr…" - the same path twice, the second copy
+        // truncated. Found by running `machine` on Linux for the first time.
+        var width = s.Volumes.Count == 0 ? 5 : Math.Clamp(s.Volumes.Max(v => v.Name.Length), 5, 28);
+
         foreach (var v in s.Volumes)
+        {
+            // A label earns its column only by saying something the name did not. On Linux
+            // DriveInfo hands back the mount point for both.
+            var label = string.Equals(v.Label, v.Name, StringComparison.OrdinalIgnoreCase)
+                ? ""
+                : Trim(v.Label, 16);
+
             Console.WriteLine(
-                $"  {v.Name,-5} {Trim(v.Label, 16),-16}  {Gb(v.TotalBytes),9} total  " +
+                $"  {Trim(v.Name, width).PadRight(width)}  {label,-16}  {Gb(v.TotalBytes),9} total  " +
                 $"{Gb(v.FreeBytes),9} free" +
                 (string.Equals(v.Name, s.FootageVolume, StringComparison.OrdinalIgnoreCase) ? "   <- footage" : "") +
                 (v.IsSystemDrive ? "   (system)" : ""));
+        }
 
         if (s.Concerns is { Count: > 0 } concerns)
         {

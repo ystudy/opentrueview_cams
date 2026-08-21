@@ -35,9 +35,12 @@ was remade on every single start-up. That is the failure this file already recor
 on Windows from a different cause, and the one it says must never happen. The other two would have
 written the camera clocks wrong. All three are in **"What running it found"**.
 
-**`config check` passes against the real fleet from the VM**, and `stream` independently
-reproduced the stopped RTP clock on `cam-20` from a different OS and network stack. **What is left
-of Linux is a recording run**, which is a measurement rather than an open question.
+**`config check` passes against the real fleet from the VM, and it has now recorded there** —
+seven minutes, four cameras, as the `camwatch` service user: segment rotation exact, pre-roll
+reaching 10.7s before the trigger, every file decoding with frames-written equal to frames-decoded.
+`RtpClockRepair` fired on exactly the three cameras documented as having stopped their clocks and
+not on the fourth, from a different OS and network stack. **What is left of Linux is the systemd
+units themselves**, which WSL cannot load — see "Running it on Linux".
 
 **The other code items are recording audio and the ONNX tier.** Everything else on the list belongs
 to the site or is a measurement.
@@ -254,18 +257,19 @@ asked for:**
    **Power-cycle the three Reolinks first**, or the run measures the repair rather than the fleet.
    And `machine --watch` is now the sampler, so the run needs no throwaway harness this time.
 
-4. **~~Run it on Linux.~~ Done 2026-08-21 — what is left is a recording run there.** WSL 2.7.12,
-   Ubuntu 26.04, mirrored onto `192.168.20.0/24`. The self-test is **424 of 424** on both
-   platforms, `config check` passes against the four Reolinks from the VM, and `CamWatch.Web`
-   serves from an arbitrary working directory. Nine failures on the first run found three real
-   defects — see "What running it found"; the certificate one was regenerating its own fingerprint
-   on every start-up.
+4. **~~Run it on Linux.~~ Done 2026-08-21, including a recording run.** WSL 2.7.12, Ubuntu 26.04,
+   mirrored onto `192.168.20.0/24`. **424 of 424** on both platforms, `config check` against the
+   fleet, seven minutes of real recording as the service user with exact segment rotation and
+   every file decoding, and `CamWatch.Web` serving from an arbitrary working directory. Nine
+   failures on the first self-test run found three real defects — see "What running it found"; the
+   certificate one was regenerating its own fingerprint on every start-up.
 
-   **A recording run is the remaining item, and it is a measurement rather than a question.** It
-   wants the ten credentialed cameras, which means the `env` password encoding and an
-   `EnvironmentFile` — the path [`deploy/systemd/README.md`](deploy/systemd/README.md) documents
-   and the one thing about the units still unexercised. Worth folding into next-step 3's overnight
-   run rather than doing twice.
+   **Two things about Linux remain, and neither is a question about the code.** The **systemd
+   units have never been loaded by systemd**, because WSL does not run them — reviewed rather
+   than tested, and with them the `EnvironmentFile` path for camera passwords. And the recording
+   run covered the four Reolinks rather than the fleet, because the other ten need the real
+   password: that is the `env` encoding end to end, and it is worth folding into next-step 3's
+   overnight run rather than doing twice.
 5. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence rules)
    to turn "something moved" into "a person moved". **The only large feature still outstanding.**
    `PixelMotionDetector` is the seam it plugs into and `TriggerAudit` is the pattern for deciding
@@ -4979,7 +4983,69 @@ much stronger evidence than a second run on Windows would have been that the fau
 200, the authenticated pages 302 to sign-in, no `WebRootPath` warning. And off loopback with no
 account it refused, correctly, on both grounds at once.
 
-**What is left is a recording run**, which is a measurement rather than an open question.
+### And then it recorded
+
+Done 2026-08-21, seven minutes, the four Reolinks, **as the `camwatch` service user rather than as
+root** - so the permission model the systemd units describe was exercised rather than skipped.
+Four cameras and not fourteen for the same reason as `config check`: the other ten hold DPAPI
+blobs this machine cannot read by design, and supplying the real fleet password would mean putting
+it somewhere this project deliberately does not. The four are also the ones pinned to
+`motionMode pixel`, so this runs **CamWatch's own detector** rather than a camera's.
+
+| | |
+|---|---|
+| Written | 3 clips and 8 segments, 119 MB, by `camwatch:camwatch` |
+| Segment rotation | **every camera exactly 2 segments**, the first 5.0-5.1m against a 5m setting |
+| Pre-roll | 45 frames, **10.6-10.7s before the trigger**, on both cameras that fired |
+| Pixel detection | `analysing 160x90 grey at 4 fps` on all four - the FFmpeg subprocess decode path |
+| Frames written -> decoded | **exact on all eleven files** |
+| Clean shutdown | closed the open clip at 420s and flushed every segment |
+
+**`RtpClockRepair` fired on `.20`, `.31` and `.32` and not on `.25`** - which is precisely the
+fleet fact this file recorded on 2026-08-20, reproduced from a different operating system and a
+different network stack. It is much better corroboration than a second Windows run would have
+been, and it is the third independent measurement of those three cameras.
+
+**The clips are our own detector's, and `cam-25` behaved exactly as its storage analysis predicts**
+- two clips in seven minutes against `cam-20`'s one and nothing at all from `.31` and `.32`.
+
+### The one thing that looked like a defect and was not
+
+Four of the eleven files drew `ffmpeg -f null -` complaints, which by this project's standard is a
+failure - the bar has always been *frames written equals frames decoded, no errors*. They are not
+decode errors. Every one reads `Application provided invalid, non monotonically increasing dts to
+muxer in stream 0: 9 >= 9` - the **null muxer's** own rounding, two consecutive frames landing on
+one output tick.
+
+Worth chasing rather than waving away, because "same timestamp twice" is the exact fault
+`RtpClockRepair` exists to prevent. It is not that: measured, the sample durations run 9184-9358
+ticks with **no 1-tick samples at all**, so the guard in `Derive` is doing its job. What the
+warnings actually mark is the arrival-time jitter that the repair openly trades for - *"slightly
+jittery, against footage with no timing at all"*.
+
+**And it is not a Linux fault, which is the half worth knowing.** The same four cameras recorded on
+Windows the same evening produce the same warnings in the same places - 36, 53 and 43 - and
+`cam-25`, the one Reolink whose RTP clock still runs, is **clean on both platforms**. That is as
+neat a control as this fleet is ever going to offer: the warnings track the broken clock, not the
+operating system. What is new is only that nobody had pointed this particular check at a
+clock-repaired file before.
+
+### Two things it did find, both on the machine panel
+
+Neither is serious and both are the kind of thing only running it shows:
+
+- **The volumes table printed every Linux mount point twice**, the second copy truncated -
+  `/usr/lib/wsl/drivers /usr/lib/wsl/dr…`. The two columns are sized for `C:\` and `Vid1`;
+  `DriveInfo` off Windows returns the mount point as the name *and* as the label. A label now
+  earns its column only by differing from the name, and the name column sizes itself.
+- **Pseudo-filesystems listed as "0.0 GB total, 0.0 GB free"** - `/sys/kernel/tracing` and
+  friends, which .NET reports as `Fixed`. The panel is where somebody decides where footage
+  lives, so a row that can never be the answer is noise on it.
+
+`machine` also confirmed the two Linux-only readings that had until now only been checked against
+synthetic data: `/proc/meminfo` reports **30.2 GB available** of 31.2 - the number `MemFree` would
+have given is near zero - and the footage marker picked `/` correctly out of **fifteen** real
+mounts. `clips`, `triggers` and `retention` all read back the tree that had just been written.
 
 ### What it cost to answer
 
