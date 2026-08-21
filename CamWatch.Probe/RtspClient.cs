@@ -47,7 +47,19 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
     private CancellationTokenSource? _keepaliveCts;
     private Task? _keepaliveLoop;
     private string[] _publicMethods = [];
-    private uint? _source;
+    /// <summary>
+    /// The locked-on synchronisation source, <b>per interleaved channel</b>.
+    ///
+    /// <para>One source per connection was right while a session carried one track. Recording
+    /// audio means video on channel 0 and audio on channel 2, which are two entirely legitimate
+    /// SSRCs on one socket - so a single lock would drop every packet of whichever track arrived
+    /// second, and which one that was would depend on timing. The anti-replay property is kept
+    /// exactly as it was, one source per track rather than one per connection.</para>
+    /// </summary>
+    private readonly Dictionary<int, uint> _sources = [];
+
+    /// <summary>Interleaved channels this client actually asked for, in SETUP order.</summary>
+    private readonly HashSet<int> _channels = [];
 
     /// <summary>Session timeout the camera asked for, from the SETUP response.</summary>
     public TimeSpan SessionTimeout => _sessionTimeout;
@@ -58,7 +70,10 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
     public int KeepalivesSent { get; private set; }
 
     /// <summary>The SSRC this session locked onto, once media has started arriving.</summary>
-    public uint? Source => _source;
+    public uint? Source => _sources.TryGetValue(0, out var s) ? s : null;
+
+    /// <summary>Which interleaved channel each SETUP media section ended up on.</summary>
+    public Dictionary<SdpMedia, int> Interleaved { get; } = [];
 
     /// <summary>
     /// Packets discarded because they belonged to a different synchronisation source than the
@@ -117,14 +132,40 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
     /// SETUP over interleaved TCP. Channels are 0 (RTP) and 1 (RTCP); we only read 0, but the
     /// pair must still be requested or some firmware rejects the transport outright.
     /// </summary>
-    public async Task SetupAsync(SdpMedia media, CancellationToken ct = default)
+    /// <param name="channel">
+    /// Which interleaved channel pair to ask for: 0-1 for the first track, 2-3 for the second.
+    /// The camera is asked for a specific pair rather than left to choose, because the reply
+    /// header is optional on some firmware and a client that guessed would be reading the wrong
+    /// track's bytes into the wrong depacketiser.
+    /// </param>
+    public async Task SetupAsync(SdpMedia media, CancellationToken ct = default, int channel = 0)
     {
         var target = ResolveControl(media.Control);
 
         var resp = await SendAsync("SETUP", target,
-            new Dictionary<string, string> { ["Transport"] = "RTP/AVP/TCP;unicast;interleaved=0-1" }, ct);
+            new Dictionary<string, string>
+            {
+                ["Transport"] = $"RTP/AVP/TCP;unicast;interleaved={channel}-{channel + 1}"
+            }, ct);
 
         if (resp.Status != 200) throw new RtspException($"SETUP failed: {resp.Status} {resp.Reason}");
+
+        // What the camera actually granted, when it says. Asking for 2-3 and being given 4-5 is
+        // legal, and reading the requested pair would then be reading nothing at all.
+        var granted = channel;
+
+        if (resp.Header("Transport") is { } transport)
+        {
+            foreach (var part in transport.Split(';', StringSplitOptions.TrimEntries))
+            {
+                if (!part.StartsWith("interleaved=", StringComparison.OrdinalIgnoreCase)) continue;
+                var lo = part["interleaved=".Length..].Split('-')[0];
+                if (int.TryParse(lo, out var got)) granted = got;
+            }
+        }
+
+        _channels.Add(granted);
+        Interleaved[media] = granted;
 
         // "Session: 12345678;timeout=60" - the id before the semicolon is mandatory, the
         // timeout is how long the camera will hold the session with no traffic from us. Miss
@@ -236,7 +277,9 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
             var buf = new byte[length];
             await ReadExactlyAsync(stream, buf, ct);
 
-            if (channel != 0 || length < 12) continue;   // channel 1 is RTCP; ignore it
+            // Odd channels are RTCP for the track on the even channel below them, and we read
+            // none of them. A channel we never asked for is not ours at all.
+            if (length < 12 || (channel & 1) == 1 || !_channels.Contains(channel)) continue;
 
             if (ParseRtp(buf, channel) is not { } packet) continue;
 
@@ -255,9 +298,10 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
             // The failure is quiet and it is worst where it matters most: every reconnect is a
             // transient the supervisor is designed to absorb, so the camera most likely to be
             // corrupted is the one that has been dropping and recovering all night.
-            _source ??= packet.Ssrc;
+            if (!_sources.TryGetValue(channel, out var locked))
+                _sources[channel] = locked = packet.Ssrc;
 
-            if (packet.Ssrc != _source) { ForeignPackets++; continue; }
+            if (packet.Ssrc != locked) { ForeignPackets++; continue; }
 
             yield return packet;
         }

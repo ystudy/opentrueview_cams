@@ -12,7 +12,9 @@ try
         ["selftest", ..] => SelfTest.Run(),
         ["probe", var host, ..] => await ProbeAsync(host, Arg(args, 2), Arg(args, 3)),
         ["events", var host, ..] => await EventsAsync(host, Arg(args, 2), Arg(args, 3), SecondsArg(args, 4) ?? 120),
-        ["stream", var target, ..] => await StreamAsync(target, SecondsArg(args, 2) ?? 15, Arg(args, 3) != "nokeepalive"),
+        ["stream", var target, ..] => await StreamAsync(target, SecondsArg(args, 2) ?? 15,
+                                                        Arg(args, 3) != "nokeepalive",
+                                                        args.Contains("--audio")),
         ["record", var target, ..] => await RecordAsync(target, SecondsArg(args, 2) ?? 20, Arg(args, 3)),
         ["watch", var host, ..] => await WatchAsync(host, SecondsArg(args, 2) ?? 300, Arg(args, 3)),
         ["motion", var target, ..] => await MotionAsync(target, SecondsArg(args, 2) ?? 60, args),
@@ -738,7 +740,7 @@ string Clip(string v) => v.Length <= 90 ? v : v[..90] + "...";
 /// The GOP it measures is the *observed* keyframe spacing, which is the number that actually
 /// governs pre-roll accuracy - ONVIF's GovLength is only the camera's intention.
 /// </summary>
-async Task<int> StreamAsync(string target, int seconds, bool keepalive)
+async Task<int> StreamAsync(string target, int seconds, bool keepalive, bool withAudio = false)
 {
     string user, pass;
     Uri url;
@@ -817,6 +819,34 @@ async Task<int> StreamAsync(string target, int seconds, bool keepalive)
     depack.SeedParameterSets(video.ParameterSets);
 
     await client.SetupAsync(video, cts.Token);
+
+    // The audio track, when there is one and it was asked for. Set up second so video keeps
+    // channel 0 and nothing about the existing path moves.
+    var audioMedia = media.FirstOrDefault(m => m.IsAudio);
+    AudioDepacketiser? audioDepack = null;
+    var audioChannel = -1;
+
+    if (withAudio && audioMedia is not null)
+    {
+        audioDepack = AudioDepacketiser.For(audioMedia);
+
+        if (audioDepack is null)
+        {
+            Console.WriteLine($"  audio       {audioMedia.Codec} is not a format this can read - not requested");
+        }
+        else
+        {
+            await client.SetupAsync(audioMedia, cts.Token, channel: 2);
+            audioChannel = client.Interleaved[audioMedia];
+            Console.WriteLine($"  audio       {audioDepack.Kind} {audioDepack.ClockRate} Hz, " +
+                              $"{audioDepack.Channels} ch, interleaved channel {audioChannel}");
+        }
+    }
+    else if (withAudio)
+    {
+        Console.WriteLine("  audio       this stream offers none");
+    }
+
     Console.WriteLine($"  session     {client.SessionId}  (camera timeout {client.SessionTimeout.TotalSeconds:0}s)");
     Console.WriteLine($"  keepalive   {(keepalive ? client.KeepaliveMethod + $" every {Math.Max(5, client.SessionTimeout.TotalSeconds / 2):0}s" : "DISABLED")}");
     await client.PlayAsync(cts.Token);
@@ -843,6 +873,13 @@ async Task<int> StreamAsync(string target, int seconds, bool keepalive)
     uint? firstRtp = null, lastRtp = null;
     var rtpSteps = new List<long>();
 
+    var audioPackets = 0;
+    var audioUnits = 0;
+    long audioBytes = 0;
+    long audioSamples = 0;
+    uint? audioFirstRtp = null, audioLastRtp = null;
+    var audioSizes = new List<int>();
+
     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
     deadline.CancelAfter(TimeSpan.FromSeconds(seconds));
 
@@ -852,6 +889,24 @@ async Task<int> StreamAsync(string target, int seconds, bool keepalive)
         {
             packets++;
             var now = DateTimeOffset.UtcNow;
+
+            if (packet.Channel == audioChannel && audioDepack is not null)
+            {
+                foreach (var au in audioDepack.Push(packet.Payload, packet.Timestamp, now))
+                {
+                    audioUnits++;
+                    audioBytes += au.Data.Length;
+                    audioSamples += au.Samples;
+                    audioFirstRtp ??= au.RtpTimestamp;
+                    audioLastRtp = au.RtpTimestamp;
+                    audioSizes.Add(au.Data.Length);
+                }
+
+                audioPackets++;
+                continue;
+            }
+
+            if (packet.Channel != 0) continue;
 
             if (depack.Push(packet.Payload, packet.Marker, packet.Timestamp, now) is not { } frame) continue;
 
@@ -906,6 +961,47 @@ async Task<int> StreamAsync(string target, int seconds, bool keepalive)
         var advanced = (long)(lastRtp!.Value - firstRtp!.Value);
         var span = advanced / (double)video.ClockRate;
         var stalled = rtpSteps.Count(s => s == 0);
+
+        if (audioDepack is not null)
+        {
+            Console.WriteLine("\n== Audio ==\n");
+
+            var audioSpan = audioFirstRtp is { } af && audioLastRtp is { } al
+                ? (al - af) / (double)audioDepack.ClockRate : 0;
+
+            Console.WriteLine($"  format      {audioDepack.Kind} {audioDepack.ClockRate} Hz, {audioDepack.Channels} ch");
+            Console.WriteLine($"  packets     {audioPackets}  ->  {audioUnits} access unit(s)");
+            Console.WriteLine($"  bytes       {audioBytes:N0}  ({audioBytes * 8.0 / Math.Max(1, audioSpan) / 1000:0.#} kbps)");
+
+            // The check that matters, and the only one that catches a misread payload. Samples
+            // divided by the declared rate must equal the wall clock the packets arrived over -
+            // if the AU headers were read wrongly, or the rate taken from the payload type
+            // instead of the rtpmap, this is where it shows as a factor of two or worse.
+            var bySamples = audioSamples / (double)audioDepack.ClockRate;
+
+            Console.WriteLine($"  duration    {bySamples:0.00}s of samples against " +
+                              $"{audioSpan:0.00}s of RTP clock");
+
+            if (audioUnits > 0 && audioSpan > 1)
+            {
+                var ratio = bySamples / audioSpan;
+                Console.WriteLine(Math.Abs(ratio - 1) < 0.05
+                    ? $"  .           the two agree ({ratio:0.000}x) - the payload is being read correctly"
+                    : $"  !           they disagree by {ratio:0.00}x - the payload is being misread, or the "
+                      + "rate is wrong");
+            }
+
+            if (audioSizes.Count > 0)
+            {
+                audioSizes.Sort();
+                Console.WriteLine($"  unit size   {audioSizes[0]} to {audioSizes[^1]} bytes, " +
+                                  $"median {audioSizes[audioSizes.Count / 2]}");
+            }
+
+            if (audioUnits == 0)
+                Console.WriteLine("  !           the track was set up and produced nothing - the camera " +
+                                  "advertises audio it does not send");
+        }
 
         Console.WriteLine($"\n== RTP clock ==  (what gets written into the file as timing)\n");
         Console.WriteLine($"  advanced      {advanced} ticks at {video.ClockRate} Hz = {span:0.00}s");
