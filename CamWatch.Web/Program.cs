@@ -152,7 +152,28 @@ if (!Directory.Exists(app.Environment.WebRootPath ?? ""))
 app.UseAuthentication();
 app.UseCamWatchGate();
 app.UseDefaultFiles();
-app.UseStaticFiles();
+
+// Every page and every shared script must revalidate.
+//
+// `UseStaticFiles` sends an ETag and a Last-Modified and *no* Cache-Control at all, which leaves
+// the browser to guess - and Chrome's guess is roughly a tenth of the file's age, so a script that
+// had sat unchanged for a few days gets held for hours after it changes. That is not a theoretical
+// staleness: the navigation lives in session.js and the pages no longer carry their own, so a
+// browser holding yesterday's copy of that one file renders every page with **no menu at all**.
+// A site that looks broken is a worse outcome than any amount of revalidation traffic.
+//
+// "no-cache" does not mean do not cache - it means cache it, then ask before using it. The ETag
+// is already there, so the usual answer is a 304 with no body. The whole site is twelve files and
+// 296 KB, on a LAN, for a handful of people, so that costs nothing worth measuring.
+//
+// The alternative - fingerprinted filenames - needs a build step this project does not have, and
+// would put the version of each script into every page that references it: eight places to
+// remember to update, which is precisely the shape of the bug that made this necessary.
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
+        ctx.Context.Response.Headers.CacheControl = "no-cache, must-revalidate"
+});
 app.UseWebSockets();
 app.UseAuthorization();
 

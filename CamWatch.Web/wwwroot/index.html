@@ -215,12 +215,16 @@ async function boot() {
 }
 
 function render() {
+  // `=== false`, not a falsy test. /api/settings redacts per-camera tuning for a viewer, so
+  // `continuous` is simply *absent* for them - and a falsy test turned "I was not told" into
+  // "no", labelling all fourteen cameras 'not recording' to every viewer while the fleet
+  // recorded perfectly well. Only ever claim what the server actually said.
   $('#wall').innerHTML = cameras.map(c => `
     <button class="tile" data-id="${c.id}" title="${esc(c.name)} — click to expand">
       <img alt="${esc(c.name)} live view">
       <video muted playsinline hidden></video>
       <div class="offline" hidden><b>no picture</b><span>retrying…</span></div>
-      ${c.continuous ? '' : '<span class="badge">not recording</span>'}
+      ${c.continuous === false ? '<span class="badge">not recording</span>' : ''}
       <div class="cap">
         <span class="dot wait"></span>
         <span class="nm">${esc(c.name)}</span>
