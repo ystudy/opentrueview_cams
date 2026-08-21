@@ -176,8 +176,10 @@
 
   <p class="recwarn" id="recwarn" hidden>
     <b>Nothing is being recorded.</b> Every camera here is configured to be recorded continuously,
-    and no footage has been written for any of them. The pictures below are live views taken
-    straight from the cameras &mdash; they do not mean anything is being kept.
+    and no footage has been written for any of them &mdash; so the recorder is either not running
+    or not working. The pictures below are live views taken straight from the cameras and do not
+    mean anything is being kept. Start the recorder on the NVR with <code>run</code>; if it is
+    already running, the Machine page is where to look next.
   </p>
 
   <div id="wall" class="wall"></div>
@@ -207,6 +209,12 @@
        browser H.265 playback needs hardware decode this fleet's viewers may not have. Those tiles
        poll the camera's own JPEG encoder, which works regardless of codec. Expanding one switches
        to the main stream.</p>
+    <p><b>REC</b> means footage is being written for that camera right now, read from the disk
+       rather than from the settings. It deliberately does not follow motion: a camera on the
+       continuous tier is recorded whether or not anything moves, and motion decides only whether
+       a main-stream clip is cut as well. A live picture here is not evidence of anything being
+       kept — the wall is its own connection to the camera and looks the same with the recorder
+       stopped.</p>
   </footer>
 </div>
 

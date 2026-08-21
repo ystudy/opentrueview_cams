@@ -91,6 +91,21 @@
   .pill.ok{background:var(--confirmed-bg);color:var(--confirmed)}
   .pill.warn{background:var(--signal-bg);color:var(--signal)}
   .pill.fail{background:var(--refused-bg);color:var(--refused)}
+
+  /* Whether footage is being written for this camera. Not a check: everything else on this page
+     is measured against the camera, and this is measured against the disk. */
+  .rec{display:flex;align-items:center;gap:.28rem;font-family:"IBM Plex Mono",monospace;
+       font-size:.66rem;letter-spacing:.05em;text-transform:uppercase;white-space:nowrap}
+  .rec::before{content:"";width:.42rem;height:.42rem;border-radius:50%;background:currentColor}
+  .rec.on{color:#e11d48}
+  .rec.on::before{animation:recpulse 2s ease-in-out infinite}
+  .rec.off{color:var(--signal)}
+  .rec.never{color:var(--muted)}
+  @keyframes recpulse{0%,100%{opacity:1}50%{opacity:.25}}
+  @media (prefers-reduced-motion:reduce){.rec.on::before{animation:none}}
+
+  .recwarn{margin:0;padding:.8rem 1rem;border-radius:7px;line-height:1.5;font-size:.85rem;
+           background:var(--refused-bg);color:var(--refused)}
   .pill.idle{background:var(--surface-2);color:var(--muted)}
 
   table{width:100%;border-collapse:collapse;font-size:.82rem}
@@ -130,6 +145,13 @@
     only check here that puts real load on a camera that is also recording — so it is off unless
     you ask for it.
   </div>
+
+  <p class="recwarn" id="recwarn" hidden>
+    <b>Nothing is being recorded.</b> These cameras are configured to be recorded continuously
+    and no footage has been written for any of them &mdash; so the recorder is either not running
+    or not working. Every check below can still pass: they measure the cameras, not whether
+    anything is being kept. Start it on the NVR with <code>run</code>.
+  </p>
 
   <div class="cams" id="cams"></div>
 
@@ -179,10 +201,62 @@ function render() {
         ${c.mac ? `<span class="chost" title="MAC — which camera this is, as opposed to where it is">${esc(c.mac)}</span>` : ''}
         ${c.webUi ? `<a class="uilink" href="${esc(c.webUi)}" target="_blank" rel="noopener noreferrer"
            title="This camera's own web interface, in a new tab">its own UI &#8599;</a>` : ''}
+        <span class="rec" data-rec="${esc(c.id)}" hidden></span>
         <span class="pill idle" data-pill>not checked</span>
       </div>
       <table hidden><tbody data-rows></tbody></table>
     </div>`).join('');
+
+  recording();
+}
+
+// ------------------------------------------------------- is this camera being recorded?
+//
+// The same answer as the wall, from the same endpoint, for the same reason: everything else on
+// this page is measured against the camera, and none of it says whether any of the footage is
+// being kept. A camera can pass all six checks - reachable, right codec, substream present,
+// clock correct - while nothing whatever is being written for it, and that is precisely the
+// failure nobody notices until they go looking for footage.
+//
+// It sits beside the health pill rather than inside the checks table because it is not a check:
+// it is not measured against the camera, it does not run when you press the button, and it
+// would be answering a different question from every other row in there.
+
+let recTimer = null;
+
+async function recording() {
+  let state;
+  try {
+    state = await (await fetch('/api/recording')).json();
+  } catch {
+    return;
+  }
+
+  for (const cam of state.cameras) {
+    const el = document.querySelector(`.rec[data-rec="${CSS.escape(cam.camera)}"]`);
+    if (!el) continue;
+
+    el.hidden = false;
+    el.classList.toggle('on', cam.writing);
+    el.classList.toggle('off', !cam.writing && cam.continuousConfigured);
+    el.classList.toggle('never', !cam.writing && !cam.continuousConfigured);
+
+    el.textContent = cam.writing ? 'rec' : cam.continuousConfigured ? 'not recording' : 'no continuous';
+
+    el.title = cam.writing
+      ? 'Footage is being written for this camera right now.'
+      : cam.continuousConfigured
+        ? 'Configured to be recorded, but nothing has been written for it' +
+          (cam.quietFor ? ` in ${Math.round(cam.quietFor / 60)} minute(s).` : ' today.')
+        : 'Continuous recording is switched off for this camera, so only motion clips are kept.';
+  }
+
+  $('#recwarn').hidden = !state.recorderLooksStopped;
+
+  // Re-asked rather than read once, because this is a page somebody leaves open while working
+  // through a fleet - and a recorder that stops while they do must not go unnoticed behind a
+  // row of green ticks.
+  recTimer ??= setInterval(recording, 20000);
 }
 
 async function runAll() {
