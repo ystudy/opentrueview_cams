@@ -93,6 +93,9 @@
   footer{border-top:1px solid var(--line);padding-top:1rem;color:var(--muted);font-size:.78rem;
          display:flex;flex-direction:column;gap:.3rem}
   code{font-family:"IBM Plex Mono",monospace;background:var(--surface-2);padding:0 .25rem;border-radius:3px}
+  #reccard .ok{color:var(--confirmed)}
+  #reccard .bad{color:var(--refused)}
+  #reccard .lead{font-size:.95rem;margin:.2rem 0 .8rem}
 </style>
 <script src="/session.js"></script>
 </head>
@@ -107,6 +110,23 @@
   </header>
 
   <div id="concerns"></div>
+
+  <section class="card" id="reccard">
+    <h2>The recorder</h2>
+    <p class="lead" id="recstate">checking…</p>
+    <div class="row" style="gap:.6rem;flex-wrap:wrap;align-items:center">
+      <button class="save" type="button" id="recstart" hidden>Start recording</button>
+      <button class="ghost" type="button" id="recstop" hidden>Stop recording</button>
+      <span class="hint" id="recmsg"></span>
+    </div>
+    <p class="hint">
+      This is the process that watches for motion and writes the clips. The live wall shows
+      <b>REC</b> per camera while one is being written and <b>watching</b> while a camera is armed
+      and nothing has moved &mdash; but neither appears at all unless this is running. Stopping is
+      a request rather than a kill: any clip that is open is closed and indexed first, so it takes
+      a moment.
+    </p>
+  </section>
 
   <div class="tiles" id="tiles"></div>
 
@@ -445,6 +465,75 @@ async function preview() {
 
 $('#previewgo').addEventListener('click', preview);
 $('#previewurl').addEventListener('keydown', e => { if (e.key === 'Enter') preview(); });
+
+// ------------------------------------------------------------------ the recorder
+//
+// The one control on this page that changes what the property records, which is why it is here
+// rather than on the wall: the wall is for watching, and a Stop button beside fourteen live
+// pictures is a Stop button somebody eventually presses while looking at something else.
+
+async function loadRecorder() {
+  let r;
+  try {
+    r = await (await fetch('/api/recording')).json();
+  } catch {
+    $('#recstate').textContent = 'Could not reach the CamWatch service.';
+    return;
+  }
+
+  const armed = r.cameras.filter(c => c.watching).length;
+  const writing = r.cameras.filter(c => c.writing).length;
+
+  if (r.recorderRunning) {
+    const up = r.recorderUptimeSeconds ?? 0;
+    const uptime = up < 3600
+      ? `${Math.round(up / 60)} minute(s)`
+      : `${Math.floor(up / 3600)}h ${Math.round((up % 3600) / 60)}m`;
+
+    $('#recstate').innerHTML =
+      `<b class="ok">Running</b> for ${uptime} — watching ${armed} camera(s), ` +
+      `writing ${writing} right now.`;
+  } else {
+    // Said plainly. A stopped recorder is not a degraded state, it is no recording at all.
+    $('#recstate').innerHTML =
+      '<b class="bad">Not running.</b> Nothing is watching these cameras, so nothing would be ' +
+      'recorded whatever happened in front of them.';
+  }
+
+  $('#recstart').hidden = r.recorderRunning;
+  $('#recstop').hidden = !r.recorderRunning;
+}
+
+async function recorderAction(path, button) {
+  button.disabled = true;
+  $('#recmsg').textContent = 'working…';
+
+  try {
+    const res = await fetch(path, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+
+    $('#recmsg').textContent = res.ok
+      ? (data.message ?? 'done')
+      : (data.errors ?? ['That did not work.']).join(' ');
+  } catch {
+    $('#recmsg').textContent = 'That did not work.';
+  } finally {
+    button.disabled = false;
+
+    // Asked again shortly rather than assumed: starting spawns a process that takes a moment to
+    // write its first heartbeat, and stopping closes open clips before it goes. Reporting the
+    // outcome from the button press rather than from the recorder would be the page telling
+    // itself what happened.
+    setTimeout(loadRecorder, 1500);
+    setTimeout(loadRecorder, 6000);
+  }
+}
+
+$('#recstart').addEventListener('click', e => recorderAction('/api/recorder/start', e.target));
+$('#recstop').addEventListener('click', e => recorderAction('/api/recorder/stop', e.target));
+
+loadRecorder();
+setInterval(loadRecorder, 10000);
 
 load();
 loadWeb();

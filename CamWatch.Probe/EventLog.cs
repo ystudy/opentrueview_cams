@@ -83,6 +83,16 @@ public static class EventLog
     // The vocabulary. Slugs rather than sentences, because the sentence is a rendering and this is
     // the thing filtered on - the same distinction the trigger topics had to learn, where a string
     // assembled for a person to read got matched on by a machine and matched nothing.
+    /// <summary>
+    /// The recorder being started or stopped from the web app.
+    ///
+    /// <para>Worth an entry for the same reason a legal hold is: a stopped recorder means the
+    /// property was not being recorded, and a year later "why is there no footage of that
+    /// afternoon" has exactly one honest answer, which is this line.</para>
+    /// </summary>
+    public const string RecorderStarted = "recorder-started";
+    public const string RecorderStopped = "recorder-stopped";
+
     public const string SignedIn = "signed-in";
     public const string SignInRefused = "sign-in-refused";
     public const string SignedOut = "signed-out";

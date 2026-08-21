@@ -369,6 +369,35 @@ app.MapGet("/api/recording", () =>
     });
 }).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 
+/// Starting and stopping the recorder.
+///
+/// **Administrator only, and a POST.** Starting one puts real load on fourteen cameras and
+/// begins writing to the footage volume; stopping one means the property is not being recorded.
+/// Neither belongs behind a link somebody can follow by accident.
+app.MapPost("/api/recorder/start", (HttpContext http) =>
+{
+    var (started, message) = RecorderControl.Start();
+
+    if (started)
+        EventLog.Write(EventLog.RecorderStarted, CamWatch.Web.Auth.ActorOf(http), null, message);
+
+    return started
+        ? Results.Ok(new { message })
+        : Results.BadRequest(new { errors = new[] { message } });
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
+
+app.MapPost("/api/recorder/stop", (HttpContext http) =>
+{
+    var (stopping, message) = RecorderControl.Stop();
+
+    if (stopping)
+        EventLog.Write(EventLog.RecorderStopped, CamWatch.Web.Auth.ActorOf(http), null, message);
+
+    return stopping
+        ? Results.Ok(new { message })
+        : Results.BadRequest(new { errors = new[] { message } });
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
+
 app.MapGet("/api/clips", (string? camera, string? from, string? to,
                           string? fromTime, string? toTime, int limit = 200) =>
 {

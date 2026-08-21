@@ -107,7 +107,7 @@ public static class RunCommand
 
         tasks.Add(SweepLoopAsync(config, life.Token));
         tasks.Add(AuditLoopAsync(plans, width, life.Token));
-        tasks.Add(HeartbeatLoopAsync(plans, life.Token));
+        tasks.Add(HeartbeatLoopAsync(plans, life));
 
         await Task.WhenAll(tasks);
 
@@ -576,14 +576,19 @@ public static class RunCommand
     /// a minute later - and left behind by a crash, which is exactly when going stale is the
     /// right behaviour.</para>
     /// </summary>
-    private static async Task HeartbeatLoopAsync(List<Plan> plans, CancellationToken ct)
+    private static async Task HeartbeatLoopAsync(List<Plan> plans, CancellationTokenSource life)
     {
+        var ct = life.Token;
         var started = DateTimeOffset.Now;
         var pid = Environment.ProcessId;
 
         var cameras = plans
             .Select(p => new HeartbeatCamera(p.Cam.Id, p.Clips, p.Substream, p.KeepSubstream))
             .ToList();
+
+        // A stop left behind by a previous run must not shut this one down the instant it comes
+        // up, which would be indistinguishable from a recorder that refuses to start.
+        RecorderControl.ClearStop();
 
         try
         {
@@ -597,7 +602,27 @@ public static class RunCommand
                     Cameras = cameras
                 });
 
-                await Task.Delay(RecorderHeartbeat.Interval, ct);
+                // Checked every second rather than once per heartbeat: a stop asked for from a
+                // page should not sit for ten seconds looking like it was ignored. The whole
+                // interval is one file existence check per second, which is nothing beside what
+                // this process is doing to fourteen video streams.
+                for (var waited = TimeSpan.Zero;
+                     waited < RecorderHeartbeat.Interval && !ct.IsCancellationRequested;
+                     waited += TimeSpan.FromSeconds(1))
+                {
+                    if (RecorderControl.StopRequested())
+                    {
+                        Console.WriteLine("\nstop requested - closing open clips");
+                        RecorderControl.ClearStop();
+
+                        // The same path Ctrl+C takes: every recorder sees the cancellation,
+                        // closes the clip it has open and writes its sidecar.
+                        life.Cancel();
+                        return;
+                    }
+
+                    await Task.Delay(TimeSpan.FromSeconds(1), ct);
+                }
             }
         }
         catch (OperationCanceledException) { }
