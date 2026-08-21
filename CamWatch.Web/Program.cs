@@ -81,7 +81,7 @@ if (CamWatch.Probe.WebExposure.WantsHttps(listenOn))
             $"  SHA-256   {CamWatch.Probe.WebCertificate.Fingerprint(certificate)}\n" +
             "  The browser will warn, because nothing vouches for this but this machine. Compare that\n" +
             "  fingerprint with the one the browser shows: matching means the warning was only \"nobody\n" +
-            "  vouched for this\". Print it again any time with:  CamWatch.Probe.exe cert\n");
+            $"  vouched for this\". Print it again any time with:  {CamWatch.Probe.Executable.Probe} cert\n");
     }
     catch (Exception ex)
     {

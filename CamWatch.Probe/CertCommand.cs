@@ -55,7 +55,7 @@ public static class CertCommand
             {
                 Console.WriteLine("  No certificate yet. One is made on demand the first time the web app is");
                 Console.WriteLine("  asked to serve HTTPS, so there is usually no need to run this at all:\n");
-                Console.WriteLine("      CamWatch.Web.exe --urls https://0.0.0.0:5443\n");
+                Console.WriteLine($"      {Executable.Web} --urls https://0.0.0.0:5443\n");
                 Console.WriteLine("  Or make it now, to have the fingerprint before anybody connects:\n");
             }
 
@@ -106,7 +106,7 @@ public static class CertCommand
     /// </summary>
     private static void Explain()
     {
-        Console.WriteLine("""
+        Console.WriteLine($"""
           The browser will warn about this certificate, because nothing vouches for it but this
           machine. That warning is worth exactly one action: open the certificate the browser was
           served, find its SHA-256, and compare it to the line above.
@@ -117,7 +117,7 @@ public static class CertCommand
           Encryption is what this buys: the password and the session cookie stop crossing the
           property network in the clear. Identity is what the comparison buys, and only that.
 
-          Serve with it:   CamWatch.Web.exe --urls https://0.0.0.0:5443
+          Serve with it:   {Executable.Web} --urls https://0.0.0.0:5443
         """);
         Console.WriteLine();
     }

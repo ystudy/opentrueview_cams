@@ -1369,7 +1369,7 @@ public static class SelfTest
     /// </summary>
     private static void TheTimeZoneStringIsWestPositive()
     {
-        if (FindZone("Pacific Standard Time") is not { } pacific)
+        if (FindZone("Pacific Standard Time", "America/Los_Angeles") is not { } pacific)
         {
             Check("Pacific Standard Time is available to test against", false, "zone not installed");
             return;
@@ -1377,20 +1377,40 @@ public static class SelfTest
 
         var tz = CameraClock.PosixTimeZone(pacific);
 
+        // This is the check that was skipping itself on Linux, and skipping it hid a real fault:
+        // the abbreviation table was keyed on Windows zone ids only, so `America/Los_Angeles`
+        // fell through to STD/DST and every camera would have been sent STD8DST - correct time,
+        // correct rules, wrong letters on the picture.
         Check("Pacific is written the POSIX way round", tz.StartsWith("PST8PDT"), tz);
 
         Check("with the US transition rules and no redundant summer offset",
             tz == "PST8PDT,M3.2.0/2,M11.1.0/2", tz);
 
-        if (FindZone("W. Europe Standard Time") is { } berlin)
+        if (FindZone("W. Europe Standard Time", "Europe/Berlin") is { } berlin)
             Check("and a zone east of Greenwich comes out negative",
                 CameraClock.PosixTimeZone(berlin).StartsWith("CET-1CEST"),
                 CameraClock.PosixTimeZone(berlin));
+
+        // Whatever this host's own zone is, it must not fall through to the placeholder - that is
+        // the shape the Linux fault had, and it is silent because the numbers around it are right.
+        var here = CameraClock.PosixTimeZone(TimeZoneInfo.Local);
+        Check("this machine's own zone has real letters, not the STD/DST placeholder",
+            !here.StartsWith("STD"), $"{TimeZoneInfo.Local.Id} -> {here}");
     }
 
-    private static TimeZoneInfo? FindZone(string id)
+    /// <summary>
+    /// A zone by either spelling. <c>TimeZoneInfo.Local.Id</c> is a Windows id on Windows and an
+    /// IANA one on Linux, and <c>InvariantGlobalization</c> - which is what keeps a minimal
+    /// container from needing ICU - takes the conversion between them away.
+    /// </summary>
+    private static TimeZoneInfo? FindZone(params string[] ids)
     {
-        try { return TimeZoneInfo.FindSystemTimeZoneById(id); } catch { return null; }
+        foreach (var id in ids)
+        {
+            try { return TimeZoneInfo.FindSystemTimeZoneById(id); } catch { /* try the next */ }
+        }
+
+        return null;
     }
 
     /// <summary>

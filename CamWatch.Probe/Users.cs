@@ -479,7 +479,7 @@ public static class WebExposure
                 $"Listening on {string.Join(", ", exposed)} with no accounts would put the camera " +
                 "inventory, the storage settings and the legal holds on the network with nothing in " +
                 "front of them.\n" +
-                "  Create the first administrator first:  CamWatch.Probe.exe users add <name> admin");
+                $"  Create the first administrator first:  {Executable.Probe} users add <name> admin");
         else if (!users.Accounts.Any(a => a is { Role: UserRole.Admin, Disabled: false }))
             refusals.Add("There is no enabled administrator, so nobody could fix a mistake made here.");
 
@@ -495,7 +495,7 @@ public static class WebExposure
                 "  session cookie cross the property network in the clear, where anything on that\n" +
                 "  switch can read them.\n" +
                 "  Serve HTTPS instead - the certificate is made for you:  --urls https://0.0.0.0:5443\n" +
-                "  Check its fingerprint before trusting it:               CamWatch.Probe.exe cert\n" +
+                $"  Check its fingerprint before trusting it:               {Executable.Probe} cert\n" +
                 "  If something in front of this already terminates TLS:   --insecure-http");
 
         return refusals;

@@ -375,7 +375,28 @@ public static class WebCertificate
             ? ip.ToString()
             : name;
 
-    /// <summary>The names a certificate actually carries, read back out of it.</summary>
+    /// <summary>
+    /// The names a certificate actually carries, read back out of it.
+    ///
+    /// <para><b>Parsed out of the DER, never off <see cref="X509Extension.Format"/>.</b> That
+    /// method delegates to whatever the platform provides and the two do not agree: Windows
+    /// returns one <c>DNS Name=localhost</c> per line, and Linux returns a single OpenSSL-style
+    /// line - <c>DNS:localhost, DNS:MPMS-CAM, IP Address:127.0.0.1, ...</c> - with no newlines
+    /// and no <c>=</c> at all. The old parser split on both, so on Linux every name in the
+    /// certificate collapsed into one entry that matched nothing.</para>
+    ///
+    /// <para>That is not a display bug, and the comment that used to sit here saying nothing
+    /// security-critical turned on it was wrong. <see cref="Ensure"/> compares this list against
+    /// the names this machine answers to and remakes the certificate when one is missing - so a
+    /// list that matches nothing means <b>a fresh certificate, and a fresh fingerprint, on every
+    /// single start-up</b>. This file already records that exact failure being fixed once on
+    /// Windows, for a different reason, and why it is the one that must not happen: a fingerprint
+    /// that changes between the moment somebody checks it and the moment they look again is
+    /// indistinguishable from somebody sitting in the middle.</para>
+    ///
+    /// <para>Found by running the self-test on Linux for the first time. Eight of its nine
+    /// failures were this one defect.</para>
+    /// </summary>
     public static IReadOnlyList<string> NamesIn(X509Certificate2 cert)
     {
         var names = new List<string>();
@@ -384,16 +405,28 @@ public static class WebCertificate
         {
             if (extension.Oid?.Value != "2.5.29.17") continue;
 
-            // Formatted rather than parsed out of DER: this shows a person which names are on it
-            // and is compared against what the machine has. Nothing security-critical turns on it.
-            foreach (var line in extension.Format(true).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            try
             {
-                var value = line.Split('=', 2) is [_, var v] ? v.Trim() : line.Trim();
-                if (value.Length > 0) names.Add(Canonical(value));
+                var san = extension as X509SubjectAlternativeNameExtension
+                          ?? new X509SubjectAlternativeNameExtension(extension.RawData, extension.Critical);
+
+                names.AddRange(san.EnumerateDnsNames());
+
+                // IPAddress.ToString gives the canonical short form, so ::1 comes back as ::1
+                // rather than as the expanded spelling a text formatter would produce. Canonical
+                // is still applied below, because the names this machine offers go through it too
+                // and the two lists are compared to each other.
+                names.AddRange(san.EnumerateIPAddresses().Select(ip => ip.ToString()));
+            }
+            catch
+            {
+                // A malformed extension is not worth throwing over: an empty list means "does not
+                // name this machine", which makes Ensure replace the certificate. That is the
+                // safe direction for something nobody can read.
             }
         }
 
-        return names;
+        return names.Select(Canonical).ToList();
     }
 
     private static string Subject()

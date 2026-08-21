@@ -723,46 +723,137 @@ public static class CameraClock
     public static string PosixTimeZone(TimeZoneInfo tz)
     {
         var (std, dst) = Abbreviations(tz.Id);
-
         var standard = Offset(-tz.BaseUtcOffset);
-        var rule = tz.GetAdjustmentRules()
-            .LastOrDefault(r => r.DateStart <= DateTime.Today && DateTime.Today <= r.DateEnd);
 
-        if (!tz.SupportsDaylightSavingTime || rule is null
-            || rule.DaylightTransitionStart.IsFixedDateRule || rule.DaylightTransitionEnd.IsFixedDateRule)
-            return $"{std}{standard}";
+        if (!tz.SupportsDaylightSavingTime) return $"{std}{standard}";
+        if (Transitions(tz, DateTime.UtcNow.Year) is not { } seasons) return $"{std}{standard}";
 
         // POSIX defaults the summer offset to one hour less than the winter one, which is what
         // every zone this is likely to meet actually does, so it is left out in that case. The
         // explicit form is legal and this fleet's own strings use it - but "PST8PDT" is the
         // spelling that fifteen-year-old firmware has certainly seen before, and "PST8PDT7" is
         // not.
-        var summer = tz.BaseUtcOffset + rule.DaylightDelta;
-        var explicitSummer = rule.DaylightDelta == TimeSpan.FromHours(1) ? "" : Offset(-summer);
+        var explicitSummer = seasons.Delta == TimeSpan.FromHours(1)
+            ? ""
+            : Offset(-(tz.BaseUtcOffset + seasons.Delta));
 
-        return $"{std}{standard}{dst}{explicitSummer}," +
-               $"{Transition(rule.DaylightTransitionStart)},{Transition(rule.DaylightTransitionEnd)}";
+        return $"{std}{standard}{dst}{explicitSummer},{seasons.Start},{seasons.End}";
 
         static string Offset(TimeSpan o) =>
             o.Minutes == 0 ? $"{(int)o.TotalHours}" : $"{(int)o.TotalHours}:{Math.Abs(o.Minutes):00}";
-
-        // POSIX and .NET agree that week 5 means "the last one in the month", which is the one
-        // piece of this that could have needed translating and does not.
-        static string Transition(TimeZoneInfo.TransitionTime t) =>
-            $"M{t.Month}.{t.Week}.{(int)t.DayOfWeek}/{t.TimeOfDay.Hour}";
     }
 
-    private static (string Std, string Dst) Abbreviations(string windowsId) => windowsId switch
+    /// <summary>
+    /// When a zone changes over, found by <b>watching the zone</b> rather than by reading how
+    /// .NET happens to have represented its rules.
+    ///
+    /// <para>This used to take <c>AdjustmentRule.DaylightTransitionStart</c> and copy its month,
+    /// week and day straight into the POSIX string, which works on Windows because the registry
+    /// stores floating rules - "the second Sunday in March". It does not work on Linux: .NET
+    /// builds its rules from the tz database, which lists <b>concrete dates per year</b>, so
+    /// <c>IsFixedDateRule</c> is true and the guard above dropped the whole rule. Every camera on
+    /// a Linux NVR would have been sent a bare <c>PST8</c>.</para>
+    ///
+    /// <para><b>That is not the cosmetic half.</b> A zone with no DST rule holds standard time all
+    /// year, so from March to November every camera's own clock and its burnt-in overlay would sit
+    /// an hour behind the property - on a fleet where twelve of fourteen already read an hour out
+    /// for an unrelated firmware reason, and where reconciling those two numbers took a whole
+    /// feature.</para>
+    ///
+    /// <para>Observing costs 365 offset lookups and two short binary searches, once, when a TZ
+    /// string is written. It has no platform branch in it, which is the point: one implementation
+    /// that both platforms are checked against, rather than a Windows path and a Linux path that
+    /// can disagree about what a camera should be told.</para>
+    /// </summary>
+    private static (string Start, string End, TimeSpan Delta)? Transitions(TimeZoneInfo tz, int year)
     {
-        "Pacific Standard Time" => ("PST", "PDT"),
-        "Mountain Standard Time" => ("MST", "MDT"),
-        "Central Standard Time" => ("CST", "CDT"),
-        "Eastern Standard Time" => ("EST", "EDT"),
-        "Alaskan Standard Time" => ("AKST", "AKDT"),
-        "Hawaiian Standard Time" => ("HST", "HDT"),
-        "GMT Standard Time" => ("GMT", "BST"),
+        var from = new DateTimeOffset(year, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var until = from.AddYears(1);
+
+        var flips = new List<DateTimeOffset>();
+        var was = tz.IsDaylightSavingTime(from);
+
+        for (var day = from.AddDays(1); day < until; day = day.AddDays(1))
+        {
+            if (tz.IsDaylightSavingTime(day) == was) continue;
+
+            // Narrow the day down to the minute. The absolute-instant overload is used
+            // throughout, so the ambiguous hour when the clocks go back is not ambiguous here.
+            var before = day.AddDays(-1);
+            var after = day;
+
+            while (after - before > TimeSpan.FromMinutes(1))
+            {
+                var mid = before + (after - before) / 2;
+                if (tz.IsDaylightSavingTime(mid) == was) before = mid; else after = mid;
+            }
+
+            flips.Add(after);
+            was = !was;
+        }
+
+        // No DST this year, or something stranger than two changeovers - a zone that abolished
+        // summer time mid-year, say. Neither is worth guessing at: the caller falls back to the
+        // bare standard offset, which is at least true for part of the year and honest about
+        // having no rule.
+        if (flips.Count != 2) return null;
+
+        // Southern-hemisphere zones change over in the other order within a calendar year, so
+        // which is which is decided by what the clocks did rather than by position.
+        var summerStartsFirst = tz.IsDaylightSavingTime(flips[0]);
+        var start = summerStartsFirst ? flips[0] : flips[1];
+        var end = summerStartsFirst ? flips[1] : flips[0];
+
+        return (Rule(tz, start), Rule(tz, end), tz.GetUtcOffset(start) - tz.BaseUtcOffset);
+
+        static string Rule(TimeZoneInfo tz, DateTimeOffset at)
+        {
+            // POSIX states a transition in the local time in force *just before* it - standard
+            // time in spring and daylight time in autumn, which is 02:00 both times under the US
+            // rules and is why they read M3.2.0/2 and M11.1.0/2.
+            var local = at.UtcDateTime + tz.GetUtcOffset(at.AddMinutes(-1));
+
+            // Which occurrence of that weekday it is. POSIX week 5 means "the last one in the
+            // month" rather than a fifth week, which is how Europe's last-Sunday rules are said.
+            var week = (local.Day - 1) / 7 + 1;
+            if (local.Day + 7 > DateTime.DaysInMonth(local.Year, local.Month)) week = 5;
+
+            return $"M{local.Month}.{week}.{(int)local.DayOfWeek}/{local.Hour}";
+        }
+    }
+
+    /// <summary>
+    /// The letters a camera puts on its own picture, per zone.
+    ///
+    /// <para><b>Keyed on both spellings of a zone id, because the two platforms use different
+    /// ones.</b> <c>TimeZoneInfo.Local.Id</c> is <c>Pacific Standard Time</c> on Windows and
+    /// <c>America/Los_Angeles</c> on Linux, and this table knew only the first - so on a Linux
+    /// NVR every zone fell through to STD/DST and all fourteen cameras would have been sent
+    /// <c>STD8DST,M3.2.0/2,M11.1.0/2</c>. The offsets and the transition rules would have been
+    /// right, which is what makes it quiet: the clock would keep correct time and the burnt-in
+    /// overlay would read STD.</para>
+    ///
+    /// <para>Cosmetic in the sense that nothing parses these letters - and this project spent a
+    /// whole feature on what that overlay says, so cosmetic here is not the same as unimportant.
+    /// Mapping through the framework is not an option either: <c>InvariantGlobalization</c> is on,
+    /// which is what keeps a minimal container from needing ICU, and it takes the Windows-to-IANA
+    /// conversion with it.</para>
+    /// </summary>
+    private static (string Std, string Dst) Abbreviations(string zoneId) => zoneId switch
+    {
+        "Pacific Standard Time" or "America/Los_Angeles" or "America/Vancouver" => ("PST", "PDT"),
+        "Mountain Standard Time" or "America/Denver" or "America/Edmonton" => ("MST", "MDT"),
+        "Central Standard Time" or "America/Chicago" or "America/Winnipeg" => ("CST", "CDT"),
+        "Eastern Standard Time" or "America/New_York" or "America/Toronto" => ("EST", "EDT"),
+        "Alaskan Standard Time" or "America/Anchorage" => ("AKST", "AKDT"),
+        "Hawaiian Standard Time" or "Pacific/Honolulu" => ("HST", "HDT"),
+        "GMT Standard Time" or "Europe/London" or "Europe/Dublin" => ("GMT", "BST"),
         "W. Europe Standard Time" or "Central Europe Standard Time"
-            or "Romance Standard Time" or "Central European Standard Time" => ("CET", "CEST"),
+            or "Romance Standard Time" or "Central European Standard Time"
+            or "Europe/Berlin" or "Europe/Paris" or "Europe/Madrid" or "Europe/Rome"
+            or "Europe/Amsterdam" or "Europe/Brussels" or "Europe/Vienna"
+            or "Europe/Stockholm" or "Europe/Oslo" or "Europe/Copenhagen"
+            or "Europe/Warsaw" or "Europe/Prague" or "Europe/Budapest" => ("CET", "CEST"),
         _ => ("STD", "DST")
     };
 }
