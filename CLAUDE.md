@@ -22,20 +22,22 @@ camera's own web UI**, **the running order the wall shows**, **where the storage
 camera's MAC address**, and — 2026-08-21 — **camera time on the footage**, **hardware accelerated
 decoding** and **trigger counts**. Each has its own section below.
 
-**Linux was asked for on 2026-08-21 and is now built, all seven items of it — but it has still
-never been run there, and that is the whole of what is left.** Default paths, camera passwords,
-`/proc/meminfo`, the firewall row, the NTP advice, the footage-volume marker and four systemd
-units in [`deploy/systemd/`](deploy/systemd/README.md). Both projects publish for `linux-x64` with
-zero warnings, every Windows call is guarded, there is no drive-letter parsing anywhere, and
-**three self-test checks now exist that have never executed on any machine** because they only run
-off Windows.
+**Linux was asked for on 2026-08-21, built the same day, and it now runs there.** WSL was
+installed at the site's request, this host was rebooted, and **Ubuntu 26.04 came up mirrored onto
+the camera VLAN** — the VM's `eth0` is `192.168.20.19/24`, not a NAT address, which is the
+difference between answering the question and answering something adjacent to it.
 
-**So next-step 4 is one step: run `selftest`, then `config check`, on a box on
-`192.168.20.0/24`.** Nothing else can settle it. The detail is in **"Running it on Linux"**, and
-its "What it cost to answer" table is the argument for having done the port at all — three of the
-seven items found a real defect, and **none of the three was Linux-specific**. The sharpest is
-that `CamWatch.Web` served 404 for every page in the site when started from any directory but its
-own, on Windows too, reported as a warning nobody reads.
+**The self-test failed nine checks the first time it ran there, from three real defects, and it is
+now 424 of 424 on both platforms.** The sharpest by a distance: `WebCertificate` read its own
+subject alternative names off `X509Extension.Format()`, which Windows and Linux format completely
+differently, so on Linux every name matched nothing and the certificate — **and its fingerprint** —
+was remade on every single start-up. That is the failure this file already records being fixed once
+on Windows from a different cause, and the one it says must never happen. The other two would have
+written the camera clocks wrong. All three are in **"What running it found"**.
+
+**`config check` passes against the real fleet from the VM**, and `stream` independently
+reproduced the stopped RTP clock on `cam-20` from a different OS and network stack. **What is left
+of Linux is a recording run**, which is a measurement rather than an open question.
 
 **The other code items are recording audio and the ONNX tier.** Everything else on the list belongs
 to the site or is a measurement.
@@ -124,7 +126,7 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **420 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **424 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -252,28 +254,18 @@ asked for:**
    **Power-cycle the three Reolinks first**, or the run measures the repair rather than the fleet.
    And `machine --watch` is now the sampler, so the run needs no throwaway harness this time.
 
-4. **Run it on Linux. Every item of the port is built; none of it has executed there.** Default
-   paths, the password refusal, `/proc/meminfo`, the firewall dialects, the NTP advice, the
-   footage-volume marker and four systemd units — all done 2026-08-21, all still hypothetical.
-   Both projects publish for `linux-x64` with zero warnings, and **three self-test checks exist
-   that have never run on any machine** because they only execute off Windows: the 0600 file mode,
-   the `/usr/` path rule, and the plaintext-password refusal.
+4. **~~Run it on Linux.~~ Done 2026-08-21 — what is left is a recording run there.** WSL 2.7.12,
+   Ubuntu 26.04, mirrored onto `192.168.20.0/24`. The self-test is **424 of 424** on both
+   platforms, `config check` passes against the four Reolinks from the VM, and `CamWatch.Web`
+   serves from an arbitrary working directory. Nine failures on the first run found three real
+   defects — see "What running it found"; the certificate one was regenerating its own fingerprint
+   on every start-up.
 
-   **The step is `selftest`, then `config check`, then a recording run — on a box that is on
-   `192.168.20.0/24`**, because the camera VLAN is isolated and nothing on `.10.x` can reach it.
-   [`deploy/systemd/README.md`](deploy/systemd/README.md) is the install, and it says in its first
-   paragraph that none of it is verified.
-
-   **WSL was installed on this host on 2026-08-21 at the site's request — and it needs a reboot
-   before it can run anything.** WSL 2.7.12 and `VirtualMachinePlatform` are in; no distribution
-   is registered yet, because registering one needs the platform the reboot brings up. **The
-   reboot has not been done: Blue Iris is recording the property from this machine**, so when it
-   goes down is the site's decision. Afterwards: `wsl --install -d Ubuntu`, then
-   `wsl --version` and `ip addr` to confirm the network. See "Where the Linux box came from".
-
-   Take the remaining unknowns seriously. Three of the seven items found a real defect while being
-   built and **none of the three was Linux-specific** — the last one was the web app answering 404
-   for every page in the site whenever it was started from another directory, on Windows too.
+   **A recording run is the remaining item, and it is a measurement rather than a question.** It
+   wants the ten credentialed cameras, which means the `env` password encoding and an
+   `EnvironmentFile` — the path [`deploy/systemd/README.md`](deploy/systemd/README.md) documents
+   and the one thing about the units still unexercised. Worth folding into next-step 3's overnight
+   run rather than doing twice.
 5. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence rules)
    to turn "something moved" into "a person moved". **The only large feature still outstanding.**
    `PixelMotionDetector` is the seam it plugs into and `TriggerAudit` is the pattern for deciding
@@ -2118,7 +2110,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **420 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **424 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -2167,7 +2159,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    420 checks + pre-roll accuracy table
+dotnet run -- selftest                    424 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
@@ -2468,7 +2460,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 420 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 424 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -4716,12 +4708,11 @@ the unknown is how a fleet gets described from part of its data. Nine self-test 
 the assessment below, so what was a portability survey is now a work item - it is next-step 4, and
 the ordered plan is at the end of this section.
 
-**Both projects cross-compile for `linux-x64` with zero errors and zero
-warnings**, and almost all of the system is portable already - but **it has never been run there**,
-and this file's own standing rule applies: *"it has never thrown" is not the same as "it works"*.
-There was no WSL and no Docker on this host when the port was written, so none of it could be
-settled then. **WSL was installed on 2026-08-21 and is one reboot away from being able to** - see
-"Where the Linux box came from" at the end of this section.
+**Both projects cross-compile for `linux-x64` with zero errors and zero warnings**, and almost all
+of the system is portable already. That was the whole of what could be said when the port was
+written, and this file's own standing rule applied to it: *"it has never thrown" is not the same as
+"it works"*. **It has now been run there** - WSL was installed and this host rebooted the same day -
+and the rule was right: the first run failed nine checks. See "What running it found".
 
 ```
 dotnet publish CamWatch.Probe -r linux-x64 --self-contained false
@@ -4854,12 +4845,12 @@ cameras on hand-set clocks. `Environment=CAMWATCH_CONFIG=` is pinned in every on
 service gets whatever working directory the manager hands it. `EnvironmentFile=` is where item 2's
 camera passwords arrive.
 
-**8. Then run it, which is the only step that settles anything.** In order: `selftest` first - **420
-checks**, and three of them (the 0600 mode, the `/usr/` path rule, and the plaintext refusal) only
-execute off Windows and have therefore never run anywhere - then `config check` against the fleet,
-then a recording run. **That needs a machine on `192.168.20.0/24`**, because the camera VLAN is
-isolated and nothing on `.10.x` can reach it. **The site asked for WSL on 2026-08-21 and it is
-installed** - see below - so that machine now exists on this host and is one reboot away.
+**8. ~~Then run it.~~ Done 2026-08-21, and it is the item that paid for the other seven.** WSL was
+installed at the site's request, the host was rebooted, and Ubuntu 26.04 came up mirrored onto the
+camera VLAN - see "Where the Linux box came from". **The self-test failed nine checks on its first
+run there**, from three real defects; all three are fixed and it is **424 of 424 on both
+platforms**, including the three checks that had never executed anywhere. What is left of this item
+is a recording run, which is a measurement rather than a question - see "What running it found".
 
 ### Where the Linux box came from
 
@@ -4868,16 +4859,20 @@ Installed 2026-08-21, at the site's request. **WSL 2.7.12** from the Microsoft S
 the old `Microsoft-Windows-Subsystem-Linux` component stays *disabled* and that is correct rather
 than a half-finished install, because since WSL 2.0 the store package carries its own drivers.
 
-**It is one reboot away from working, and the reboot has deliberately not been done.** Enabling
-`VirtualMachinePlatform` does not take effect until restart, and no distribution is registered yet
-because registering one needs that platform running. **Blue Iris is recording this property from
-this machine**, so when it goes down is the site's decision and not a build's. After the reboot:
+Enabling `VirtualMachinePlatform` needs a restart, and this host is the one Blue Iris records the
+property from - so the reboot was left as the site's decision rather than a build's. **The site
+took it the same day**, and afterwards:
 
 ```
-wsl --install -d Ubuntu          register a distribution
-wsl --version                    confirm WSL itself came up
-wsl -- ip addr                   confirm the network - see below
+wsl --install -d Ubuntu          Ubuntu 26.04 LTS, WSL 2
+wsl -- ip addr                   eth0 = 192.168.20.19/24 - mirrored, not NAT
+apt install aspnetcore-runtime-10.0 ffmpeg      10.0.11 and 8.0.1, both from Ubuntu's own repos
 ```
+
+**CamWatch is installed at `/opt/camwatch` inside the VM, on ext4 rather than left on `/mnt/c`.**
+That is not tidiness: DrvFs does not carry real Unix permissions, so the self-test's mode-0600
+check run from there would have been testing the mount rather than the code - which is exactly the
+class of false result this whole exercise exists to avoid.
 
 ### The networking mode is the whole point, and the default is wrong for it
 
@@ -4905,19 +4900,100 @@ code. `firewall=true` is deliberately left off and the file says why: this host'
 are scoped to `192.168.20.0/24` on purpose, and debugging CamWatch and a new firewall layer at the
 same time is two problems.
 
-### What it cost to answer, so far
+## What running it found
 
-Three items found a real defect while being built, and none of them is Linux-specific - which is
-the pattern this file has recorded eleven times already and is the argument for doing the port at
-all:
+**The self-test failed nine checks the first time it ran off Windows**, from three defects, and
+that is the answer to whether items 1-7 were worth doing without item 8. **None of the nine was
+visible from Windows and none would have been found by reading.**
+
+**Eight of the nine were one bug in `WebCertificate.NamesIn`**, and it is the serious one. It read
+a certificate's subject alternative names off `X509Extension.Format()`, which delegates to the
+platform - and the two disagree. Windows returns one `DNS Name=localhost` per line; Linux returns
+a single OpenSSL-style line, `DNS:localhost, DNS:MPMS-CAM, IP Address:127.0.0.1, ...`, with no
+newlines and no `=` at all. The parser split on both, so on Linux all seven names collapsed into
+one entry that matched nothing.
+
+That is not a display bug. `Ensure` compares that list against the names this machine answers to
+and remakes the certificate when one is missing - so a list matching nothing means **a fresh
+certificate, and a fresh fingerprint, on every start-up**. This file already records that exact
+failure being found and fixed once on Windows, from an entirely different cause (`::1` expanding),
+and why it is the one that must not happen: *a fingerprint that changes between somebody checking
+it and looking again is indistinguishable from a man in the middle.* Two causes, one symptom, two
+platforms. It is now parsed out of the DER via `X509SubjectAlternativeNameExtension`, which has no
+platform behaviour in it - and the comment that used to sit there saying nothing security-critical
+turned on it is gone, because it was wrong.
+
+**The ninth was the camera clocks, and it hid two faults rather than one.** The check skipped
+itself with a failure - `FindSystemTimeZoneById("Pacific Standard Time")` finds nothing on Linux,
+and `InvariantGlobalization`, which is what keeps a minimal container from needing ICU, takes the
+Windows-to-IANA mapping away with it. Underneath it:
+
+1. `Abbreviations` was keyed on Windows zone ids only, so `America/Los_Angeles` fell through to
+   the STD/DST placeholder and every camera would have been sent `STD8DST`. Cosmetic in the sense
+   that nothing parses those letters - on a fleet where what the overlay says took a whole feature.
+2. **Worse, and only visible once the first was fixed**: `PosixTimeZone` copied month, week and
+   day out of `AdjustmentRule.DaylightTransitionStart`. That works on Windows because the registry
+   stores *floating* rules - "the second Sunday in March". .NET builds its rules on Linux from the
+   tz database, which lists **concrete dates per year**, so `IsFixedDateRule` is true and the guard
+   dropped the entire DST rule. Cameras would have been sent a bare `PST8`: no summer time at all,
+   so from March to November every camera's clock and its burnt-in overlay would sit an hour behind
+   the property - on a fleet where twelve of fourteen already read an hour out for an unrelated
+   firmware reason.
+
+Transitions are now found by **watching the zone** rather than by reading how .NET happened to
+represent its rules: 365 offset lookups and two short binary searches, once, when a TZ string is
+written. There is no platform branch in it, which is the point - one implementation both platforms
+are checked against - and it produces byte-identical output on Windows, `PST8PDT,M3.2.0/2,M11.1.0/2`
+and Berlin's `CET-1CEST,M3.5.0/2,M10.5.0/3`.
+
+### And then it worked, against the real fleet
+
+**424 of 424 on both platforms**, including the three checks that had never executed on any
+machine: mode 0600, the `/usr/` path rule, and the plaintext-password refusal.
+
+`config check` was run from the VM against the **four Reolinks**, which is the whole fleet minus
+the ten whose passwords are DPAPI blobs this machine cannot read by design. They were chosen
+because their password is genuinely *empty*, so the entire path was exercised without a credential
+existing anywhere:
+
+```
+-- IPC (cam-20)  192.168.20.20
+   password   ok    (empty, stored in the clear)
+   onvif      ok    Manufacturer IPC fw V1.0.0.1
+   rtsp       ok    SDP says H264
+   events     ok    http://192.168.20.20:8000/onvif/event_service
+   clock      ok    Manual, under 1 s - but its own screen reads -1.0 h
+   substream  ok    640x360 H264 @ 4 fps, GOP 2.5s
+```
+
+Four for four. Note `:8000` - the Reolink ONVIF port quirk resolved correctly from Linux, which is
+the sort of thing that would have been a plausible casualty of a different network stack.
+
+`stream cam-20` exercised the RTSP client, the depacketiser and the pre-roll buffer: 47 frames at
+4.1 fps, 3 keyframes, GOP measured at 3.94s, the AAC audio track correctly identified and not
+recorded. **And it independently reproduced the stopped RTP clock** - 0 ticks over 11.38s, 46 of 46
+frames not advancing - from a different operating system and a different network stack, which is
+much stronger evidence than a second run on Windows would have been that the fault is the camera's.
+
+`CamWatch.Web` was started **from `/`**, the case that used to serve 404 for every page: `login.html`
+200, the authenticated pages 302 to sign-in, no `WebRootPath` warning. And off loopback with no
+account it refused, correctly, on both grounds at once.
+
+**What is left is a recording run**, which is a measurement rather than an open question.
+
+### What it cost to answer
+
+Four items found a real defect, and none of them is Linux-specific - which is the pattern this file
+has recorded eleven times already and is the argument for having done the port at all:
 
 | Found by | What it was |
 |---|---|
 | asking whether it would run on Linux | the account store and a private key unprotected there, silently |
 | making the password refusal a failure | `config add` printing the one failure that names its own remedy as a bare sentence, because notes were only printed on the success path |
 | writing the systemd unit | **`CamWatch.Web` serves 404 for every page when started from any other directory** |
+| running the self-test there | **a new certificate, and a new fingerprint, on every start-up** - plus two ways the camera clocks would have been written wrong |
 
-The third is the sharpest and it is a Windows bug too. ASP.NET Core resolves `wwwroot` against the
+The third is the sharpest of the build items and it is a Windows bug too. ASP.NET Core resolves `wwwroot` against the
 *working directory*; the published app started from an unrelated folder comes up, binds its port,
 logs *"The WebRootPath was not found"* at warning level, and answers nothing. Reproduced on this
 host. It is now a **refusal** that names both paths, and the content root is taken from the

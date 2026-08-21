@@ -1,9 +1,19 @@
 # Running CamWatch on Linux
 
-Item 7 of the Linux plan in `CLAUDE.md`. **None of this has been run** — there is no Linux on the
-NVR host and the camera VLAN is isolated, so item 8 (actually running the self-test and
-`config check` on a box on `192.168.20.0/24`) is what will settle whether any of it is right.
-Treat every step here as unverified, and the first two as the ones that can lose something.
+Item 7 of the Linux plan in `CLAUDE.md`.
+
+**What has been verified, and what has not.** CamWatch itself now runs on Linux: WSL 2 with Ubuntu
+26.04 was set up on the NVR host on 2026-08-21, mirrored onto the camera VLAN, and there the
+self-test passes 424 of 424, `config check` passes against the fleet, and `CamWatch.Web` serves
+from an arbitrary working directory. That first run found three real defects — see "What running
+it found" in CLAUDE.md — so the exercise was worth doing and the same scepticism applies to what
+is left.
+
+**The unit files themselves have not been loaded by systemd.** WSL does not run the units, so
+every `systemctl` line below is unexercised, as is the `EnvironmentFile` path for camera
+passwords. The `ExecStart` binaries, the config pinning and the refusals they rely on have all
+been run by hand. Treat the units as reviewed rather than tested, and the first two sections as
+the ones that can lose something.
 
 Four units:
 
@@ -45,10 +55,14 @@ all night.
 ## Install
 
 ```bash
-# ffmpeg has to be on PATH. It is used as a subprocess and never linked - note that a
-# distribution package may be an --enable-gpl build, which is fine to invoke and carries
-# obligations if ever shipped alongside the product. See "Hard constraints" in CLAUDE.md.
-sudo apt install ffmpeg
+# The ASP.NET Core runtime pulls the base .NET runtime in with it, so one package covers both
+# projects - the publish is framework-dependent. Verified on Ubuntu 26.04: 10.0.11 and 8.0.1,
+# both straight out of the distribution's own repositories, no Microsoft feed needed.
+#
+# ffmpeg is a subprocess and is never linked - note that a distribution package may be an
+# --enable-gpl build, which is fine to invoke and carries obligations only if ever shipped
+# alongside the product. See "Hard constraints" in CLAUDE.md.
+sudo apt install aspnetcore-runtime-10.0 ffmpeg
 
 sudo useradd --system --home /var/lib/camwatch --shell /usr/sbin/nologin camwatch
 sudo install -d -o camwatch -g camwatch -m 0750 /etc/camwatch /var/lib/camwatch
@@ -56,9 +70,16 @@ sudo install -d -o camwatch -g camwatch -m 0750 /etc/camwatch /var/lib/camwatch
 # Published from the repo:
 #   dotnet publish CamWatch.Probe -r linux-x64 --self-contained false
 #   dotnet publish CamWatch.Web   -r linux-x64 --self-contained false
+#
+# Onto a real Linux filesystem, never left on a mounted Windows drive: DrvFs and similar do not
+# carry Unix permissions, so the 0600 that protects users.json and the certificate's private key
+# would silently mean nothing there.
 sudo install -d /opt/camwatch
 sudo cp -r CamWatch.Probe/bin/Release/net10.0/linux-x64/publish/* /opt/camwatch/
 sudo cp -r CamWatch.Web/bin/Release/net10.0/linux-x64/publish/*   /opt/camwatch/
+
+# Copied off a Windows filesystem, nothing carries an executable bit.
+sudo chmod +x /opt/camwatch/CamWatch.Probe /opt/camwatch/CamWatch.Web
 
 sudo cp deploy/systemd/camwatch-*.service deploy/systemd/camwatch-*.timer /etc/systemd/system/
 sudo systemctl daemon-reload
