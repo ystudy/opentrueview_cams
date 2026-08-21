@@ -243,7 +243,8 @@ correctly on screen.
 | Substream | **watched for motion and not kept** — segments still work, and are off by default |
 | **Audio on the clips** | **pcm_mulaw, pcm_alaw and aac all verified against real cameras — off on every camera until opted in** |
 | **Is it recording** | **REC / watching / not recording, on the wall and health, from the footage tree and a heartbeat** |
-| **Starting and stopping it** | **a panel on `/machine.html`; the stop closes open clips before it goes** |
+| **and on every page** | **a green light in the menu bar, amber if the recorder died - and the on/off switch for an admin** |
+| **Starting and stopping it** | **the light in the menu bar, or a panel on `/machine.html`; the stop closes open clips before it goes** |
 | Pixel motion detection | verified producing real clips on `.20` and `.25` |
 | **Detection zones** | **parts of a picture left alone, drawn on the settings page - `motion --map` says where to put one** |
 | **How fast it looks** | **4 fps, as it always said. It had been 0.64 - see "Detection zones"** |
@@ -561,6 +562,7 @@ question is what found both:
 | asking *where* in the frame, not how much | **the threshold this file recommends for `.25` cannot work at any setting** |
 | counting the frames a new report was built on | **pixel detection running at 0.64 fps for its whole life, while saying 4** |
 | drawing a rectangle and reading back where it landed | a drag measured against the border box and drawn against the padding box |
+| counting how many cameras the settings page drew | **a backtick in an explanation ending the template literal it sat in - no cameras at all** |
 | re-running the map four hours later | **it offered a zone over the car park, because a passing car outranks a becalmed palm** |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
@@ -3260,10 +3262,19 @@ one implementation of everything, never two:
   everything the soak established about this system is a statement about a trend, and a panel
   that only watched while somebody was looking could never answer "was it doing that an hour ago".
 
-Eight pages: the wall at `/`, the archive at `/clips.html`, review at `/review.html`, health at
+Seven pages: the wall at `/`, the archive at `/clips.html`, review at `/review.html`, health at
 `/health.html`, settings at `/settings.html`, sign-in at `/login.html` - which is also the
-first-run form and the choose-your-own-password form - the event log at `/log.html`, and
-**machine state at `/machine.html`**. The last two are administrators only. Four shared scripts: `wwwroot/review.js` is
+first-run form and the choose-your-own-password form - and **machine state at `/machine.html`**.
+The last two are administrators only.
+
+**The event log is no longer a page.** It is a card on the settings page that opens over it, and
+`/log.html` is a stub that redirects to `/settings.html#log` - kept rather than deleted because
+the path is in this file, in commit messages and quite possibly in a bookmark, and a 404 is a
+worse answer than a redirect. It moved because it is read when somebody is already asking "what
+changed here", which is a settings question, and a whole navigation tab for something opened once
+a month made the bar longer on every other page.
+
+Four shared scripts: `wwwroot/review.js` is
 the transport — variable-speed playback both ways, frame stepping and the time-of-day scale, and
 since 2026-08-21 `CW.CameraTime`, which reconciles that clock with the one the camera burnt into
 the picture — used by the review page and the clip player alike; `wwwroot/session.js` is loaded first by every page
@@ -3312,6 +3323,104 @@ back would have no manifest and no provenance while looking exactly like the rea
 
 Verified on cam-26: 60s marked out of a 3m06s clip produced 27.3 MB against the whole clip's
 74.3 MB, starting 0.24s early - the keyframe at or before the mark, which the dialog now says.
+
+## The recorder light, and explanations you can ask for
+
+Four changes to the shared chrome, 2026-08-21, all asked for after seeing the pages running.
+
+### Is it recording, on every page, for everybody
+
+A light in the navigation bar, and for an administrator it is also the switch.
+
+| | |
+|---|---|
+| **green**, gently pulsing | a recorder is running - cameras armed, clips cut when something moves |
+| **grey** | nothing is watching. Not an error: a site may have chosen this |
+| **amber** | there was a recorder and its heartbeat has gone stale, so it did not stop - it died |
+
+**No red anywhere in it, deliberately, and that was the request.** Red on a bar like this should
+mean something is wrong, and a site that has chosen not to record is not wrong. A colour that
+shouts at a deliberate state is a colour people learn to ignore, and then it is not available for
+the state that deserves it. Amber is kept for the one state nobody chose.
+
+**The third state is the one worth having.** The recorder removes its heartbeat file on a clean
+shutdown, so a heartbeat that is present and stale is not "stopped" - it is a recorder that died
+without anybody noticing. That distinction existed in the file all along and nothing had ever
+surfaced it.
+
+**Green is a new palette token rather than a hex at the point of use.** The palette here is
+teal-based and had no green: `--confirmed` means "this check passed" and appears on every page many
+times over. Recording is not a check result, it is a live state, and reusing `--confirmed` would
+have made the one element on the bar that changes by itself the same colour as everything that
+never does. `--live` is `#1E7A45` on light and `#45C077` on dark, defined in `session.js` beside
+the bar it serves, in all three theme states the pages support.
+
+**It is readable by a viewer and clickable only by an administrator.** That is the point of
+putting it in the bar rather than leaving it on the machine page: "is any of this being kept" is
+the first question anybody has about a security system, and until now the only place to ask it was
+a page two of the three roles cannot open. This file already records the shape of that bug - *the
+wall telling every viewer the whole site was not recording*. So `/api/recorder` is a new
+viewer-level endpoint carrying one bit and a start time, the button is inert without the role, and
+the server refuses regardless - verified at 403 for both directions as a viewer.
+
+**Stopping asks; starting does not.** Starting is recoverable in a click. Stopping means the
+property is not being recorded, and that should not happen because somebody clicked the wrong
+thing on their way to the archive. Neither is instant - a recorder takes a moment to write its
+first heartbeat and a stop closes open clips before it goes - so the light is re-read twice
+afterwards rather than assumed from the button press, the same rule the machine panel already
+follows.
+
+### The log moved onto the settings page
+
+A card that opens the log over the page, rather than a seventh tab. Same endpoint, same grouping
+by day, same two colours - `sign-in-refused` and the four things that mean something left the
+building. `/log.html` is now a stub redirecting to `/settings.html#log`, and the hash opens the
+dialog, so an old link lands on the log rather than merely on the page containing it.
+
+### Explanations you can ask for, rather than paragraphs everybody reads
+
+`data-info` on any element gives it a small circled **i** that opens a dialog. Declarative, swept
+once by `session.js` and again by any page that renders its own cards, because there are seven
+pages and the alternative is remembering to wire one up each time - the same argument that put the
+navigation there.
+
+The text is plain, split into paragraphs on blank lines, with `backticks` becoming code. Escaped
+first and then given exactly those two pieces of markup: half of these strings contain a command
+or a path, and letting them carry arbitrary HTML would make every future explanation a place to
+get quoting wrong for no gain over a blank line.
+
+It is where the long prose went - retention's three fields, the log, where accounts are kept, and
+the detection-zone paragraph, which was six lines on every camera card and is now one line and an
+icon.
+
+### And the paths came off the pages
+
+`C:\ProgramData\CamWatch\users.json` was printed at the foot of the **sign-in page**, to anyone who
+could load it. That was fine while the app was loopback-only and is not now that it can be served
+over HTTPS to the property network: a filesystem path is a small thing to hand an unauthenticated
+caller and it is nothing at all to hand somebody who has not signed in yet.
+
+It earns its place in exactly one case, which is the case it was written for: **there are no
+accounts**, somebody is about to create the first administrator, and which file it lands in is
+worth checking - a scratch `CAMWATCH_CONFIG` being the reason it might not be the one they expect.
+That case is loopback-only by construction, because the app refuses to start off loopback without
+an account. So the line now reads *"the account will be created in ..."* and appears only then.
+
+On the settings page the same path moved behind the icon on the accounts heading, together with
+the reason anybody would look for it - which is more useful than the bare path was, and is not on
+screen for the ninety-nine visits that are not about that.
+
+### The bug it introduced, and where it came from
+
+The zone explanation contains `` `motion cam-25 --map` `` in backticks - and the camera cards are
+built inside a JavaScript template literal, so the first backtick ended the string. The settings
+page threw `SyntaxError: Unexpected identifier 'motion'` and rendered **no cameras at all**.
+
+Worth recording because the failure is one step removed from its cause: the syntax error is in a
+template literal, and what broke was a data attribute in HTML that happens to live inside one. It
+was found by opening the page and counting what loaded - fourteen cameras expected, zero present -
+rather than by reading, and it is the same lesson as the perl edit earlier in this file: *the
+characters that make prose readable are the characters that terminate strings.*
 
 ## One navigation, and the hidden attribute that did not hide
 

@@ -167,7 +167,20 @@ async function start() {
     return;
   }
 
-  $('#store').textContent = session.store ? `accounts  ${session.store}` : '';
+  // Only on first run, and that is a deliberate narrowing.
+  //
+  // This line used to show the account store's full path to anyone who could load the sign-in
+  // page - which was fine while the app was loopback-only and is not now that it can be served
+  // over HTTPS to the property network. A filesystem path is a small thing to hand an
+  // unauthenticated caller, and it is nothing at all to hand somebody who has not signed in yet.
+  //
+  // It earns its place in exactly one situation: there are no accounts, so somebody is about to
+  // create the first administrator, and which file it lands in is the thing they might want to
+  // check - a scratch CAMWATCH_CONFIG being the reason it might not be the one they expect.
+  // That case is also loopback-only, because the app refuses to start off loopback without an
+  // account. Everywhere else the path is on the settings page, behind an icon, for an admin.
+  $('#store').textContent =
+    session.setupAvailable && session.store ? `the account will be created in  ${session.store}` : '';
 
   if (params.has('change') || (session.signedIn && session.mustChangePassword)) mode = 'change';
   else if (session.setupAvailable) mode = 'setup';

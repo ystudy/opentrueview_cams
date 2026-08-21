@@ -47,7 +47,9 @@
     { href: '/clips.html',    label: 'Clips' },
     { href: '/review.html',   label: 'Review' },
     { href: '/health.html',   label: 'Health' },
-    { href: '/log.html',      label: 'Log',      needs: 'admin' },
+    // The log is not here. It is a card on the settings page that opens over it, because it is
+    // read when somebody is already asking "what changed" - which is a settings question - and a
+    // seventh tab for it made the bar longer for something opened once a month.
     { href: '/machine.html',  label: 'Machine',  needs: 'admin' },
     { href: '/settings.html', label: 'Settings', needs: 'admin' }
   ];
@@ -56,6 +58,18 @@
   // appear and then vanish. Which of these survive is decided in paint(), once the role is known.
   const css = document.createElement('style');
   css.textContent = `
+    /* The one colour the palette did not have, added here rather than hardcoded at the point of
+       use so it follows the theme like everything else.
+
+       The palette is teal-based and has no green: --confirmed means "this check passed" and is on
+       every page many times over. Recording is not a check result, it is a live state, and the
+       convention for it is old enough and strong enough to be worth honouring - a green light
+       means the thing is running. Reusing --confirmed would also have made the one element on the
+       bar that changes by itself the same colour as everything that never does. */
+    :root{--live:#1E7A45}
+    @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--live:#45C077}}
+    :root[data-theme="dark"]{--live:#45C077}
+
     [data-needs]{display:none !important}
 
     .cw-bar{display:flex;align-items:center;gap:.2rem .8rem;flex-wrap:wrap;
@@ -80,6 +94,54 @@
             text-transform:uppercase;opacity:.85;white-space:nowrap;color:var(--muted)}
     .cw-who a{color:inherit}
     .cw-who .cw-role{opacity:.7}
+
+    /* The recorder light. Green for running, grey for stopped, amber for a heartbeat that has
+       gone stale - which is the interesting one, because it means the recorder did not stop, it
+       died. Deliberately not red anywhere: red on this bar should mean something is wrong, and a
+       site that has chosen not to record is not wrong. */
+    .cw-rec{display:inline-flex;align-items:center;gap:.4rem;padding:.26rem .6rem;
+            border:1px solid var(--line);border-radius:999px;background:transparent;
+            font:inherit;font-size:.72rem;letter-spacing:.04em;text-transform:uppercase;
+            color:var(--muted);white-space:nowrap;cursor:default}
+    .cw-rec[data-can="1"]{cursor:pointer}
+    .cw-rec[data-can="1"]:hover{background:var(--surface-2);color:var(--ink)}
+    .cw-rec:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+    .cw-rec .cw-dot{width:.55rem;height:.55rem;border-radius:50%;background:var(--muted);
+            flex:0 0 auto;box-shadow:0 0 0 0 transparent}
+    .cw-rec[data-state="on"]{color:var(--live);border-color:var(--live)}
+    .cw-rec[data-state="on"] .cw-dot{background:var(--live);
+            animation:cw-pulse 2.4s ease-in-out infinite}
+    .cw-rec[data-state="stale"]{color:var(--signal);border-color:var(--signal)}
+    .cw-rec[data-state="stale"] .cw-dot{background:var(--signal)}
+    .cw-rec[data-busy="1"]{opacity:.55}
+    @keyframes cw-pulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--live) 55%,transparent)}
+                        70%{box-shadow:0 0 0 .32rem transparent}}
+    @media (prefers-reduced-motion:reduce){.cw-rec[data-state="on"] .cw-dot{animation:none}}
+
+    /* An explanation somebody can ask for, rather than a paragraph everybody has to read. Most
+       of what this system does needs a sentence of why, and putting all of it on the page at
+       once is how a settings page becomes an essay nobody finishes. */
+    .cw-i{display:inline-flex;align-items:center;justify-content:center;
+          width:1.02em;height:1.02em;min-width:1.02em;padding:0;margin-left:.3em;
+          border:1px solid currentColor;border-radius:50%;background:transparent;
+          color:inherit;opacity:.55;cursor:pointer;font:inherit;font-size:.78em;
+          line-height:1;font-style:normal;font-weight:600;vertical-align:baseline}
+    .cw-i:hover{opacity:1}
+    .cw-i:focus-visible{outline:2px solid var(--focus);outline-offset:2px;opacity:1}
+
+    #cw-info{border:1px solid var(--line);border-radius:10px;padding:0;max-width:34rem;
+             width:calc(100vw - 2.5rem);background:var(--surface);color:var(--ink)}
+    #cw-info::backdrop{background:rgba(0,0,0,.45)}
+    #cw-info .cw-info-body{padding:1.1rem 1.3rem 1.2rem}
+    #cw-info h3{margin:0 0 .5rem;font-size:.95rem}
+    #cw-info p{margin:0 0 .6rem;font-size:.85rem;line-height:1.5;color:var(--ink-2)}
+    #cw-info p:last-of-type{margin-bottom:0}
+    #cw-info code{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:.8em;
+                  background:var(--surface-2);padding:.05rem .3rem;border-radius:4px}
+    #cw-info .cw-info-close{margin-top:1rem;font:inherit;font-size:.8rem;padding:.35rem .8rem;
+                  border:1px solid var(--line);border-radius:6px;background:transparent;
+                  color:var(--ink-2);cursor:pointer}
+    #cw-info .cw-info-close:hover{background:var(--surface-2);color:var(--ink)}
   `;
   document.head.appendChild(css);
 
@@ -151,6 +213,81 @@
     });
   }
 
+  // ---------------------------------------------------------------- explanations
+
+  /// Turns the text of a `data-info` into paragraphs, with `backticks` as code.
+  ///
+  /// Escaped first and then given exactly two pieces of markup, rather than being written as
+  /// HTML in an attribute. These strings say what a setting does and half of them contain a
+  /// command or a path; letting them carry arbitrary markup would mean every future explanation
+  /// is a place to get quoting wrong, for no gain over a blank line and a backtick.
+  function infoHtml(text) {
+    return esc(text).split(/\n\s*\n/).map(part =>
+      `<p>${part.trim().replace(/`([^`]+)`/g, '<code>$1</code>')}</p>`).join('');
+  }
+
+  let dialog = null;
+
+  function showInfo(title, text) {
+    if (!dialog) {
+      dialog = document.createElement('dialog');
+      dialog.id = 'cw-info';
+      document.body.appendChild(dialog);
+
+      // Clicking the backdrop closes it. The dialog's own rect is the test rather than the event
+      // target, because the padding belongs to the dialog and clicking it should not close.
+      dialog.addEventListener('click', e => {
+        if (e.target !== dialog) return;
+        const box = dialog.getBoundingClientRect();
+        const inside = e.clientX >= box.left && e.clientX <= box.right
+                    && e.clientY >= box.top && e.clientY <= box.bottom;
+        if (!inside) dialog.close();
+      });
+    }
+
+    dialog.innerHTML =
+      `<div class="cw-info-body">` +
+      (title ? `<h3>${esc(title)}</h3>` : '') +
+      infoHtml(text) +
+      `<button class="cw-info-close" type="button">Close</button></div>`;
+
+    dialog.querySelector('.cw-info-close').addEventListener('click', () => dialog.close());
+    dialog.showModal();
+  }
+
+  /// Any element carrying `data-info` gains a clickable icon after it. Declarative because there
+  /// are eight pages and the alternative is remembering to wire one up each time - the same
+  /// reason the navigation lives here rather than in each page.
+  ///
+  /// `data-info-title` is optional and defaults to the element's own text, which is usually the
+  /// label the reader just clicked next to.
+  function explanations(root = document) {
+    for (const el of root.querySelectorAll('[data-info]:not([data-info-done])')) {
+      el.setAttribute('data-info-done', '');
+
+      const text = el.getAttribute('data-info');
+      const title = el.getAttribute('data-info-title')
+                 ?? el.textContent.trim().replace(/\s+/g, ' ').slice(0, 60);
+
+      const icon = document.createElement('button');
+      icon.type = 'button';
+      icon.className = 'cw-i';
+      icon.textContent = 'i';
+      icon.setAttribute('aria-label', `What is "${title}"?`);
+      icon.addEventListener('click', e => {
+        // Labels wrap their control, so a click here would otherwise focus or toggle it.
+        e.preventDefault();
+        e.stopPropagation();
+        showInfo(title, text);
+      });
+
+      el.appendChild(icon);
+    }
+  }
+
+  window.CamWatch.explain = explanations;
+  window.CamWatch.showInfo = showInfo;
+
   /// The bar itself, built before the session call comes back so the page does not visibly jump
   /// when it does. The admin links carry data-needs and are therefore hidden by the rule above
   /// until paint() decides - the same mechanism the pages already used for their own controls,
@@ -174,9 +311,98 @@
           ? `<span class="cw-here" aria-current="page"${needs}>${esc(p.label)}</span>`
           : `<a href="${p.href}"${needs}>${esc(p.label)}</a>`;
       }).join('') +
-      `</span><span class="cw-gap"></span>`;
+      `</span><span class="cw-gap"></span>` +
+      `<button class="cw-rec" type="button" data-state="off" data-can="0" hidden>` +
+      `<span class="cw-dot"></span><span class="cw-rec-text">Recorder</span></button>`;
 
     document.body.prepend(nav);
+    nav.querySelector('.cw-rec').addEventListener('click', toggleRecorder);
+  }
+
+  // ---------------------------------------------------------------- the recorder light
+
+  /// Whether anything is recording the property, on every page, for everyone who can see a
+  /// picture.
+  ///
+  /// It belongs in the bar rather than on the machine page because it answers the first question
+  /// anybody has about a security system, and until now the only place to ask it was a page two
+  /// of the three roles cannot open. A viewer looking at a wall of live cameras could not tell
+  /// whether any of it was being kept.
+  ///
+  /// Three states, and the third is the point:
+  ///
+  ///   green   a recorder is running - cameras are armed, clips are cut when something moves
+  ///   grey    nothing is watching. Not an error: a site may have chosen this
+  ///   amber   there was a recorder and its heartbeat has gone stale, so it did not stop, it died
+  ///
+  /// No red. Red on a bar like this should mean something is wrong, and choosing not to record is
+  /// not wrong - a colour that shouts at a deliberate state is a colour people learn to ignore.
+  /// Amber is kept for the one state nobody chose.
+  let recTimer = null;
+
+  async function recorderLight() {
+    const chip = document.querySelector('.cw-rec');
+    if (!chip) return;
+
+    let info;
+    try {
+      const res = await realFetch('/api/recorder');
+      if (!res.ok) { chip.hidden = true; return; }
+      info = await res.json();
+    } catch { chip.hidden = true; return; }
+
+    chip.hidden = false;
+
+    const state = info.running ? 'on' : info.stale ? 'stale' : 'off';
+    const label = info.running ? 'Recording' : info.stale ? 'Recorder lost' : 'Not recording';
+
+    chip.dataset.state = state;
+    chip.querySelector('.cw-rec-text').textContent = label;
+
+    const may = !!(window.CamWatch.session.can && window.CamWatch.session.can.administer);
+    chip.dataset.can = may ? '1' : '0';
+
+    chip.title = (info.running
+        ? `A recorder has been running since ${new Date(info.since).toLocaleString()}.`
+        : info.stale
+          ? 'A recorder was running and stopped reporting. It did not shut down cleanly - '
+            + 'check the machine page.'
+          : 'Nothing is watching the cameras. No clips are being recorded.')
+      + (may ? '' : ' Only an administrator can change this.');
+  }
+
+  async function toggleRecorder() {
+    const chip = document.querySelector('.cw-rec');
+    if (!chip || chip.dataset.can !== '1' || chip.dataset.busy === '1') return;
+
+    const running = chip.dataset.state === 'on';
+
+    // Stopping is the consequential direction and gets the confirmation. Starting one is
+    // recoverable in a click; stopping one means the property is not being recorded, and that
+    // should not happen because somebody clicked the wrong thing on their way to the archive.
+    if (running && !confirm(
+        'Stop recording?\n\nThe cameras stop being watched and no clips will be cut until it is '
+      + 'started again. Any clip open right now is closed properly first.')) return;
+
+    chip.dataset.busy = '1';
+
+    try {
+      const res = await realFetch(running ? '/api/recorder/stop' : '/api/recorder/start',
+                                  { method: 'POST' });
+      const body = await res.json().catch(() => ({}));
+
+      if (!res.ok) alert((body.errors || ['That did not work.']).join('\n'));
+    } catch {
+      alert('Could not reach the service.');
+    } finally {
+      delete chip.dataset.busy;
+
+      // Neither start nor stop is instant - a recorder takes a moment to write its first
+      // heartbeat, and a stop closes open clips before it goes - so the light is read again
+      // rather than assumed from the button press.
+      setTimeout(recorderLight, 1200);
+      setTimeout(recorderLight, 4000);
+    }
   }
 
   if (document.readyState === 'loading')
@@ -198,9 +424,21 @@
     if (!state.signedIn) { toLogin(); return state; }
     if (state.mustChangePassword) { toLogin('&change=1'); return state; }
 
+    const start = () => {
+      bar();
+      paint();
+      explanations();
+      recorderLight();
+
+      // Ten seconds, the same interval the heartbeat is written at, so the light is never more
+      // than one beat behind what the recorder is actually doing.
+      clearInterval(recTimer);
+      recTimer = setInterval(recorderLight, 10000);
+    };
+
     if (document.readyState === 'loading')
-      document.addEventListener('DOMContentLoaded', () => { bar(); paint(); }, { once: true });
-    else { bar(); paint(); }
+      document.addEventListener('DOMContentLoaded', start, { once: true });
+    else start();
 
     return state;
   })();

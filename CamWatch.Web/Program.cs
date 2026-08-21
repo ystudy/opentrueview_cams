@@ -375,6 +375,31 @@ app.MapGet("/api/recording", () =>
 /// **Administrator only, and a POST.** Starting one puts real load on fourteen cameras and
 /// begins writing to the footage volume; stopping one means the property is not being recorded.
 /// Neither belongs behind a link somebody can follow by accident.
+/// Whether anything is recording the property. Viewer, deliberately.
+///
+/// It is the first question anybody has about a security system, and until this existed the only
+/// place to ask it was the machine page, which two of the three roles cannot open - so somebody
+/// watching a wall of live cameras had no way to tell whether any of it was being kept. Nothing
+/// here describes the machine; it is one bit about the site plus when it started.
+app.MapGet("/api/recorder", () =>
+{
+    var beat = RecorderHeartbeat.Read();
+    var age = beat?.Age(DateTimeOffset.UtcNow);
+    var running = age is { } a && a < TimeSpan.FromSeconds(60);
+
+    return Results.Ok(new
+    {
+        running,
+
+        // A heartbeat that is present but old is the state worth telling somebody about: the
+        // recorder removes the file when it shuts down cleanly, so this means it did not shut
+        // down - it died, and nobody has noticed.
+        stale = beat is not null && !running,
+        since = beat?.StartedAt,
+        cameras = beat?.Cameras.Count ?? 0
+    });
+}).RequireAuthorization(CamWatch.Web.Auth.Viewer);
+
 app.MapPost("/api/recorder/start", (HttpContext http) =>
 {
     var (started, message) = RecorderControl.Start();

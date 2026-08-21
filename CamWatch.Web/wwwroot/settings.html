@@ -191,6 +191,43 @@
   .zone-list{display:flex;flex-direction:column;gap:.2rem;font-family:"IBM Plex Mono",monospace;
              font-size:.7rem;color:var(--ink-2)}
 
+  /* The log, over the page. Wide because its rows are four columns of mostly-monospace and
+     squeezing them into a settings column would wrap every one of them. */
+  #logdlg{border:1px solid var(--line);border-radius:10px;padding:0;background:var(--surface);
+          color:var(--ink);width:min(72rem,calc(100vw - 3rem));max-width:none;
+          max-height:calc(100vh - 4rem);overflow:hidden;
+          display:flex;flex-direction:column}
+  #logdlg::backdrop{background:rgba(0,0,0,.5)}
+  #logdlg[open]{display:flex}
+  .logdlg-head{padding:1rem 1.2rem .7rem;border-bottom:1px solid var(--line);
+               display:flex;flex-direction:column;gap:.6rem;flex:0 0 auto}
+  .logdlg-head h2{margin:0;font-size:1rem}
+  .logdlg-head .row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+  .lab-inline{font-size:.78rem;color:var(--muted);display:flex;align-items:center;gap:.35rem}
+  .logdlg-body{overflow:auto;padding:.4rem 1.2rem 1.2rem;flex:1 1 auto}
+  .logdlg-body .day{margin-top:.9rem}
+  .logdlg-body .dayhead{font-family:"IBM Plex Mono",monospace;font-size:.72rem;
+       text-transform:uppercase;letter-spacing:.08em;color:var(--muted);
+       padding:.3rem 0;border-bottom:1px solid var(--line)}
+  .logdlg-body .lrow{display:grid;grid-template-columns:5.5rem 10rem 11rem 1fr;gap:.7rem;
+       padding:.45rem .2rem;border-top:1px solid var(--line-soft);align-items:baseline}
+  .logdlg-body .lrow:first-child{border-top:none}
+  .logdlg-body .when{font-family:"IBM Plex Mono",monospace;font-size:.76rem;color:var(--muted)}
+  .logdlg-body .who{font-size:.8rem;font-weight:600;overflow-wrap:anywhere}
+  .logdlg-body .who .from{display:block;font-family:"IBM Plex Mono",monospace;font-size:.68rem;
+       font-weight:400;color:var(--muted)}
+  .logdlg-body .did{font-family:"IBM Plex Mono",monospace;font-size:.73rem;letter-spacing:.02em}
+  .logdlg-body .what{font-size:.8rem;overflow-wrap:anywhere}
+  .logdlg-body .what .detail{display:block;color:var(--muted);font-size:.76rem;margin-top:.1rem}
+  /* Colour carries meaning here and nothing else does, so it goes on the two things a reader is
+     scanning for: something was refused, or something left the building. */
+  .logdlg-body .lrow.bad .did{color:var(--refused)}
+  .logdlg-body .lrow.out .did{color:var(--signal)}
+  @media (max-width:760px){
+    .logdlg-body .lrow{grid-template-columns:1fr;gap:.1rem}
+    .logdlg-body .who .from{display:inline;margin-left:.4rem}
+  }
+
   /* accounts */
   .users{display:flex;flex-direction:column;gap:.5rem}
   .user{background:var(--surface);border:1px solid var(--line);border-radius:7px;
@@ -249,15 +286,27 @@
 
         <div class="grid">
           <label>
-            <span class="lab">Keep clips (days)</span>
+            <span class="lab" data-info-title="Keep clips" data-info="How long motion clips are kept. Thirty days is the default.
+
+This is a ceiling, not a promise. When the volume runs short, retention starts deleting early - substream footage first, then the oldest day folders - so the policy actually in force can be a good deal shorter than the number here. `retention --drill` runs the real policy against a backdated tree and reports what a site would actually hold.
+
+A thirty-day policy keeps 31 dated folders, because a folder dated exactly thirty days ago holds footage between 30 and 31 days old and expiring it that morning would bin evidence a few hours early.">Keep clips (days)</span>
             <input type="number" id="retentionDays" min="1" max="3650">
           </label>
           <label>
-            <span class="lab">Keep continuous (days)</span>
+            <span class="lab" data-info-title="Keep continuous" data-info="How long substream segments are kept, when a camera is set to keep them at all.
+
+A separate and shorter clock than the clips, on purpose: the substream is the expendable tier. It is written whether or not anything happens, it is the first thing deleted when space runs short, and on most of this fleet it is 352x240 - insurance rather than evidence.
+
+It must not be longer than the clip retention. That would mean the bulky safety net outliving the evidence it was insuring, which is almost certainly backwards, and the page refuses to save it.">Keep continuous (days)</span>
             <input type="number" id="continuousRetentionDays" min="0" max="3650">
           </label>
           <label>
-            <span class="lab">Free-space floor (GB)</span>
+            <span class="lab" data-info-title="Free-space floor" data-info="The amount of free space retention tries to stay above.
+
+When the volume falls below it, retention stops going by age and starts deleting to make room - substream folders first regardless of their age, then the oldest day folders. Today is never a candidate, because deleting what is being written turns a full disk into a lost incident.
+
+Footage on legal hold is never deleted by either pass. If holds are all that is left, the sweep says so rather than quietly failing to free anything.">Free-space floor (GB)</span>
             <input type="number" id="minFreeGb" min="0" max="10000">
           </label>
         </div>
@@ -416,10 +465,56 @@
         </div>
       </div>
 
-      <p class="hint" id="userstore"></p>
+    </section>
+
+    <section>
+      <div class="sec-head">
+        <p class="eyebrow">History</p>
+        <h2 data-info-title="The event log" data-info="Sign-ins, holds, exports, and every change made to this site - who did it, when, and from where.
+
+It is deliberately a short list rather than everything that happened. Twelve hours of healthy recording produced forty-five log lines and all of them were in the first second, so a log of the routine is a log nobody opens. Recording clips, sweeping retention and reconnecting to a camera are the job, and the footage tree already accounts for them.
+
+What is here is the set of things that are hard to reconstruct afterwards: a hold released and what it protected, the storage root moved, a camera removed, a password changed, an export taken off the site, and a run of refused sign-ins.">What has been done to this site</h2>
+        <p class="hint">
+          Administrators only, because it carries every username and the addresses they signed in
+          from.
+        </p>
+      </div>
+
+      <div class="panel">
+        <div class="row">
+          <button class="ghost" id="openlog">Open the log</button>
+          <span class="hint" id="logsummary">&nbsp;</span>
+        </div>
+      </div>
     </section>
 
   </main>
+
+  <!-- The log, over the page rather than beside it. It is read when somebody is already asking
+       "what changed here", which is a settings question, and a whole tab of its own made the
+       navigation longer for something opened once a month. -->
+  <dialog id="logdlg">
+    <div class="logdlg-head">
+      <h2>What has been done to this site</h2>
+      <div class="row">
+        <label class="lab-inline">Last
+          <select id="logdays">
+            <option value="1">24 hours</option>
+            <option value="7" selected>7 days</option>
+            <option value="30">30 days</option>
+            <option value="3650">everything</option>
+          </select>
+        </label>
+        <input type="search" id="logfilter" placeholder="who or what" size="14">
+        <button class="ghost" id="logreload" type="button">Reload</button>
+        <span class="cw-gap" style="flex:1 1 auto"></span>
+        <button class="ghost" id="logclose" type="button">Close</button>
+      </div>
+    </div>
+    <div class="msgs" id="logmsgs"></div>
+    <div class="logdlg-body" id="logbody"></div>
+  </dialog>
 
   <footer>
     CamWatch settings &middot; bound to localhost unless deliberately started elsewhere, and it
@@ -711,13 +806,17 @@ function renderCameras() {
                    value="${c.motionThreshold != null ? (c.motionThreshold * 100).toFixed(2) : ''}" placeholder="inherit (0.25)"></label>
         </div>
 
-        <p class="eyebrow" style="margin:.6rem 0 0">Parts of the picture to ignore</p>
+        <p class="eyebrow" style="margin:.6rem 0 0"
+           data-info-title="Ignoring part of the picture"
+           data-info="Mark something that moves and is never a subject: a tree, a road beyond the fence, a flag.
+
+Some things cannot be handled by the threshold at all. A palm a few metres from the lens scores several times what a person does - 1.5 to 3.5 per cent of the frame against a person's 0.33 close to 1.22 - so no threshold separates them. Raise it enough to quiet the tree and the camera stops seeing people. The only thing that tells them apart is where they are.
+
+The threshold is not changed by this. It still means a fraction of the whole picture rather than a fraction of what is left, so nothing outside the marked areas behaves any differently than it did before.
+
+To find out what is triggering a camera, run \`motion ${esc(c.id)} --map\` at the console. It reports where the change actually was, how much of the time each part of the picture was changing, and suggests a region - and it will decline to suggest one when the change is spread out or comes in bursts, which is what a scene with things happening in it looks like.">Parts of the picture to ignore</p>
         <p class="inherit" style="margin:0">Drag on the picture to mark something that moves and is
-           never a subject &mdash; a tree, a road beyond the fence, a flag. Some things cannot be
-           handled by the threshold at all: a palm close to the lens scores several times what a
-           person does, so the only thing telling them apart is where they are.
-           <b>The threshold is unchanged by this</b> &mdash; it still means a fraction of the whole
-           picture, so nothing outside the marked areas behaves any differently.</p>
+           never a subject &mdash; a tree, a road beyond the fence, a flag.</p>
 
         <div class="zone-wrap">
           <div class="zone-pic" data-zonepic>
@@ -842,6 +941,11 @@ function renderCameras() {
     d.querySelector('[data-apply]').addEventListener('click', () => tune(d, true));
     d.querySelector('[data-topics]').addEventListener('click', () => readTopics(d));
     wireZone(d);
+
+    // The cards are rendered after the shared script has already swept the page, so anything
+    // carrying data-info in here needs sweeping again. Marked elements are skipped, so calling
+    // it per card is cheap and calling it twice is harmless.
+    window.CamWatch?.explain?.(d);
 
     // The frames box is only meaningful when the interval is being set explicitly.
     const gop = d.querySelector('[data-e="gop"]');
@@ -1366,9 +1470,26 @@ async function loadUsers() {
   accounts = data.accounts;
   me = (window.CamWatch?.session || {}).name;
 
-  $('#userstore').textContent = 'Accounts are kept in ' + data.store;
-  $('#usercount').textContent =
-    accounts.length === 1 ? 'Who can sign in — one account' : `Who can sign in — ${accounts.length} accounts`;
+  // The path used to sit under this panel as a line of its own. It is a fact about the
+  // installation rather than about the accounts, and it is only wanted when somebody is checking
+  // which config a command is aimed at - so it is behind the icon now, together with the reason
+  // anybody would go looking for it.
+  const head = $('#usercount');
+
+  head.textContent = accounts.length === 1
+    ? 'Who can sign in — one account'
+    : `Who can sign in — ${accounts.length} accounts`;
+
+  head.setAttribute('data-info-title', 'Where accounts are kept');
+  head.setAttribute('data-info',
+    `Accounts live in ${data.store} - beside whichever camwatch.json is in force, and never `
+    + `inside it, because that file gets copied between machines and pasted into support tickets.`
+    + `\n\nThat means CAMWATCH_CONFIG aims the accounts too: point it at a scratch config and `
+    + `this app reads a scratch account store. Worth knowing if a sign-in that works at the `
+    + `console does not work here. \`users --path\` prints the same path.`);
+  head.removeAttribute('data-info-done');
+
+  window.CamWatch?.explain?.();
 
   $('#usermsgs').innerHTML = (data.warnings || []).map(w => msg('warn', esc(w))).join('');
 
@@ -1510,6 +1631,111 @@ $('#addUser').addEventListener('click', async () => {
 
 $('#addCam').addEventListener('click', addCamera);
 $('#a_host').addEventListener('keydown', e => { if (e.key === 'Enter') addCamera(); });
+
+/* ------------------------------------------------------------------ the log
+
+   Moved here from a page of its own. Same endpoint, same grouping by day, same two colours -
+   what changed is that it opens over the page somebody was already on rather than taking them
+   away from it.                                                                              */
+
+const REFUSED = new Set(['sign-in-refused']);
+const LEFT    = new Set(['exported', 'hold-released', 'storage-root-moved', 'camera-removed']);
+
+let logEntries = [];
+
+async function loadLog() {
+  const days = $('#logdays').value;
+  $('#logbody').innerHTML = '<p class="hint">Loading…</p>';
+
+  let data;
+  try {
+    const r = await fetch(`/api/log?days=${days}&limit=2000`);
+    if (!r.ok) {
+      $('#logbody').innerHTML =
+        `<p class="hint">${r.status === 403 ? 'Administrators only.' : 'Could not read the log.'}</p>`;
+      return;
+    }
+    data = await r.json();
+  } catch {
+    $('#logbody').innerHTML = '<p class="hint">Could not reach the service.</p>';
+    return;
+  }
+
+  logEntries = data.entries || [];
+
+  // A run of refused sign-ins against one account is the thing worth noticing and the thing
+  // least visible in a list, because every single line in it is unremarkable on its own.
+  $('#logmsgs').innerHTML = (data.runs || []).map(run =>
+    msg('warn', `<b>${run.count} refused sign-ins for “${esc(run.name)}”</b>, the last at
+      ${new Date(run.last).toLocaleString()}. If that was not somebody mistyping their own
+      password, change it and check who else has an account.`)).join('');
+
+  renderLog();
+}
+
+function renderLog() {
+  const needle = $('#logfilter').value.trim().toLowerCase();
+
+  const shown = needle
+    ? logEntries.filter(e => [e.who, e.did, e.what, e.note, e.from]
+        .some(v => (v || '').toLowerCase().includes(needle)))
+    : logEntries;
+
+  $('#logsummary').textContent = `${shown.length} entr${shown.length === 1 ? 'y' : 'ies'}`
+    + (needle ? ` of ${logEntries.length}` : '');
+
+  if (!shown.length) {
+    $('#logbody').innerHTML =
+      `<p class="hint">${logEntries.length ? 'Nothing matches that.' : 'Nothing logged in this period.'}</p>`;
+    return;
+  }
+
+  // Grouped by day, because the question this answers is nearly always "what happened around
+  // then", and an undivided wall of timestamps hides where one day ends.
+  const days = new Map();
+  for (const e of shown) {
+    const key = new Date(e.at).toLocaleDateString(undefined,
+      { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+    if (!days.has(key)) days.set(key, []);
+    days.get(key).push(e);
+  }
+
+  $('#logbody').innerHTML = [...days].map(([day, list]) => `
+    <div class="day">
+      <div class="dayhead">${esc(day)}</div>
+      <div>${list.map(logRow).join('')}</div>
+    </div>`).join('');
+}
+
+function logRow(e) {
+  const kind = REFUSED.has(e.did) ? ' bad' : LEFT.has(e.did) ? ' out' : '';
+
+  // "at the console" is its own fact and not a missing address: standing at this machine is
+  // strictly more power than any account here grants, and a year from now nobody should have to
+  // infer that from an empty column.
+  const from = e.console ? 'at the console'
+             : e.from ? e.from + (e.role ? ` · ${e.role}` : '')
+             : (e.role || '');
+
+  return `<div class="lrow${kind}">
+    <div class="when">${new Date(e.at).toLocaleTimeString()}</div>
+    <div class="who">${esc(e.who)}<span class="from">${esc(from)}</span></div>
+    <div class="did">${esc(e.did)}</div>
+    <div class="what">${esc(e.what ?? '')}${e.note ? `<span class="detail">${esc(e.note)}</span>` : ''}</div>
+  </div>`;
+}
+
+const openLog = () => { $('#logdlg').showModal(); loadLog(); };
+
+$('#openlog').addEventListener('click', openLog);
+
+// /log.html redirects here with #log, so an old link lands on the log rather than merely on the
+// page that now contains it.
+if (location.hash === '#log') openLog();
+$('#logclose').addEventListener('click', () => $('#logdlg').close());
+$('#logdays').addEventListener('change', loadLog);
+$('#logreload').addEventListener('click', loadLog);
+$('#logfilter').addEventListener('input', renderLog);
 
 boot();
 </script>
