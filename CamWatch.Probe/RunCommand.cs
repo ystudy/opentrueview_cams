@@ -277,7 +277,7 @@ public static class RunCommand
         public int Clips, Events, ClipRestarts, OnvifTriggers;
         public long ClipBytes;
 
-        public int Segments, ContinuousRestarts, FramesNotWritten;
+        public int Segments, ContinuousRestarts, FramesNotWritten, FramesNotKept;
         public int MotionFrames, MotionSuppressed, MotionAnalysed;
         public long ContinuousBytes;
 
@@ -301,9 +301,17 @@ public static class RunCommand
                                   ? $"  {t.ClipRestarts + t.ContinuousRestarts} restart(s)"
                                   : ""));
 
+            // Only the first of these is a fault. The second is the substream being watched and
+            // not kept, which is the normal state of every camera since the recording model
+            // changed - and reporting it as a drop would put a '!' beside a healthy camera on
+            // every single run, which is how a warning stops meaning anything.
             if (t.FramesNotWritten > 0)
                 Console.WriteLine($"                 ! {t.FramesNotWritten} substream frame(s) dropped - " +
                                   "the disk was below the free-space floor");
+
+            if (t.FramesNotKept > 0)
+                Console.WriteLine($"                   {t.FramesNotKept} substream frame(s) watched for " +
+                                  "motion and not kept");
         }
 
         // What the audit concluded, for anyone reading the tail of a long run rather than
@@ -480,6 +488,7 @@ public static class RunCommand
                 tally.Segments += recorder.Segments.Count;
                 tally.ContinuousBytes += recorder.BytesWritten;
                 tally.FramesNotWritten += recorder.FramesNotWritten;
+                tally.FramesNotKept += recorder.FramesNotKept;
 
                 if (detector is not null)
                 {

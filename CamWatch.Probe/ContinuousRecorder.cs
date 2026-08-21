@@ -97,8 +97,20 @@ public sealed class ContinuousRecorder(Uri rtspUrl, string user, string pass, Co
     public int FramesSeen { get; private set; }
     public long BytesWritten { get; private set; }
 
-    /// <summary>Frames dropped on the floor because the disk was below the free-space floor.</summary>
+    /// <summary>
+    /// Frames dropped because the disk was below the free-space floor. A fault, and reported.
+    ///
+    /// <para>Deliberately <b>not</b> incremented for frames that were never going to be written
+    /// because <see cref="ContinuousOptions.Keep"/> is off - see <see cref="FramesNotKept"/>. One
+    /// counter for both would be a number under a name that no longer described half of what it
+    /// counted, and the run summary would report a healthy site as short of disk.</para>
+    /// </summary>
     public int FramesNotWritten { get; private set; }
+
+    /// <summary>
+    /// Frames watched for motion and deliberately not kept. Normal operation, not a fault.
+    /// </summary>
+    public int FramesNotKept { get; private set; }
 
     public string? Codec { get; private set; }
 
@@ -193,7 +205,7 @@ public sealed class ContinuousRecorder(Uri rtspUrl, string user, string pass, Co
                 // Watching without keeping. Everything above this line has already happened -
                 // the frame was depacketised, its clock corrected and handed to the detector -
                 // so the substream costs exactly what it did before and leaves nothing behind.
-                if (!options.Keep) { FramesNotWritten++; continue; }
+                if (!options.Keep) { FramesNotKept++; continue; }
 
                 if (paused) { FramesNotWritten++; continue; }
 
