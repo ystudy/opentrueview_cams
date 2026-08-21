@@ -4,8 +4,9 @@ Self-hosted NVR and web viewer for the property-management cameras. Started 2026
 
 Two deliverables:
 
-1. **Recorder** — pulls RTSP continuously, keeps motion-triggered main-stream clips plus a
-   continuous low-res safety net, writes fragmented MP4 to disk.
+1. **Recorder** — watches each camera's substream for motion and records **motion-triggered
+   main-stream clips, with audio where a site opts in**, as fragmented MP4. The substream is
+   watched and thrown away; keeping it is a per-camera switch that is off by default.
 2. **Web viewer** — ASP.NET Core. Live wall of all cameras on substreams, click-to-expand
    to main stream, plus a browsable clip archive.
 
@@ -14,13 +15,68 @@ Two deliverables:
 Last updated **2026-08-21**. Everything below this section is the accumulated detail; this is the
 state of play.
 
-**Thirty-eight commits since the soak, and the backlog is down to two items.** Both High items are
-done (legal hold, user management), the top Medium one is done (export), and thirteen more came off
-the list: **HTTPS**, **the event log**, **machine state**, **a link to each
-camera's own web UI**, **the running order the wall shows**, **where the storage actually goes**,
-**a calendar on the review page**, **how this app is reachable**, **mouse-wheel zoom**, **every
-camera's MAC address**, and — 2026-08-21 — **camera time on the footage**, **hardware accelerated
-decoding** and **trigger counts**. Each has its own section below.
+### The recording model changed on 2026-08-21, and everything below predates it
+
+**Read this before anything else in this file.** The site instructed a different shape and it
+reverses one of the founding design decisions, so a fair amount of the accumulated detail further
+down argues for the old one. Where they disagree, this is right and that is history.
+
+| | Was | Is |
+|---|---|---|
+| Substream | recorded around the clock as a safety net | **watched for motion and thrown away** |
+| Clips | motion-triggered main stream, on top of that | motion-triggered main stream, and **the whole archive** |
+| Audio | never recorded | **recorded where a camera is opted in**, off by default |
+| Keeping the substream | on by default | **off by default**, a per-camera switch |
+
+The reasoning the site gave is sound and worth carrying: substream footage is 352x240 on six of
+these cameras, which is not something anybody identifies a person from, so it is insurance rather
+than evidence. **What it costs is real and is not hypothetical on this fleet**: the clips are only
+ever what a detector decided was worth keeping, and `cam-26` fires 35 clips an hour on changes
+CamWatch's own detector scores **0.00%** on - the two instruments genuinely see different things,
+and the net is what used to cover the gap. That is why it is a switch rather than a deletion.
+
+**Watching and keeping used to be one flag**, which meant a site that did not want the footage
+could not have pixel detection either - and pixel detection is what covers the eight cameras of
+fourteen that cannot be relied on to report their own motion. `ContinuousOptions.Keep` splits them:
+the stream is still pulled, depacketised, clock-repaired and handed to the detector, and only the
+writing is in question. Same one RTSP session either way.
+
+**And it broke the liveness signal, which is the part worth understanding.** While the substream
+was kept, "is anything being written for this camera" was a fine proxy for "is the recorder alive" -
+something was written every second of every day. Under motion-triggered recording silence is what a
+quiet corridor looks like, so a warning built on it fires on every well-behaved site and stays
+silent on the one where the recorder died at four in the morning. So the recorder says so itself:
+`RecorderHeartbeat`, a file beside the config touched every ten seconds, stale after sixty, removed
+on a clean stop. That gives three states where there were two, and the middle one is the point:
+
+| | |
+|---|---|
+| **REC** | a clip is being written right now |
+| **watching** | a recorder has this camera armed and nothing has moved |
+| **not recording** | nothing is watching it at all |
+
+The first two look identical on disk and could not be more different.
+
+### Where this site actually is, right now
+
+- **The config is on the real installation** at `C:\ProgramData\CamWatch\camwatch.json`, moved
+  there 2026-08-21 from the scratch copy everything had been verified against. Backed up first as
+  `camwatch.json.backup-20260821-110325`. It carries `cam-17` renamed to **OFFICE 1**, the
+  substream not kept anywhere, and `cam-17` pinned to `motionMode pixel`.
+- **The recorder is STOPPED.** It ran twice on 2026-08-21 for about twelve and twenty minutes.
+  Start it from `/machine.html` or with `run`.
+- **No accounts exist on the live installation**, so the web app offers to create the first
+  administrator. That is deliberate and unchanged since user management landed: the first
+  administrator is the site's to choose. **Nothing else can be done through the pages until it
+  is created.**
+- **Audio is off on all fourteen cameras**, which is where it stays until somebody decides
+  otherwise per camera.
+- **`V:\CamWatch` holds 93 GB across 3,651 clips.** Seven of them have no sidecar, from a hard
+  kill during the migration - they play, and have lost their trigger position.
+
+**Fifteen commits this session. The backlog is empty of code.** Audio was the last item and it is
+done. What remains on the list below is a decision the site owns, a camera setting the site owns,
+a job for somebody at the property, one long measurement, and the ONNX tier.
 
 ### Linux is done, and it is the thing a fresh session most needs to know
 
@@ -32,7 +88,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **424 of 424, on both platforms** |
+| Self-test | **465 of 465, on both platforms** |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `camwatch` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `CamWatch.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -122,15 +178,19 @@ correctly on screen.
 
 | | State |
 |---|---|
-| 14 cameras configured | `C:\ProgramData\CamWatch\camwatch.json` |
+| 14 cameras configured | `C:\ProgramData\CamWatch\camwatch.json` — **the real installation, as of 2026-08-21** |
 | Motion clips off the main stream | pre-roll / post-roll / merge, verified reaching ~11s before the trigger |
-| Continuous substream segments | fMP4, verified decoding and surviving truncation |
+| Substream | **watched for motion and not kept** — segments still work, and are off by default |
+| **Audio on the clips** | **pcm_mulaw, pcm_alaw and aac all verified against real cameras — off on every camera until opted in** |
+| **Is it recording** | **REC / watching / not recording, on the wall and health, from the footage tree and a heartbeat** |
+| **Starting and stopping it** | **a panel on `/machine.html`; the stop closes open clips before it goes** |
 | Pixel motion detection | verified producing real clips on `.20` and `.25` |
 | Trigger audit | `auto` measures whether a camera's own detector works instead of assuming it |
 | Two-clock retention | clips 30 days, continuous 14 days, verified |
 | Live wall | `dotnet run --project CamWatch.Web` → http://127.0.0.1:5087 |
 | **Live video on the wall** | **14 of 14 cameras, H.264 and H.265 alike, MSE over WebSocket - 9.1% of one core for the lot** |
 | Clip archive | `/clips.html` and `clips` on the CLI; index beside the footage, thumbnails at the trigger |
+| **Finding a clip** | **time-of-day filter that wraps midnight, a picture per camera to filter by, and in/out marks to export a piece rather than the whole thing** |
 | **Reviewing footage** | **`/review.html`: a day timeline over both tiers, slow motion and slow reverse, frame stepping, a time-of-day clock — and it works on all 14 cameras** |
 | Health | `/health.html` and `config check --wire`; **14 of 14 healthy** |
 | **Clocks** | **14 of 14 within six seconds**, from three cameras 3,130-7,748 days out - `config time` |
@@ -148,7 +208,7 @@ correctly on screen.
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **424 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **465 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -156,7 +216,12 @@ would drift, and the one in the UI would be the one people believed.
 
 **Fleet state right now:**
 
-- Footage root is `V:\CamWatch`. It holds **95.2 GB across 5,134 files** spanning two day folders,
+- **Updated 2026-08-21: `V:\CamWatch` now holds 93 GB across 3,651 clips**, after two short
+  recorder runs on the new motion-first model added a day folder and the substream stopped being
+  written at all. **Seven clips have no sidecar**, from a hard kill during the config migration -
+  they play and have lost their trigger position. The paragraph below is the soak-era description
+  and its ratios no longer hold, because the continuous tier is no longer part of the bill.
+- Footage root is `V:\CamWatch`. It held **95.2 GB across 5,134 files** spanning two day folders,
   almost all of it from the twelve-hour soak — real recordings of a real property, and the raw
   material for tuning anything about detection. Clip sidecars (`*.mp4.json`) and thumbnails
   (`*.mp4.jpg`) sit beside their clips, so deleting a day folder takes all three. The file count
@@ -165,6 +230,11 @@ would drift, and the one in the UI would be the one people believed.
   oldest is one day old against a 30-day policy.
 - **`cam-25` is 24.6% of that**, on half the clips of the cameras below it — see next-step 2. It
   is the largest single lever on this site's storage and it is our own detector, not the camera's.
+- **Still true on 2026-08-21, and now it is the thing standing between the site and its own
+  interface**: the pages were driven all day through a scratch config with a scratch account
+  store, and the config moved to the real installation without the accounts. So the live web app
+  offers the first-run form and nothing else. One command or one form fixes it, and it is the
+  site's decision rather than one to make on its behalf.
 - **No accounts exist yet**, so `C:\ProgramData\CamWatch\users.json` does not exist and the web
   app runs open on loopback — which is the deliberate first-run state. It will refuse to start
   anywhere but loopback until somebody runs `users add <name> admin`. Nothing was created here on
@@ -293,7 +363,7 @@ asked for:**
    was not when this item was written.
 
 4. **~~Run it on Linux.~~ Done 2026-08-21, including a recording run.** WSL 2.7.12, Ubuntu 26.04,
-   mirrored onto `192.168.20.0/24`. **424 of 424** on both platforms, `config check` against the
+   mirrored onto `192.168.20.0/24`. **465 of 465** on both platforms, `config check` against the
    fleet, seven minutes of real recording as the service user with exact segment rotation and
    every file decoding, and `CamWatch.Web` serving from an arbitrary working directory. Nine
    failures on the first self-test run found three real defects — see "What running it found"; the
@@ -324,12 +394,21 @@ asked for:**
    `/machine.html` answers every question that stands in front of that decision, and its
    "what would happen if I bound it here" box runs the real rules against a proposed binding.
 
-7. **The backlog is down to one item that is code: recording audio.** Camera time, hardware
-   decoding and trigger counts all came off it on 2026-08-21 - the second by being disproved and
-   the third by being re-scoped to what the sidecars can honestly answer. Audio is real work and a
-   real legal exposure: off by default and per-camera opt-in, because several states are two-party
-   consent. Technically it is a second RTP track through the depacketiser and a second track in
-   `Fmp4Writer`, and G.711 itself is trivial. Its reasoning is in "The backlog".
+7. ~~**The backlog is down to one item that is code: recording audio.**~~ **Done 2026-08-21 - the
+   backlog now holds no code at all.** See "Recording audio": three codecs rather than one, off by
+   default, per camera, and verified against pcm_mulaw, pcm_alaw and aac.
+
+8. **Make the recorder survive a reboot.** It is a process somebody starts, not a service. There
+   is a panel to start and stop it and a heartbeat that says whether it is running, and none of
+   that brings it back after the machine restarts. On Linux that is `deploy/systemd/`, already
+   written and still never loaded by systemd; on Windows it wants a scheduled task with
+   `CAMWATCH_CONFIG` pinned and the built executable rather than `dotnet run` - the two rules
+   under "Paths". **This is the last thing between the current state and a system that records
+   the property without somebody remembering to start it.**
+
+9. **Create the first administrator**, whenever the site wants the pages. `users add <name> admin`,
+   or the form the web app already offers on loopback. Nothing can be done through the interface
+   until it exists, which is deliberate.
 
 **Closed on 2026-08-20, and each has its own section below.** Listed so a fresh session does not
 re-raise them: retention proven to delete (`retention --drill`, which found a dry run that
@@ -344,7 +423,7 @@ cameras — **hardware accelerated decoding**, closed by being disproved, and **
 re-scoped to what the sidecars can honestly answer. **And the Linux port, 2026-08-21** — built,
 run, and recording, with only the systemd units left unexercised.
 
-**Thirteen of those found a fault while being built**, and each is written up next to the feature
+**Twenty-two of those found a fault while being built**, and each is written up next to the feature
 that exposed it. They are worth reading together, because they are one habit rather than thirteen
 accidents — every one was found by *using* the thing rather than by reading it, and most were
 invisible from the writing side. **The last two are the argument for the whole habit**: nothing
@@ -367,6 +446,14 @@ question is what found both:
 | writing a systemd unit | the web app serving 404 for every page when started from another directory |
 | running the self-test on Linux | **a new certificate, and a new fingerprint, on every start-up** |
 | the same run, one check further down | two ways every camera's clock would have been written wrong |
+| opening the wall after a change | `[hidden]` not hiding - fourteen good pictures captioned "no picture" |
+| drawing the archive the next hour | the same fault on a second page, captioning loaded thumbnails "no preview" |
+| a screenshot with no menu in it | a shared script cached for hours, leaving every page with no navigation |
+| signing in as an actual viewer | the wall telling every viewer the whole site was not recording |
+| reading the tail of a verification run | a counter given a second meaning, reporting a healthy site as short of disk |
+| turning the substream off | the liveness signal it had been silently providing |
+| adding audio to a Dahua | a second DESCRIBE after SETUP, which cost that camera every clip |
+| editing a file with a perl one-liner | **my own edit double-encoding five characters, and the check I ran to be sure passing anyway** |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -516,9 +603,10 @@ the fourteen cameras. That last one is the only place a transcode could be justi
 decision rather than a detail. Pairs with the legal hold: the export is what gets handed over, the
 hold is what stops the original expiring.
 
-**Record audio. The last item on this list that is code, and it was surveyed on 2026-08-21 before
-being started — which changed its shape considerably.** The case as it stood is below; what the
-fleet actually offers is underneath it, and it is not what this paragraph assumed.
+~~**Record audio.**~~ **Done 2026-08-21 - see "Recording audio".** The survey below was right
+about everything and the build confirmed it: three codecs rather than one, three cameras with no
+track at all, and cam-23 declaring a rate the standard contradicts. **The backlog is now empty of
+code.** What follows is the case as it stood.
 
 **Record audio.** The Dahua units already return fully populated G.711 `AudioEncoderConfiguration`,
 so audio is live on them whether or not it is recorded. **Off by default and per-camera opt-in** -
@@ -1053,6 +1141,13 @@ Keep it that way where practical.
 
 ### The two-tier recording model
 
+**Superseded 2026-08-21 - see "The recording model changed" at the top.** The substream is now
+watched for motion and not kept unless a camera is switched to keep it, so the "safety net" half
+of what follows describes a tier that is off by default. Everything about *how* the tiers work is
+still exactly right, and the table below is still what happens when a site turns the net back on.
+Kept because the argument for the net is the argument somebody will want when they discover what
+motion-only recording misses.
+
 Settled 2026-08-19, and it is the shape of the whole recorder:
 
 | | Substream tier | Main-stream tier |
@@ -1147,6 +1242,8 @@ dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <co
 | Event log | `C:\ProgramData\CamWatch\events.jsonl` | beside the config, not under the footage root - the root moving is one of the things it records. Bounded at 4 MB plus one rollover |
 | Clock readings | `C:\ProgramData\CamWatch\clocks.jsonl` | beside the config too. Every reading any command has taken of a camera's clock, so footage can be placed against the clock that camera had *then*. Written by `config check` and the health page; 2 MB plus one rollover |
 | Decode verdict | `C:\ProgramData\CamWatch\decode.json` | which decoder review uses on this host and the timings behind it. Absent means software, which is also the right default. `machine --decode` prints it |
+| Recorder heartbeat | `C:\ProgramData\CamWatch\recorder.json` | written every 10s while `run` is going, removed on a clean stop, stale after 60s. **Present means a recorder is running**; it is a liveness signal and not a lock |
+| Stop request | `C:\ProgramData\CamWatch\recorder.stop` | put down to ask the recorder to shut down cleanly, cleared when it does or when one starts |
 | Footage root | `V:\CamWatch` | `storage.root`; change on the settings page or with `config set storage.root <path>` |
 | Motion clips | `{root}\{camera id}\{yyyy-MM-dd}\*.mp4` | kept `storage.retentionDays` (30) |
 | Continuous | `{root}\{camera id}\{yyyy-MM-dd}\continuous\cont-*.mp4` | kept `storage.continuousRetentionDays` (14) |
@@ -2174,7 +2271,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **424 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **465 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -2193,7 +2290,9 @@ dotnet run -- config time [cam|all] [--apply]  read every camera's clock; point 
 dotnet run -- config time <cam> --history      every reading ever taken of it  [--at <moment>]
 
 Recording
-dotnet run -- run [cam...] [--for secs]    record the fleet: motion clips + continuous substream
+dotnet run -- run [cam...] [--for secs]    record the fleet: motion clips, and the substream
+                                           watched for motion. Writes a heartbeat beside the
+                                           config; stops cleanly on a 'recorder.stop' file
 dotnet run -- retention [--apply]          what the retention policy would delete
 dotnet run -- retention --drill [days]     run the policy against a backdated tree and watch it work
 dotnet run -- clips [cam] [--days n]       browse the clip archive, newest first
@@ -2223,9 +2322,13 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    424 checks + pre-roll accuracy table
-dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP, the RTP clock
-                                            and every media section the camera offered
+dotnet run -- selftest                    465 checks + pre-roll accuracy table
+dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
+                                            pull live video, depacketise, report GOP, the RTP clock
+                                            and every media section the camera offered. --audio
+                                            also pulls the audio track and checks that samples
+                                            divided by the declared rate match the RTP clock,
+                                            which is the one number that catches a misread payload
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
 dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from one camera
 ```
@@ -2535,7 +2638,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 424 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 465 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -2599,6 +2702,76 @@ contains; and `wwwroot/zoom.js` is wheel-to-zoom and drag-to-pan over a picture,
 wall's expanded viewer and the review page so the same wheel does the same thing in both — and so
 the *consequence* can differ, which is the point: on the wall it pulls the main stream, on review
 it says which tier has the detail.
+
+## Finding a moment in the archive, and taking a piece of it
+
+Built 2026-08-21, from three asks against `/clips.html`. Dates and a camera dropdown were already
+there; what was not is any way to say *when in the day*, any way to recognise a camera by sight,
+and any way to take less than a whole clip.
+
+**Time of day, filtered in the store rather than in the page.** `ClipIndex.Query` takes a window
+and applies it per day, so 22:00 to 06:00 over a fortnight is fourteen nights. It has to live
+there for one reason: the listing is capped, so a page filtering afterwards would be filtering
+what survived the cap - and on this archive a single noisy night fills 200 clips before the
+interesting one is anywhere near the response.
+
+Two decisions inside it, both wrong the other way:
+
+- **A clip matches if it was RUNNING in the window, not if it started there.** Motion merges here,
+  so clips reach ten minutes. Measured against the real archive, 22:00-06:00 lets through exactly
+  four clips that began at 21:5x - and they are cam-25's and cam-45's ten-minute merges, precisely
+  the ones a start-time test would hide. It is also the same test `Export.Plan` applies, and the
+  two agreeing is what stops a clip being listed and not exportable.
+- **Both midnight cases are one case.** The window can wrap and the clip can cross it, so rather
+  than a truth table the window is tested anchored on the day before, the clip's own day, and the
+  day after.
+
+**A face per camera**, from `ClipIndex.Poster` - the newest clip, two directory listings, no
+sidecar read. Deliberately not a live snapshot: this is the archive rather than a monitor, and
+drawing a filter strip should not put fourteen requests on a fleet that is also recording. Past
+twenty cameras it falls back to the dropdown, because beyond that the strip is taller than the
+listing it filters and scanning forty faces is slower than typing.
+
+**In and out marks on the clip player**, `I` and `O`, drawn on the shared scale by dimming what is
+outside the selection. The export already understood a window - it is what the review page sends -
+and the player was the only surface with no way to name one, so taking a minute out of a
+ten-minute merged clip meant exporting ten and trimming it somewhere else, where whatever came
+back would have no manifest and no provenance while looking exactly like the real thing.
+
+Verified on cam-26: 60s marked out of a 3m06s clip produced 27.3 MB against the whole clip's
+74.3 MB, starting 0.24s early - the keyframe at or before the mark, which the dialog now says.
+
+## One navigation, and the hidden attribute that did not hide
+
+Two page-wide faults, reported as "the menu moves around and the wall says no picture over
+fourteen good pictures".
+
+**The navigation was written seven times and had drifted into three shapes**: ghost buttons among
+the filter controls on the wall and archive, plain unstyled buttons on review, and text links up
+in the eyebrow on health, log, machine and settings - so it changed appearance *and* moved to a
+different part of the page depending on where you came from. Worse, every page listed every page
+except itself, so the remaining items slid one place along; and review had simply **lost its
+Settings link**, which nobody had noticed because there was no single list for it to be missing
+from.
+
+One list in `session.js` now, and all seven hand-written navs deleted - every page in that commit
+is a pure deletion. **The current page is shown and marked rather than omitted**, which is what
+actually stops things moving: measured afterwards, the seven items sit at the same x positions on
+six pages whose content widths are 1600, 1600, 1600, 1100, 1100 and 940.
+
+**And `[hidden]` did not hide.** A class setting its own `display` beats the UA stylesheet's
+`[hidden]{display:none}`, so an element the script had correctly marked hidden stayed on screen.
+The wall captioned fourteen working pictures "no picture / retrying", and the archive captioned
+loaded thumbnails "no preview" - the same fault on a second page, which is the argument for
+guarding the absence rather than listing the offenders. `[hidden]{display:none !important}` is on
+all eight pages now instead of two.
+
+**Static assets now revalidate.** `UseStaticFiles` sends an ETag and no `Cache-Control` at all,
+leaving the browser to guess - roughly a tenth of the file's age. With the navigation living in
+one shared script and the pages no longer carrying their own, a browser holding yesterday's copy
+of that file rendered **every page with no menu at all**. `no-cache, must-revalidate` now: the
+ETag makes the answer a 304 with no body, measured at 0 bytes, and the whole site is twelve files
+and 296 KB on a LAN.
 
 ## Network notes
 
@@ -4923,7 +5096,7 @@ camera passwords arrive.
 **8. ~~Then run it.~~ Done 2026-08-21, and it is the item that paid for the other seven.** WSL was
 installed at the site's request, the host was rebooted, and Ubuntu 26.04 came up mirrored onto the
 camera VLAN - see "Where the Linux box came from". **The self-test failed nine checks on its first
-run there**, from three real defects; all three are fixed and it is **424 of 424 on both
+run there**, from three real defects; all three are fixed and it is **465 of 465 on both
 platforms**, including the three checks that had never executed anywhere. What is left of this item
 is a recording run, which is a measurement rather than a question - see "What running it found".
 
@@ -5023,7 +5196,7 @@ and Berlin's `CET-1CEST,M3.5.0/2,M10.5.0/3`.
 
 ### And then it worked, against the real fleet
 
-**424 of 424 on both platforms**, including the three checks that had never executed on any
+**465 of 465 on both platforms**, including the three checks that had never executed on any
 machine: mode 0600, the `/usr/` path rule, and the plaintext-password refusal.
 
 `config check` was run from the VM against the **four Reolinks**, which is the whole fleet minus
@@ -5520,6 +5693,140 @@ footage, and it names every process and every established connection on it.
 
 Flat handles, flat threads, flat connections — the same shape the soak reported over twelve hours,
 now visible in thirty seconds and without a harness.
+
+## Recording audio
+
+Built 2026-08-21, the last item of code on the backlog. `AudioDepacketiser.cs`, a second track in
+`Fmp4Writer`, a per-camera opt-in, and a line on the settings page saying what it means.
+
+**The backlog said G.711 is trivial and carries no codec-licensing question, which is true of ten
+cameras and false of four.** Surveyed on the wire rather than from ONVIF, because several of these
+cameras return a fully populated `AudioEncoderConfiguration` and send no audio media section at
+all. What each camera offers is now stored in `camwatch.json` as `audio`, read at `config add` and
+`config rescan`: **eleven of fourteen offer audio on their record stream**, and `.21`, `.27` and
+`.45` offer none, so the settings page can say "this would record silence" before somebody ticks a
+box.
+
+| | |
+|---|---|
+| G.711, both laws | ten cameras. The payload is the samples; a packet is an access unit |
+| AAC under MPEG4-GENERIC | the four Reolinks. RFC 3640, and a different problem entirely |
+
+**AAC needs the AU headers**: a 16-bit length **in bits**, then headers whose field widths come
+from the fmtp line, then the units back to back, several per packet. `sizelength` is 13 in the
+common case and is not guessable - read it wrongly and every unit boundary in the packet shifts.
+
+### cam-23 declares a rate the standard says is something else
+
+It advertises RTP payload type 0, which RFC 3551 fixes as PCMU at **8000 Hz**, and then says
+`PCMU/16000` in its rtpmap. Its access units are **640 bytes** against cam-17's 320 for the same
+40 ms - exactly double, which is what 16 kHz looks like.
+
+A reader following the standard rather than the camera records that camera at half speed with
+every other number still looking right. The rtpmap wins, and it is the same rule this fleet has
+now paid for five times: **what the camera says it is about to send beats what a table says it
+must be.** Pinned by the self-test from that camera's own SDP shape.
+
+### What the file has to get right, all of it silent when wrong
+
+- **The audio mdhd timescale is the sampling rate**, not the video timescale. At 90000 an 8 kHz
+  track plays eleven times too fast and the file looks entirely normal.
+- **Both `trex` boxes are required.** A track with trafs and no trex is the audio version of
+  omitting `mvex`: the file opens, the video plays, the sound is ignored.
+- **Two trafs share one `mdat`**, so the second data_offset is the first plus however many bytes
+  of video went in front. Wrong, and the audio track reads video bytes as sound.
+- **`esds` writes its descriptor lengths as variable-length integers**, as the spec asks. Every
+  AAC config on this fleet fits in one byte, so a fixed byte would be correct here and wrong on
+  the first camera that sends a longer one.
+
+**Audio reaches back with the pre-roll.** A clip whose pictures start ten seconds before the
+trigger and whose sound starts at the trigger is a clip where somebody speaks and the words land
+under the wrong footage. Where the two buffers do not begin together - and they never quite do,
+because the video pre-roll snaps to a keyframe - the audio track simply starts later, through
+`tfdt`. Nothing is invented and no silence is fabricated.
+
+### Verified on three codecs
+
+| Camera | File | Video | Audio |
+|---|---|---|---|
+| cam-17 | hevc 4096x1944 + **pcm_mulaw** 8000 | 109.708s | 109.760s |
+| cam-24 | hevc 2688x1520 + **pcm_alaw** 8000 | 89.814s | 89.805s |
+| cam-20 | h264 3072x1728 + **aac** 16000 | 48.211s | 48.933s |
+
+cam-17 decodes with **zero errors**. The check that catches the worst failure is the level: mean
+**-25.9 dB** with a peak of **-1.7 dB**. Video bytes read as mu-law would sit near 0 dB and flat -
+that is a room with sound in it, not a track pointed at the wrong offset.
+
+### And it broke a camera, which is why it was run
+
+Finding the audio track meant a second `DESCRIBE` - **after `SETUP`**. Dahua enforces the RTSP
+state machine and answers `455 Method Not Valid in This State`, then again after every reconnect:
+cam-24 recorded **nothing at all**, five restarts, no clips. The D80A and the Reolinks do not
+enforce it, so the fault was invisible on two of the three cameras it had been tested against and
+total on the third. Described once and kept, now.
+
+**The SSRC lock also had to become per channel.** One source per connection was right while a
+session carried one track; a second track means two entirely legitimate sources on one socket, so
+a single lock would have dropped every packet of whichever arrived second - and which one that was
+would depend on timing. Verified by measuring video with and without audio on cam-24: 119 frames,
+8.0 fps, GOP 2.00s, identical to the decimal both ways.
+
+### Off, and with no site default
+
+Per camera, defaulting to false, and **deliberately not routed through the site-defaults mechanism
+every other override uses**. Several states are two-party consent: a camera over a lobby desk and a
+camera over a car park are not the same decision, and a site default is exactly how one decision
+gets made once and inherited fourteen times. The settings page says that next to the box.
+
+## Controlling the recorder
+
+Built 2026-08-21. `RecorderControl.cs`, two admin endpoints, and a panel at the top of
+`/machine.html`. Until this there was no way to start or stop the recorder except a console on the
+NVR, which is the gap behind "how do I know it is running". Knowing is the REC / watching /
+not-recording indicator; controlling is here.
+
+**Stopping is a request, not a kill.** The recorder holds open clips - up to ten minutes of one,
+because motion merges - and writes each sidecar when the clip closes. Terminate it and the footage
+survives, because fragmented MP4 is playable when truncated, but the index entry saying when the
+trigger fired is never written. **Measured twice on the same day**: a hard kill left **7 clips with
+no index entry**; the graceful stop, asked for while 6 were open, left **none**.
+
+`recorder.stop` beside the config, checked every second, cleared when a recorder starts - so a stop
+left behind by a previous run cannot shut down the next one the instant it comes up, which would be
+indistinguishable from a recorder that refuses to start.
+
+**Starting is a detached process, deliberately not a child.** A recorder spawned as a child of the
+web app dies when the web app restarts, and the web app is the thing somebody restarts to change a
+port. It refuses when one is already running: two recorders on one fleet is two RTSP sessions per
+camera per tier, two sets of clips in one directory and two heartbeats overwriting each other, and
+nothing about the result would look obviously wrong.
+
+**On the machine page rather than the wall**, because the wall is for watching and a Stop button
+beside fourteen live pictures is one somebody eventually presses while looking at something else.
+Both actions are logged.
+
+## The one I did to myself, and why the check did not catch it
+
+Worth its own section because it is the sharpest instance in this file of a check passing for the
+wrong reason, and the mistake was mine rather than a camera's.
+
+Editing `index.html` with `perl -0pi -e` and a `\x{2014}` escape put perl into character semantics
+for the whole file, so every byte it wrote back was re-encoded and existing UTF-8 went round the
+loop a second time. `C2 B7` became `C3 82 C2 B7`, and the status line that read `·` started reading
+`Â·`. Five characters, in one file, unnoticed for two commits.
+
+Perl said so, in four words - **"Wide character in print"** - and it is the only sign there is.
+
+**The check I ran to be safe was `iconv -f UTF-8 -t UTF-8`, and it came back clean.** Double-encoded
+UTF-8 *is* valid UTF-8; it just says different characters. A validity check cannot see a mojibake
+bug, and I took it as proof of something it does not test. That is the same shape as every finding
+in the table above, applied to my own tooling.
+
+Repaired by undoing exactly one encoding layer, and verified by **counting characters against the
+last good commit** rather than by looking at it: 7 middle dots and 3 multiplication signs, matching
+the file before it broke, plus the one em dash the edit meant to add.
+
+Use the raw bytes - `\xe2\x80\x94` - in a byte-mode perl substitution, or pass `-CSD`. Not `\x{}`.
 
 ## Operational cautions
 
