@@ -39,6 +39,11 @@
   }
 
   *{box-sizing:border-box}
+  /* Several things here set their own display (.offline is flex, tiles are block), which beats the
+     UA stylesheet's [hidden] and leaves them on screen with the attribute correctly set. This is
+     what makes hidden mean hidden - the tile overlay read "no picture / retrying..." over fourteen
+     perfectly good live pictures until it was added. Same rule, same reason, as login.html. */
+  [hidden]{display:none !important}
   body{margin:0;background:var(--ground);color:var(--ink);
        font-family:"IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;font-size:.95rem;line-height:1.5;
        -webkit-font-smoothing:antialiased}
@@ -73,7 +78,6 @@
         font:inherit;color:inherit;text-align:left}
   .tile img,.tile video{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .25s}
   .tile img.on,.tile video.on{opacity:1}
-  .tile img[hidden],.tile video[hidden]{display:none}
   .tile:hover{border-color:var(--confirmed)}
 
   .cap{position:absolute;left:0;right:0;bottom:0;padding:.45rem .6rem;
@@ -106,7 +110,6 @@
             display:flex;flex-direction:column}
   .expanded .pic{position:relative;background:#000;line-height:0}
   .expanded img,.expanded video{max-width:92vw;max-height:80vh;display:block;object-fit:contain;background:#000}
-  .expanded img[hidden],.expanded video[hidden]{display:none}
   .zoomtag{position:absolute;right:.6rem;top:.6rem;font-family:"IBM Plex Mono",monospace;
            font-size:.7rem;line-height:1.4;padding:.15rem .45rem;border-radius:4px;
            background:rgba(0,0,0,.72);color:#fff;pointer-events:none;display:flex;gap:.5rem}
