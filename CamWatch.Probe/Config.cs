@@ -175,8 +175,19 @@ public sealed record RecordingOverrides
 
 public sealed record StorageOptions
 {
-    /// <summary>Clips land in <c>{Root}/{camera id}/{yyyy-MM-dd}/</c>.</summary>
-    public string Root { get; init; } = OperatingSystem.IsWindows() ? @"C:\CamWatch\clips" : "./clips";
+    /// <summary>
+    /// Clips land in <c>{Root}/{camera id}/{yyyy-MM-dd}/</c>.
+    ///
+    /// The default off Windows is absolute on purpose. It was <c>./clips</c>, which is fine for
+    /// somebody standing in a source tree and wrong for a systemd unit - that runs with
+    /// whatever working directory the manager hands it, so a relative root writes footage
+    /// wherever the service happened to start, and retention then sweeps a tree nobody meant to
+    /// create. It is deliberately not under the config directory either: <c>/etc</c> is for
+    /// configuration, and this is several terabytes of video.
+    /// </summary>
+    public string Root { get; init; } = OperatingSystem.IsWindows()
+        ? @"C:\CamWatch\clips"
+        : "/var/lib/camwatch/footage";
 
     /// <summary>
     /// How long motion clips are kept. Deliberate, not generous: holding 90 days when the
@@ -384,8 +395,8 @@ public sealed record CamWatchConfig
     /// <summary>
     /// Where the config lives, in the order the answers are trusted:
     /// an explicit <c>CAMWATCH_CONFIG</c>, then a <c>camwatch.json</c> beside the working
-    /// directory (how development works), then the installed location under ProgramData
-    /// (how a deployed NVR works).
+    /// directory (how development works), then <see cref="InstalledPath"/> - ProgramData on
+    /// Windows, <c>/etc/camwatch</c> elsewhere (how a deployed NVR works).
     /// </summary>
     public static string ResolvePath()
     {
@@ -398,9 +409,25 @@ public sealed record CamWatchConfig
         return InstalledPath;
     }
 
-    public static string InstalledPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "CamWatch", "camwatch.json");
+    /// <summary>
+    /// Where a deployed install keeps its config, per platform.
+    ///
+    /// Not <see cref="Environment.SpecialFolder.CommonApplicationData"/> off Windows: that
+    /// resolves to <c>/usr/share</c>, which is root-only, so the installed path would be one a
+    /// service user cannot write - and the first thing it could not write is its own camera
+    /// list. <c>/etc/camwatch</c> is the conventional answer and is what a systemd unit's
+    /// <c>ReadWritePaths</c> would name.
+    ///
+    /// Everything that follows the config - accounts, the web certificate, the event log, the
+    /// clock history, the decode verdict - resolves *beside* this file rather than carrying a
+    /// platform rule of its own. That invariant is what makes <c>CAMWATCH_CONFIG</c> aim a
+    /// whole scratch site rather than only the camera list, and it is worth keeping.
+    /// </summary>
+    public static string InstalledPath => OperatingSystem.IsWindows()
+        ? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "CamWatch", "camwatch.json")
+        : "/etc/camwatch/camwatch.json";
 
     public static bool Exists() => File.Exists(ResolvePath());
 

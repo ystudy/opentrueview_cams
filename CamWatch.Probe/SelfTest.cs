@@ -110,6 +110,7 @@ public static class SelfTest
         TheWebAppWillNotGoOnTheNetworkWithoutAccounts();
         APasswordIsNotPutOnTheNetworkInTheClear();
         ASecretFileIsRestrictedOnEveryPlatform();
+        TheInstalledPathsAreWritableAndSeparate();
         APreviewMustNotBeWrongInTheReassuringDirection();
         ALinkToACameraNeverCarriesItsCredential();
         ACameraSaysWhichCameraItIs();
@@ -120,6 +121,7 @@ public static class SelfTest
 
         AHealthyFleetDoesNotLookLikeALeak();
         CpuIsARateAndTheFirstSampleHasNothingToRateAgainst();
+        TheHostsOwnNumbersAreReadPerPlatform();
 
         Console.WriteLine("\n== The event log ==\n");
 
@@ -783,20 +785,63 @@ public static class SelfTest
         Check("the built-in fallback applies where there is neither", options.MergeWindow == TimeSpan.FromSeconds(20));
     }
 
+    /// <summary>
+    /// Runs something that reports through a <c>warn</c> callback and says whether it said
+    /// anything - optionally, anything containing <paramref name="containing"/>. The remedy in a
+    /// refusal is the useful half of it, so it is worth pinning that the refusal carries one.
+    /// </summary>
+    private static bool Warned(Action<Action<string>> act, string containing)
+    {
+        var said = new List<string>();
+        act(said.Add);
+        return said.Any(w => w.Contains(containing, StringComparison.OrdinalIgnoreCase));
+    }
+
     private static void SecretsRoundTrip()
     {
         const string password = "n0t-the-real-one!";
 
+        // Null off Windows, where there is no DPAPI and storing it would mean plaintext. That is
+        // the refusal, and the rest of this check is about the platform that can encrypt.
         var protectedSecret = Secret.Protect(password);
-        Check("a password survives protect/reveal", protectedSecret.Reveal() == password,
-            protectedSecret.Enc);
 
-        Check("the plaintext is not sitting in the stored value",
-            !protectedSecret.Value.Contains(password, StringComparison.Ordinal)
-            || protectedSecret.Enc == "plain");
+        if (OperatingSystem.IsWindows())
+        {
+            Check("a password survives protect/reveal", protectedSecret?.Reveal() == password,
+                protectedSecret?.Enc);
 
-        Check("Describe never leaks the password",
-            !protectedSecret.Describe().Contains(password, StringComparison.Ordinal));
+            Check("the plaintext is not sitting in the stored value",
+                protectedSecret is not null
+                && (!protectedSecret.Value.Contains(password, StringComparison.Ordinal)
+                    || protectedSecret.Enc == "plain"));
+
+            Check("Describe never leaks the password",
+                protectedSecret is not null
+                && !protectedSecret.Describe().Contains(password, StringComparison.Ordinal));
+        }
+        else
+        {
+            // The whole point of the 2026-08-21 change: off Windows this used to return a
+            // plaintext secret with a warning that both callers folded into a notes list.
+            Check("without DPAPI a password is refused rather than written in the clear",
+                protectedSecret is null);
+
+            Check("and it says so, naming the environment-variable remedy", Warned(
+                w => Secret.Protect(password, warn: w),
+                "environment variable"));
+
+            var asked = Secret.Protect(password, allowPlaintext: true);
+            Check("unless somebody says they mean it", asked?.Reveal() == password, asked?.Enc);
+        }
+
+        // An empty password is a real value on this fleet - the four Reolinks have none - and
+        // there is nothing in it to protect, so it is never refused on any platform. Refusing it
+        // would be four cameras that cannot be configured at all.
+        var empty = Secret.Protect("");
+        Check("an empty password is stored rather than refused, on every platform",
+            empty is { Enc: "plain", Value: "" });
+
+        Check("and it is not warned about either", !Warned(w => Secret.Protect("", warn: w), ""));
 
         Environment.SetEnvironmentVariable("CAMWATCH_SELFTEST_SECRET", password);
         Check("an environment reference resolves",
@@ -1440,6 +1485,71 @@ public static class SelfTest
         finally
         {
             try { File.Delete(path); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Where an install puts its config and its footage, checked on whatever this is running on.
+    ///
+    /// These are two constants and they are two on purpose. Off Windows the obvious answers are
+    /// both wrong in ways that only appear after deployment: <c>CommonApplicationData</c> is
+    /// <c>/usr/share</c>, which a service user cannot write, and the footage root was
+    /// <c>./clips</c>, which for a systemd unit is wherever the manager happened to start it.
+    /// Neither fails at build time and neither fails on the developer's machine.
+    /// </summary>
+    private static void TheInstalledPathsAreWritableAndSeparate()
+    {
+        var config = CamWatchConfig.InstalledPath;
+        var footage = new StorageOptions().Root;
+
+        // A relative default is a different directory per invocation, which for the footage root
+        // means retention sweeping a tree nobody meant to create.
+        Check("the installed config path is absolute", Path.IsPathFullyQualified(config), config);
+        Check("and so is the default footage root", Path.IsPathFullyQualified(footage), footage);
+
+        // /usr/share is root-only, so an install there cannot write its own camera list.
+        if (!OperatingSystem.IsWindows())
+        {
+            Check("off Windows the config is not under /usr",
+                !config.StartsWith("/usr/", StringComparison.Ordinal), config);
+
+            Check("and the footage root is not either",
+                !footage.StartsWith("/usr/", StringComparison.Ordinal), footage);
+        }
+
+        // Several terabytes of video does not belong in a configuration directory - and the
+        // reason these are separate constants rather than one root with two subfolders.
+        var configDir = Path.GetDirectoryName(config)!;
+        Check("footage does not land inside the config directory",
+            !footage.StartsWith(configDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(footage.TrimEnd(Path.DirectorySeparatorChar),
+                              configDir.TrimEnd(Path.DirectorySeparatorChar),
+                              StringComparison.OrdinalIgnoreCase),
+            $"{footage} vs {configDir}");
+
+        // Everything else this site keeps is defined as "beside the config", which is what lets
+        // CAMWATCH_CONFIG aim a whole scratch site. A second platform rule anywhere breaks it.
+        var scratch = Path.Combine(Path.GetTempPath(), "camwatch-paths-" + Guid.NewGuid().ToString("N"));
+        var previous = Environment.GetEnvironmentVariable("CAMWATCH_CONFIG");
+
+        try
+        {
+            Environment.SetEnvironmentVariable("CAMWATCH_CONFIG", Path.Combine(scratch, "camwatch.json"));
+
+            Check("accounts follow the config wherever it is pointed",
+                Path.GetDirectoryName(Users.ResolvePath()) == scratch, Users.ResolvePath());
+            Check("so does the event log",
+                Path.GetDirectoryName(EventLog.ResolvePath()) == scratch, EventLog.ResolvePath());
+            Check("so does the clock history",
+                Path.GetDirectoryName(ClockHistory.ResolvePath()) == scratch, ClockHistory.ResolvePath());
+            Check("so does the decode verdict",
+                Path.GetDirectoryName(DecodeBench.ResolvePath()) == scratch, DecodeBench.ResolvePath());
+            Check("so does the web certificate",
+                Path.GetDirectoryName(WebCertificate.ResolvePath()) == scratch, WebCertificate.ResolvePath());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CAMWATCH_CONFIG", previous);
         }
     }
 
@@ -2645,6 +2755,65 @@ public static class SelfTest
 
         Check("memory is read off the machine rather than off the heap",
             first.Memory.TotalBytes > 0 && first.Memory.AvailableBytes < first.Memory.TotalBytes);
+    }
+
+    /// <summary>
+    /// The two rows of the machine panel that have a different source per platform, driven from
+    /// data rather than from the host - so the Linux answers are checked on a machine that is
+    /// not one. Both were "unknown" or plainly wrong off Windows until 2026-08-21.
+    /// </summary>
+    private static void TheHostsOwnNumbersAreReadPerPlatform()
+    {
+        // A real /proc/meminfo, abbreviated. The interesting line is MemAvailable: MemFree on a
+        // box that has been up a while is nearly nothing because the page cache holds the rest,
+        // so a panel reading it would warn about memory on every healthy NVR.
+        var meminfo = MachineSampler.ParseMemInfo(
+        [
+            "MemTotal:       65787208 kB",
+            "MemFree:          391284 kB",
+            "MemAvailable:   52117440 kB",
+            "Buffers:         1042132 kB",
+            "SwapTotal:       8388604 kB"
+        ]);
+
+        Check("/proc/meminfo gives the size of the machine",
+            meminfo.TotalBytes == 65787208L * 1024, $"{meminfo.TotalBytes}");
+
+        Check("and what a process could actually get, not what is unused",
+            meminfo.AvailableBytes == 52117440L * 1024, $"{meminfo.AvailableBytes}");
+
+        // Older kernels have no MemAvailable at all. Unknown is the honest answer: substituting
+        // MemFree understates it by the whole page cache.
+        var old = MachineSampler.ParseMemInfo(["MemTotal:       65787208 kB", "MemFree:  391284 kB"]);
+        Check("a kernel too old to report it says unknown rather than guessing",
+            old.TotalBytes == 0 && old.AvailableBytes == 0);
+
+        // Which volume the footage is on. Path.GetPathRoot answers "/" for everything on Linux,
+        // so the panel marked the root filesystem however the footage volume was mounted.
+        string[] mounts = ["/", "/boot", "/var", "/var/lib/camwatch"];
+
+        Check("the longest mount that contains the footage wins",
+            MachineSampler.MountFor("/var/lib/camwatch/footage", mounts) == "/var/lib/camwatch",
+            MachineSampler.MountFor("/var/lib/camwatch/footage", mounts));
+
+        Check("and not the root filesystem, which contains everything",
+            MachineSampler.MountFor("/srv/footage", mounts) == "/",
+            MachineSampler.MountFor("/srv/footage", mounts));
+
+        // /var must not claim /variable-data. StartsWith alone would.
+        Check("a mount point is a whole path component, not a prefix",
+            MachineSampler.MountFor("/variable-data/footage", mounts) == "/",
+            MachineSampler.MountFor("/variable-data/footage", mounts));
+
+        Check("a mount point is itself", MachineSampler.MountFor("/var", mounts) == "/var");
+
+        Check("nothing matching is null rather than the first thing tried",
+            MachineSampler.MountFor(@"\\nas\share\footage", ["/", "/var"]) is null);
+
+        // The same code answers the Windows case, which is why there is no drive-letter parsing
+        // anywhere: a drive root ends in a separator and is therefore its own boundary.
+        Check("a Windows drive root works through the same rule",
+            MachineSampler.MountFor(@"V:\CamWatch", [@"C:\", @"V:\", @"W:\"]) == @"V:\");
     }
 
     // ------------------------------------------------------------------ the event log

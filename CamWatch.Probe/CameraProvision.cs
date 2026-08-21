@@ -38,7 +38,7 @@ public static class CameraProvision
     public static async Task<ProvisionResult> AddAsync(
         CamWatchConfig config, string host, string user, string pass,
         string? id = null, string? name = null, bool machineScope = false,
-        CancellationToken ct = default)
+        bool allowPlaintext = false, CancellationToken ct = default)
     {
         var notes = new List<string>();
 
@@ -70,6 +70,23 @@ public static class CameraProvision
 
         var existing = config.Find(host);
 
+        // Keep the stored secret when re-probing an existing camera and no new password was
+        // typed - re-encrypting an unchanged password gains nothing and would lose an env-var
+        // reference the installer set up deliberately.
+        var reusing = existing is not null && existing.Password.Reveal() == pass;
+        var password = reusing
+            ? existing!.Password
+            : Secret.Protect(pass, machineScope, w => notes.Add(w), allowPlaintext);
+
+        // A refusal, not a note. Adding the camera anyway would put its password in the clear in
+        // camwatch.json under a "warning" in a list beside nine encoder findings, which is how a
+        // silent downgrade happens. Nothing is written; the remedy names itself.
+        if (password is null)
+            return new ProvisionResult(null, false, notes)
+            {
+                Failure = "its password could not be stored safely on this host"
+            };
+
         var cam = new CameraConfig
         {
             Id = id ?? existing?.Id ?? MakeId(config, host, vendor, existing),
@@ -84,12 +101,7 @@ public static class CameraProvision
             Mac = mac ?? existing?.Mac,
             Username = user,
 
-            // Keep the stored secret when re-probing an existing camera and no new password was
-            // typed - re-encrypting an unchanged password gains nothing and would lose an env-var
-            // reference the installer set up deliberately.
-            Password = existing is not null && existing.Password.Reveal() == pass
-                ? existing.Password
-                : Secret.Protect(pass, machineScope, w => notes.Add(w)),
+            Password = password,
 
             Record = ProfilePicker.ToRef(choice.Record),
             View = choice.View is null ? null : ProfilePicker.ToRef(choice.View),

@@ -169,6 +169,8 @@ public sealed class MachineSampler
             }
         }
 
+        var volumes = StorageTarget.Volumes();
+
         return new MachineSample(
             now,
             Environment.MachineName,
@@ -180,8 +182,8 @@ public sealed class MachineSampler
             ffmpegCount,
             ffmpegCpu,
             Connections(config),
-            StorageTarget.Volumes(),
-            FootageVolume(config));
+            volumes,
+            FootageVolume(config, volumes));
     }
 
     private static IEnumerable<Process> Snapshot()
@@ -284,10 +286,66 @@ public sealed class MachineSampler
             remote.Length - attributed);
     }
 
-    private static string? FootageVolume(CamWatchConfig? config)
+    /// <summary>
+    /// Which of the volumes on this host the footage is actually being written to - the one the
+    /// panel marks <c>&lt;- footage</c>.
+    ///
+    /// It was <see cref="Path.GetPathRoot"/>, which is the drive letter on Windows and <c>/</c>
+    /// for everything on Linux - so on Linux the marker would sit against the root filesystem
+    /// however the footage volume was mounted, which is exactly backwards on the one host shape
+    /// where footage is certain to be on a mount of its own.
+    ///
+    /// The longest mount point that contains the path is the right answer on both, and it needs
+    /// no drive-letter parsing: on Windows the candidates are drive roots, so it reduces to the
+    /// same answer it always gave. Longest wins because <c>/</c> is a prefix of everything.
+    /// </summary>
+    internal static string? FootageVolume(CamWatchConfig? config, List<VolumeInfo> volumes)
     {
-        try { return config is null ? null : Path.GetPathRoot(Path.GetFullPath(config.Storage.Root)); }
+        if (config is null) return null;
+
+        try
+        {
+            var root = Path.GetFullPath(config.Storage.Root);
+
+            // No match at all - a UNC share, or a volume DriveInfo declined to enumerate. Fall
+            // back to what this used to answer rather than marking nothing.
+            return MountFor(root, volumes.Select(v => v.Name)) ?? Path.GetPathRoot(root);
+        }
         catch { return null; }
+    }
+
+    /// <summary>
+    /// The longest of <paramref name="mountPoints"/> that contains <paramref name="fullPath"/>,
+    /// or null. Split out from <see cref="FootageVolume"/> so it can be checked against
+    /// Linux-shaped paths on a host that has none.
+    /// </summary>
+    internal static string? MountFor(string fullPath, IEnumerable<string> mountPoints) =>
+        mountPoints
+            .Where(m => Contains(m, fullPath))
+            .OrderByDescending(m => m.Length)
+            .FirstOrDefault();
+
+    /// <summary>
+    /// Whether a mount point contains a path. The boundary is checked rather than left to
+    /// <c>StartsWith</c>, or <c>/var</c> would claim <c>/variable</c> - and both separators are
+    /// accepted, so this answers the same way whichever platform's paths it is handed.
+    /// </summary>
+    private static bool Contains(string mount, string path)
+    {
+        if (mount.Length == 0) return false;
+
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        // A mount point that already ends in a separator - every Windows drive root, and "/" -
+        // is its own boundary.
+        var last = mount[^1];
+        if (last is '/' or '\\') return path.StartsWith(mount, comparison);
+
+        return path.Equals(mount, comparison)
+               || path.StartsWith(mount + '/', comparison)
+               || path.StartsWith(mount + '\\', comparison);
     }
 
     // ------------------------------------------------------------------ physical memory
@@ -299,26 +357,77 @@ public sealed class MachineSampler
     /// <see cref="Secret"/> reaches DPAPI that way: it is about twenty lines and it holds the
     /// zero-NuGet line. There is no managed API for available physical memory - the GC's own
     /// figures describe the heap and the process, not the box.</para>
+    ///
+    /// <para>Off Windows the same two numbers come out of <c>/proc/meminfo</c>, which needs no
+    /// P/Invoke at all. <c>MemAvailable</c> rather than <c>MemFree</c>: free memory on a Linux
+    /// box that has been up a while is close to zero because the page cache has taken the rest,
+    /// and reporting that as "39 MB free" on a machine with 60 GB of reclaimable cache would be
+    /// a panel that cries wolf on every healthy NVR.</para>
     /// </summary>
     private static MemorySample PhysicalMemory()
     {
-        if (OperatingSystem.IsWindows())
+        try
         {
-            try
+            if (OperatingSystem.IsWindows())
             {
                 var status = new MemoryStatusEx { dwLength = (uint)Marshal.SizeOf<MemoryStatusEx>() };
 
                 if (GlobalMemoryStatusEx(ref status))
                     return new MemorySample((long)status.ullTotalPhys, (long)status.ullAvailPhys);
             }
-            catch
+            else if (File.Exists("/proc/meminfo"))
             {
-                // Reported as unknown below rather than thrown: a machine panel that will not
-                // render because one row is unavailable is worse than one missing a row.
+                return ParseMemInfo(File.ReadAllLines("/proc/meminfo"));
             }
+        }
+        catch
+        {
+            // Reported as unknown below rather than thrown: a machine panel that will not
+            // render because one row is unavailable is worse than one missing a row.
         }
 
         return new MemorySample(0, 0);
+    }
+
+    /// <summary>
+    /// The two lines worth having out of <c>/proc/meminfo</c>. Separated from the file read so
+    /// the self-test can hand it a real body on a host that has no such file.
+    ///
+    /// The unit is on every line and it is always <c>kB</c> in practice, but it is read rather
+    /// than assumed - a value taken as kB when it was bytes would report a 64 GB machine as
+    /// having 64 TB, and nothing downstream would object.
+    /// </summary>
+    internal static MemorySample ParseMemInfo(IEnumerable<string> lines)
+    {
+        long total = 0, available = 0;
+
+        foreach (var line in lines)
+        {
+            var colon = line.IndexOf(':');
+            if (colon < 0) continue;
+
+            var key = line[..colon];
+            if (key is not ("MemTotal" or "MemAvailable")) continue;
+
+            var parts = line[(colon + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0 || !long.TryParse(parts[0], out var value)) continue;
+
+            var scale = parts.Length > 1 ? parts[1].ToLowerInvariant() switch
+            {
+                "kb" => 1024L,
+                "mb" => 1024L * 1024,
+                "gb" => 1024L * 1024 * 1024,
+                _ => 1L
+            } : 1L;
+
+            if (key == "MemTotal") total = value * scale;
+            else available = value * scale;
+        }
+
+        // MemAvailable arrived in Linux 3.14. On anything older there is no honest answer to
+        // "how much could a process actually get", so the row reads unknown rather than
+        // substituting MemFree, which understates it by the whole page cache.
+        return total > 0 && available > 0 ? new MemorySample(total, available) : new MemorySample(0, 0);
     }
 
     [StructLayout(LayoutKind.Sequential)]

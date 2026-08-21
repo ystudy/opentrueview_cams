@@ -57,6 +57,9 @@ public static class ConfigCommands
           config set <key> <value>              site setting, e.g. storage.retentionDays 45
           config set <camera> <key> <value>     per-camera setting, e.g. gate preRoll 15
           config passwd <camera> [pass]         re-enter a camera's password  [--machine]
+                                                --env VAR names an environment variable to read it
+                                                from, which is how to hold a password off Windows
+                                                where there is no DPAPI  [--plaintext to mean it]
           config enable|disable <camera>        take a camera in or out of service
           config order <camera> <n>             move a camera in the running order the pages use
           config remove <camera>                forget a camera
@@ -216,11 +219,17 @@ public static class ConfigCommands
         // would eventually pick a different record profile than this does, and that failure
         // surfaces months later as a camera that recorded the wrong stream.
         var result = await CameraProvision.AddAsync(
-            config, host, user, pass, flags.Value("id"), flags.Value("name"), flags.Has("machine"), ct);
+            config, host, user, pass, flags.Value("id"), flags.Value("name"), flags.Has("machine"),
+            flags.Has("plaintext"), ct);
 
         if (result.Camera is not { } cam)
         {
             Console.WriteLine($"   {result.Failure} - not added");
+
+            // The notes carry the remedy when the failure is a refused password, and they used to
+            // be printed only on the success path - so the one failure that names its own fix was
+            // the one that reported nothing but a sentence.
+            foreach (var note in result.Notes) Console.WriteLine($"   {note}");
             return null;
         }
 
@@ -471,14 +480,35 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         var cam = config.Find(which);
         if (cam is null) return NotFound(config, which);
 
-        // The empty-password case is real: the four Reolinks ship with admin and no password,
-        // and an empty CAM_PASS env var reads back as unset on Windows, so it has to be
-        // possible to say "empty" by pressing Enter and mean it.
-        var pass = given ?? Credentials.PromptMasked($"New password for {cam.Display} (Enter for none): ");
+        Secret? secret;
 
-        var secret = flags.Has("env")
-            ? Secret.FromEnv(flags.Value("env")!)
-            : Secret.Protect(pass, flags.Has("machine"), w => Console.WriteLine($"warning: {w}"));
+        if (flags.Has("env"))
+        {
+            // No prompt on this path: --env stores the *name* of a variable, so asking for the
+            // password and then discarding it is a masked prompt that teaches the operator their
+            // typing mattered when it did not. This is the documented way to hold a password off
+            // Windows, so it is the path that has to be pleasant.
+            secret = Secret.FromEnv(flags.Value("env")!);
+        }
+        else
+        {
+            // The empty-password case is real: the four Reolinks ship with admin and no password,
+            // and an empty CAM_PASS env var reads back as unset on Windows, so it has to be
+            // possible to say "empty" by pressing Enter and mean it.
+            var pass = given ?? Credentials.PromptMasked($"New password for {cam.Display} (Enter for none): ");
+
+            // Null means it would have had to be written in the clear and nobody said so. Nothing
+            // is saved in that case: the config keeps whatever it had, which is the direction that
+            // can be undone.
+            secret = Secret.Protect(pass, flags.Has("machine"),
+                w => Console.WriteLine($"warning: {w}"), flags.Has("plaintext"));
+
+            if (secret is null)
+            {
+                Console.Error.WriteLine($"\nERROR: {cam.Id}'s password was not changed.");
+                return 1;
+            }
+        }
 
         Replace(config, cam with { Password = secret });
         config.Save();

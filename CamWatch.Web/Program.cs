@@ -890,11 +890,15 @@ app.MapPost("/api/cameras/{id}/password", (string id, PasswordUpdate update, Htt
     var warnings = new List<string>();
 
     // An empty password is a real value on this fleet, not a missing one: the four Reolinks
-    // genuinely have none. So it is stored as an empty plain secret rather than refused, which
-    // is the same distinction Secret draws.
-    var secret = update.Password.Length == 0
-        ? Secret.Plain("")
-        : Secret.Protect(update.Password, update.MachineScope, warnings.Add);
+    // genuinely have none, and Secret keeps that distinction so no caller has to remember it.
+    //
+    // Null means the password could only have been written in the clear - no DPAPI, and nothing
+    // in this request saying that was intended. It is refused rather than saved with a warning
+    // attached, because a page that returns 200 with a warning has already written the file.
+    var secret = Secret.Protect(update.Password, update.MachineScope, warnings.Add);
+
+    if (secret is null)
+        return Results.BadRequest(new { errors = warnings.ToArray() });
 
     var i = config.Cameras.FindIndex(c => c.Id == cam.Id);
     config.Cameras[i] = cam with { Password = secret };

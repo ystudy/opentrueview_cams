@@ -35,18 +35,51 @@ public sealed record Secret
     public static Secret FromEnv(string variable) => new() { Enc = "env", Value = variable };
 
     /// <summary>
-    /// Encrypts for storage, falling back to plaintext when DPAPI is unavailable.
+    /// Encrypts for storage, and <b>refuses</b> rather than quietly writing a password in the
+    /// clear. Returns null when it had to refuse; the reason goes to <paramref name="warn"/>.
     ///
-    /// The fallback is deliberately loud rather than silent: a password that quietly stopped
-    /// being encrypted is worse than one that was never claimed to be.
+    /// This used to fall back to plaintext with a warning, which was right on Windows where
+    /// the fallback is a rare DPAPI failure and wrong off it where the fallback is *every
+    /// install*: DPAPI is Windows-only, so a Linux site would write a camwatch.json full of
+    /// plaintext camera passwords - which is the exact thing this class exists to prevent -
+    /// while both callers suppressed the warning into a notes list nobody reads.
+    ///
+    /// A refusal rather than a warning for the same reason the web app refuses plain HTTP off
+    /// loopback, and the export refuses to splice a gap: the remedy is cheap, and a password
+    /// that has been written in the clear cannot be un-written. It is already in a file that
+    /// gets copied between machines and pasted into support tickets.
+    ///
+    /// Two ways past it, and the first is the one to reach for:
+    /// <list type="bullet">
+    /// <item><c>env</c> - <c>config passwd &lt;cam&gt; --env VAR</c>, with the variable supplied
+    ///       by systemd's <c>EnvironmentFile</c> or a secrets manager. Already supported, and
+    ///       the documented answer off Windows.</item>
+    /// <item><paramref name="allowPlaintext"/> - somebody saying they mean it.</item>
+    /// </list>
     /// </summary>
-    public static Secret Protect(string value, bool machineScope = false, Action<string>? warn = null)
+    public static Secret? Protect(
+        string value, bool machineScope = false, Action<string>? warn = null, bool allowPlaintext = false)
     {
+        // An empty password is a real value on this fleet and not a missing one - the four
+        // Reolinks genuinely have none - and there is nothing in it to protect. It is stored in
+        // the clear on every platform, without a refusal and without a warning, because "" leaks
+        // nothing. That distinction lives here rather than in each caller.
+        if (value.Length == 0) return Plain("");
+
         if (!OperatingSystem.IsWindows())
         {
-            warn?.Invoke("DPAPI is Windows-only, so this password is stored in the clear. " +
-                         "Use an environment variable reference instead if that matters here.");
-            return Plain(value);
+            if (allowPlaintext)
+            {
+                warn?.Invoke("stored in the clear: DPAPI is Windows-only and plaintext was asked for.");
+                return Plain(value);
+            }
+
+            warn?.Invoke(
+                "DPAPI is Windows-only, so this password could only be stored in the clear, in a " +
+                "file that gets copied between machines. Point it at an environment variable " +
+                "instead - 'config passwd <camera> --env CAM_PASS_FRONT', supplied by systemd's " +
+                "EnvironmentFile or a secrets manager - or pass --plaintext to mean it.");
+            return null;
         }
 
         try
@@ -60,8 +93,18 @@ public sealed record Secret
         }
         catch (Exception ex)
         {
-            warn?.Invoke($"DPAPI encryption failed ({ex.Message}); storing in the clear.");
-            return Plain(value);
+            // Rare here, and treated the same way: one rule, which is that plaintext is never
+            // chosen on somebody's behalf.
+            if (allowPlaintext)
+            {
+                warn?.Invoke($"DPAPI encryption failed ({ex.Message}); stored in the clear, as asked.");
+                return Plain(value);
+            }
+
+            warn?.Invoke($"DPAPI encryption failed ({ex.Message}), so this password could only be " +
+                         "stored in the clear. Use --env to name an environment variable instead, " +
+                         "or --plaintext to mean it.");
+            return null;
         }
     }
 
