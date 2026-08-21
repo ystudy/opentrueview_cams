@@ -1,0 +1,62 @@
+[Unit]
+Description=CamWatch web - the live wall, the archive and the review timeline
+Documentation=file:/opt/camwatch/CLAUDE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=camwatch
+Group=camwatch
+
+# Same reasoning as the recorder, and it matters more here: this app edits where footage is
+# written and lists the camera inventory, so a service pointed at the wrong config by a stray file
+# would be showing and changing a fleet nobody meant it to.
+Environment=CAMWATCH_CONFIG=/etc/camwatch/camwatch.json
+WorkingDirectory=/var/lib/camwatch
+
+# The wall polls snapshots and the review page renders frames, both through ffmpeg. Nothing here
+# needs a camera password of its own - it reads them the same way the recorder does.
+EnvironmentFile=-/etc/camwatch/camera-passwords.env
+
+# HTTPS, not HTTP, and the certificate makes itself the first time this starts. Off loopback the
+# app *refuses* to serve plain HTTP - the password and the session cookie would cross the property
+# network in the clear, and that cannot be un-crossed - so this is not a preference, it is the
+# only binding that will start.
+#
+# Before trusting the browser's warning, read the fingerprint at the console:
+#     /opt/camwatch/CamWatch.Probe cert
+# and compare it there, never in the browser being served the page.
+#
+# 0.0.0.0 also requires that an administrator account exists. Create the first one from this
+# machine before enabling this unit:
+#     /opt/camwatch/CamWatch.Probe users add <name> admin
+ExecStart=/opt/camwatch/CamWatch.Web --urls https://0.0.0.0:5443
+
+# Binding 443 instead would need this, and nothing else here does - which is why it is commented
+# out rather than granted. A capability the process does not use is one more thing to lose.
+# AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+Restart=always
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=20s
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+# /etc/camwatch is read-write and not read-only, and it has to be: the accounts file, the event
+# log, the clock history and the web certificate all live beside the config and are all written
+# by this process.
+ReadWritePaths=/etc/camwatch /var/lib/camwatch
+
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

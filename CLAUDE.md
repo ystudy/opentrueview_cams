@@ -22,13 +22,20 @@ camera's own web UI**, **the running order the wall shows**, **where the storage
 camera's MAC address**, and — 2026-08-21 — **camera time on the footage**, **hardware accelerated
 decoding** and **trigger counts**. Each has its own section below.
 
-**The site asked on 2026-08-21 for this to run on Linux, and that is now next-step 4 — the biggest
-buildable item on the list and where a fresh session should start.** It already *builds* there:
-both projects publish for `linux-x64` with zero warnings, every Windows call is guarded, and there
-is no drive-letter parsing anywhere. What is left is a list of small platform-specific answers, in
-order, in **"Running it on Linux"**. Merely asking the question found a real defect — off Windows,
-`SecureFile` protected nothing and both callers suppressed the warning — so treat the remaining
-unknowns as unknowns.
+**Linux was asked for on 2026-08-21 and is now built, all seven items of it — but it has still
+never been run there, and that is the whole of what is left.** Default paths, camera passwords,
+`/proc/meminfo`, the firewall row, the NTP advice, the footage-volume marker and four systemd
+units in [`deploy/systemd/`](deploy/systemd/README.md). Both projects publish for `linux-x64` with
+zero warnings, every Windows call is guarded, there is no drive-letter parsing anywhere, and
+**three self-test checks now exist that have never executed on any machine** because they only run
+off Windows.
+
+**So next-step 4 is one step: run `selftest`, then `config check`, on a box on
+`192.168.20.0/24`.** Nothing else can settle it. The detail is in **"Running it on Linux"**, and
+its "What it cost to answer" table is the argument for having done the port at all — three of the
+seven items found a real defect, and **none of the three was Linux-specific**. The sharpest is
+that `CamWatch.Web` served 404 for every page in the site when started from any directory but its
+own, on Windows too, reported as a warning nobody reads.
 
 **The other code items are recording audio and the ONNX tier.** Everything else on the list belongs
 to the site or is a measurement.
@@ -117,7 +124,7 @@ cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subproces
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **386 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **420 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -245,19 +252,22 @@ asked for:**
    **Power-cycle the three Reolinks first**, or the run measures the repair rather than the fleet.
    And `machine --watch` is now the sampler, so the run needs no throwaway harness this time.
 
-4. **Make it run on Linux — asked for 2026-08-21, and the largest buildable item on this list.**
-   It already *builds*: both projects publish for `linux-x64` with zero warnings, every Windows
-   call is guarded, and there is no drive-letter parsing anywhere. What is left is a list of small
-   platform-specific answers, ordered in "Running it on Linux" below — **default paths first,
-   because a wrong one is an install that cannot write its own config**, then camera passwords,
-   which are the only thing that gets *worse* there because DPAPI is Windows-only and the fallback
-   is plaintext. Then `/proc/meminfo`, a firewall probe, a systemd unit, and the NTP advice.
+4. **Run it on Linux. Every item of the port is built; none of it has executed there.** Default
+   paths, the password refusal, `/proc/meminfo`, the firewall dialects, the NTP advice, the
+   footage-volume marker and four systemd units — all done 2026-08-21, all still hypothetical.
+   Both projects publish for `linux-x64` with zero warnings, and **three self-test checks exist
+   that have never run on any machine** because they only execute off Windows: the 0600 file mode,
+   the `/usr/` path rule, and the plaintext-password refusal.
 
-   **The step that settles it is running the self-test and then `config check` on a Linux box —
-   and that box has to be on `192.168.20.0/24`**, because the camera VLAN is isolated. A container
-   or VM here with a bridged NIC would do. Asking whether it would run there is already what found
-   the `SecureFile` defect, so the remaining unknowns are worth taking seriously rather than
-   assumed away.
+   **The step is `selftest`, then `config check`, then a recording run — on a box that is on
+   `192.168.20.0/24`**, because the camera VLAN is isolated and nothing on `.10.x` can reach it.
+   A container or VM here with a bridged NIC would do; installing WSL needs a reboot and is the
+   site's call. [`deploy/systemd/README.md`](deploy/systemd/README.md) is the install, and it says
+   in its first paragraph that none of it is verified.
+
+   Take the remaining unknowns seriously. Three of the seven items found a real defect while being
+   built and **none of the three was Linux-specific** — the last one was the web app answering 404
+   for every page in the site whenever it was started from another directory, on Windows too.
 5. **The ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence rules)
    to turn "something moved" into "a person moved". **The only large feature still outstanding.**
    `PixelMotionDetector` is the seam it plugs into and `TriggerAudit` is the pattern for deciding
@@ -296,7 +306,7 @@ that the health page had been reporting `clock ok` about the wrong number on twe
 cameras — **hardware accelerated decoding**, closed by being disproved, and **trigger counts**,
 re-scoped to what the sidecars can honestly answer.
 
-**Ten of those found a fault while being built**, and each is written up next to the feature
+**Eleven of those found a fault while being built**, and each is written up next to the feature
 that exposed it. They are worth reading together, because they are one habit rather than ten
 accidents — every one was found by *using* the thing rather than by reading it, and most were
 invisible from the writing side:
@@ -314,6 +324,7 @@ invisible from the writing side:
 | timing every decoder without counting frames | the five fastest produced no picture at all |
 | asking whether it would run on Linux | the account store and a private key unprotected there, silently |
 | summarising what cut the clips | a camera reporting motion under a topic nobody had recorded |
+| writing a systemd unit | the web app serving 404 for every page when started from another directory |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away.
@@ -1103,6 +1114,22 @@ C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe\bin\Debug\net10.0\CamWatch.
 
 Verified from three unrelated working directories. `config path` is still how to find out what a
 given invocation is really reading - run it *as the task*, once, before trusting the task.
+
+**And the web app had a third half of the same problem, found 2026-08-21 while writing the systemd
+unit.** ASP.NET Core resolves `wwwroot` against the *working directory* too, so the published app
+started from anywhere but its own folder came up, bound its port, logged *"The WebRootPath was not
+found"* at warning level, and then **answered 404 for every page in the site** - a running server
+with no site, which is a worse failure than refusing to start and which nothing about the command
+line makes look wrong. Reproduced on this host, fixed in `Program.cs` rather than in a unit file,
+and now a **refusal**: a web root that is not there stops start-up and names both paths. See
+[`deploy/systemd/`](deploy/systemd/README.md).
+
+**On Linux this is a systemd unit rather than a scheduled task**, and `deploy/systemd/` carries
+four of them - the recorder, the web app, and a `config time all --apply` service with a daily
+timer for the seven cameras on hand-set clocks. Same two rules, in unit-file form:
+`Environment=CAMWATCH_CONFIG=...` because a service gets whatever working directory the manager
+hands it, and the built executable rather than `dotnet run`. It is also where the camera passwords
+arrive, through `EnvironmentFile=`.
 
 **The footage root must move off `C:` before this runs for real** — and the host already has
 the right drives:
@@ -2085,7 +2112,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **386 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **420 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -2134,7 +2161,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    386 checks + pre-roll accuracy table
+dotnet run -- selftest                    420 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs]  pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered
 dotnet run -- record <rtsp-url> [secs] [out.mp4]   write a fragmented MP4 clip to disk
@@ -2398,6 +2425,13 @@ argv, which is world-readable in the process list.
   `Preview` runs a proposed binding through `WebExposure` rather than describing the rules a
   second time - and checks the URL is bindable first, because failing towards "it would start" is
   the one way a preview must not fail.
+- `HostFirewall.cs` - which firewall this host has, whether it is on, and the command to open one
+  port to one subnet in that firewall's dialect. Extracted out of `WebServerInfo` when `config
+  time` became a second caller, and what would have drifted between two copies is the **scoping**:
+  this host has internet egress, so a rule without a source is not a rule for the cameras, it is a
+  public service. Which tool is here is read from the filesystem, because `ufw` and `nft` live in
+  `/usr/sbin` and a check built on running them would report "no firewall" on a host that has one.
+  It never claims a port is open.
 - `Export.cs` - cutting a window or a clip out of the archive to hand to somebody, with a manifest
   written beside the file and into it. Refuses to splice across a gap unless that is acknowledged,
   cuts on the keyframe at or before the moment rather than after it, and reads its own output back
@@ -2428,7 +2462,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 386 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 420 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -2450,7 +2484,10 @@ one implementation of everything, never two:
   role may call it. It refuses to start if any API endpoint does not — see "User management" — and
   it refuses to start on plain HTTP off loopback, since `https://` in `--urls` now costs nothing
   but the four characters. Three things have to hold together before this is reachable from
-  anywhere but this machine: the binding, the accounts and the encryption.
+  anywhere but this machine: the binding, the accounts and the encryption. **And since 2026-08-21
+  it refuses to start without its own pages** - the content root comes from the executable's
+  directory rather than from the working directory, and a web root that is not there is a refusal
+  rather than ASP.NET's warning-and-404-everything.
 - `Auth.cs` — the cookie scheme, the stamp check that runs on every request, the gate in front of
   the static files, and the start-up check that no endpoint was left undecided.
 - `Sessions.cs` — signing in and out, first-run setup, changing your own password, and the
@@ -4745,68 +4782,97 @@ of having built the measurement rather than the feature.
 Nothing here is large. It is a list of small platform-specific answers, and the reason it is worth
 doing in this order is that the first two are the only ones that can lose something.
 
-**Done already, 2026-08-21:**
+**Items 1 to 7 are done, 2026-08-21. Item 8 - actually running it - is not, and it is the only
+step that settles anything.** What follows is what each turned out to be; the reasoning is in the
+commit messages and the sharpest findings are summarised under "What it cost to answer" below.
 
-- Both projects publish for `linux-x64`, zero warnings. `InvariantGlobalization` is already on,
-  which is what keeps a minimal container from needing ICU.
-- `SecureFile` hardens to **0600** off Windows instead of doing nothing, and `ReadableByOthers`
-  answers on both platforms. See above - this was the defect the question found.
+- ~~Both projects publish for `linux-x64`, zero warnings.~~ Still true, checked after every change.
+  `InvariantGlobalization` is already on, which is what keeps a minimal container from needing ICU.
+- ~~`SecureFile` hardens to **0600** off Windows instead of doing nothing.~~ Done. This was the
+  defect that merely asking the question found.
 
-**1. Default paths, and it is the one that must be got right first.** A wrong default here is an
-install that cannot write its own config, or one that writes footage into `/`. Two constants:
+**1. ~~Default paths.~~ Done.** `CamWatchConfig.InstalledPath` is **`/etc/camwatch/camwatch.json`**
+off Windows - `CommonApplicationData` resolves to `/usr/share`, which is root-only, so the
+installed path was one a service user cannot write and the first thing it could not write is its
+own camera list. `StorageOptions.Root` is **`/var/lib/camwatch/footage`**, absolute, because
+`./clips` for a systemd unit is wherever the manager happened to start it.
 
-- `CamWatchConfig.InstalledPath` - `CommonApplicationData` is `/usr/share` on Linux, which is
-  root-only. Wants **`/etc/camwatch/camwatch.json`**. Everything else follows it already -
-  `Users`, `WebCertificate`, `EventLog`, `ClockHistory` and `DecodeBench` all resolve *beside the
-  config*, which is a deliberate invariant and should stay one.
-- `StorageOptions.Root` - `./clips` off Windows today, which for a systemd unit is wherever the
-  scheduler happened to start it. Wants an absolute default: **`/var/lib/camwatch/footage`**.
+Two constants and not one, because footage does not belong under `/etc` - and the self-test now
+pins that they cannot collapse into each other, along with the five files that resolve *beside*
+the config rather than carrying a platform rule of their own. That invariant is what makes
+`CAMWATCH_CONFIG` aim a whole scratch site.
 
-Footage must not land under `/etc`. That is the whole reason these are two constants and not one.
+**2. ~~Camera passwords.~~ Done, and it went further than the note suggested.** `Secret.Protect`
+**refuses** off Windows rather than falling back to plaintext with a warning that both callers
+folded into a notes list. A refusal for the same reason the web app refuses plain HTTP off
+loopback: the remedy is cheap - `--env` already existed - and a password written into a file that
+gets copied between machines cannot be un-written. `--plaintext` is somebody saying they mean it.
 
-**2. Camera passwords, which is the only thing that gets *worse* on Linux.** DPAPI is Windows-only,
-so `Secret.Protect` falls back to plaintext with a warning - and a `camwatch.json` full of plaintext
-camera passwords is what that class exists to prevent. **The `env` encoding already exists and is
-the answer**: `config passwd <cam> --env VAR`, with the variable supplied by systemd's
-`EnvironmentFile`. What is missing is that it is a fallback nobody reads about rather than the
-documented default. Worth considering going further and **refusing** `plain` off Windows unless
-somebody asks for it explicitly, the same way the web app refuses plain HTTP off loopback: the
-remedy is cheap, and a password written in the clear cannot be un-written.
+An **empty** password is never refused on any platform, because there is nothing in it to protect
+and refusing it would be four Reolinks that cannot be configured at all.
 
-A `secret-tool`/libsecret backend is the closer equivalent of DPAPI and is a real piece of work.
-It would be a subprocess, like FFmpeg, so it holds the zero-NuGet line.
+A `secret-tool`/libsecret backend is the closer equivalent of DPAPI and is still a real piece of
+work. It would be a subprocess, like FFmpeg, so it holds the zero-NuGet line.
 
-**3. `MachineState.PhysicalMemory` from `/proc/meminfo`** - `MemTotal` and `MemAvailable`, a few
-lines, and it already reports "unknown" rather than failing so this is an improvement rather than
-a fix.
+**3. ~~`/proc/meminfo`.~~ Done.** `MemTotal` and `MemAvailable` - and `MemAvailable` rather than
+`MemFree`, which is the whole content of the item: free memory on a Linux box that has been up a
+while is nearly nothing because the page cache holds the rest, so a panel reading it would warn
+about memory on every healthy NVR. A kernel too old to have the line says unknown rather than
+substituting.
 
-**4. `WebServerInfo`'s firewall row.** `netsh` has no single equivalent - `ufw`, `firewalld` and
-bare `nftables` are three answers. **The existing design is already the right shape for that**: it
-reports whether the firewall is *running*, refuses to reason about whether one port is open, and
-hands over the command. So this is detecting which of the three is present and printing the
-matching command, still scoped to the camera subnet:
+**4. ~~The firewall row.~~ Done, as `HostFirewall`.** `netsh` has no single equivalent - `ufw`,
+`firewalld` and bare `nftables` are three answers - and **the existing design was already the
+right shape**: report whether a firewall is *running*, refuse to reason about whether one port is
+open, hand over the command. All that changed is which dialect the command is in.
 
-```
-ufw allow from 192.168.20.0/24 to any port 123 proto udp
-```
+Detected **from the filesystem rather than by running anything**, because `ufw` and `nft` live in
+`/usr/sbin`, which is not on a service user's PATH, and a check built on "does it run" would
+report *no firewall* on a host that has one - the reassuring direction, and the one this must
+never fail in. Which tool is here and whether it is on are two fields now, because they fail
+separately.
 
-**5. `config time`'s NTP advice is `w32tm`, `reg add` and `netsh`.** It is advice text rather than
-code, and wrong advice is worse than none - it wants a `chrony` / `systemd-timesyncd` equivalent
-for the "make this host answer NTP for the cameras" half.
+**5. ~~`config time`'s NTP advice.~~ Done.** chrony where it is present, with the `allow` line that
+it serves nobody without; ntpd's `restrict`; and **systemd-timesyncd named as the trap it is** - it
+is an SNTP client and cannot serve time, so a host with only timesyncd needs chrony installed
+rather than configuring.
 
-**6. The footage volume marker on `/machine.html`.** `Path.GetPathRoot` returns `/` for everything
-on Linux, so the `<- footage` tag would mark the root mount rather than the real one. Wants the
-longest matching mount point out of `DriveInfo.GetDrives()`. Cosmetic, and last for that reason.
+**6. ~~The footage volume marker.~~ Done.** The longest mount point containing the path, on both
+platforms, so there is still no drive-letter parsing anywhere - a Windows drive root ends in a
+separator and is therefore its own boundary, and `/var` does not claim `/variable-data`.
 
-**7. A systemd unit, replacing the scheduled-task section under "Paths".** It is also where the
-password environment variables from item 2 arrive, so the two want writing together.
+**7. ~~A systemd unit.~~ Done - four of them, in [`deploy/systemd/`](deploy/systemd/README.md).**
+The recorder, the web app on HTTPS, and `config time all --apply` with a daily timer for the seven
+cameras on hand-set clocks. `Environment=CAMWATCH_CONFIG=` is pinned in every one, because a
+service gets whatever working directory the manager hands it. `EnvironmentFile=` is where item 2's
+camera passwords arrive.
 
-**8. Then run it, which is the only step that settles anything.** In order: `selftest` first - 386
-checks, and the 0600 one only executes there - then `config check` against the fleet, then a
-recording run. **That needs a machine on `192.168.20.0/24`**, because the camera VLAN is isolated
-and nothing on `.10.x` can reach it; a container or VM on this host with a bridged NIC would do,
-or a second box on the camera network. Installing WSL here would need a reboot and is the site's
-call, not a build's.
+**8. Then run it, which is the only step that settles anything.** In order: `selftest` first - **420
+checks**, and three of them (the 0600 mode, the `/usr/` path rule, and the plaintext refusal) only
+execute off Windows and have therefore never run anywhere - then `config check` against the fleet,
+then a recording run. **That needs a machine on `192.168.20.0/24`**, because the camera VLAN is
+isolated and nothing on `.10.x` can reach it; a container or VM on this host with a bridged NIC
+would do, or a second box on the camera network. Installing WSL here would need a reboot and is
+the site's call, not a build's.
+
+### What it cost to answer, so far
+
+Three items found a real defect while being built, and none of them is Linux-specific - which is
+the pattern this file has recorded eleven times already and is the argument for doing the port at
+all:
+
+| Found by | What it was |
+|---|---|
+| asking whether it would run on Linux | the account store and a private key unprotected there, silently |
+| making the password refusal a failure | `config add` printing the one failure that names its own remedy as a bare sentence, because notes were only printed on the success path |
+| writing the systemd unit | **`CamWatch.Web` serves 404 for every page when started from any other directory** |
+
+The third is the sharpest and it is a Windows bug too. ASP.NET Core resolves `wwwroot` against the
+*working directory*; the published app started from an unrelated folder comes up, binds its port,
+logs *"The WebRootPath was not found"* at warning level, and answers nothing. Reproduced on this
+host. It is now a **refusal** that names both paths, and the content root is taken from the
+executable's own directory - but only when that directory has a `wwwroot`, because overriding it
+unconditionally fixes the deployment and breaks `dotnet run`, which the first attempt did.
+
 
 **One thing that is a note rather than a task: case sensitivity.** Linux filesystems are
 case-sensitive and several id comparisons are `OrdinalIgnoreCase`. It is safe as written, and worth

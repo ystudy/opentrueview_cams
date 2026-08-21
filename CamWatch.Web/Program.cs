@@ -31,8 +31,30 @@ var insecureHttp =
     args.Contains("--insecure-http", StringComparer.OrdinalIgnoreCase) ||
     Environment.GetEnvironmentVariable("CAMWATCH_INSECURE_HTTP") is "1" or "true";
 
-var builder = WebApplication.CreateBuilder(
-    args.Where(a => !a.Equals("--insecure-http", StringComparison.OrdinalIgnoreCase)).ToArray());
+// Where the pages are served from, and it has to be said explicitly for a deployed install.
+//
+// ASP.NET Core resolves wwwroot against the *working directory*, which for a service is whatever
+// the manager handed it. Found while writing the systemd unit and reproduced on this host by
+// running the published app from an unrelated folder: it comes up, binds its port, logs "The
+// WebRootPath was not found" at warning level, and then answers 404 for every page in the site.
+// A server that starts and serves nothing is a much worse failure than one that refuses to start,
+// and nothing about the command line that produced it looks wrong. The same trap is in the
+// Windows scheduled-task advice, for the same reason.
+//
+// Fixed here rather than with a WorkingDirectory= line in a unit file, because that is a rule
+// somebody writing their own unit would not know to keep.
+//
+// **Only when this executable's own directory has a wwwroot**, which distinguishes the two
+// layouts rather than assuming one: a published install has wwwroot beside the binary, and
+// `dotnet run` has it in the project directory while the binary sits in bin/Debug. Overriding
+// unconditionally fixes the deployment and breaks development, which the first attempt did.
+var appDirectory = AppContext.BaseDirectory;
+
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args.Where(a => !a.Equals("--insecure-http", StringComparison.OrdinalIgnoreCase)).ToArray(),
+    ContentRootPath = Directory.Exists(Path.Combine(appDirectory, "wwwroot")) ? appDirectory : null
+});
 
 // Loopback unless someone deliberately overrides it with --urls.
 var listenOn = (builder.Configuration["urls"] ?? "http://127.0.0.1:5087")
@@ -85,6 +107,26 @@ builder.Services.AddSingleton<CamWatch.Web.MachineMonitor>();
 builder.Services.AddCamWatchAuth();
 
 var app = builder.Build();
+
+// Refuse to start without the pages, rather than serving 404 for every one of them.
+//
+// ASP.NET Core's own answer to a missing wwwroot is a warning in the log and a server that comes
+// up and answers nothing - which reads, from outside, as an app that is running fine and a site
+// that is broken. Nobody watching a service start sees that warning. The content root above is
+// what makes this correct in a deployed layout; this is the check that says so if it ever is not,
+// and it catches every other way of getting there too - a bad WorkingDirectory in somebody's own
+// unit file, an install that copied the binaries and not wwwroot.
+if (!Directory.Exists(app.Environment.WebRootPath ?? ""))
+{
+    Console.Error.WriteLine(
+        "\nCamWatch.Web refuses to start: the pages are not where it is looking for them.\n\n" +
+        $"  looked in   {app.Environment.WebRootPath ?? "(nowhere - no web root resolved)"}\n" +
+        $"  running as  {Environment.ProcessPath ?? AppContext.BaseDirectory}\n\n" +
+        "  Without this it would start, listen, and answer 404 for every page in the site.\n" +
+        "  Either wwwroot was not copied alongside the binaries, or the app was started with a\n" +
+        "  working directory that is neither.\n");
+    return 1;
+}
 
 // Refuse to be reachable from the network with nothing in front of us. Checked here rather than
 // left to a deployment note, because "it worked when I added --urls" is not a signal that anyone
