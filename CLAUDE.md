@@ -318,6 +318,13 @@ asked for:**
    189 GB/day, more than the post-roll cut and more than any retention change. See "Storage usage,
    graphed" in the backlog.
 
+   **Corrected 2026-08-21, and the suggested threshold is now known to be wrong in both
+   directions.** Looking at *where* in the frame the changes fall says the cause is a palm tree in
+   the bottom-right corner, and 0.9% neither stops it nor is safe: in a windy minute the palm
+   alone still triggers ~55% of frames at that setting, while 0.9% is already above a distant
+   person at 0.33%. **What `.25` needs is a detection zone, which does not exist yet.** See
+   "What cam-20 and cam-25 are actually triggering on".
+
    The other two, and there is now a choice about how. `.26` fires its own detector on
    changes CamWatch's cannot see at all - 35 clips an hour of nothing - so its sensitivity wants
    lowering in its own web UI. `.23` is watching a parking-deck light dim every 231 seconds, and
@@ -454,6 +461,7 @@ question is what found both:
 | turning the substream off | the liveness signal it had been silently providing |
 | adding audio to a Dahua | a second DESCRIBE after SETUP, which cost that camera every clip |
 | editing a file with a perl one-liner | **my own edit double-encoding five characters, and the check I ran to be sure passing anyway** |
+| asking *where* in the frame, not how much | **the threshold this file recommends for `.25` cannot work at any setting** |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -2205,6 +2213,124 @@ reaching back before the trigger through `PreRollBuffer`.
 That is the first evidence of a camera on this fleet producing a motion clip without any
 camera-side detection at all, which was the whole point — and it means the Reolinks are no
 longer a quarter of the fleet recording nothing.
+
+## What cam-20 and cam-25 are actually triggering on
+
+Measured 2026-08-21, against the live cameras rather than against the archive, because the
+previous answer was inferred from clip counts and turned out to be about the wrong thing.
+
+**The question was why those two fire every few seconds.** Both are Reolinks pinned to
+`motionMode pixel`, so it is entirely CamWatch's own differencer, and every sidecar on both says
+`pixel`. What nothing had asked before is **where in the frame** the changed pixels are, and that
+single question answers it for both cameras and overturns the remedy this file had recorded.
+
+### The first attempt measured the wrong picture
+
+`motion --file` over a cam-20 clip scores **0.00% to 0.21%, would trigger 0 frames** — on a clip
+its own detector cut. That is not a contradiction, it is a category error: **the clips are main
+stream and the detector only ever sees the substream.** `motion --file` is the right instrument
+for "would this threshold have caught the thing we missed" and the wrong one for "why did this
+camera trigger", and nothing in the tool says so.
+
+### Where the change is, at the detector's own 160x90
+
+Folding the changed pixels into a coarse grid over 45-75 seconds of live substream:
+
+| | cam-20 | cam-25 |
+|---|---|---|
+| shape over time | flat 0.00%, then discrete rise-and-fall bursts | **sustained 1.5-3.5%, never returns to zero** |
+| median frame score | 0.03% | 1.01% |
+| where the change is | **38% in the top strip**, y under 15 | **85% in the bottom-right corner** |
+| what is there | the road and forecourt **beyond the boundary fence** | **a palm tree in the near foreground** |
+| bursts per minute | 12 | continuous |
+
+Two different causes, and neither is what the notes assumed.
+
+**cam-25 is a palm.** Fine-toothed fronds a few metres from the lens, filling about a seventh of
+the frame against plain tarmac and sky — every frond edge is high contrast and they move in any
+breeze. It is the worst possible subject for frame differencing.
+
+**cam-20 is other people's traffic.** Its recurring triggers are almost entirely in the top strip:
+of the eight largest changes, six put **79-126 changed pixels in the top strip and 0-3 in the whole
+rest of the picture.** That is vehicles moving on the road behind the fence.
+
+**The detector is not broken, and cam-20 proves it.** The one large event in 75 seconds scored
+**25.63%, with 3,621 of its changed pixels outside the top strip** — a car pulling out of a bay on
+the property. Real events look nothing like the background ones; they are thirty times bigger and
+in a different place.
+
+### It is not the 64 kbps substream, which was the obvious suspect
+
+A starved encoder churning on high-detail foliage would look identical from the score alone, and
+the remedy would be bitrate rather than geometry. So the main stream was captured **at the same
+moment** as the substream and scaled to the same 160x90 — same scene, 64x the bitrate:
+
+| cam-25, same 40 seconds | mean | median | frames over 0.25% | bottom-right share |
+|---|---|---|---|---|
+| substream, 64 kbps | 1.03% | 1.01% | 96% | 85% |
+| main stream, 4096 kbps | **1.05%** | **1.00%** | **92%** | **85%** |
+
+Indistinguishable. **The palm is genuinely moving**, and raising the substream bitrate would buy
+nothing.
+
+### The threshold cannot fix either camera, and for cam-25 it is not a trade at all
+
+This is the correction. The notes recommended `config set cam-25 motionThreshold 0.009` and priced
+it at about a quarter of 189 GB/day. Swept against the camera's own footage, with a person at
+**0.33% distant and 1.22% close** for reference:
+
+| threshold | cam-25 whole frame | cam-25 with the palm excluded |
+|---|---|---|
+| 0.25% (today) | 96% of frames | 42% |
+| 0.50% | 84% | **5%** |
+| **0.90% (the suggestion)** | **~55%** | 0% |
+| 1.50% | 19% | 0% |
+| 2.50% | 1% | 0% |
+
+**0.9% does not stop the palm** — in a windy minute it still triggers over half of all frames — and
+it is **already above a distant person**. Silencing the palm by threshold alone needs about 2.5%,
+which is double a close-up person: the camera would stop detecting people entirely. The palm
+outscores the subject, so there is no threshold that separates them. cam-20 is the same shape, more
+mildly: its background traffic peaks at 0.90%, so the threshold that quiets it also blinds the
+camera to anyone but a close subject.
+
+**Excluding the region costs nothing in sensitivity**, because the excluded region is not where
+subjects appear:
+
+| | bursts in the sample | with the region excluded |
+|---|---|---|
+| cam-25 (palm, 14% of frame) | 40 | **9** |
+| cam-20 (background road, 17% of frame) | 15 | **3** |
+
+### So the fix is a detection zone, and there isn't one
+
+`motionThreshold` is the only knob — there is **no zone support anywhere in the codebase**, and
+`.23` was already recorded as wanting one. That makes three cameras, and this is the first time the
+missing feature has been priced: on these two it is worth roughly a 4-5x cut in triggers **with no
+loss of detection**, against a threshold change that cannot achieve it at any setting.
+
+Until it exists, the honest options are per camera and both are the site's:
+
+- **cam-25** — move or cut back the palm, or accept the storage. A threshold change is not
+  available here, and this file should stop implying it is.
+- **cam-20** — nothing on the property is at fault; it is watching a public road. A zone is the
+  only clean answer, and its threshold has more headroom than `.25`'s in the meantime.
+
+**And the general lesson is the one this project keeps relearning, one layer further in:** a
+detector reports *how much* changed, and every remedy in this file so far has been aimed at that
+number. *Where* it changed was measurable all along, from data already in flight, and it is the
+half that says what to do about it.
+
+### One thing worth knowing before anybody repeats this
+
+Pulling cam-20's substream with plain `ffmpeg -t 75 -vf fps=4` produces **a zero-byte file**. Its
+RTP clock is stopped — the documented fault on `.20`, `.31` and `.32` — so every packet carries the
+same timestamp, `-t` never elapses and `fps` emits nothing. It needs
+`-use_wallclock_as_timestamps 1`, which is the same substitution `RtpClockRepair` makes internally
+and the reason `motion cam-20` works while raw FFmpeg does not. A second capture, killed mid-write,
+also left an MP4 with no `moov` atom and nothing could read it — which is exactly why the recorder
+writes fragmented MP4 and a useful reminder of what the plain container costs.
+
 
 ## Blue Iris is the incumbent, and it is running right now
 
