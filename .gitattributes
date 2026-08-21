@@ -1,0 +1,12 @@
+# systemd will not tolerate CRLF, and this repo is worked on from Windows.
+#
+# A unit file with carriage returns gives ExecStart= a path ending in \r, and systemd's complaint
+# about it names a binary that looks correct on screen. Development here has core.autocrlf on, so
+# a fresh checkout on this machine would produce exactly that - and anyone copying these files
+# straight off the Windows box rather than cloning on the target would carry it across.
+#
+# Pinned to LF in the working copy as well as in the repository, so what is on disk here is what
+# systemd would read.
+*.service text eol=lf
+*.timer   text eol=lf
+deploy/** text eol=lf
