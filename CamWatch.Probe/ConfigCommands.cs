@@ -846,22 +846,12 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
             if (answer is null && apply)
             {
-                Console.Error.WriteLine("""
-
-                    Refusing to point cameras at a time server that is not answering. On Windows
-                    client SKUs the NTP server provider ships disabled and there is no inbound
-                    UDP/123 rule, so both need setting - from an elevated prompt:
-
-                      reg add HKLM\SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\NtpServer /v Enabled /t REG_DWORD /d 1 /f
-                      reg add HKLM\SYSTEM\CurrentControlSet\Services\W32Time\Config /v AnnounceFlags /t REG_DWORD /d 5 /f
-                      net stop w32time && net start w32time
-                      netsh advfirewall firewall add rule name="NTP for cameras" dir=in action=allow protocol=UDP localport=123 remoteip=192.168.20.0/24
-
-                    Scope the firewall rule to the camera subnet. This host has working internet
-                    egress, so an unscoped UDP/123 allow turns it into a public NTP reflector.
-
-                    Pass --server <host> to use a different time source.
-                    """);
+                Console.Error.WriteLine(
+                    "\nRefusing to point cameras at a time server that is not answering.\n\n" +
+                    NtpServerAdvice() + "\n\n" +
+                    "Scope the firewall rule to the camera subnet. This host has working internet\n" +
+                    "egress, so an unscoped UDP/123 allow turns it into a public NTP reflector.\n\n" +
+                    "Pass --server <host> to use a different time source.");
                 return 1;
             }
         }
@@ -1381,6 +1371,70 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         var pixelsPerSecond = (double)p.Width * p.Height * p.Fps;
         var bitsPerPixel = p.Codec?.Contains("265") == true ? 0.06 : 0.10;
         return pixelsPerSecond * bitsPerPixel / 1e6;
+    }
+
+    /// <summary>
+    /// How to make <i>this host</i> answer NTP for the cameras, in the dialect of whatever is
+    /// installed on it.
+    ///
+    /// <para>This is advice text rather than code, and wrong advice is worse than none - which is
+    /// why it was worth rewriting for the Linux port rather than leaving `w32tm`, `reg add` and
+    /// `netsh` printed on every platform. Somebody following instructions for the wrong operating
+    /// system ends up with cameras still years out and no idea why.</para>
+    ///
+    /// <para><b>The trap on Linux is systemd-timesyncd</b>, which every modern distribution has
+    /// running and which looks exactly like the answer. It is an SNTP <i>client</i> and cannot
+    /// serve time to anything - so a host with only timesyncd needs chrony installed, and being
+    /// told to "check timesyncd" would be an afternoon lost to a daemon that was never going to
+    /// answer. Chrony also serves nothing until an <c>allow</c> line names a subnet, which is the
+    /// same shape as the Windows provider shipping disabled.</para>
+    /// </summary>
+    internal static string NtpServerAdvice()
+    {
+        var firewall = HostFirewall.AllowCommand(123, "udp", name: "NTP for cameras");
+
+        if (OperatingSystem.IsWindows())
+            return """
+                   On Windows client SKUs the NTP server provider ships disabled and there is no
+                   inbound UDP/123 rule, so both need setting - from an elevated prompt:
+
+                     reg add HKLM\SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\NtpServer /v Enabled /t REG_DWORD /d 1 /f
+                     reg add HKLM\SYSTEM\CurrentControlSet\Services\W32Time\Config /v AnnounceFlags /t REG_DWORD /d 5 /f
+                     net stop w32time && net start w32time
+                   """ + "\n  " + firewall;
+
+        if (Located("chronyc") || Located("chronyd"))
+            return "chrony is installed here, and it serves time to nobody until a subnet is\n" +
+                   "allowed - the same shape as the Windows provider shipping disabled. Add to\n" +
+                   "/etc/chrony/chrony.conf (or /etc/chrony.conf), then restart it:\n\n" +
+                   "  allow 192.168.20.0/24\n" +
+                   "  sudo systemctl restart chronyd\n\n" +
+                   "  Check the config does not also carry 'port 0', which some distributions ship\n" +
+                   "  to make chrony client-only and which silently outranks the allow.\n\n  " +
+                   firewall;
+
+        if (Located("ntpd") || Located("ntpq"))
+            return "ntpd is installed here. Add to /etc/ntp.conf, then restart it:\n\n" +
+                   "  restrict 192.168.20.0 mask 255.255.255.0 nomodify notrap\n" +
+                   "  sudo systemctl restart ntp\n\n  " + firewall;
+
+        // The one that looks like the answer and is not.
+        if (Located("timedatectl"))
+            return "This host has systemd-timesyncd and no NTP server. **timesyncd is an SNTP\n" +
+                   "client and cannot serve time**, so nothing configured there will ever answer\n" +
+                   "these cameras. Install chrony and allow the camera subnet:\n\n" +
+                   "  sudo apt install chrony     (or dnf install chrony)\n" +
+                   "  echo 'allow 192.168.20.0/24' | sudo tee -a /etc/chrony/chrony.conf\n" +
+                   "  sudo systemctl restart chronyd\n\n  " + firewall;
+
+        return "No NTP server was found on this host. Install chrony and allow the camera subnet:\n\n" +
+               "  sudo apt install chrony     (or dnf install chrony)\n" +
+               "  echo 'allow 192.168.20.0/24' | sudo tee -a /etc/chrony/chrony.conf\n" +
+               "  sudo systemctl restart chronyd\n\n  " + firewall;
+
+        // From the filesystem rather than by running anything, for the reason HostFirewall gives:
+        // chronyd and ntpd live in sbin, which is not on a service user's PATH.
+        static bool Located(string name) => HostFirewall.Located(name) is not null;
     }
 
     // ------------------------------------------------------------------ plumbing

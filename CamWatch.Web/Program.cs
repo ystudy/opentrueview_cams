@@ -614,7 +614,7 @@ app.MapGet("/api/webserver", (CamWatch.Web.UserDirectory directory, string? prev
         // The tool is passed through rather than detected again: Describe has already worked it
         // out, and the command must be in the same dialect as the state shown beside it.
         firewallCommand = WebServerInfo.PortOf(listenOn[0]) is { } port
-            ? WebServerInfo.FirewallCommand(port, facts.Firewall.Tool)
+            ? HostFirewall.AllowCommand(port, "tcp", tool: facts.Firewall.Tool, name: $"CamWatch web {port}")
             : null,
         preview = preview is { Length: > 0 }
             ? WebServerInfo.Preview(preview, directory.Current) is var (refusals, warnings)

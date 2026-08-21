@@ -2618,7 +2618,7 @@ public static class SelfTest
         // would open the port to everybody on exactly the host this project has never run on.
         foreach (var tool in new[] { "windows", "ufw", "firewalld", "nftables", "unknown" })
         {
-            var command = WebServerInfo.FirewallCommand(5443, tool);
+            var command = HostFirewall.AllowCommand(5443, "tcp", "192.168.20.0/24", tool);
 
             Check($"the {tool} firewall command is scoped to the camera network",
                 command.Contains("192.168.20.0/24", StringComparison.Ordinal), command);
@@ -2628,24 +2628,39 @@ public static class SelfTest
 
         // A host with none of them recognised gets all three rather than a guess, and each is on
         // its own line because the page renders them as separate commands.
-        var unknown = WebServerInfo.FirewallCommand(5443, "unknown");
+        var unknown = HostFirewall.AllowCommand(5443, "tcp", "192.168.20.0/24", "unknown");
         Check("an unrecognised host is offered every dialect",
             unknown.Split('\n').Length == 3
             && unknown.Contains("ufw") && unknown.Contains("nft") && unknown.Contains("firewall-cmd"));
 
         // firewalld's rule is permanent and therefore not in force until it is reloaded. One
         // without the other is either a rule that vanishes at reboot or one that never applied.
-        var firewalld = WebServerInfo.FirewallCommand(5443, "firewalld");
+        var firewalld = HostFirewall.AllowCommand(5443, "tcp", "192.168.20.0/24", "firewalld");
         Check("firewalld gets both the permanent rule and the reload",
             firewalld.Contains("--permanent") && firewalld.Contains("--reload"));
 
         // Whatever it detects, it must be a name FirewallCommand has a branch for.
         Check("the detected tool is one the command generator knows",
-            WebServerInfo.DetectTool() is "windows" or "ufw" or "firewalld" or "nftables" or "unknown",
-            WebServerInfo.DetectTool());
+            HostFirewall.Tool() is "windows" or "ufw" or "firewalld" or "nftables" or "unknown",
+            HostFirewall.Tool());
 
         Check("and on this host that is the Windows one",
-            !OperatingSystem.IsWindows() || WebServerInfo.DetectTool() == "windows");
+            !OperatingSystem.IsWindows() || HostFirewall.Tool() == "windows");
+
+        // The advice for making this host answer NTP for the cameras. Text rather than code, and
+        // wrong advice is worse than none - a `w32tm` line on a Linux box is an afternoon lost.
+        var ntp = ConfigCommands.NtpServerAdvice();
+
+        Check("the NTP advice is for the platform it is printed on",
+            OperatingSystem.IsWindows()
+                ? ntp.Contains("w32time") && !ntp.Contains("systemctl")
+                : ntp.Contains("systemctl") && !ntp.Contains("w32time"),
+            ntp.Split('\n')[0]);
+
+        // It always ends in the firewall rule, in the right dialect and scoped - the port is no
+        // use open if the cameras cannot reach it, and no business open to anyone else.
+        Check("and it carries the scoped UDP/123 rule",
+            ntp.Contains("192.168.20.0/24") && ntp.Contains("123"));
     }
 
     /// <summary>
