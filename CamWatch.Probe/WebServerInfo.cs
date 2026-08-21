@@ -20,6 +20,19 @@ public sealed record HostAddress(string Address, string Interface, string Scope)
     public bool Public => Scope == "public";
 }
 
+/// <summary>
+/// Which firewall this host has, and what it is doing.
+///
+/// <para>Two fields rather than one because they answer different questions and fail
+/// separately: <b>which</b> tool is here decides the command handed over, and is knowable from
+/// the filesystem alone; <b>whether it is on</b> usually needs to run it, and on Linux usually
+/// needs root - so a service user gets a name and no state, which is still enough to be told the
+/// right command.</para>
+/// </summary>
+/// <param name="Tool">windows | ufw | firewalld | nftables | unknown</param>
+/// <param name="State">Null when it could not be read, which is reported as unknown, never as off.</param>
+public sealed record FirewallReport(string Tool, string? State);
+
 /// <summary>How the web app is reachable, and what would change if it were bound elsewhere.</summary>
 public sealed record WebServerFacts(
     List<string> ListeningOn,
@@ -27,8 +40,12 @@ public sealed record WebServerFacts(
     bool Encrypted,
     bool Exposed,
     bool AdministratorExists,
-    string? FirewallState,
-    WebCertificate.Description? Certificate);
+    FirewallReport Firewall,
+    WebCertificate.Description? Certificate)
+{
+    /// <summary>What the panel shows on the firewall row. Unknown, never "off".</summary>
+    public string? FirewallState => Firewall.State;
+}
 
 /// <summary>
 /// What it would take to put this on the property network, and what is already true.
@@ -148,15 +165,49 @@ public static class WebServerInfo
     }
 
     /// <summary>
-    /// The command to open a port to the camera VLAN and nothing else.
+    /// The command to open a port to the camera VLAN and nothing else, in the dialect of
+    /// whichever firewall this host has.
     ///
-    /// <para><b>Scoped, always.</b> This file already records why: the host has working internet
-    /// egress, so an unscoped inbound allow does not open a port to the property - it opens one to
-    /// everybody. The NTP rule for the cameras had to learn this and so does this one.</para>
+    /// <para><b>Scoped, always, in every dialect.</b> This file already records why: the host has
+    /// working internet egress, so an unscoped inbound allow does not open a port to the property
+    /// - it opens one to everybody. The NTP rule for the cameras had to learn this and so does
+    /// this one, and there is no branch here that omits the source.</para>
+    ///
+    /// <para>Off Windows there is no single answer - ufw, firewalld and bare nftables are three
+    /// tools with three syntaxes - which is exactly why the design of this whole row is "say
+    /// which one is here and hand over its command" rather than "reason about whether the port is
+    /// open". A host with none of them recognised gets all three rather than a guess.</para>
     /// </summary>
-    public static string FirewallCommand(int port, string subnet = "192.168.20.0/24") =>
-        $"netsh advfirewall firewall add rule name=\"CamWatch web {port}\" dir=in action=allow " +
-        $"protocol=TCP localport={port} remoteip={subnet}";
+    public static string FirewallCommand(int port, string? tool = null, string subnet = "192.168.20.0/24") =>
+        (tool ?? DetectTool()) switch
+        {
+            "windows" =>
+                $"netsh advfirewall firewall add rule name=\"CamWatch web {port}\" dir=in action=allow " +
+                $"protocol=TCP localport={port} remoteip={subnet}",
+
+            "ufw" =>
+                $"sudo ufw allow from {subnet} to any port {port} proto tcp",
+
+            // Rich rules are the only firewalld form that carries a source, and --permanent
+            // survives a reboot while the reload is what makes it live. Both, or the rule is
+            // either temporary or not in force.
+            "firewalld" =>
+                $"sudo firewall-cmd --permanent --add-rich-rule='rule family=\"ipv4\" " +
+                $"source address=\"{subnet}\" port port=\"{port}\" protocol=\"tcp\" accept'\n" +
+                "sudo firewall-cmd --reload",
+
+            // Appended to whatever input chain is already there. Naming a table and chain that
+            // may not exist is the alternative, and creating one on a host with a ruleset is a
+            // change nobody asked this page to make.
+            "nftables" =>
+                $"sudo nft add rule inet filter input ip saddr {subnet} tcp dport {port} accept",
+
+            _ =>
+                $"ufw:        sudo ufw allow from {subnet} to any port {port} proto tcp\n" +
+                $"nftables:   sudo nft add rule inet filter input ip saddr {subnet} tcp dport {port} accept\n" +
+                $"firewalld:  sudo firewall-cmd --permanent --add-rich-rule='rule family=\"ipv4\" " +
+                $"source address=\"{subnet}\" port port=\"{port}\" protocol=\"tcp\" accept'"
+        };
 
     /// <summary>The port out of a listen URL, or null if it does not have one to read.</summary>
     public static int? PortOf(string url) =>
@@ -242,14 +293,132 @@ public static class WebServerInfo
     ///
     /// <para>Null when it could not be read, which is reported as unknown rather than as off.</para>
     /// </summary>
-    public static string? Firewall()
+    public static FirewallReport Firewall()
     {
-        if (!OperatingSystem.IsWindows()) return null;
+        var tool = DetectTool();
 
+        return new FirewallReport(tool, tool switch
+        {
+            "windows" => WindowsState(),
+            "ufw" => UfwState(),
+            "firewalld" => FirewalldState(),
+
+            // nftables has no on/off to report - there is a ruleset or there is not, and reading
+            // it needs root. Saying which tool is here is the half that decides the command, and
+            // inventing a state for the other half would be the page's own guess.
+            "nftables" => "nftables is installed - its ruleset needs root to read",
+            _ => null
+        });
+    }
+
+    /// <summary>
+    /// Which firewall this host has, from the filesystem rather than by running anything.
+    ///
+    /// <para>Presence is checked rather than executed for a reason that only appears off Windows:
+    /// <c>ufw</c> and <c>nft</c> live in <c>/usr/sbin</c>, which is not on a service user's PATH,
+    /// and running either as a non-root user fails - so a check built on "does it run" would
+    /// report "no firewall" on a host that has one, which is the reassuring direction and the one
+    /// this page must never fail in.</para>
+    ///
+    /// <para>Order matters where two are installed: a host with ufw is a host managed through
+    /// ufw, even though ufw is a front end for the nftables underneath it. Naming the layer
+    /// somebody administers is the point - a correct <c>nft</c> command on a ufw box adds a rule
+    /// that the next <c>ufw reload</c> silently discards.</para>
+    /// </summary>
+    public static string DetectTool()
+    {
+        if (OperatingSystem.IsWindows()) return "windows";
+
+        if (Which("ufw") is not null) return "ufw";
+        if (Which("firewall-cmd") is not null) return "firewalld";
+        if (Which("nft") is not null) return "nftables";
+
+        return "unknown";
+    }
+
+    /// <summary>
+    /// Where an executable is, including the sbin directories a service user's PATH omits.
+    /// </summary>
+    private static string? Which(string name)
+    {
         try
         {
-            using var process = Process.Start(new ProcessStartInfo("netsh",
-                "advfirewall show allprofiles state")
+            var dirs = (Environment.GetEnvironmentVariable("PATH") ?? "")
+                .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                .Concat(["/usr/sbin", "/sbin", "/usr/local/sbin"]);
+
+            foreach (var dir in dirs)
+            {
+                var candidate = Path.Combine(dir, name);
+                if (File.Exists(candidate)) return candidate;
+            }
+        }
+        catch
+        {
+            // A malformed PATH entry is not a reason to claim there is no firewall.
+        }
+
+        return null;
+    }
+
+    private static string? WindowsState()
+    {
+        if (Run("netsh", "advfirewall show allprofiles state") is not { } output) return null;
+
+        var states = output
+            .Split('\n')
+            .Select(l => l.Trim())
+            .Where(l => l.StartsWith("State", StringComparison.OrdinalIgnoreCase))
+            .Select(l => l.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault())
+            .Where(s => s is { Length: > 0 })
+            .ToList();
+
+        if (states.Count == 0) return null;
+
+        return states.All(s => string.Equals(s, "ON", StringComparison.OrdinalIgnoreCase))
+            ? "on for every profile"
+            : states.All(s => string.Equals(s, "OFF", StringComparison.OrdinalIgnoreCase))
+                ? "off for every profile"
+                : $"mixed - {string.Join(", ", states)}";
+    }
+
+    private static string? UfwState()
+    {
+        // Almost always root-only, so the usual answer here is the second one. That is honest and
+        // it still names the tool, which is what decides the command.
+        if (Run("ufw", "status") is not { } output)
+            return "ufw is installed - reading its state needs root";
+
+        if (output.Contains("Status: active", StringComparison.OrdinalIgnoreCase)) return "ufw is active";
+        if (output.Contains("Status: inactive", StringComparison.OrdinalIgnoreCase)) return "ufw is inactive";
+
+        return "ufw is installed - reading its state needs root";
+    }
+
+    private static string? FirewalldState()
+    {
+        // firewall-cmd --state exits non-zero when not running, so the text is what is read
+        // rather than the code - and an empty answer is unknown rather than "not running".
+        var output = Run("firewall-cmd", "--state")?.Trim();
+
+        if (output is null or "") return "firewalld is installed - its state could not be read";
+
+        return output.StartsWith("running", StringComparison.OrdinalIgnoreCase)
+            ? "firewalld is running"
+            : output.Contains("not running", StringComparison.OrdinalIgnoreCase)
+                ? "firewalld is not running"
+                : $"firewalld says: {output}";
+    }
+
+    /// <summary>
+    /// Runs something and returns what it said, or null. Bounded, because this is reached from a
+    /// request: these commands are normally instant and a hung one must not hold a page open.
+    /// </summary>
+    private static string? Run(string exe, string args)
+    {
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(exe, args)
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -261,25 +430,9 @@ public static class WebServerInfo
 
             var output = process.StandardOutput.ReadToEnd();
 
-            // Bounded, because this is called from a request: netsh is normally instant and a
-            // hung one must not hold a page open.
             if (!process.WaitForExit(4000)) { try { process.Kill(true); } catch { } return null; }
 
-            var states = output
-                .Split('\n')
-                .Select(l => l.Trim())
-                .Where(l => l.StartsWith("State", StringComparison.OrdinalIgnoreCase))
-                .Select(l => l.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault())
-                .Where(s => s is { Length: > 0 })
-                .ToList();
-
-            if (states.Count == 0) return null;
-
-            return states.All(s => string.Equals(s, "ON", StringComparison.OrdinalIgnoreCase))
-                ? "on for every profile"
-                : states.All(s => string.Equals(s, "OFF", StringComparison.OrdinalIgnoreCase))
-                    ? "off for every profile"
-                    : $"mixed - {string.Join(", ", states)}";
+            return output;
         }
         catch
         {

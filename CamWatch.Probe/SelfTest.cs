@@ -2612,8 +2612,40 @@ public static class SelfTest
 
         // Scoped, because this host reaches the internet: an unscoped inbound allow does not open
         // a port to the property, it opens one to everybody. The NTP rule learned this first.
-        Check("the firewall command it hands out is scoped to the camera network",
-            WebServerInfo.FirewallCommand(5443).Contains("remoteip=192.168.20.0/24"));
+        //
+        // Every dialect, not only this platform's. Off Windows there is no single firewall - ufw,
+        // firewalld and bare nftables are three syntaxes - and a branch that dropped the source
+        // would open the port to everybody on exactly the host this project has never run on.
+        foreach (var tool in new[] { "windows", "ufw", "firewalld", "nftables", "unknown" })
+        {
+            var command = WebServerInfo.FirewallCommand(5443, tool);
+
+            Check($"the {tool} firewall command is scoped to the camera network",
+                command.Contains("192.168.20.0/24", StringComparison.Ordinal), command);
+
+            Check($"and it names the port asked for", command.Contains("5443", StringComparison.Ordinal));
+        }
+
+        // A host with none of them recognised gets all three rather than a guess, and each is on
+        // its own line because the page renders them as separate commands.
+        var unknown = WebServerInfo.FirewallCommand(5443, "unknown");
+        Check("an unrecognised host is offered every dialect",
+            unknown.Split('\n').Length == 3
+            && unknown.Contains("ufw") && unknown.Contains("nft") && unknown.Contains("firewall-cmd"));
+
+        // firewalld's rule is permanent and therefore not in force until it is reloaded. One
+        // without the other is either a rule that vanishes at reboot or one that never applied.
+        var firewalld = WebServerInfo.FirewallCommand(5443, "firewalld");
+        Check("firewalld gets both the permanent rule and the reload",
+            firewalld.Contains("--permanent") && firewalld.Contains("--reload"));
+
+        // Whatever it detects, it must be a name FirewallCommand has a branch for.
+        Check("the detected tool is one the command generator knows",
+            WebServerInfo.DetectTool() is "windows" or "ufw" or "firewalld" or "nftables" or "unknown",
+            WebServerInfo.DetectTool());
+
+        Check("and on this host that is the Windows one",
+            !OperatingSystem.IsWindows() || WebServerInfo.DetectTool() == "windows");
     }
 
     /// <summary>

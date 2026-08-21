@@ -361,7 +361,10 @@ async function loadWeb() {
             ? `${no} — <span style="color:var(--signal)">--insecure-http was passed</span>`
             : `${no} — plain HTTP, which is only allowed on loopback`}</td></tr>
         <tr><td>an administrator exists</td><td class="m">${w.administratorExists ? yes : no}</td></tr>
-        <tr><td>Windows firewall</td><td class="m">${esc(w.firewall ?? 'could not be read')}</td></tr>
+        <tr><td>firewall</td><td class="m">${esc(w.firewall ?? (
+          w.firewallTool === 'unknown'
+            ? 'no firewall tool found on this host'
+            : 'could not be read'))}</td></tr>
       </tbody>
     </table>`;
 
@@ -405,9 +408,14 @@ async function loadWeb() {
       <code>CamWatch.Probe.exe cert</code>.
     </p>`;
 
+  // firewalld needs two commands and an unrecognised host is offered all three dialects, so the
+  // command is a list of lines rather than one string - a <code> run would collapse the newlines
+  // and hand somebody a single line that is not a command at all.
   const fw = !w.firewallCommand ? '' : `
     <p class="note" style="margin-top:.7rem">To let the property network reach this port, scoped to
-    the camera VLAN and nothing wider:<br><code>${esc(w.firewallCommand)}</code></p>`;
+    the camera VLAN and nothing wider${
+      w.firewallTool === 'unknown' ? ' — no firewall tool was found here, so all three dialects' : ''}:<br>
+    ${w.firewallCommand.split('\n').map(l => `<code>${esc(l)}</code>`).join('<br>')}</p>`;
 
   $('#web').innerHTML = gates + addrs + cert + fw;
 }
