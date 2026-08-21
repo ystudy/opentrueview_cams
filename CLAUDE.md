@@ -76,14 +76,44 @@ The first two look identical on disk and could not be more different.
   is created.**
 - **Audio is off on all fourteen cameras**, which is where it stays until somebody decides
   otherwise per camera.
-- **`V:\CamWatch` holds 93 GB across 3,651 clips.** Seven of them have no sidecar, from a hard
-  kill during the migration - they play, and have lost their trigger position.
+- **`V:\CamWatch` holds 99 GB: 1,619 clips and 2,032 substream segments, 5,581 files.** Counted
+  2026-08-21 at the end of the session, and it corrects a "93 GB across 3,651 clips" that was
+  already stale when it was written - that figure counted every file as a clip. **Eleven clips
+  have no sidecar**: the seven from the 11:03 migration kill this file already recorded, plus
+  four from 2026-08-19 that the earlier count missed. They play, and have lost their trigger
+  position.
+- **Nothing this session wrote into `V:`.** Every verification ran against a scratch config with
+  its own footage root - `find -newermt` over the live tree returns zero files since noon. The
+  same rule as the two sessions before it, and worth keeping: that archive is real footage of a
+  real property.
 
-**Seventeen commits this session. The backlog is empty of code.** Audio was the last item on it;
+**Twenty-two commits this session. The backlog is empty of code.** Audio was the last item on it;
 **detection zones came after it, from a question rather than the list**, and they are the first
 thing here that acts on *where* something changed rather than how much. What remains below is a
-decision the site owns, a camera setting the site owns, a job for somebody at the property, one
-long measurement, and the ONNX tier.
+decision the site owns, a job for somebody at the property, one long measurement, and the ONNX
+tier.
+
+### The last four commits, which a fresh session should read as one thing
+
+They started with "why do `cam-20` and `cam-25` trigger every few seconds", and every one of them
+came from measuring rather than reasoning:
+
+1. **The cause is spatial, and no threshold could have fixed it.** `cam-25` is a palm a few metres
+   from the lens; `cam-20` is a public road beyond the fence. The palm outscores a person by
+   several times, so the two cannot be separated by how much changed - only by where.
+2. **So detection zones exist**, with `motion --map` to aim them and an editor on the settings
+   page to draw them. Both cameras now have one on the live config.
+3. **Pixel detection had been running at 0.64 fps while saying 4** - for its whole life, worst on
+   the four cameras that depend on it most. Found by counting the frames a new report was built
+   on. This is the one to read first if you touch detection.
+4. **The map itself will point at the wrong thing** if you ask it while a car is crossing and the
+   tree is still. Fixed by measuring how much of the *time* each part of the picture changes, not
+   just how many pixels it contributes.
+
+**The thread running through all four is the same one this file keeps recording: a number that is
+correct and does not mean what it is being used to mean.** Frames written that never decoded,
+decoders timed without counting their output, a clock check about the wrong clock, and now a
+detector's own score - right about magnitude, silent about place, and silent about duration.
 
 ### Read this if you touch pixel detection: it was running at a sixth of its stated rate
 
@@ -331,7 +361,10 @@ item 3 is a measurement; 4, 5 and 7 are code, and item 4 — Linux — is the on
 asked for:**
 
 1. **Decide the storage policy, and the drill has now priced it in days.** The site writes
-   **180-189 GB/day** and holds 30 days of clips, which wants 5.4 TB against 1.7 TB free.
+   **180-196 GB/day** - `config check` measured 196.4 over 12.1h of recording on 2026-08-21 - and
+   holds 30 days of clips, which wants 5.4 TB against 1.7 TB free. **That figure predates the two
+   detection zones and neither is reflected in it**, since the recorder has not run since they
+   were applied; item 3 is what will say what they were worth.
    `retention --drill` runs the real policy against backdated folders rather than arguing it from
    arithmetic: **the volume fills on day nine**, the space pass takes over, and the policy in
    force becomes **11 days of clips and 1 day of continuous**. Retiring Blue Iris does not fix
@@ -339,7 +372,11 @@ asked for:**
    safety net. **What fits at the measured rate is 8 days of clips today, 20 after Blue Iris
    retires.** Still a decision, not a task, but now one with numbers on both sides. See
    "Retention, finally exercised".
-2. **Four cameras want work, and `.25` is the one worth doing first.** It was found the same day
+2. **Four cameras want work. `.25` and `.20` now have detection zones; `.26` and `.23` do not.**
+   Read the rest of this item as history - it is the reasoning that led to the zones, and the
+   threshold figure in it is superseded twice over.
+
+   *What follows was written before zones existed.* It was found the same day
    by the per-camera storage split and it is the largest single lever on this site's storage:
    **`.25` is 24.6% of the fleet's footage** on half the clips of the cameras below it, because its
    scene sits exactly on the detection threshold — median score 0.24% against a 0.25% trigger, 343
@@ -393,8 +430,17 @@ asked for:**
    `motionMode pixel` by the audit's own finding, so like `.25` this is entirely our detector and
    entirely the site's decision. See "What has been cutting the clips".
 3. **Another overnight run, and it is now the most valuable buildable thing on this list.** It was
-   one measurement when it was written; it is now the only way to confirm **five** changes that a
-   150-second test cannot see:
+   one measurement when it was written; it is now the only way to confirm **seven** changes that a
+   150-second test cannot see. **The two newest are the reason to do it sooner rather than later:**
+   - **what the two detection zones are worth**, on `cam-25` and `cam-20`, against the measured
+     196 GB/day. A three-minute test showed `cam-25`'s motion events fall 181 to 35 and its clips
+     start closing again; only a night says what that is in gigabytes, and `cam-25` is a quarter
+     of this site's storage.
+   - **whether 0.25% is still the right threshold now that detection actually samples at 4 fps.**
+     It ran at 0.64 for its whole life until 2026-08-21, so every live observation behind that
+     number was made at a sixth of the intended rate. Six times the samples means a subject
+     displaces less between frames and scores lower, while triggering far sooner - the direction
+     is known and the magnitude is not. `motion --file` over a night's clips answers it.
    - what the post-roll cut from 30s to 10s actually bought, against the measured 189 GB/day. The
      `measured` panel makes this a comparison rather than an estimate.
    - that `cam-17`'s extradata **stays** at 114 bytes rather than climbing. The fault it replaces
