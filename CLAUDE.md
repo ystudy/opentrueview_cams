@@ -2479,6 +2479,34 @@ the picture is advising somebody to blind it a bit at a time.
 Collection is opt-in - the recorder walks these same pixels fourteen times over per frame and has
 no use for a heatmap.
 
+### Saved is not the same as in force, and nothing had ever said so
+
+The recorder loads `camwatch.json` once, at start-up, and never again. That is right - re-reading
+it mid-run would mean re-deriving a camera's profile while a clip is open - but it means every
+recording setting on the settings page has always had a gap between being saved and being used,
+and neither the page nor `config set` mentioned it.
+
+It became worth fixing with zones because a zone is the first setting somebody will change, look
+at the result, and change again. Watching the recorder carry on exactly as before is a very
+reasonable way to conclude the feature does not work.
+
+So both surfaces now say it, from the heartbeat that already exists:
+
+```
+cam-25: motionThreshold = 0.003
+
+  ! A recorder is running (pid 23264) and is still using the settings it
+    started with. Restart it for this to take effect.
+```
+
+**Unsure counts as not running.** An unreadable or stale heartbeat says nothing, because sending
+somebody to interrupt recording for no reason is the worse mistake on an NVR. Sixty seconds is the
+staleness window everywhere else and this reuses it rather than inventing a second definition of
+alive, which would eventually disagree with the REC light.
+
+It applies to every recording setting, not only zones - pre-roll, post-roll, motion mode,
+thresholds - all of which have had this property since `run` was written.
+
 ### Drawing it, and the canvas that had to be right
 
 Nobody can aim a rectangle in fractions, so the settings page has an editor: drag on the picture,

@@ -649,6 +649,31 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         return 0;
     }
 
+    /// <summary>
+    /// Says so when a setting has been written to a file a running recorder has already read.
+    ///
+    /// The recorder loads the config once, at start-up, and never again - which is right, but it
+    /// means "saved" and "in force" are different states and nothing has ever distinguished them.
+    /// It matters most for the settings somebody tunes iteratively, which is why it arrived with
+    /// detection zones: adjust one, watch the recorder behave exactly as before, conclude the
+    /// feature is broken.
+    ///
+    /// Unsure counts as not running - sending somebody to interrupt recording for no reason is
+    /// the worse mistake on an NVR.
+    /// </summary>
+    private static void NoteIfRecording()
+    {
+        try
+        {
+            if (RecorderHeartbeat.Read() is not { } beat) return;
+            if (beat.Age(DateTimeOffset.UtcNow) >= TimeSpan.FromSeconds(60)) return;
+
+            Console.WriteLine($"\n  ! A recorder is running (pid {beat.Pid}) and is still using the settings it\n" +
+                              "    started with. Restart it for this to take effect.");
+        }
+        catch { /* a liveness hint must never be the thing that fails a save */ }
+    }
+
     private static int SetCamera(CamWatchConfig config, CameraConfig cam, string key, string value)
     {
         var tuning = cam.Tuning ?? new RecordingOverrides();
@@ -734,6 +759,7 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
                 Replace(config, updated);
                 config.Save();
+                NoteIfRecording();
                 return 0;
             }
 
@@ -772,6 +798,8 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         config.Save();
 
         Console.WriteLine($"{cam.Id}: {key} = {(clear ? "(site default)" : value)}");
+
+        NoteIfRecording();
 
         if (key.Equals("objectClasses", StringComparison.OrdinalIgnoreCase) && !clear)
             Console.WriteLine("Camera-side classification is uneven across this fleet - treat it as a cheap " +

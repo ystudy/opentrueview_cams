@@ -1016,7 +1016,14 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
     if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
 
     config.Save();
-    return Results.Ok(new { saved = true });
+
+    // Saved is not the same as in force. The recorder reads the config once, at start-up, and
+    // never again - so a running recorder is still using whatever it was told when it started.
+    // Every recording setting on this page has always had that property and nothing has ever
+    // said so; it became worth saying with detection zones, which are the first setting somebody
+    // will change, look at the result, and change again. Silently showing them the old behaviour
+    // and letting them conclude the zone does not work is the wrong way round.
+    return Results.Ok(new { saved = true, staleRecorder = CamWatch.Web.RecorderState.Running() });
 
     static string[]? Clean(string[]? values)
     {

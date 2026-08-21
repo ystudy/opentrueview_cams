@@ -1302,7 +1302,17 @@ async function post(url, body, msgEl, stateEl) {
     return false;
   }
 
-  msgEl.innerHTML = (j.warnings || []).map(w => `<div class="msg warn">${esc(w)}</div>`).join('');
+  const notes = (j.warnings || []).map(w => `<div class="msg warn">${esc(w)}</div>`);
+
+  // Saved is not the same as in force: the recorder reads the config at start-up and never
+  // again. Left unsaid, somebody adjusts a detection zone, watches the recorder carry on
+  // exactly as before, and concludes the zone does not work.
+  if (j.staleRecorder)
+    notes.push('<div class="msg warn">Saved, but the recorder is running and still using the ' +
+               'settings it started with. Restart it from <a href="/machine.html">machine</a> ' +
+               'for this to take effect.</div>');
+
+  msgEl.innerHTML = notes.join('');
   stateEl.textContent = 'Saved.';
   setTimeout(() => stateEl.textContent = '', 2500);
   return true;
