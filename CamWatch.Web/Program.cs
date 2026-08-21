@@ -333,6 +333,38 @@ app.MapGet("/api/clock/{id}", (string id, long at) =>
 // ---------------------------------------------------------------- clip archive
 
 /// The listing. A directory walk over day folders, so a request for one day never opens another.
+/// Whether footage is actually being written, per camera.
+///
+/// **Viewer-visible on purpose, and it is the one operational fact that is.** Everything else a
+/// viewer is told is about watching; this is about whether there will be anything to watch later.
+/// Somebody looking at a wall of moving pictures reasonably concludes it is being recorded, and
+/// on this system that is a separate question with a separate answer - the live wall is its own
+/// RTSP session and would look exactly the same with the recorder stopped. Withholding that from
+/// the least-privileged role would leave the people most likely to be watching as the ones least
+/// able to notice.
+///
+/// Its own endpoint rather than a field on /api/settings, which the wall fetches once at boot:
+/// a page somebody leaves open all day would then show whether the recorder was running when
+/// they opened it, which is a claim that rots into a lie without anything changing on screen.
+app.MapGet("/api/recording", () =>
+{
+    if (!CamWatchConfig.Exists()) return Results.NotFound();
+
+    var state = RecordingState.Read(CamWatchConfig.Load());
+
+    return Results.Ok(new
+    {
+        recorderLooksStopped = state.RecorderLooksStopped,
+        cameras = state.Cameras.Select(c => new
+        {
+            c.Camera,
+            c.Writing,
+            c.ContinuousConfigured,
+            quietFor = c.QuietFor
+        })
+    });
+}).RequireAuthorization(CamWatch.Web.Auth.Viewer);
+
 app.MapGet("/api/clips", (string? camera, string? from, string? to,
                           string? fromTime, string? toTime, int limit = 200) =>
 {

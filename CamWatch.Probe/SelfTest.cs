@@ -147,6 +147,7 @@ public static class SelfTest
 
         TheArchiveListsClipsWithAndWithoutAnIndexEntry();
         TheArchiveNarrowsByTimeOfDay();
+        WhetherAnythingIsActuallyBeingRecorded();
         TheTimelineMeasuresSegmentsAndKeepsTheGaps();
         ADayWithClipsAndNoSubstreamIsStillADayWithFootage();
         StorageIsMeasuredAgainstRecordingTimeNotTheCalendar();
@@ -850,6 +851,109 @@ public static class SelfTest
 
         Check("a missing environment variable reveals nothing rather than empty",
             Secret.FromEnv("CAMWATCH_SELFTEST_ABSENT").Reveal() is null);
+    }
+
+    /// <summary>
+    /// Whether footage is being recorded, which the wall now tells a viewer.
+    ///
+    /// <para>Every check here is a way of telling somebody their property is being recorded when
+    /// it is not - which is the most consequential thing this application can get wrong, because
+    /// nobody discovers it until they go looking for footage that was never written.</para>
+    /// </summary>
+    private static void WhetherAnythingIsActuallyBeingRecorded()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new CamWatchConfig
+            {
+                Storage = new StorageOptions { Root = root },
+                Cameras =
+                {
+                    new CameraConfig { Id = "cam-20", Host = "192.168.20.20" },
+                    new CameraConfig { Id = "cam-25", Host = "192.168.20.25" }
+                }
+            };
+
+            var now = DateTimeOffset.Now;
+            var day = now.LocalDateTime.ToString("yyyy-MM-dd");
+
+            // The config says both cameras are recorded. Nothing has been written.
+            var cold = RecordingState.Read(config, now);
+
+            Check("a camera configured to record is not called recording on that alone",
+                cold.Cameras.All(c => !c.Writing && c.ContinuousConfigured),
+                "the config is a statement of intent, not evidence of a recorder");
+
+            Check("and with nothing anywhere, the recorder is reported as stopped once",
+                cold.RecorderLooksStopped && !cold.AnyWriting);
+
+            // cam-20 starts writing a continuous segment.
+            var contDir = Path.Combine(root, "cam-20", day, "continuous");
+            Directory.CreateDirectory(contDir);
+            var segment = Path.Combine(contDir, $"cont-{now.LocalDateTime:yyyyMMdd-HHmmss}.mp4");
+            File.WriteAllBytes(segment, new byte[64]);
+
+            var warm = RecordingState.Read(config, now);
+
+            Check("a camera written to a moment ago is recording",
+                warm.Cameras.Single(c => c.Camera == "cam-20").Writing);
+
+            Check("and one that has not been is not",
+                !warm.Cameras.Single(c => c.Camera == "cam-25").Writing);
+
+            Check("one camera recording is enough to stop claiming the recorder is stopped",
+                !warm.RecorderLooksStopped && warm.AnyWriting);
+
+            // The same tree, read well after that write.
+            var later = RecordingState.Read(config, now + RecordingState.Fresh + TimeSpan.FromMinutes(5));
+
+            Check("a segment that stopped being written is no longer recording",
+                !later.Cameras.Single(c => c.Camera == "cam-20").Writing,
+                "a recorder that dies must not leave the light on");
+
+            Check("and how long it has been quiet is reported",
+                later.Cameras.Single(c => c.Camera == "cam-20").QuietFor > RecordingState.Fresh.TotalSeconds);
+
+            // A motion clip counts too: a camera with the continuous tier off is still being
+            // recorded whenever it is cutting a clip, and saying otherwise over live footage of
+            // an incident in progress would be the worst possible moment to be wrong.
+            var clipDir = Path.Combine(root, "cam-25", day);
+            Directory.CreateDirectory(clipDir);
+            File.WriteAllBytes(Path.Combine(clipDir, $"192_168_20_25-{now.LocalDateTime:yyyyMMdd-HHmmss}.mp4"),
+                new byte[64]);
+
+            Check("a clip being written counts as recording, not only a continuous segment",
+                RecordingState.Read(config, now).Cameras.Single(c => c.Camera == "cam-25").Writing);
+
+            // Continuous switched off site-wide: silence is then the configuration working, and
+            // warning about it would be an alarm that fires on a correctly configured site.
+            var off = new CamWatchConfig
+            {
+                Storage = new StorageOptions { Root = Path.Combine(root, "empty") },
+                Defaults = new RecordingOverrides { Continuous = false },
+                Cameras = { new CameraConfig { Id = "cam-20", Host = "192.168.20.20" } }
+            };
+
+            Check("with continuous switched off, silence is not reported as a stopped recorder",
+                !RecordingState.Read(off, now).RecorderLooksStopped);
+
+            // A disabled camera is not a camera that has stopped recording.
+            var disabled = new CamWatchConfig
+            {
+                Storage = new StorageOptions { Root = Path.Combine(root, "empty") },
+                Cameras = { new CameraConfig { Id = "cam-99", Host = "192.168.20.99", Enabled = false } }
+            };
+
+            Check("a disabled camera is not reported at all",
+                RecordingState.Read(disabled, now).Cameras.Count == 0 &&
+                !RecordingState.Read(disabled, now).RecorderLooksStopped);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
     }
 
     /// <summary>

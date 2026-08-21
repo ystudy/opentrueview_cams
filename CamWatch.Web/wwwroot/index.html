@@ -98,6 +98,23 @@
          background:rgba(0,0,0,.6);color:#fff}
   .badge.live{left:.5rem;right:auto;background:rgba(11,110,120,.85)}
 
+  /* Whether this camera is being recorded, which is a different question from whether it is on
+     screen - the wall is its own RTSP session and looks identical with the recorder stopped. */
+  .rec{position:absolute;top:.5rem;right:.5rem;display:flex;align-items:center;gap:.28rem;
+       font-family:"IBM Plex Mono",monospace;font-size:.62rem;letter-spacing:.05em;
+       text-transform:uppercase;padding:.14rem .4rem;border-radius:3px;
+       background:rgba(0,0,0,.62);color:#fff}
+  .rec::before{content:"";width:.42rem;height:.42rem;border-radius:50%;background:currentColor}
+  .rec.on{color:#f87171}
+  .rec.on::before{animation:recpulse 2s ease-in-out infinite}
+  .rec.off{color:#fbbf24}
+  .rec.never{color:#9aa7b2}
+
+  .recwarn{margin:0;padding:.8rem 1rem;border-radius:7px;line-height:1.5;font-size:.85rem;
+           background:var(--refused-bg);color:var(--refused)}
+  @keyframes recpulse{0%,100%{opacity:1}50%{opacity:.25}}
+  @media (prefers-reduced-motion:reduce){.rec.on::before{animation:none}}
+
   /* The mode marker in the caption: 'video' where the browser can decode the substream,
      'stills' everywhere else. Worth showing, because the two behave visibly differently. */
   .mode{font-family:"IBM Plex Mono",monospace;font-size:.62rem;letter-spacing:.05em;
@@ -157,6 +174,12 @@
     </div>
   </header>
 
+  <p class="recwarn" id="recwarn" hidden>
+    <b>Nothing is being recorded.</b> Every camera here is configured to be recorded continuously,
+    and no footage has been written for any of them. The pictures below are live views taken
+    straight from the cameras &mdash; they do not mean anything is being kept.
+  </p>
+
   <div id="wall" class="wall"></div>
   <div id="empty" class="empty" hidden></div>
 
@@ -212,19 +235,60 @@ async function boot() {
   cameras = s.cameras.filter(c => c.enabled);
   render();
   updateStatus();
+  recording();
+  setInterval(recording, 20000);
+}
+
+// ------------------------------------------------------- is any of this being recorded?
+//
+// The question a wall of moving pictures invites somebody to stop asking. This page would look
+// exactly the same with the recorder stopped - the live view is its own RTSP session and owes
+// nothing to the recording path - so "there is a picture" is not evidence that there will be
+// footage tomorrow, and it is the one thing on this page worth being told about without asking.
+//
+// Answered from what is actually on disk rather than from the config, and re-asked every twenty
+// seconds rather than read once at boot, because this is a page people leave open all day and a
+// recorder that stops at four o'clock must not leave a green light burning until midnight.
+
+async function recording() {
+  let state;
+  try {
+    state = await (await fetch('/api/recording')).json();
+  } catch {
+    return;   // the page says nothing rather than guessing; its other calls will report the outage
+  }
+
+  for (const cam of state.cameras) {
+    const el = document.querySelector(`.rec[data-for="${CSS.escape(cam.camera)}"]`);
+    if (!el) continue;
+
+    el.hidden = false;
+    el.classList.toggle('on', cam.writing);
+    el.classList.toggle('off', !cam.writing && cam.continuousConfigured);
+    el.classList.toggle('never', !cam.writing && !cam.continuousConfigured);
+
+    el.textContent = cam.writing ? 'rec' : cam.continuousConfigured ? 'not recording' : 'off';
+
+    el.title = cam.writing
+      ? 'Footage is being written for this camera right now.'
+      : cam.continuousConfigured
+        ? 'This camera is configured to be recorded, but nothing has been written for it' +
+          (cam.quietFor ? ` in ${Math.round(cam.quietFor / 60)} minute(s).` : ' today.')
+        : 'Continuous recording is switched off for this camera, so only motion clips are kept.';
+  }
+
+  // Said once rather than fourteen times. A tile-by-tile alarm on every camera at once is how a
+  // page teaches people that red means nothing.
+  $('#recwarn').hidden = !state.recorderLooksStopped;
 }
 
 function render() {
-  // `=== false`, not a falsy test. /api/settings redacts per-camera tuning for a viewer, so
-  // `continuous` is simply *absent* for them - and a falsy test turned "I was not told" into
-  // "no", labelling all fourteen cameras 'not recording' to every viewer while the fleet
-  // recorded perfectly well. Only ever claim what the server actually said.
   $('#wall').innerHTML = cameras.map(c => `
     <button class="tile" data-id="${c.id}" title="${esc(c.name)} — click to expand">
       <img alt="${esc(c.name)} live view">
       <video muted playsinline hidden></video>
       <div class="offline" hidden><b>no picture</b><span>retrying…</span></div>
-      ${c.continuous === false ? '<span class="badge">not recording</span>' : ''}
+      <span class="rec" data-for="${c.id}" hidden></span>
       <div class="cap">
         <span class="dot wait"></span>
         <span class="nm">${esc(c.name)}</span>
