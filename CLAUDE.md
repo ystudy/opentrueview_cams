@@ -14,7 +14,7 @@ Two deliverables:
 Last updated **2026-08-21**. Everything below this section is the accumulated detail; this is the
 state of play.
 
-**Twenty-nine commits since the soak, and the backlog is down to two items.** Both High items are
+**Thirty-eight commits since the soak, and the backlog is down to two items.** Both High items are
 done (legal hold, user management), the top Medium one is done (export), and thirteen more came off
 the list: **HTTPS**, **the event log**, **machine state**, **a link to each
 camera's own web UI**, **the running order the wall shows**, **where the storage actually goes**,
@@ -22,25 +22,36 @@ camera's own web UI**, **the running order the wall shows**, **where the storage
 camera's MAC address**, and — 2026-08-21 — **camera time on the footage**, **hardware accelerated
 decoding** and **trigger counts**. Each has its own section below.
 
-**Linux was asked for on 2026-08-21, built the same day, and it now runs there.** WSL was
-installed at the site's request, this host was rebooted, and **Ubuntu 26.04 came up mirrored onto
-the camera VLAN** — the VM's `eth0` is `192.168.20.19/24`, not a NAT address, which is the
-difference between answering the question and answering something adjacent to it.
+### Linux is done, and it is the thing a fresh session most needs to know
 
-**The self-test failed nine checks the first time it ran there, from three real defects, and it is
-now 424 of 424 on both platforms.** The sharpest by a distance: `WebCertificate` read its own
-subject alternative names off `X509Extension.Format()`, which Windows and Linux format completely
-differently, so on Linux every name matched nothing and the certificate — **and its fingerprint** —
-was remade on every single start-up. That is the failure this file already records being fixed once
-on Windows from a different cause, and the one it says must never happen. The other two would have
-written the camera clocks wrong. All three are in **"What running it found"**.
+**Asked for on 2026-08-21, built the same day, and it now runs and records there.** WSL was
+installed at the site's request, this host was rebooted for it, and **Ubuntu 26.04 came up mirrored
+onto the camera VLAN** — the VM's `eth0` is `192.168.20.19/24` rather than a NAT address, which is
+the difference between answering the question and answering something next to it. CamWatch lives at
+`/opt/camwatch` inside it, on ext4.
 
-**`config check` passes against the real fleet from the VM, and it has now recorded there** —
-seven minutes, four cameras, as the `camwatch` service user: segment rotation exact, pre-roll
-reaching 10.7s before the trigger, every file decoding with frames-written equal to frames-decoded.
-`RtpClockRepair` fired on exactly the three cameras documented as having stopped their clocks and
-not on the fourth, from a different OS and network stack. **What is left of Linux is the systemd
-units themselves**, which WSL cannot load — see "Running it on Linux".
+| | |
+|---|---|
+| Self-test | **424 of 424, on both platforms** |
+| `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
+| Recording | 7 minutes as the `camwatch` service user: rotation exact, pre-roll 10.7s, every file decoding |
+| `CamWatch.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
+
+**The first self-test run there failed nine checks, from three real defects.** The sharpest by a
+distance: `WebCertificate` read its own subject alternative names off `X509Extension.Format()`,
+which the two platforms format completely differently — so on Linux every name matched nothing and
+the certificate, **and its fingerprint**, was remade on every start-up. That is the failure this
+file already records being found and fixed once on Windows from an entirely different cause, and
+the one it says must never happen. The other two would have written every camera's clock wrong: one
+sends `STD8DST` instead of `PST8PDT`, the other drops the DST rule outright so the fleet holds
+standard time all year. All three are in **"What running it found"**.
+
+**Two things about Linux remain and neither is a question about the code.** The **systemd units
+have never been loaded by systemd** — WSL does not run them, so they are reviewed rather than
+tested, and the `EnvironmentFile` path for camera passwords is unexercised with them. And the
+recording run covered the four cameras whose password is *empty*; the other ten hold DPAPI blobs
+this VM cannot read by design, so exercising them means the `env` encoding end to end. Both belong
+with next-step 3's overnight run rather than being done twice.
 
 **The other code items are recording audio and the ONNX tier.** Everything else on the list belongs
 to the site or is a measurement.
@@ -94,10 +105,18 @@ findings rather than features: read them in order and the soak tells its own sto
 twenty-six after it are the day that followed.
 
 **Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
-recorder and its CLI (55 files, ~19,300 lines). `CamWatch.Web` is nine files, eight pages and four
-shared scripts (~9,200 lines). **Zero NuGet dependencies**, and worth keeping that way — today's
-authentication, export and HTTPS all held that line, using `Rfc2898DeriveBytes`, ASP.NET's own
-cookie scheme, `CertificateRequest`, DPAPI by P/Invoke and FFmpeg as a subprocess.
+recorder and its CLI (60 files, ~21,900 lines). `CamWatch.Web` is nine files, eight pages and four
+shared scripts (~9,500 lines). Plus [`deploy/systemd/`](deploy/systemd/README.md), which is four
+unit files and an install guide. **Zero NuGet dependencies**, and worth keeping that way — the
+authentication, export, HTTPS and the whole Linux port all held that line, using
+`Rfc2898DeriveBytes`, ASP.NET's own cookie scheme, `CertificateRequest`,
+`X509SubjectAlternativeNameExtension`, `File.SetUnixFileMode`, DPAPI by P/Invoke and FFmpeg as a
+subprocess.
+
+**`.gitattributes` pins the deploy files to LF**, in the working copy as well as the repository:
+this machine has `core.autocrlf` on, and systemd does not tolerate a unit file with carriage
+returns — `ExecStart=` gets a path ending in `\r` and the failure names a binary that reads
+correctly on screen.
 
 **Working and verified against the live fleet:**
 
@@ -162,7 +181,13 @@ would drift, and the one in the UI would be the one people believed.
 - **`camwatch.json` was rewritten once on 2026-08-20**, by `config rescan all`, and the only
   change is that every camera gained a `mac`. No profile, tuning or password moved — `rescan`
   reported *0 cameras changed* — and that is the one deliberate edit made to the live config all
-  day. Everything else this day verified ran against a scratch copy.
+  day. Everything else this day verified ran against a scratch copy. **Nothing on 2026-08-21
+  touched it either**: every Linux verification ran against a scratch copy inside WSL, and the
+  Windows comparison recording wrote to a scratch root. `V:\CamWatch` is untouched by all of it.
+- **This host was rebooted on 2026-08-21**, for the first time in this project's history, to bring
+  up `VirtualMachinePlatform` for WSL. **Blue Iris restarted itself** — its service is `Automatic`
+  — but that is the first interruption the live NVR has had, and worth a glance at its console.
+  Nothing of CamWatch's was running at the time.
 - **Post-roll is 10s as of 2026-08-20**, down from 30, which puts the shortest possible clip at
   40s (pre 10 + post 10 + merge 20). That is the first of several levers against the measured
   189 GB/day; the next run's `measured` panel will say what it bought.
@@ -257,6 +282,16 @@ asked for:**
    **Power-cycle the three Reolinks first**, or the run measures the repair rather than the fleet.
    And `machine --watch` is now the sampler, so the run needs no throwaway harness this time.
 
+   **Two Linux items belong to this run rather than to a second one**, added 2026-08-21: the ten
+   credentialed cameras, which means the `env` password encoding end to end with an
+   `EnvironmentFile`; and **the systemd units, which have still never been loaded by systemd**
+   because WSL does not run them. Running the night under the units on a real Linux host settles
+   both at once and is the honest test of `deploy/systemd/` — a unit file that has only been read
+   is a unit file nobody has tested.
+
+   **Whether it runs on Windows or on Linux is now a choice rather than a constraint**, which it
+   was not when this item was written.
+
 4. **~~Run it on Linux.~~ Done 2026-08-21, including a recording run.** WSL 2.7.12, Ubuntu 26.04,
    mirrored onto `192.168.20.0/24`. **424 of 424** on both platforms, `config check` against the
    fleet, seven minutes of real recording as the service user with exact segment rotation and
@@ -306,12 +341,15 @@ order, the per-camera storage split, the review calendar, the webserver panel, m
 and every camera's MAC address. **And on 2026-08-21: camera time on the footage** — which found
 that the health page had been reporting `clock ok` about the wrong number on twelve of fourteen
 cameras — **hardware accelerated decoding**, closed by being disproved, and **trigger counts**,
-re-scoped to what the sidecars can honestly answer.
+re-scoped to what the sidecars can honestly answer. **And the Linux port, 2026-08-21** — built,
+run, and recording, with only the systemd units left unexercised.
 
-**Eleven of those found a fault while being built**, and each is written up next to the feature
-that exposed it. They are worth reading together, because they are one habit rather than ten
+**Thirteen of those found a fault while being built**, and each is written up next to the feature
+that exposed it. They are worth reading together, because they are one habit rather than thirteen
 accidents — every one was found by *using* the thing rather than by reading it, and most were
-invisible from the writing side:
+invisible from the writing side. **The last two are the argument for the whole habit**: nothing
+about the Linux port was expected to touch the certificate or the camera clocks, and asking the
+question is what found both:
 
 | Found by | What it was |
 |---|---|
@@ -327,9 +365,14 @@ invisible from the writing side:
 | asking whether it would run on Linux | the account store and a private key unprotected there, silently |
 | summarising what cut the clips | a camera reporting motion under a topic nobody had recorded |
 | writing a systemd unit | the web app serving 404 for every page when started from another directory |
+| running the self-test on Linux | **a new certificate, and a new fingerprint, on every start-up** |
+| the same run, one check further down | two ways every camera's clock would have been written wrong |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
-showed stale numbers when its server went away.
+showed stale numbers when its server went away. **And the recording run on Linux found the machine
+panel printing every mount point twice** — plus one thing that looked like a defect and was not,
+which is written up under "The one thing that looked like a defect and was not" because chasing it
+was still the right call.
 
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
 site gave them. That list is the product; the six items above are the next moves.
@@ -339,6 +382,22 @@ http://127.0.0.1:5087, which will offer to create the first administrator becaus
 `dotnet run --project CamWatch.Probe -- run` for the recorder. Add `--urls https://127.0.0.1:5443`
 to serve it over TLS — the certificate makes itself, and `cert` prints the fingerprint to check
 it against.
+
+**And on the Linux box, which exists on this host as of 2026-08-21.** `wsl -d Ubuntu` gets a shell
+on `192.168.20.19`; CamWatch is installed at `/opt/camwatch`, its config at `/etc/camwatch`, and it
+runs as the `camwatch` service user. Rebuild and reinstall it with:
+
+```
+dotnet publish CamWatch.Probe -r linux-x64 --self-contained false
+dotnet publish CamWatch.Web   -r linux-x64 --self-contained false
+wsl -d Ubuntu -u root -- cp -r /mnt/c/.../publish/. /opt/camwatch/   # then chmod +x the two apphosts
+```
+
+**Install it onto ext4 and never leave it on `/mnt/c`** — DrvFs carries no Unix permissions, so the
+0600 that protects `users.json` and the certificate's private key would silently mean nothing, and
+the self-test check for it would be testing the mount rather than the code. Same reason `/tmp` is
+where its scratch files go. [`deploy/systemd/README.md`](deploy/systemd/README.md) is the real
+install.
 
 **Testing against the fleet without touching the site.** Copy `camwatch.json` somewhere scratch,
 point `CAMWATCH_CONFIG` at the copy and `config set storage.root` at a scratch folder, and the
@@ -1082,6 +1141,7 @@ dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <co
 |---|---|---|
 | Source | `C:\Users\Camera\Desktop\CODE\CamWatch` | `CamWatch.slnx` builds both projects |
 | Config | `C:\ProgramData\CamWatch\camwatch.json` | all 14 cameras, written 2026-08-19 |
+| **On Linux** | `/etc/camwatch/` and `/var/lib/camwatch/footage` | the same layout, per platform. **Not** `CommonApplicationData`, which is the root-only `/usr/share` there. The binaries live at `/opt/camwatch` in this host's WSL |
 | Accounts | `C:\ProgramData\CamWatch\users.json` | beside whichever config is in force; `users --path` prints it. **None created yet on this site** |
 | Web certificate | `C:\ProgramData\CamWatch\web-cert.pfx` | beside the config, same as accounts; `cert` prints its fingerprint. Machine-scope DPAPI, owner + Administrators only. **Made 2026-08-20 on this host** |
 | Event log | `C:\ProgramData\CamWatch\events.jsonl` | beside the config, not under the footage root - the root moving is one of the things it records. Bounded at 4 MB plus one rollover |
@@ -2367,6 +2427,10 @@ argv, which is world-readable in the process list.
   page. Probes the NTP server over SNTP before pointing anything at it, seeds a badly wrong clock
   by hand before handing it to NTP, compares time zones by meaning rather than by spelling, and
   falls back to a hand-set clock on the three cameras whose own NTP client makes things worse.
+  **`PosixTimeZone` finds the DST changeovers by watching the zone, not by reading its
+  `AdjustmentRule`s** - Windows stores floating rules and Linux stores concrete dates per year, and
+  the version that read the rules dropped the whole DST clause off Windows. The abbreviation table
+  is keyed on both spellings of a zone id for the same reason.
 - `ClockHistory.cs` - every reading ever taken of a camera's clock, so footage can be placed
   against the clock that camera had *then* rather than the one it has now. Never interpolates: a
   correction is a step, and averaging across it invents a drift the camera never had. Records the
@@ -2394,6 +2458,9 @@ argv, which is world-readable in the process list.
   a browser matches, and gives each one a single spelling so the fingerprint stays put - see
   "HTTPS, and the one number". `CertCommand.cs` is the `cert` verb, and it exists mostly to print
   that fingerprint next to an explanation of the only thing it is for.
+  **`NamesIn` parses the DER and must never go back to `X509Extension.Format()`**, which Windows
+  and Linux format completely differently - that cost a start-up-fresh certificate on Linux, which
+  is the same symptom the `::1` bug caused on Windows and the one thing this feature cannot have.
 - `SecureFile.cs` - the owner plus Administrators on Windows, mode 0600 everywhere else, on the two
   files that hold something worth stealing. Extracted out of `Users` when the certificate arrived:
   what would drift between two copies is which identities keep access to a private key, and the
@@ -2401,6 +2468,10 @@ argv, which is world-readable in the process list.
   it protected nothing and both callers suppressed the warning - see "Running it on Linux".
   `ReadableByOthers` is the question asked of the same class that sets the mode, for the same
   reason.
+- `Executable.cs` - how to spell a CamWatch command in advice printed to a person, per platform.
+  Twenty lines, and it exists because five messages hard-coded `CamWatch.Probe.exe` - every one of
+  them the kind somebody follows literally, at the moment they are stuck. Same fault as printing
+  `w32tm` on a host that has never heard of it.
 - `EventLog.cs` - what was done to this site and by whom, one JSON line per event beside the
   config. A much shorter list than "everything that happened", on purpose: the soak proved that a
   log of the routine is a log nobody opens. Never throws, because an audit trail that can refuse
