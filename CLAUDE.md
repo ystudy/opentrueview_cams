@@ -261,9 +261,15 @@ asked for:**
 
    **The step is `selftest`, then `config check`, then a recording run — on a box that is on
    `192.168.20.0/24`**, because the camera VLAN is isolated and nothing on `.10.x` can reach it.
-   A container or VM here with a bridged NIC would do; installing WSL needs a reboot and is the
-   site's call. [`deploy/systemd/README.md`](deploy/systemd/README.md) is the install, and it says
-   in its first paragraph that none of it is verified.
+   [`deploy/systemd/README.md`](deploy/systemd/README.md) is the install, and it says in its first
+   paragraph that none of it is verified.
+
+   **WSL was installed on this host on 2026-08-21 at the site's request — and it needs a reboot
+   before it can run anything.** WSL 2.7.12 and `VirtualMachinePlatform` are in; no distribution
+   is registered yet, because registering one needs the platform the reboot brings up. **The
+   reboot has not been done: Blue Iris is recording the property from this machine**, so when it
+   goes down is the site's decision. Afterwards: `wsl --install -d Ubuntu`, then
+   `wsl --version` and `ip addr` to confirm the network. See "Where the Linux box came from".
 
    Take the remaining unknowns seriously. Three of the seven items found a real defect while being
    built and **none of the three was Linux-specific** — the last one was the web app answering 404
@@ -4713,7 +4719,9 @@ the ordered plan is at the end of this section.
 **Both projects cross-compile for `linux-x64` with zero errors and zero
 warnings**, and almost all of the system is portable already - but **it has never been run there**,
 and this file's own standing rule applies: *"it has never thrown" is not the same as "it works"*.
-There is no WSL and no Docker on this host, so that could not be settled here.
+There was no WSL and no Docker on this host when the port was written, so none of it could be
+settled then. **WSL was installed on 2026-08-21 and is one reboot away from being able to** - see
+"Where the Linux box came from" at the end of this section.
 
 ```
 dotnet publish CamWatch.Probe -r linux-x64 --self-contained false
@@ -4850,9 +4858,52 @@ camera passwords arrive.
 checks**, and three of them (the 0600 mode, the `/usr/` path rule, and the plaintext refusal) only
 execute off Windows and have therefore never run anywhere - then `config check` against the fleet,
 then a recording run. **That needs a machine on `192.168.20.0/24`**, because the camera VLAN is
-isolated and nothing on `.10.x` can reach it; a container or VM on this host with a bridged NIC
-would do, or a second box on the camera network. Installing WSL here would need a reboot and is
-the site's call, not a build's.
+isolated and nothing on `.10.x` can reach it. **The site asked for WSL on 2026-08-21 and it is
+installed** - see below - so that machine now exists on this host and is one reboot away.
+
+### Where the Linux box came from
+
+Installed 2026-08-21, at the site's request. **WSL 2.7.12** from the Microsoft Store, plus the
+`VirtualMachinePlatform` optional feature, which is the only Windows feature modern WSL needs -
+the old `Microsoft-Windows-Subsystem-Linux` component stays *disabled* and that is correct rather
+than a half-finished install, because since WSL 2.0 the store package carries its own drivers.
+
+**It is one reboot away from working, and the reboot has deliberately not been done.** Enabling
+`VirtualMachinePlatform` does not take effect until restart, and no distribution is registered yet
+because registering one needs that platform running. **Blue Iris is recording this property from
+this machine**, so when it goes down is the site's decision and not a build's. After the reboot:
+
+```
+wsl --install -d Ubuntu          register a distribution
+wsl --version                    confirm WSL itself came up
+wsl -- ip addr                   confirm the network - see below
+```
+
+### The networking mode is the whole point, and the default is wrong for it
+
+`~/.wslconfig` was written at install time with **`networkingMode=mirrored`**, and this is the one
+setting that decides whether the exercise is worth anything. WSL2 defaults to NAT: the VM sits
+behind a virtual switch on its own subnet and its traffic is translated to this host's address.
+Against the question *"does CamWatch work on a box on the camera VLAN"* that answers something
+adjacent and not the question:
+
+| under NAT | |
+|---|---|
+| RTSP and ONVIF to a camera | would work - outbound TCP, translated to 192.168.20.19 |
+| `discover` (WS-Discovery) | would **not** - multicast does not cross the NAT |
+| `CamWatch.Web` reachable on the LAN | would **not** - inbound needs a portproxy on the host |
+| the address a camera sees | this host's, never the VM's |
+
+Mirrored mode gives the VM this host's own interfaces, so it is on `192.168.20.0/24` in the way
+the question requires rather than in a way that happens to work for two protocols out of four. It
+needs Windows 11 22H2+ and WSL 2.0+; this host is 10.0.26200 with WSL 2.7.12. `dnsTunneling=true`
+goes with it - without that, name resolution inside the VM is the first thing to break.
+
+**If mirrored ever misbehaves, delete `~/.wslconfig` and WSL falls back to NAT** - at which point
+most of CamWatch still runs and `discover` does not, which is worth knowing before blaming the
+code. `firewall=true` is deliberately left off and the file says why: this host's firewall rules
+are scoped to `192.168.20.0/24` on purpose, and debugging CamWatch and a new firewall layer at the
+same time is two problems.
 
 ### What it cost to answer, so far
 
