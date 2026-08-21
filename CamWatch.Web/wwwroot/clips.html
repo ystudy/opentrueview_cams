@@ -39,6 +39,12 @@
   }
 
   *{box-sizing:border-box}
+  /* Makes the hidden attribute actually hide. A class here that sets its own display beats the
+     UA stylesheet's [hidden], so an element the script has correctly marked hidden stays on
+     screen - which is how the live wall came to caption fourteen working pictures "no picture"
+     and this page came to caption loaded thumbnails "no preview". Guarding the absence rather
+     than listing the offenders, because the list is what gets forgotten. */
+  [hidden]{display:none !important}
   body{margin:0;background:var(--ground);color:var(--ink);
        font-family:"IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;font-size:.95rem;line-height:1.5;
        -webkit-font-smoothing:antialiased}
@@ -57,11 +63,40 @@
   .controls label{display:flex;align-items:center;gap:.45rem;font-size:.8rem;color:var(--ink-2)}
   select,input,button.ghost{font:inherit;font-size:.82rem;padding:.4rem .65rem;border-radius:5px;
         border:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer}
-  input[type=date]{cursor:text}
+  input[type=date],input[type=time]{cursor:text}
+
+  .tnote{margin:-.4rem 0 0;font-family:"IBM Plex Mono",monospace;font-size:.72rem;color:var(--signal)}
+
+  /* The camera strip. A picture is a far better handle on "which camera is the loading dock"
+     than cam-29 is, and this fleet is the argument: four of its units answer to the same model
+     string and nothing has a friendly name yet. */
+  .cams{display:flex;flex-wrap:wrap;gap:.5rem}
+  .cams button{display:flex;flex-direction:column;gap:.25rem;padding:0;width:6.4rem;
+        border:1px solid var(--line);border-radius:7px;background:var(--surface);
+        color:var(--ink-2);cursor:pointer;font:inherit;overflow:hidden;text-align:left}
+  .cams button:hover{border-color:var(--confirmed)}
+  .cams button.on{border-color:var(--confirmed);box-shadow:inset 0 0 0 1px var(--confirmed);
+        color:var(--ink)}
+  .cams .face{display:block;width:100%;aspect-ratio:16/9;background:var(--tile);
+        object-fit:cover;opacity:0;transition:opacity .2s}
+  .cams .face.on{opacity:1}
+  .cams .noface{display:flex;align-items:center;justify-content:center;width:100%;aspect-ratio:16/9;
+        background:var(--tile);color:var(--muted);font-family:"IBM Plex Mono",monospace;
+        font-size:.6rem;letter-spacing:.04em}
+  .cams .nm{padding:0 .4rem .35rem;font-size:.7rem;line-height:1.25;
+        white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .cams .nm b{display:block;font-family:"IBM Plex Mono",monospace;font-size:.62rem;
+        font-weight:600;color:var(--muted)}
+  .cams button.on .nm b{color:var(--confirmed)}
+
+  /* In and out marks, and what has been marked. */
+  .tbar button.mark.on{background:var(--focus);border-color:var(--focus);color:#fff}
+  .sel{font-family:"IBM Plex Mono",monospace;font-size:.72rem;color:var(--focus)}
   select:focus-visible,button:focus-visible,input:focus-visible,.clip:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 
   .status{font-family:"IBM Plex Mono",monospace;font-size:.75rem;color:var(--muted)}
   .status b{color:var(--confirmed);font-weight:600}
+  .status .more{color:var(--signal)}
 
   .day{display:flex;flex-direction:column;gap:.7rem}
   .day h2{font-family:Saira,sans-serif;font-size:1rem;font-weight:600;margin:0;
@@ -144,9 +179,12 @@
     </div>
 
     <div class="controls">
-      <label>Camera <select id="camera"><option value="">All</option></select></label>
+      <label id="cameraPick">Camera <select id="camera"><option value="">All</option></select></label>
       <label>From <input type="date" id="from"></label>
       <label>To <input type="date" id="to"></label>
+      <label>Between <input type="time" id="fromTime"></label>
+      <label>and <input type="time" id="toTime"></label>
+      <button class="ghost" type="button" id="anyTime" hidden>any time</button>
       <a href="/"><button class="ghost" type="button">Live wall</button></a>
       <a href="/review.html"><button class="ghost" type="button">Review</button></a>
       <a href="/health.html"><button class="ghost" type="button">Health</button></a>
@@ -155,6 +193,10 @@
       <a href="/settings.html" data-needs="admin"><button class="ghost" type="button">Settings</button></a>
     </div>
   </header>
+
+  <p class="tnote" id="tnote" hidden></p>
+
+  <div class="cams" id="cams" hidden></div>
 
   <div id="days"></div>
   <div id="empty" class="empty" hidden></div>
@@ -173,6 +215,11 @@
           <button type="button" id="fwd" title="Play forwards (L)">▶▶</button>
         </div>
         <div class="grp" id="rates"></div>
+        <div class="grp" data-needs="operator">
+          <button type="button" class="mark" id="markIn" title="Start the piece here (I)">[</button>
+          <button type="button" class="mark" id="markOut" title="End the piece here (O)">]</button>
+          <button type="button" class="mark" id="markClear" title="Take the whole clip instead">&#10005;</button>
+        </div>
         <div class="spacer"></div>
         <div class="readout">
           <span class="big" id="clock">--:--:--</span>
@@ -189,6 +236,7 @@
       <div class="pbar">
         <span class="nm" id="playName"></span>
         <span class="meta2" id="playMeta"></span>
+        <span class="sel" id="sel"></span>
         <span class="spacer"></span>
         <button class="ghost" type="button" id="playHold" data-needs="operator"></button>
         <button class="ghost" type="button" id="playExport" data-needs="operator">Export&hellip;</button>
@@ -210,7 +258,7 @@
 <script src="/review.js"></script>
 <script>
 const $ = s => document.querySelector(s);
-let clips = [], cameras = [], current = null;
+let clips = [], cameras = [], current = null, cap = 0;
 
 const pad = n => String(n).padStart(2, '0');
 const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -225,11 +273,33 @@ function length(s) {
   return s >= 60 ? `${Math.floor(s / 60)}m${pad(Math.round(s % 60))}s` : `${s.toFixed(1)}s`;
 }
 
+/// How many cameras still get a picture each.
+///
+/// Beyond this the strip is taller than the listing it is meant to filter, and a filter you have
+/// to scroll past to reach the results is the problem this page already had. The dropdown is not
+/// a lesser fallback at that size - it is the better control, because scanning forty faces for
+/// the one you want is slower than typing. Fourteen here, so the strip wins today; a hundred-
+/// camera site gets the list and neither has to be configured.
+const FACES_UP_TO = 20;
+
+/// Both ends of the time window or neither, matching what the endpoint will accept. Half a
+/// window is not a window, and filling in the missing half - midnight, or now - would silently
+/// answer a different question than the one on screen.
+function timeWindow() {
+  const from = $('#fromTime').value, to = $('#toTime').value;
+  return from && to ? { from, to } : null;
+}
+
 async function load() {
   const q = new URLSearchParams();
   if ($('#camera').value) q.set('camera', $('#camera').value);
   if ($('#from').value) q.set('from', $('#from').value);
   if ($('#to').value) q.set('to', $('#to').value);
+
+  const window_ = timeWindow();
+  if (window_) { q.set('fromTime', window_.from); q.set('toTime', window_.to); }
+
+  paintTimeNote();
 
   let data;
   try {
@@ -242,6 +312,7 @@ async function load() {
   }
 
   clips = data.clips;
+  cap = data.limit ?? 0;
 
   if (!cameras.length) {
     cameras = data.cameras;
@@ -251,9 +322,78 @@ async function load() {
       o.textContent = `${c.name || c.id} (${c.id})`;
       $('#camera').append(o);
     }
+    paintCameras();
   }
 
+  paintChosenCamera();
   render();
+}
+
+/// What the time window is doing, said in words. Two of these are worth saying out loud because
+/// neither is guessable from two boxes with times in them.
+function paintTimeNote() {
+  const window_ = timeWindow();
+
+  $('#anyTime').hidden = !window_;
+
+  if (!window_) { $('#tnote').hidden = true; return; }
+
+  // Every day in the range, not once across it. "22:00 to 06:00 over a fortnight" is fourteen
+  // nights, and reading it as one continuous stretch would return the whole fortnight.
+  const nightly = window_.to <= window_.from
+    ? `${window_.from} to ${window_.to} crosses midnight, so this is every night in the range`
+    : `${window_.from} to ${window_.to} on every day in the range`;
+
+  $('#tnote').hidden = false;
+  $('#tnote').textContent =
+    `${nightly} — and a clip counts if it was running at any point inside it, not only if it started there.`;
+}
+
+/// The camera strip: one face per camera, or the dropdown when there are too many for that to
+/// help. The face is the camera's newest clip, which is already rendered and already on disk -
+/// deliberately not a live snapshot, because this is the archive rather than a monitor and
+/// drawing it should not put fourteen requests on a fleet that is also recording.
+function paintCameras() {
+  const strip = $('#cams');
+  const faces = cameras.length > 0 && cameras.length <= FACES_UP_TO;
+
+  strip.hidden = !faces;
+  $('#cameraPick').hidden = faces;
+
+  if (!faces) return;
+
+  // The placeholder is passed in rather than assumed, because the two chips that have no picture
+  // have nothing else in common. "no clips yet" is a fact about a camera - cam-31 and cam-32
+  // recorded substream only through the soak and have none - and saying it under 'All cameras',
+  // which is not a camera and is never empty, would be a plain untruth on the most-clicked
+  // control on the page.
+  const chip = (id, name, poster, blank) => `
+    <button type="button" data-id="${esc(id)}" title="${esc(name)}">
+      ${poster
+        ? `<img class="face" alt="" loading="lazy" src="/api/clips/thumb?id=${encodeURIComponent(poster)}">`
+        : `<span class="noface">${esc(blank)}</span>`}
+      <span class="nm">${esc(name)}${id ? `<b>${esc(id)}</b>` : ''}</span>
+    </button>`;
+
+  strip.innerHTML =
+    chip('', 'All cameras', null, 'ALL') +
+    cameras.map(c => chip(c.id, c.name || c.id, c.poster, 'no clips yet')).join('');
+
+  for (const img of strip.querySelectorAll('.face'))
+    img.addEventListener('load', () => img.classList.add('on'));
+
+  for (const b of strip.querySelectorAll('button'))
+    b.addEventListener('click', () => {
+      // Through the select rather than around it, so there is one answer to "which camera" and
+      // the two controls cannot drift apart when only one of them is on screen.
+      $('#camera').value = b.dataset.id;
+      load();
+    });
+}
+
+function paintChosenCamera() {
+  for (const b of $('#cams').querySelectorAll('button'))
+    b.classList.toggle('on', b.dataset.id === $('#camera').value);
 }
 
 function render() {
@@ -266,7 +406,11 @@ function render() {
 
   $('#empty').hidden = clips.length > 0;
   if (!clips.length) {
-    $('#empty').textContent = 'No clips in this range. Motion clips appear here once the recorder has run.';
+    // Which of the two is being said matters. "No clips" reads as "no footage", and with a time
+    // window set that is very often false - the clips exist and the filter is hiding them.
+    $('#empty').textContent = timeWindow()
+      ? 'No clips in that part of the day. There may well be footage outside it — clear the time window to see.'
+      : 'No clips in this range. Motion clips appear here once the recorder has run.';
     $('#days').innerHTML = '';
     $('#status').textContent = '';
     return;
@@ -311,9 +455,15 @@ function render() {
   const bytes = clips.reduce((a, c) => a + c.bytes, 0);
   const thin = clips.filter(c => !c.indexed).length;
 
+  // A listing that stops at its cap looks exactly like one that ran out of footage, and on this
+  // archive those are very different facts - a noisy night on one camera fills 200 clips before
+  // lunchtime. Say which of the two happened.
+  const capped = cap > 0 && clips.length >= cap;
+
   $('#status').innerHTML = `<b>${clips.length}</b> clip${clips.length === 1 ? '' : 's'} · ` +
     `${(bytes / 1073741824).toFixed(2)} GB` +
-    (thin ? ` · ${thin} without an index entry` : '');
+    (thin ? ` · ${thin} without an index entry` : '') +
+    (capped ? ` · <span class="more">newest ${cap} only — narrow the dates or the time of day to reach further back</span>` : '');
 }
 
 function cameraName(id) {
@@ -359,6 +509,67 @@ for (const rate of CW.RATES) {
   $('#rates').append(b);
 }
 
+// ------------------------------------------------------------- marking a piece of a clip
+//
+// The archive's own answer to "I only want a minute of this". Before this the player could
+// export the clip it was showing and nothing smaller, so getting one minute out of a ten-minute
+// merged clip meant exporting the ten and trimming it somewhere else - which is the one thing an
+// evidence file should not have happen to it, because whatever comes back has no manifest and no
+// provenance and looks exactly like the real thing.
+//
+// The window form of the export already existed and is what the review page uses; all that was
+// missing here was a way to say which window. So these two marks are in seconds into the clip,
+// and everything downstream turns them into the wall-clock range the export already understands.
+
+let mark = { in: null, out: null };
+
+/// The marked range in seconds, or null for "the whole clip".
+///
+/// Either mark alone is meaningful - an out mark by itself means "from the start to here" - so
+/// the missing one falls back to the clip's own edge rather than disabling the feature until
+/// both are set.
+function selection() {
+  if (!current) return null;
+
+  const total = current.seconds || video.duration || 0;
+  if (!(total > 0) || (mark.in === null && mark.out === null)) return null;
+
+  const from = Math.max(0, Math.min(total, mark.in ?? 0));
+  const to = Math.max(0, Math.min(total, mark.out ?? total));
+
+  // A mark dropped on top of the other one is somebody changing their mind, not a request for
+  // a fifth of a second of footage.
+  return to - from >= 0.2 ? { from, to, total } : null;
+}
+
+/// Marks never end up crossed. Setting one where it would invert the other drops the other back
+/// to the clip's edge instead, so there is no invalid state to render, explain or guard against
+/// downstream - and no moment where the export button means something the picture does not show.
+function setMark(which) {
+  if (!current) return;
+
+  const at = video.currentTime;
+
+  if (which === 'in') {
+    mark.in = at;
+    if (mark.out !== null && mark.out <= at) mark.out = null;
+  } else {
+    mark.out = at;
+    if (mark.in !== null && mark.in >= at) mark.in = null;
+  }
+
+  paintPlayer();
+}
+
+function clearMarks() {
+  mark = { in: null, out: null };
+  paintPlayer();
+}
+
+$('#markIn')?.addEventListener('click', () => setMark('in'));
+$('#markOut')?.addEventListener('click', () => setMark('out'));
+$('#markClear')?.addEventListener('click', clearMarks);
+
 $('#playPause').addEventListener('click', () => transport.toggle());
 $('#fwd').addEventListener('click', () => { transport.setDirection(1); transport.play(); });
 $('#back').addEventListener('click', () => { transport.setDirection(-1); transport.play(); });
@@ -366,7 +577,11 @@ $('#stepFwd').addEventListener('click', () => transport.stepBy(1));
 $('#stepBack').addEventListener('click', () => transport.stepBy(-1));
 
 // Only while the player is open, so the arrow keys still belong to the archive behind it.
-CW.bindKeys(() => $('#play').open ? transport : null);
+CW.bindKeys(() => $('#play').open ? transport : null, {
+  i: () => setMark('in'), I: () => setMark('in'),
+  o: () => setMark('out'), O: () => setMark('out'),
+  Backspace: clearMarks
+});
 
 function paintPlayer() {
   if (!current) return;
@@ -380,8 +595,26 @@ function paintPlayer() {
   for (const b of document.querySelectorAll('#rates button'))
     b.classList.toggle('on', Number(b.dataset.rate) === transport.rate);
 
+  const sel = selection();
+
   scale.position = at;
+  scale.selection = sel
+    ? { from: start + sel.from * 1000, to: start + sel.to * 1000 }
+    : null;
   scale.draw();
+
+  $('#markIn')?.classList.toggle('on', mark.in !== null);
+  $('#markOut')?.classList.toggle('on', mark.out !== null);
+
+  if ($('#sel')) {
+    $('#sel').textContent = sel
+      ? `taking ${CW.duration(sel.to - sel.from)} of ${CW.duration(sel.total)}` +
+        ` · ${CW.clock(start + sel.from * 1000, false)} to ${CW.clock(start + sel.to * 1000, false)}`
+      : '';
+  }
+
+  const exportButton = $('#playExport');
+  if (exportButton) exportButton.textContent = sel ? 'Export the marked piece…' : 'Export…';
 
   $('#clock').textContent = CW.clock(at);
   camTime.show(current.camera, at);
@@ -396,6 +629,7 @@ function open(id) {
   if (!c) return;
 
   current = c;
+  clearMarks();
   $('#playName').textContent = cameraName(c.camera);
   $('#playMeta').textContent =
     `${new Date(c.started).toLocaleString()} · ${length(c.seconds)}` +
@@ -476,8 +710,14 @@ $('#playClose').addEventListener('click', close);
 $('#play').addEventListener('close', () => { transport.pause(); video.removeAttribute('src'); });
 $('#play').addEventListener('click', e => { if (e.target.id === 'play') close(); });
 
-for (const id of ['#camera', '#from', '#to'])
+for (const id of ['#camera', '#from', '#to', '#fromTime', '#toTime'])
   $(id).addEventListener('change', load);
+
+$('#anyTime').addEventListener('click', () => {
+  $('#fromTime').value = '';
+  $('#toTime').value = '';
+  load();
+});
 
 // Default to the last week, which is what someone opening this is nearly always looking for.
 const today = new Date();
@@ -510,9 +750,32 @@ function showHold(c) {
 $('#playExport')?.addEventListener('click', () => {
   if (!current) return;
 
+  const sel = selection();
+  const started = new Date(current.started).getTime();
+
+  if (!sel) {
+    window.CamWatch.exportFootage(
+      { id: current.id },
+      `${current.camera} · ${new Date(current.started).toLocaleString()}`,
+      current.codec);
+    return;
+  }
+
+  // The window form, which is the same request the review page makes and the same one the
+  // 'export' verb takes on the command line. Nothing new is being asked of the export path -
+  // this page simply had no way of naming a window until now.
+  const from = new Date(started + sel.from * 1000);
+  const to = new Date(started + sel.to * 1000);
+
   window.CamWatch.exportFootage(
-    { id: current.id },
-    `${current.camera} · ${new Date(current.started).toLocaleString()}`,
+    {
+      camera: current.camera,
+      from: from.toISOString(),
+      to: to.toISOString(),
+      continuous: false
+    },
+    `${current.camera} · ${from.toLocaleTimeString()} to ${to.toLocaleTimeString()} · ` +
+    `${CW.duration(sel.to - sel.from)} marked out of a ${CW.duration(sel.total)} clip`,
     current.codec);
 });
 

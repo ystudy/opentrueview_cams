@@ -68,6 +68,13 @@
 
         <div id="cwx-plan"></div>
 
+        <p class="hint" id="cwx-trim" hidden>
+          This is a piece of a longer recording. Copying can only begin on a keyframe, so the
+          file starts at the keyframe <b>at or before</b> your mark &mdash; up to a few seconds
+          early on this fleet, and never late. What it really contains is measured after the cut
+          and written into the file, so the manifest is the answer rather than the request.
+        </p>
+
         <label>Reason <span class="sub">a claim number, a case, a name &mdash; it is written into the file</span>
           <input type="text" id="cwx-reason" placeholder="claim 2026-114">
         </label>
@@ -136,6 +143,11 @@
          machines cannot decode. <b>The pictures will no longer be the camera's own bytes</b>, and
          the file says so. Send the original as well if that could matter.`
       : `Re-encode to H.264. Not needed here &mdash; this camera already records H.264.`;
+
+    // Only for a window. A whole clip already starts on a keyframe by construction, so saying
+    // this there would be a warning about something that cannot happen - and a warning that
+    // never applies is one nobody reads when it does.
+    $d('#cwx-trim').hidden = !ask?.from;
 
     $d('#cwx-h264').checked = false;
     $d('#cwx-h264row').hidden = false;
@@ -214,6 +226,7 @@
     $d('#cwx-state').textContent = '';
     $d('#cwx-gaprow').hidden = true;
     $d('#cwx-h264row').hidden = true;
+    $d('#cwx-trim').hidden = true;
     $d('#cwx-go').disabled = true;
 
     dialog.showModal();

@@ -132,9 +132,17 @@ public static class ClipIndex
     /// <param name="from">Local date to start at, inclusive. Null means as far back as there is.</param>
     /// <param name="to">Local date to end at, inclusive.</param>
     /// <param name="limit">Most entries to return. The archive is browsed a page at a time.</param>
+    /// <param name="fromTime">
+    /// Start of a time-of-day window, or null for the whole day. Applied to every day in the
+    /// range rather than once across it, so "22:00 to 06:00 over a fortnight" is fourteen nights
+    /// and not one continuous stretch.
+    /// </param>
+    /// <param name="toTime">End of that window. Earlier than <paramref name="fromTime"/> means
+    /// it wraps midnight, which is the case people actually ask for.</param>
     public static List<ClipEntry> Query(
         CamWatchConfig config, string? camera = null,
-        DateOnly? from = null, DateOnly? to = null, int limit = 500)
+        DateOnly? from = null, DateOnly? to = null, int limit = 500,
+        TimeOnly? fromTime = null, TimeOnly? toTime = null)
     {
         var results = new List<ClipEntry>();
         if (!Directory.Exists(config.Storage.Root)) return results;
@@ -160,13 +168,110 @@ public static class ClipIndex
                 if (from is { } f && day < f) continue;
                 if (to is { } t && day > t) continue;
 
+                // The time window is applied here rather than by the caller, and that is the
+                // whole point of it being a parameter: the limit below is a cap on what comes
+                // back, so a page that filtered afterwards would be filtering what survived the
+                // cap. On this archive the newest 200 clips can be a single noisy night on one
+                // camera, and the thing being looked for would already have been thrown away.
                 foreach (var file in Directory.EnumerateFiles(dayDir, "*.mp4"))
-                    if (Read(file, id, name) is { } entry) results.Add(entry);
+                    if (Read(file, id, name) is { } entry && Within(entry, fromTime, toTime))
+                        results.Add(entry);
             }
         }
 
         results.Sort((a, b) => b.Started.CompareTo(a.Started));
         return limit > 0 && results.Count > limit ? results.GetRange(0, limit) : results;
+    }
+
+    /// <summary>
+    /// The newest clip on a camera, as an id and nothing more - a face for the camera to be
+    /// picked out by, so a filter can be a picture rather than a line of a dropdown.
+    ///
+    /// <para><b>Deliberately not a live snapshot.</b> The obvious source is the camera's own JPEG
+    /// encoder, which is what the wall uses, and it would be the wrong one here: this is the
+    /// archive, not a monitor, and drawing a filter strip would put fourteen snapshot requests on
+    /// a fleet that is also recording, every time somebody opened the page to look at yesterday.
+    /// A clip thumbnail is already on disk, already rendered, already cached hard by its endpoint,
+    /// and it is a picture of the thing this page is about.</para>
+    ///
+    /// <para><b>And it costs two directory listings.</b> No sidecar is read and no file is
+    /// opened: the newest day folder is a name comparison, and within one camera's day folder the
+    /// filenames share a host prefix and carry <c>yyyyMMdd-HHmmss</c>, so newest is the last name
+    /// in order. Reusing <see cref="Query"/> for this would read every sidecar of the newest day
+    /// on every camera - hundreds of files, to draw fourteen thumbnails.</para>
+    /// </summary>
+    public static string? Poster(CamWatchConfig config, string cameraId)
+    {
+        var cameraDir = System.IO.Path.Combine(config.Storage.Root, cameraId);
+        if (!Directory.Exists(cameraDir)) return null;
+
+        string? newestDay = null;
+
+        foreach (var dayDir in Directory.EnumerateDirectories(cameraDir))
+        {
+            var name = System.IO.Path.GetFileName(dayDir);
+            if (!DateOnly.TryParseExact(name, "yyyy-MM-dd", out _)) continue;
+
+            // yyyy-MM-dd sorts chronologically as text, which is the whole reason the tree is
+            // named that way.
+            if (newestDay is null || string.CompareOrdinal(name, newestDay) > 0) newestDay = name;
+        }
+
+        if (newestDay is null) return null;
+
+        string? newestFile = null;
+
+        foreach (var file in Directory.EnumerateFiles(
+                     System.IO.Path.Combine(cameraDir, newestDay), "*.mp4"))
+        {
+            var name = System.IO.Path.GetFileName(file);
+            if (newestFile is null || string.CompareOrdinal(name, newestFile) > 0) newestFile = name;
+        }
+
+        return newestFile is null ? null : $"{cameraId}/{newestDay}/{newestFile}";
+    }
+
+    /// <summary>
+    /// Whether a clip falls inside a time-of-day window.
+    ///
+    /// <para><b>Overlap, not start.</b> A clip is a span - up to ten minutes of it on this fleet,
+    /// because motion merges - so asking whether it *started* inside the window would hide the
+    /// clip that was running at the moment somebody is asking about. A clip opening at 21:57 and
+    /// closing at 22:04 is exactly what "show me around ten" means. This is the same test
+    /// <see cref="Export"/> already applies when it decides which files a window touches, and the
+    /// two agreeing matters: otherwise a clip could be listed and not exportable, or the reverse.</para>
+    ///
+    /// <para><b>Both midnight cases are one case.</b> The window can wrap midnight (22:00 to
+    /// 06:00) and the clip can cross it, and rather than four combinations this tests the window
+    /// anchored on the day before, the clip's own day and the day after. Three cheap comparisons
+    /// instead of a truth table nobody can check by reading.</para>
+    /// </summary>
+    internal static bool Within(ClipEntry clip, TimeOnly? fromTime, TimeOnly? toTime)
+    {
+        if (fromTime is not { } f || toTime is not { } t) return true;
+
+        // Equal ends mean a whole day, which is the same as no filter. Reading it as a
+        // zero-length window would answer "nothing" to a request that looks like "everything".
+        if (f == t) return true;
+
+        var started = clip.Started.LocalDateTime;
+
+        // A clip still recording has no length yet, so its end equals its start. Given a
+        // zero-width span every overlap test below is false and an incident unfolding right now
+        // would vanish from a filtered listing - the one clip nobody can afford to lose.
+        var ended = clip.Seconds > 0 ? clip.Ended.LocalDateTime : started.AddSeconds(1);
+
+        for (var day = -1; day <= 1; day++)
+        {
+            var anchor = started.Date.AddDays(day);
+            var open = anchor + f.ToTimeSpan();
+            var close = anchor + t.ToTimeSpan();
+            if (t < f) close = close.AddDays(1);
+
+            if (started < close && ended > open) return true;
+        }
+
+        return false;
     }
 
     public static ClipEntry? Find(CamWatchConfig config, string id)

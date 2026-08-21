@@ -426,6 +426,11 @@ CW.Scale = class {
     this.position = null;
     this.hover = null;
 
+    /// {from, to} in epoch ms when somebody has marked a piece of this to take out, or null.
+    /// Drawn here rather than by each page, so the mark a person sets and the window that
+    /// actually gets exported are the same number rendered once.
+    this.selection = null;
+
     canvas.addEventListener('pointerdown', e => {
       canvas.setPointerCapture(e.pointerId);
       this._dragging = true;
@@ -516,6 +521,8 @@ CW.Scale = class {
     const line = css.getPropertyValue('--line').trim() || '#ccc';
     const have = css.getPropertyValue('--confirmed').trim() || '#0B6E78';
     const clip = css.getPropertyValue('--signal').trim() || '#B4720C';
+    const focus = css.getPropertyValue('--focus').trim() || '#0B6E78';
+    const ground = css.getPropertyValue('--ground').trim() || '#EDF0F3';
 
     const barTop = 6, barHeight = 22;
     const clipTop = barTop + barHeight + 3, clipHeight = 7;
@@ -541,6 +548,35 @@ CW.Scale = class {
       if (x1 < 0 || x0 > w) continue;
       g.fillStyle = clip;
       g.fillRect(x0, clipTop, Math.max(2, x1 - x0), clipHeight);
+    }
+
+    // A marked selection, drawn by dimming everything *outside* it rather than tinting what is
+    // inside. A tint reads as a highlight, and a highlight says "here is the interesting part";
+    // this has to say "here is the part that will be in the file, and the rest will not". The
+    // difference matters because the second one is a claim somebody hands to an insurer.
+    if (this.selection && this.selection.to > this.selection.from) {
+      const x0 = this._x(this.selection.from, w);
+      const x1 = this._x(this.selection.to, w);
+
+      g.fillStyle = ground;
+      g.globalAlpha = 0.6;
+      g.fillRect(0, barTop, Math.max(0, Math.min(x0, w)), barHeight);
+      g.fillRect(Math.min(w, Math.max(0, x1)), barTop, Math.max(0, w - Math.max(0, x1)), barHeight);
+      g.globalAlpha = 1;
+
+      g.strokeStyle = focus;
+      g.lineWidth = 2;
+
+      for (const edge of [x0, x1]) {
+        if (edge < -2 || edge > w + 2) continue;
+        const x = Math.round(edge) + 0.5;
+        g.beginPath();
+        g.moveTo(x, barTop);
+        g.lineTo(x, barTop + barHeight);
+        g.stroke();
+      }
+
+      g.lineWidth = 1;
     }
 
     // Ticks: the finest spacing that still leaves ~70 px between labels.

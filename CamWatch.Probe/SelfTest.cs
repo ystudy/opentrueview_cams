@@ -146,6 +146,7 @@ public static class SelfTest
         Console.WriteLine("\n== Clip archive ==\n");
 
         TheArchiveListsClipsWithAndWithoutAnIndexEntry();
+        TheArchiveNarrowsByTimeOfDay();
         TheTimelineMeasuresSegmentsAndKeepsTheGaps();
         ADayWithClipsAndNoSubstreamIsStillADayWithFootage();
         StorageIsMeasuredAgainstRecordingTimeNotTheCalendar();
@@ -852,10 +853,115 @@ public static class SelfTest
     }
 
     /// <summary>
-    /// Retention deletes footage, so its blast radius is worth pinning down. It must ignore
-    /// anything that is not a dated folder belonging to a configured camera - a stray
-    /// directory, exported evidence, or a camera someone removed from the config.
+    /// The time-of-day filter, which is the one control on the archive page that can hide
+    /// evidence. Every check here is a way of hiding a clip that should have been listed.
     /// </summary>
+    private static void TheArchiveNarrowsByTimeOfDay()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new CamWatchConfig
+            {
+                Storage = new StorageOptions { Root = root },
+                Cameras = { new CameraConfig { Id = "cam-23", Host = "192.168.20.23" } }
+            };
+
+            var today = DateTime.Today;
+            var dir = Path.Combine(root, "cam-23", today.ToString("yyyy-MM-dd"));
+            Directory.CreateDirectory(dir);
+
+            // Local DateTime throughout, so the offset is whatever this machine is really on.
+            ClipEntry Made(int h, int m, double seconds) => new()
+            {
+                Started = new DateTimeOffset(today.AddHours(h).AddMinutes(m)),
+                Seconds = seconds
+            };
+
+            var open = new TimeOnly(22, 0);
+            var close = new TimeOnly(6, 0);
+
+            Check("a clip inside an overnight window is listed",
+                ClipIndex.Within(Made(23, 30, 60), open, close));
+
+            Check("and one on the far side of midnight, which is the same night",
+                ClipIndex.Within(Made(2, 15, 60), open, close));
+
+            Check("a clip in the afternoon is not",
+                !ClipIndex.Within(Made(14, 0, 60), open, close));
+
+            // The reason the test is overlap and not start. Motion merges on this fleet, so a
+            // clip can be ten minutes long, and the one running at the moment being asked about
+            // is the one somebody wants.
+            Check("a clip that starts before the window but runs into it is listed",
+                ClipIndex.Within(Made(21, 57, 7 * 60), open, close),
+                "21:57 + 7m should reach 22:00");
+
+            Check("and one that ends just before it is not",
+                !ClipIndex.Within(Made(21, 40, 5 * 60), open, close));
+
+            // A daytime window, so the wrap is not doing the work.
+            var nine = new TimeOnly(9, 0);
+            var five = new TimeOnly(17, 0);
+
+            Check("a plain daytime window keeps what is inside it",
+                ClipIndex.Within(Made(12, 0, 60), nine, five));
+
+            Check("and drops what is outside it",
+                !ClipIndex.Within(Made(3, 0, 60), nine, five) &&
+                !ClipIndex.Within(Made(19, 0, 60), nine, five));
+
+            // Both of these would be a filter that quietly answers "nothing".
+            Check("no window means no filtering",
+                ClipIndex.Within(Made(3, 0, 60), null, null) &&
+                ClipIndex.Within(Made(3, 0, 60), open, null));
+
+            Check("a window with both ends the same is a whole day, not an empty one",
+                ClipIndex.Within(Made(3, 0, 60), nine, nine));
+
+            // A clip being written has no length yet, so a naive overlap test gives it zero
+            // width and it vanishes - the one clip nobody can afford to lose from a listing.
+            Check("a clip still recording is not filtered away for having no length",
+                ClipIndex.Within(Made(23, 0, 0), open, close),
+                "a zero-length clip inside the window must still be listed");
+
+            // And end to end through Query, where the filter has to happen before the cap.
+            foreach (var (h, m) in new[] { (2, 0), (10, 0), (14, 0), (23, 0) })
+            {
+                var path = Path.Combine(dir, $"192_168_20_23-{today:yyyyMMdd}-{h:00}{m:00}00.mp4");
+                File.WriteAllBytes(path, new byte[1024]);
+                File.SetLastWriteTime(path, DateTime.Now.AddMinutes(-30));
+            }
+
+            var overnight = ClipIndex.Query(config, fromTime: open, toTime: close);
+
+            Check("Query applies the window across every day in range",
+                overnight.Count == 2, $"count={overnight.Count}");
+
+            // The point of filtering in the store rather than in the page: the limit is a cap on
+            // what comes back, so a page filtering afterwards filters what survived the cap.
+            var capped = ClipIndex.Query(config, limit: 2, fromTime: open, toTime: close);
+
+            Check("and the cap is spent on clips that matched, not on ones that did not",
+                capped.Count == 2 &&
+                capped.All(c => c.Started.LocalDateTime.Hour is 23 or 2),
+                string.Join(" ", capped.Select(c => c.Started.LocalDateTime.ToString("HH:mm"))));
+
+            var poster = ClipIndex.Poster(config, "cam-23");
+
+            Check("a camera's poster is its newest clip",
+                poster is not null && poster.EndsWith("230000.mp4", StringComparison.Ordinal), poster);
+
+            Check("and a camera with no footage has none",
+                ClipIndex.Poster(config, "cam-99") is null);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
     /// <summary>
     /// The archive listing, including the case that matters most: a clip with no sidecar. Every
     /// clip recorded before the index existed is in that state, and an archive that hides them
@@ -1120,6 +1226,11 @@ public static class SelfTest
         }
     }
 
+    /// <summary>
+    /// Retention deletes footage, so its blast radius is worth pinning down. It must ignore
+    /// anything that is not a dated folder belonging to a configured camera - a stray
+    /// directory, exported evidence, or a camera someone removed from the config.
+    /// </summary>
     private static void RetentionOnlyTouchesDatedCameraFolders()
     {
         var root = Path.Combine(Path.GetTempPath(), $"camwatch-selftest-{Guid.NewGuid():N}");

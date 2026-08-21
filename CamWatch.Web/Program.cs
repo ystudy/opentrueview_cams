@@ -312,7 +312,8 @@ app.MapGet("/api/clock/{id}", (string id, long at) =>
 // ---------------------------------------------------------------- clip archive
 
 /// The listing. A directory walk over day folders, so a request for one day never opens another.
-app.MapGet("/api/clips", (string? camera, string? from, string? to, int limit = 200) =>
+app.MapGet("/api/clips", (string? camera, string? from, string? to,
+                          string? fromTime, string? toTime, int limit = 200) =>
 {
     if (!CamWatchConfig.Exists()) return Results.NotFound();
 
@@ -323,11 +324,17 @@ app.MapGet("/api/clips", (string? camera, string? from, string? to, int limit = 
     if (camera is { Length: > 0 } && config.Find(camera) is null)
         return Results.NotFound(new { errors = new[] { $"No camera '{camera}'." } });
 
+    // Both ends or neither. Half a window is not a window, and guessing the missing half -
+    // midnight, or now - would answer a different question than the one that was asked.
+    var (openAt, closeAt) = (Moment(fromTime), Moment(toTime));
+    if (openAt is null || closeAt is null) (openAt, closeAt) = (null, null);
+
     var clips = ClipIndex.Query(
         config,
         camera is { Length: > 0 } ? config.Find(camera)!.Id : null,
         Day(from), Day(to),
-        Math.Clamp(limit, 1, 2000));
+        Math.Clamp(limit, 1, 2000),
+        openAt, closeAt);
 
     return Results.Ok(new
     {
@@ -337,11 +344,28 @@ app.MapGet("/api/clips", (string? camera, string? from, string? to, int limit = 
             c.Width, c.Height, c.Codec, c.Trigger, c.TriggerAt,
             indexed = c.FromSidecar, c.Recording, c.Held
         }),
-        cameras = config.Cameras.Where(c => c.Enabled).Select(c => new { c.Id, c.Name })
+        // The poster is what lets the camera filter be a row of pictures. It is deliberately not
+        // filtered by anything above: it is a face for the camera, not a result, so it must not
+        // disappear the moment somebody narrows the listing to a different camera - which is
+        // exactly when they need the others to still be recognisable enough to switch to.
+        cameras = config.Cameras.Where(c => c.Enabled)
+            .Select(c => new { c.Id, c.Name, poster = ClipIndex.Poster(config, c.Id) }),
+
+        // So the page can say "showing the newest 200 of these" rather than quietly ending. A
+        // listing that stops at its cap with no mark looks identical to one that ran out of
+        // footage, and on this archive those are very different facts.
+        limit = Math.Clamp(limit, 1, 2000)
     });
 
     static DateOnly? Day(string? s) =>
         DateOnly.TryParseExact(s ?? "", "yyyy-MM-dd", out var d) ? d : null;
+
+    // "22:00" and "22:00:00" both, because one comes from an <input type=time> and the other
+    // from somebody typing into a URL.
+    static TimeOnly? Moment(string? s) =>
+        TimeOnly.TryParseExact(s ?? "", "HH:mm", out var t) ? t
+        : TimeOnly.TryParseExact(s ?? "", "HH:mm:ss", out var u) ? u
+        : null;
 }).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 
 // The clip id contains slashes - it is {camera}/{date}/{file} - so it travels as a query
