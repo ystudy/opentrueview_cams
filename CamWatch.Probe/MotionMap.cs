@@ -18,6 +18,15 @@ public sealed class MotionMap(PixelMotionOptions options, int keepFrames = 1200)
     private readonly int[] _heat = new int[options.PixelCount];
     private readonly List<byte[]> _frames = [];
 
+    /// <summary>
+    /// Per coarse cell, how many frames it changed in at all - as opposed to how many pixels it
+    /// contributed. See <see cref="Persistence"/>, which is the number that tells a tree from a
+    /// car and which this class was wrong without.
+    /// </summary>
+    private readonly int[,] _cellFrames = new int[SuggestRows, SuggestColumns];
+
+    private const int SuggestColumns = 16, SuggestRows = 9;
+
     public int FramesSeen { get; private set; }
     public long ChangedPixels { get; private set; }
 
@@ -42,6 +51,8 @@ public sealed class MotionMap(PixelMotionOptions options, int keepFrames = 1200)
         var previous = _frames[^2];
         if (_frames.Count > keepFrames) return;
 
+        var touched = new bool[SuggestRows, SuggestColumns];
+
         for (var i = 0; i < frame.Length; i++)
         {
             var d = frame[i] - previous[i];
@@ -50,7 +61,43 @@ public sealed class MotionMap(PixelMotionOptions options, int keepFrames = 1200)
 
             _heat[i]++;
             ChangedPixels++;
+
+            int y = i / options.Width, x = i % options.Width;
+            touched[y * SuggestRows / options.Height, x * SuggestColumns / options.Width] = true;
         }
+
+        for (var r = 0; r < SuggestRows; r++)
+            for (var c = 0; c < SuggestColumns; c++)
+                if (touched[r, c]) _cellFrames[r, c]++;
+    }
+
+    /// <summary>
+    /// Per cell, the fraction of frames in which anything in it changed - and the number that
+    /// separates a thing worth ignoring from a thing worth recording.
+    ///
+    /// <para><b>Share of change alone points at the wrong place, and it did.</b> Asked to map
+    /// cam-25 in the afternoon, when the sun had moved and put the palm in deep shade, the
+    /// heaviest concentration of changed pixels was the car park itself - a vehicle crossing it
+    /// moves a great many pixels for a few seconds - and the suggestion that came back was a
+    /// rectangle over the parking bays. Following it would have masked the one part of that
+    /// scene the camera exists to watch, and nothing afterwards would have looked wrong.</para>
+    ///
+    /// <para>Persistence tells them apart because the two behave completely differently in time.
+    /// A palm moves in a quarter of every frame it appears in, all day. A car crosses the view in
+    /// three seconds and is gone: many pixels, almost no frames. So a region is only worth
+    /// offering if it is changing <i>most of the time</i>, which is the definition of something
+    /// that is not an event.</para>
+    /// </summary>
+    public double[,] Persistence(int columns = SuggestColumns, int rows = SuggestRows)
+    {
+        var grid = new double[rows, columns];
+        var frames = Math.Max(1, FramesSeen - 1);
+
+        for (var r = 0; r < rows && r < SuggestRows; r++)
+            for (var c = 0; c < columns && c < SuggestColumns; c++)
+                grid[r, c] = (double)_cellFrames[r, c] / frames;
+
+        return grid;
     }
 
     /// <summary>
@@ -75,21 +122,33 @@ public sealed class MotionMap(PixelMotionOptions options, int keepFrames = 1200)
     }
 
     /// <summary>
-    /// The rectangle worth ignoring, or null when the change is spread too evenly for a zone to
-    /// be the right tool.
+    /// How much of the time a cell must be changing before it can be part of a suggested region.
     ///
-    /// Deliberately conservative about offering one. A zone is a promise to stop looking
-    /// somewhere, and suggesting one for a camera whose change is genuinely all over the
-    /// picture would be advising somebody to blind it a bit at a time.
+    /// A fifth of all frames. Measured on this fleet: cam-25's palm reaches 20-26% of frames in
+    /// its hottest cells over a windy sample, while a vehicle crossing a car park occupies a cell
+    /// for a few frames out of hundreds. The gap between the two is wide enough that the exact
+    /// value is not the interesting part - what matters is that there is a bar at all.
     /// </summary>
-    public MotionRegion? Suggest(int columns = 16, int rows = 9)
+    private const double PersistentEnough = 0.20;
+
+    /// <summary>
+    /// The rectangle worth ignoring, or null when nothing in the sample qualifies.
+    ///
+    /// Deliberately conservative about offering one, on two counts: the change has to be
+    /// concentrated rather than spread across the picture, and it has to be happening
+    /// <i>most of the time</i> rather than in bursts. A zone is a promise to stop looking
+    /// somewhere, and the cost of suggesting a bad one is a camera that quietly stops seeing
+    /// part of its scene.
+    /// </summary>
+    public MotionRegion? Suggest(int columns = SuggestColumns, int rows = SuggestRows)
     {
         var grid = Grid(columns, rows);
+        var persist = Persistence(columns, rows);
         if (ChangedPixels == 0) return null;
 
-        // "Hot" means several times what this cell would carry if the change were spread
-        // evenly. Three is not a tuned constant - it is far enough above uniform that a
-        // genuinely diffuse scene never reaches it.
+        // Hot *and* persistent. Share of change says where the pixels were; persistence says
+        // whether it is a thing or an event, and without it this method points at whatever
+        // happened to be moving during the sample - see Persistence for the afternoon it did.
         var uniform = 1.0 / (columns * rows);
         var hot = new bool[rows, columns];
         var hottest = (r: -1, c: -1, v: 0.0);
@@ -97,11 +156,13 @@ public sealed class MotionMap(PixelMotionOptions options, int keepFrames = 1200)
         for (var r = 0; r < rows; r++)
             for (var c = 0; c < columns; c++)
             {
-                if (grid[r, c] >= uniform * 3) hot[r, c] = true;
+                if (grid[r, c] < uniform * 3 || persist[r, c] < PersistentEnough) continue;
+
+                hot[r, c] = true;
                 if (grid[r, c] > hottest.v) hottest = (r, c, grid[r, c]);
             }
 
-        if (hottest.r < 0 || !hot[hottest.r, hottest.c]) return null;
+        if (hottest.r < 0) return null;
 
         // The connected run of hot cells around the hottest one, so a single rectangle does not
         // get stretched across two unrelated corners.
@@ -140,6 +201,30 @@ public sealed class MotionMap(PixelMotionOptions options, int keepFrames = 1200)
             (double)r0 / rows,
             (double)(c1 - c0 + 1) / columns,
             (double)(r1 - r0 + 1) / rows);
+    }
+
+    /// <summary>
+    /// The highest persistence of any cell inside a region - how much of the time the busiest
+    /// part of it was changing. The maximum rather than the mean, because a rectangle around a
+    /// tree necessarily includes sky at its corners, and averaging in the still parts would
+    /// understate what is actually going on inside it.
+    /// </summary>
+    public double PersistenceIn(MotionRegion region)
+    {
+        var persist = Persistence();
+        var best = 0.0;
+
+        for (var r = 0; r < SuggestRows; r++)
+            for (var c = 0; c < SuggestColumns; c++)
+            {
+                var cx = (c + 0.5) / SuggestColumns;
+                var cy = (r + 0.5) / SuggestRows;
+
+                if (cx >= region.X && cx < region.Right && cy >= region.Y && cy < region.Bottom)
+                    best = Math.Max(best, persist[r, c]);
+            }
+
+        return best;
     }
 
     /// <summary>What share of all the change falls inside a region.</summary>

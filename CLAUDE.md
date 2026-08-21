@@ -63,6 +63,11 @@ The first two look identical on disk and could not be more different.
   there 2026-08-21 from the scratch copy everything had been verified against. Backed up first as
   `camwatch.json.backup-20260821-110325`. It carries `cam-17` renamed to **OFFICE 1**, the
   substream not kept anywhere, and `cam-17` pinned to `motionMode pixel`.
+- **Two detection zones are live, applied 2026-08-21 at the site's instruction** and backed up
+  first as `camwatch.json.backup-20260821-151356`. `cam-25` ignores the palm in its bottom-right
+  corner (14% of the frame); `cam-20` ignores the band across the top that is the public road
+  beyond the boundary fence (17%). Both were measured rather than guessed - see "Detection
+  zones". **They take effect when the recorder next starts**, since it reads the config once.
 - **The recorder is STOPPED.** It ran twice on 2026-08-21 for about twelve and twenty minutes.
   Start it from `/machine.html` or with `run`.
 - **No accounts exist on the live installation**, so the web app offers to create the first
@@ -113,7 +118,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **481 of 481** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **482 of 482** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `camwatch` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `CamWatch.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -235,7 +240,7 @@ correctly on screen.
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **481 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **482 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -361,10 +366,15 @@ asked for:**
    config set cam-20 motionIgnore "0,0,1,0.167"                 the road beyond the fence
    ```
 
-   **Still not applied**, and still for the same reason: a zone is a promise to stop looking
-   somewhere and that is the site's promise to make. But it is now a promise with a picture to
-   draw it on - `/settings.html` - and a measurement behind it. What it is worth in GB/day is the
-   overnight run in item 3, not a three-minute one. See "Detection zones".
+   **Applied 2026-08-21 at the site's instruction**, both of them, to the live config and backed
+   up first. What each is worth in GB/day is the overnight run in item 3, not a three-minute one.
+   See "Detection zones".
+
+   **Two things came out of applying them and both are still open.** Re-measuring `cam-25` in the
+   afternoon found a **second vegetation source** - tree trunks and dappled light on the fence
+   along the top of its frame, changing 63% of the time - which is not covered by the palm zone
+   and is a candidate for a second region. And the same re-measurement is what caught the map
+   ranking a passing car above a becalmed palm; see "The map pointed at the car park".
 
    The other two, and there is now a choice about how. `.26` fires its own detector on
    changes CamWatch's cannot see at all - 35 clips an hour of nothing - so its sensitivity wants
@@ -505,6 +515,7 @@ question is what found both:
 | asking *where* in the frame, not how much | **the threshold this file recommends for `.25` cannot work at any setting** |
 | counting the frames a new report was built on | **pixel detection running at 0.64 fps for its whole life, while saying 4** |
 | drawing a rectangle and reading back where it landed | a drag measured against the border box and drawn against the padding box |
+| re-running the map four hours later | **it offered a zone over the car park, because a passing car outranks a becalmed palm** |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -2441,6 +2452,78 @@ ignored when its **centre** falls inside a rectangle - the ordinary rasterisatio
 because it is predictable rather than because it rounds the safe way; rounding "safely" would make
 a small region round away to nothing.
 
+### The map pointed at the car park, and share of change is why
+
+Found 2026-08-21 while applying the zones to the live config, and it is the most important thing
+in this section. **Ask the map the same question at a different time of day and it can give you a
+rectangle over the thing the camera exists to watch.**
+
+The morning samples on `cam-25` all agreed: 82-85% of the change in the bottom-right corner, which
+is the palm. Re-run at 15:15, with the sun moved round and the palm in deep shade, and the answer
+came back:
+
+```
+  0,0,0.313,0.667              the top-left, 21 % of the frame
+  it carries 91 % of all the change in this sample
+```
+
+That is the **parking bays**. Applying it would have masked a fifth of the picture including the
+part with cars and people in it, and nothing afterwards would have looked wrong - a zone's effect
+is invisible by construction, because what it suppresses never happens.
+
+**The cause is that share-of-change cannot tell a thing from an event.** A vehicle crossing a car
+park moves an enormous number of pixels for three seconds and is gone. A palm moves a smaller
+number continuously, all day. Over ninety seconds where one car crossed and the palm was becalmed,
+the car wins on total pixels by a wide margin - and the tool was ranking on total pixels.
+
+### So the map measures persistence too, and that is what decides
+
+Per cell, **the fraction of frames in which anything in it changed** - which separates the two
+cleanly, because they differ by an order of magnitude in exactly that dimension:
+
+| | share of change | of the time |
+|---|---|---|
+| `cam-25`'s palm, windy morning | 85% | **20-26% of frames** |
+| a vehicle crossing the bays | 91% | **a few frames in hundreds** |
+
+A cell must now be both concentrated **and** changing in at least a fifth of all frames before it
+can be part of a suggestion. Re-run against `cam-25` afterwards, the car park is correctly not
+offered, and what surfaces instead is a narrow slice at the top of the frame changing **63% of the
+time** - which on inspection is tree trunks and dappled sunlight through foliage onto a chain-link
+fence. A second vegetation source on that camera, and a real one.
+
+Both grids are printed, because the difference between them is the whole judgement:
+
+```
+  and how much of the time each was changing - a thing, not an event
+
+      3    4   11   63   38    7   16   34    .    .    .    .    .    5    .    .
+      3    .    7   25   19    .    7   38    .    .    .    .    .    .    .    .
+      ...
+      .    .    .    .    .    .    .    .    .    7    9    6    5    2   10    .
+```
+
+The refusal message changed with it, because "the change is spread out" was no longer the only
+reason to decline: *"it comes in bursts rather than continuously, and both of those are what a
+scene with things happening in it looks like. A zone is for something that moves all day and is
+never a subject."*
+
+**Pinned by the self-test**, with a synthetic large-but-brief change that must not be offered as a
+zone - which is the car, and which the old implementation would have suggested.
+
+**The general shape is one this project keeps meeting from a new angle.** The first version of this
+tool measured the right quantity and ranked on it, and the quantity was still the wrong one: *how
+much* changed says where the pixels were, and only *how often* says whether it is a thing or
+something happening. It is the same lesson as counting frames written without checking they
+decoded, and as timing decoders without counting their output - a number that is correct and does
+not mean what it is being used to mean.
+
+**And it is an argument for sampling more than once.** Even with persistence, a single ninety-second
+window is a single window: the palm reads 20-26% in wind and 5-10% in shade. The tool now declines
+rather than misleads when a sample has nothing persistent in it, but "run it again at a different
+hour" is still the honest instruction, and the report says to check it against the picture for
+exactly this reason.
+
 ### `motion --map`, which is the instrument the zone is aimed with
 
 Shipping the zone without a way to point it would have been half a feature. `--map` collects where
@@ -2574,7 +2657,7 @@ with next-step 3.
 agree: the same recorded clip scores 31% of frames in 78 bursts without the zone and 7.3% in 16
 with it.
 
-**Sixteen self-test checks**, 465 to 481, including that a subject outside the zone scores exactly
+**Seventeen self-test checks**, 465 to 482, including that a subject outside the zone scores exactly
 what it scored before the zone existed, that dusk is still suppressed under one, that a region
 drawn off the edge is clamped rather than refused, and that an evenly-changing scene is offered no
 zone at all.
@@ -2694,7 +2777,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **481 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **482 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -2748,7 +2831,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    481 checks + pre-roll accuracy table
+dotnet run -- selftest                    482 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -3075,7 +3158,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 481 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 482 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the

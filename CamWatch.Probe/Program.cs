@@ -1454,6 +1454,7 @@ void ReportMap(MotionMap map, PixelMotionOptions options, string cameraId)
 
     const int columns = 16, rows = 9;
     var grid = map.Grid(columns, rows);
+    var persist = map.Persistence(columns, rows);
 
     Console.WriteLine("\n== where the change was ==\n");
     Console.WriteLine("  each cell is its share of every changed pixel in the sample\n");
@@ -1471,6 +1472,20 @@ void ReportMap(MotionMap map, PixelMotionOptions options, string cameraId)
         Console.WriteLine(line);
     }
 
+    // The second grid is the one that decides anything, and it is printed rather than kept
+    // internal because the difference between the two is the whole judgement: a car crossing a
+    // car park is a large share of the change and almost none of the time, and it must not be
+    // mistaken for a tree.
+    Console.WriteLine("\n  and how much of the time each was changing - a thing, not an event\n");
+
+    for (var r = 0; r < rows; r++)
+    {
+        var line = "  ";
+        for (var c = 0; c < columns; c++)
+            line += persist[r, c] < 0.02 ? "    ." : $"{persist[r, c] * 100,5:F0}";
+        Console.WriteLine(line);
+    }
+
     if (map.Truncated)
         Console.WriteLine($"\n  (replay covers the first {1200 / options.Fps}s of the sample)");
 
@@ -1478,9 +1493,10 @@ void ReportMap(MotionMap map, PixelMotionOptions options, string cameraId)
 
     if (suggestion is null)
     {
-        Console.WriteLine("\n  The change is spread across the picture rather than concentrated, so a zone is " +
-                          "\n  not the right tool here - there is nowhere to stop looking that would not also " +
-                          "\n  stop it seeing subjects. Tune the threshold instead, or look at what is moving.");
+        Console.WriteLine("\n  Nothing here is worth ignoring: the change is either spread across the picture or " +
+                          "\n  it comes in bursts rather than continuously, and both of those are what a scene " +
+                          "\n  with things happening in it looks like. A zone is for something that moves all " +
+                          "\n  day and is never a subject. Tune the threshold instead, or watch for longer.");
         return;
     }
 
@@ -1490,7 +1506,8 @@ void ReportMap(MotionMap map, PixelMotionOptions options, string cameraId)
 
     Console.WriteLine($"\n== the region worth ignoring ==\n");
     Console.WriteLine($"  {suggestion.Format(),-28} {suggestion.Describe()}");
-    Console.WriteLine($"  it carries {map.ShareIn(suggestion):P0} of all the change in this sample\n");
+    Console.WriteLine($"  it carries {map.ShareIn(suggestion):P0} of all the change in this sample,");
+    Console.WriteLine($"  and it was changing {map.PersistenceIn(suggestion):P0} of the time\n");
 
     Console.WriteLine($"                        now      with it ignored");
     Console.WriteLine($"  frames triggering   {before.MotionShare,5:P0}      {after.MotionShare,5:P0}");

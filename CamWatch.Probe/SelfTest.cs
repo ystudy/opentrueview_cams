@@ -586,6 +586,20 @@ public static class SelfTest
             suggestion is not null && map.ShareIn(suggestion) > 0.9,
             suggestion is null ? "-" : $"{map.ShareIn(suggestion):P0}");
 
+        // The trap this nearly walked into on the live fleet: a vehicle crossing a car park is a
+        // huge share of the change and almost none of the time. Offering a zone over it masks
+        // the part of the scene the camera exists to watch, and nothing afterwards looks wrong.
+        var passing = new MotionMap(MotionDefaults);
+        for (var i = 0; i < 60; i++)
+        {
+            // Still for most of the sample, then something large crosses the top-left briefly.
+            var moving = i is >= 20 and < 26;
+            passing.Add(moving && i % 2 == 0 ? WithBlock(bg, 5 + i, 5, 30, 25) : bg);
+        }
+
+        Check("a large change that only happens briefly is not offered as a zone",
+            passing.Suggest() is null, passing.Suggest()?.Format() ?? "none");
+
         // Change spread evenly is not a zone problem, and offering one would be advising
         // somebody to blind the camera a bit at a time.
         var even = new MotionMap(MotionDefaults);
