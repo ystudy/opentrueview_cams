@@ -110,8 +110,6 @@
   .rec.armed{color:#4ade80}
   .rec.off{color:#fbbf24}
 
-  .recwarn{margin:0;padding:.8rem 1rem;border-radius:7px;line-height:1.5;font-size:.85rem;
-           background:var(--refused-bg);color:var(--refused)}
   @keyframes recpulse{0%,100%{opacity:1}50%{opacity:.25}}
   @media (prefers-reduced-motion:reduce){.rec.on::before{animation:none}}
 
@@ -173,14 +171,6 @@
       </label>
     </div>
   </header>
-
-  <p class="recwarn" id="recwarn" hidden>
-    <b>Nothing is being recorded.</b> Every camera here is configured to be recorded continuously,
-    and no footage has been written for any of them &mdash; so the recorder is either not running
-    or not working. The pictures below are live views taken straight from the cameras and do not
-    mean anything is being kept. Start the recorder on the NVR with <code>run</code>; if it is
-    already running, the Machine page is where to look next.
-  </p>
 
   <div id="wall" class="wall"></div>
   <div id="empty" class="empty" hidden></div>
@@ -296,7 +286,16 @@ async function recording() {
 
   // Said once rather than fourteen times. A tile-by-tile alarm on every camera at once is how a
   // page teaches people that red means nothing.
-  $('#recwarn').hidden = !state.recorderLooksStopped;
+  // No banner here. Every tile already says "not recording" in its own corner, so a strip across
+  // the top was the same fact a fifteenth time, in the largest possible type, on the one page
+  // whose job is to be looked at rather than read. It stays on the health page, which is where
+  // somebody goes to ask what is wrong.
+  //
+  // The status line keeps a short version, because it is one clause in a line that already
+  // summarises the fleet and it is the difference between a wall of amber corners and knowing
+  // why they are all amber.
+  recorderStopped = state.recorderLooksStopped;
+  updateStatus();
 }
 
 function render() {
@@ -626,9 +625,9 @@ function updateStatus() {
   const fps = live.filter(t => t.showing !== 'video').reduce((a, t) => a + (t.fps || 0), 0);
 
   $('#status').innerHTML = `<b>${live.length}</b> live` +
-    (video ? ` Â· <b>${video}</b> video` : '') +
-    (down ? ` Â· <i>${down}</i> not answering` : '') +
-    (rate === 0 ? ' Â· paused' : ` Â· ${fps.toFixed(1)} snapshots/sec across the wall`);
+    (video ? ` · <b>${video}</b> video` : '') +
+    (down ? ` · <i>${down}</i> not answering` : '') +
+    (rate === 0 ? ' · paused' : ` · ${fps.toFixed(1)} snapshots/sec across the wall`);
 }
 
 // ---- expand ----
@@ -669,7 +668,7 @@ function initZoom() {
       }
 
       tag.hidden = false;
-      tag.innerHTML = `<b>${scale.toFixed(1)}Ã</b>` +
+      tag.innerHTML = `<b>${scale.toFixed(1)}×</b>` +
         (onVideo ? '<em>substream</em>' : '<em>main stream</em>');
     }
   });
@@ -683,8 +682,8 @@ function openZoom(id) {
   zoomCam = id;
   $('#zoomName').textContent = cam.name;
   $('#zoomMeta').textContent = cam.record
-    ? `${cam.id} Â· ${cam.host} Â· main ${cam.record.width}Ã${cam.record.height} ${cam.record.codec}`
-    : `${cam.id} Â· ${cam.host}`;
+    ? `${cam.id} · ${cam.host} · main ${cam.record.width}×${cam.record.height} ${cam.record.codec}`
+    : `${cam.id} · ${cam.host}`;
 
   const t = tiles.get(id);
   const canVideo = !!(t && t.canLive);
@@ -706,7 +705,7 @@ function setZoomMode(mode, why) {
   const tag = $('#zoomTag');
   if (why) {
     tag.hidden = false;
-    tag.innerHTML = `<b>${zoomer ? zoomer.scale.toFixed(1) : '1.0'}Ã</b><em>${why}</em>`;
+    tag.innerHTML = `<b>${zoomer ? zoomer.scale.toFixed(1) : '1.0'}×</b><em>${why}</em>`;
   }
 
   if (mode === 'video') {
