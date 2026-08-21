@@ -107,8 +107,8 @@
   .rec::before{content:"";width:.42rem;height:.42rem;border-radius:50%;background:currentColor}
   .rec.on{color:#f87171}
   .rec.on::before{animation:recpulse 2s ease-in-out infinite}
+  .rec.armed{color:#4ade80}
   .rec.off{color:#fbbf24}
-  .rec.never{color:#9aa7b2}
 
   .recwarn{margin:0;padding:.8rem 1rem;border-radius:7px;line-height:1.5;font-size:.85rem;
            background:var(--refused-bg);color:var(--refused)}
@@ -150,7 +150,7 @@
   <header>
     <div class="titles">
       <h1>Live wall</h1>
-      <p class="status" id="status">connecting…</p>
+      <p class="status" id="status">connectingâ¦</p>
     </div>
 
     <div class="controls">
@@ -203,18 +203,18 @@
   </dialog>
 
   <footer>
-    <p><b>Video</b> where the substream is H.264 — the camera's own bytes, remuxed to fragmented MP4
+    <p><b>Video</b> where the substream is H.264 â the camera's own bytes, remuxed to fragmented MP4
        and pushed to the browser, which does the decoding. Nothing here transcodes.</p>
     <p><b>Stills</b> everywhere else: ten of the fourteen cameras are HEVC on every profile, and
        browser H.265 playback needs hardware decode this fleet's viewers may not have. Those tiles
        poll the camera's own JPEG encoder, which works regardless of codec. Expanding one switches
        to the main stream.</p>
-    <p><b>REC</b> means footage is being written for that camera right now, read from the disk
-       rather than from the settings. It deliberately does not follow motion: a camera on the
-       continuous tier is recorded whether or not anything moves, and motion decides only whether
-       a main-stream clip is cut as well. A live picture here is not evidence of anything being
-       kept — the wall is its own connection to the camera and looks the same with the recorder
-       stopped.</p>
+    <p><b>Watching</b> means a recorder has that camera open and is watching its substream for
+       motion. <b>REC</b> means motion was found and a clip is being written from the main stream
+       right now — read from the disk, not from the settings. Both are needed, because a camera
+       that writes nothing for hours is behaving perfectly and a camera nobody is watching looks
+       exactly the same on disk. A live picture here is neither: the wall is its own connection to
+       the camera and looks identical with the recorder stopped.</p>
   </footer>
 </div>
 
@@ -271,18 +271,27 @@ async function recording() {
     if (!el) continue;
 
     el.hidden = false;
-    el.classList.toggle('on', cam.writing);
-    el.classList.toggle('off', !cam.writing && cam.continuousConfigured);
-    el.classList.toggle('never', !cam.writing && !cam.continuousConfigured);
 
-    el.textContent = cam.writing ? 'rec' : cam.continuousConfigured ? 'not recording' : 'off';
+    // Three states, and the middle one is the one that did not exist while the substream was
+    // being kept. Recording motion-first means a camera that writes nothing for hours is behaving
+    // perfectly - so "nothing is being written" and "nothing is watching" have to look different,
+    // or a quiet night is indistinguishable from a dead recorder.
+    const state = cam.writing ? 'on' : cam.watching ? 'armed' : 'off';
 
-    el.title = cam.writing
-      ? 'Footage is being written for this camera right now.'
-      : cam.continuousConfigured
-        ? 'This camera is configured to be recorded, but nothing has been written for it' +
-          (cam.quietFor ? ` in ${Math.round(cam.quietFor / 60)} minute(s).` : ' today.')
-        : 'Continuous recording is switched off for this camera, so only motion clips are kept.';
+    el.classList.toggle('on', state === 'on');
+    el.classList.toggle('armed', state === 'armed');
+    el.classList.toggle('off', state === 'off');
+
+    el.textContent = state === 'on' ? 'rec' : state === 'armed' ? 'watching' : 'not recording';
+
+    el.title =
+      state === 'on'   ? 'Recording now â a clip is being written for this camera.' :
+      state === 'armed' ? (cam.canTrigger
+        ? 'Watching for motion. Nothing is being written because nothing has moved â recording ' +
+          'starts by itself when it does.'
+        : 'The recorder has this camera open, but nothing can trigger a clip on it. ' +
+          'Check its triggers in Settings.')
+      : 'No recorder is running for this camera, so nothing would be recorded whatever happened.';
   }
 
   // Said once rather than fourteen times. A tile-by-tile alarm on every camera at once is how a
@@ -292,10 +301,10 @@ async function recording() {
 
 function render() {
   $('#wall').innerHTML = cameras.map(c => `
-    <button class="tile" data-id="${c.id}" title="${esc(c.name)} — click to expand">
+    <button class="tile" data-id="${c.id}" title="${esc(c.name)} â click to expand">
       <img alt="${esc(c.name)} live view">
       <video muted playsinline hidden></video>
-      <div class="offline" hidden><b>no picture</b><span>retrying…</span></div>
+      <div class="offline" hidden><b>no picture</b><span>retryingâ¦</span></div>
       <span class="rec" data-for="${c.id}" hidden></span>
       <div class="cap">
         <span class="dot wait"></span>
@@ -617,9 +626,9 @@ function updateStatus() {
   const fps = live.filter(t => t.showing !== 'video').reduce((a, t) => a + (t.fps || 0), 0);
 
   $('#status').innerHTML = `<b>${live.length}</b> live` +
-    (video ? ` · <b>${video}</b> video` : '') +
-    (down ? ` · <i>${down}</i> not answering` : '') +
-    (rate === 0 ? ' · paused' : ` · ${fps.toFixed(1)} snapshots/sec across the wall`);
+    (video ? ` Â· <b>${video}</b> video` : '') +
+    (down ? ` Â· <i>${down}</i> not answering` : '') +
+    (rate === 0 ? ' Â· paused' : ` Â· ${fps.toFixed(1)} snapshots/sec across the wall`);
 }
 
 // ---- expand ----
@@ -635,8 +644,8 @@ function updateStatus() {
 // Wheel to magnify, drag to pan, double-click to reset.
 //
 // The interesting part is what magnifying *means* here, and it is the two-tier design showing
-// through. The expanded viewer offers live video — which is the substream, 640x360 at best and
-// 320x240 on two cameras — and the main-stream still, which is up to 4096x1944. Magnifying the
+// through. The expanded viewer offers live video â which is the substream, 640x360 at best and
+// 320x240 on two cameras â and the main-stream still, which is up to 4096x1944. Magnifying the
 // substream past about 2x reveals nothing: it makes the same pixels bigger, and past 3x the zoom
 // stops smoothing them precisely so that nobody mistakes interpolation for detail.
 //
@@ -655,12 +664,12 @@ function initZoom() {
       const onVideo = $('#zoomVideo').hidden === false;
 
       if (onVideo && scale > 2) {
-        setZoomMode('still', 'pulled the main stream — the substream has no more detail at this size');
+        setZoomMode('still', 'pulled the main stream â the substream has no more detail at this size');
         return;
       }
 
       tag.hidden = false;
-      tag.innerHTML = `<b>${scale.toFixed(1)}×</b>` +
+      tag.innerHTML = `<b>${scale.toFixed(1)}Ã</b>` +
         (onVideo ? '<em>substream</em>' : '<em>main stream</em>');
     }
   });
@@ -674,8 +683,8 @@ function openZoom(id) {
   zoomCam = id;
   $('#zoomName').textContent = cam.name;
   $('#zoomMeta').textContent = cam.record
-    ? `${cam.id} · ${cam.host} · main ${cam.record.width}×${cam.record.height} ${cam.record.codec}`
-    : `${cam.id} · ${cam.host}`;
+    ? `${cam.id} Â· ${cam.host} Â· main ${cam.record.width}Ã${cam.record.height} ${cam.record.codec}`
+    : `${cam.id} Â· ${cam.host}`;
 
   const t = tiles.get(id);
   const canVideo = !!(t && t.canLive);
@@ -697,7 +706,7 @@ function setZoomMode(mode, why) {
   const tag = $('#zoomTag');
   if (why) {
     tag.hidden = false;
-    tag.innerHTML = `<b>${zoomer ? zoomer.scale.toFixed(1) : '1.0'}×</b><em>${why}</em>`;
+    tag.innerHTML = `<b>${zoomer ? zoomer.scale.toFixed(1) : '1.0'}Ã</b><em>${why}</em>`;
   }
 
   if (mode === 'video') {

@@ -355,10 +355,14 @@ app.MapGet("/api/recording", () =>
     return Results.Ok(new
     {
         recorderLooksStopped = state.RecorderLooksStopped,
+        recorderRunning = state.RecorderRunning,
+        recorderUptimeSeconds = state.RecorderUptime?.TotalSeconds,
         cameras = state.Cameras.Select(c => new
         {
             c.Camera,
             c.Writing,
+            c.Watching,
+            c.CanTrigger,
             c.ContinuousConfigured,
             quietFor = c.QuietFor
         })

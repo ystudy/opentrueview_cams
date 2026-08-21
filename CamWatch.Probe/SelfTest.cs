@@ -879,15 +879,46 @@ public static class SelfTest
             var now = DateTimeOffset.Now;
             var day = now.LocalDateTime.ToString("yyyy-MM-dd");
 
-            // The config says both cameras are recorded. Nothing has been written.
-            var cold = RecordingState.Read(config, now);
+            var beating = new Heartbeat
+            {
+                Pid = 1,
+                StartedAt = now.AddMinutes(-5),
+                At = now,
+                Cameras =
+                [
+                    new HeartbeatCamera("cam-20", Clips: true, Watching: true, KeepingSubstream: false),
+                    new HeartbeatCamera("cam-25", Clips: true, Watching: true, KeepingSubstream: false)
+                ]
+            };
 
-            Check("a camera configured to record is not called recording on that alone",
-                cold.Cameras.All(c => !c.Writing && c.ContinuousConfigured),
-                "the config is a statement of intent, not evidence of a recorder");
+            // No recorder, nothing written.
+            var cold = RecordingState.Read(config, now, () => null);
 
-            Check("and with nothing anywhere, the recorder is reported as stopped once",
-                cold.RecorderLooksStopped && !cold.AnyWriting);
+            Check("with no recorder running, nothing is called recording",
+                cold.Cameras.All(c => !c.Writing && !c.Watching));
+
+            Check("and that is reported once, at fleet level",
+                cold.RecorderLooksStopped && !cold.RecorderRunning && !cold.AnyWriting);
+
+            // A recorder running, nothing moving. This is the state the old model could not
+            // express: perfectly healthy, and writing nothing at all.
+            var quiet = RecordingState.Read(config, now, () => beating);
+
+            Check("a recorder running with nothing moving is watching, not stopped",
+                quiet.RecorderRunning && !quiet.RecorderLooksStopped
+                && quiet.Cameras.All(c => c.Watching && !c.Writing),
+                "silence under motion-triggered recording is an empty corridor, not a fault");
+
+            Check("and how long it has been up is reported",
+                quiet.RecorderUptime is { TotalMinutes: > 4 and < 6 });
+
+            // A heartbeat nobody has touched for a while is a recorder that died.
+            var staleBeat = beating with { At = now - RecorderHeartbeat.Stale - TimeSpan.FromSeconds(5) };
+            var stale = RecordingState.Read(config, now, () => staleBeat);
+
+            Check("a heartbeat that stopped being written is a recorder that stopped",
+                !stale.RecorderRunning && stale.RecorderLooksStopped
+                && stale.Cameras.All(c => !c.Watching));
 
             // cam-20 starts writing a continuous segment.
             var contDir = Path.Combine(root, "cam-20", day, "continuous");
@@ -895,23 +926,22 @@ public static class SelfTest
             var segment = Path.Combine(contDir, $"cont-{now.LocalDateTime:yyyyMMdd-HHmmss}.mp4");
             File.WriteAllBytes(segment, new byte[64]);
 
-            var warm = RecordingState.Read(config, now);
+            var warm = RecordingState.Read(config, now, () => beating);
 
             Check("a camera written to a moment ago is recording",
                 warm.Cameras.Single(c => c.Camera == "cam-20").Writing);
 
-            Check("and one that has not been is not",
-                !warm.Cameras.Single(c => c.Camera == "cam-25").Writing);
-
-            Check("one camera recording is enough to stop claiming the recorder is stopped",
-                !warm.RecorderLooksStopped && warm.AnyWriting);
+            Check("and one that has not been is watching rather than recording",
+                warm.Cameras.Single(c => c.Camera == "cam-25") is { Writing: false, Watching: true });
 
             // The same tree, read well after that write.
-            var later = RecordingState.Read(config, now + RecordingState.Fresh + TimeSpan.FromMinutes(5));
+            var laterAt = now + RecordingState.Fresh + TimeSpan.FromMinutes(5);
+            var laterBeat = beating with { At = laterAt };
+            var later = RecordingState.Read(config, laterAt, () => laterBeat);
 
             Check("a segment that stopped being written is no longer recording",
                 !later.Cameras.Single(c => c.Camera == "cam-20").Writing,
-                "a recorder that dies must not leave the light on");
+                "a recorder that stops writing must not leave the light on");
 
             Check("and how long it has been quiet is reported",
                 later.Cameras.Single(c => c.Camera == "cam-20").QuietFor > RecordingState.Fresh.TotalSeconds);
@@ -925,10 +955,12 @@ public static class SelfTest
                 new byte[64]);
 
             Check("a clip being written counts as recording, not only a continuous segment",
-                RecordingState.Read(config, now).Cameras.Single(c => c.Camera == "cam-25").Writing);
+                RecordingState.Read(config, now, () => beating).Cameras.Single(c => c.Camera == "cam-25").Writing);
 
-            // Continuous switched off site-wide: silence is then the configuration working, and
-            // warning about it would be an alarm that fires on a correctly configured site.
+            // The verdict follows the recorder, never the configuration. Under motion-triggered
+            // recording an empty tree is the normal state of a quiet site, so a rule that read
+            // anything into it would fire on every well-behaved installation - and stay silent on
+            // the one where the recorder died overnight, which is the failure that matters.
             var off = new CamWatchConfig
             {
                 Storage = new StorageOptions { Root = Path.Combine(root, "empty") },
@@ -936,8 +968,18 @@ public static class SelfTest
                 Cameras = { new CameraConfig { Id = "cam-20", Host = "192.168.20.20" } }
             };
 
-            Check("with continuous switched off, silence is not reported as a stopped recorder",
-                !RecordingState.Read(off, now).RecorderLooksStopped);
+            var beatingOnly = new Heartbeat
+            {
+                Pid = 1, StartedAt = now.AddMinutes(-1), At = now,
+                Cameras = [new HeartbeatCamera("cam-20", Clips: true, Watching: true, KeepingSubstream: false)]
+            };
+
+            Check("an empty footage tree with a recorder running is not a stopped recorder",
+                !RecordingState.Read(off, now, () => beatingOnly).RecorderLooksStopped,
+                "nothing has moved, which is what a quiet site looks like");
+
+            Check("and the same empty tree with no recorder is",
+                RecordingState.Read(off, now, () => null).RecorderLooksStopped);
 
             // A disabled camera is not a camera that has stopped recording.
             var disabled = new CamWatchConfig
@@ -947,8 +989,8 @@ public static class SelfTest
             };
 
             Check("a disabled camera is not reported at all",
-                RecordingState.Read(disabled, now).Cameras.Count == 0 &&
-                !RecordingState.Read(disabled, now).RecorderLooksStopped);
+                RecordingState.Read(disabled, now, () => null).Cameras.Count == 0 &&
+                !RecordingState.Read(disabled, now, () => null).RecorderLooksStopped);
         }
         finally
         {

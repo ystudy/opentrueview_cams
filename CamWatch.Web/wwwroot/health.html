@@ -99,8 +99,8 @@
   .rec::before{content:"";width:.42rem;height:.42rem;border-radius:50%;background:currentColor}
   .rec.on{color:#e11d48}
   .rec.on::before{animation:recpulse 2s ease-in-out infinite}
+  .rec.armed{color:var(--confirmed)}
   .rec.off{color:var(--signal)}
-  .rec.never{color:var(--muted)}
   @keyframes recpulse{0%,100%{opacity:1}50%{opacity:.25}}
   @media (prefers-reduced-motion:reduce){.rec.on::before{animation:none}}
 
@@ -147,10 +147,9 @@
   </div>
 
   <p class="recwarn" id="recwarn" hidden>
-    <b>Nothing is being recorded.</b> These cameras are configured to be recorded continuously
-    and no footage has been written for any of them &mdash; so the recorder is either not running
-    or not working. Every check below can still pass: they measure the cameras, not whether
-    anything is being kept. Start it on the NVR with <code>run</code>.
+    <b>No recorder is running.</b> Nothing is watching these cameras for motion, so nothing would
+    be recorded whatever happened. Every check below can still pass: they measure the cameras,
+    not whether anything is watching them. Start it on the NVR with <code>run</code>.
   </p>
 
   <div class="cams" id="cams"></div>
@@ -237,18 +236,23 @@ async function recording() {
     if (!el) continue;
 
     el.hidden = false;
-    el.classList.toggle('on', cam.writing);
-    el.classList.toggle('off', !cam.writing && cam.continuousConfigured);
-    el.classList.toggle('never', !cam.writing && !cam.continuousConfigured);
 
-    el.textContent = cam.writing ? 'rec' : cam.continuousConfigured ? 'not recording' : 'no continuous';
+    // See the wall: three states, because under motion-triggered recording a camera writing
+    // nothing is the normal case and must not look like a camera nobody is watching.
+    const state = cam.writing ? 'on' : cam.watching ? 'armed' : 'off';
 
-    el.title = cam.writing
-      ? 'Footage is being written for this camera right now.'
-      : cam.continuousConfigured
-        ? 'Configured to be recorded, but nothing has been written for it' +
-          (cam.quietFor ? ` in ${Math.round(cam.quietFor / 60)} minute(s).` : ' today.')
-        : 'Continuous recording is switched off for this camera, so only motion clips are kept.';
+    el.classList.toggle('on', state === 'on');
+    el.classList.toggle('armed', state === 'armed');
+    el.classList.toggle('off', state === 'off');
+
+    el.textContent = state === 'on' ? 'rec' : state === 'armed' ? 'watching' : 'not recording';
+
+    el.title =
+      state === 'on'   ? 'Recording now — a clip is being written for this camera.' :
+      state === 'armed' ? (cam.canTrigger
+        ? 'Watching for motion. Nothing is being written because nothing has moved.'
+        : 'Open, but nothing can trigger a clip on it — check its triggers in Settings.')
+      : 'No recorder is running for this camera, so nothing would be recorded whatever happened.';
   }
 
   $('#recwarn').hidden = !state.recorderLooksStopped;

@@ -223,7 +223,10 @@ public sealed record CamWatchConfig
         PostRollSeconds = 30,
         MergeWindowSeconds = 20,
         MaxClipMinutes = 10,
-        Continuous = true,
+
+        // The safety net, off. Motion cuts the clips and the clips are the evidence; the
+        // substream is watched for motion and not written. See ContinuousEnabledFor.
+        Continuous = false,
         SegmentMinutes = 5
     };
 
@@ -317,12 +320,21 @@ public sealed record CamWatchConfig
         SegmentLength = TimeSpan.FromMinutes(
             cam.Tuning?.SegmentMinutes ?? Defaults.SegmentMinutes ?? 5),
         OutputDirectory = outputDirectory,
-        MinFreeBytes = Storage.MinFreeGb * 1024L * 1024 * 1024
+        MinFreeBytes = Storage.MinFreeGb * 1024L * 1024 * 1024,
+        Keep = ContinuousEnabledFor(cam)
     };
 
-    /// <summary>Whether this camera keeps its substream continuously.</summary>
+    /// <summary>
+    /// Whether this camera <b>keeps</b> its substream, as opposed to only watching it for motion.
+    ///
+    /// <para><b>Off by default since the recording model was settled.</b> The substream is 352x240
+    /// on six of these cameras, which is not footage anybody can identify a person from - so it is
+    /// insurance rather than evidence, and a site that has decided evidence is the point should not
+    /// have to switch it off fourteen times. Detection is unaffected either way: the substream is
+    /// pulled and watched regardless, and only the writing is in question.</para>
+    /// </summary>
     public bool ContinuousEnabledFor(CameraConfig cam) =>
-        cam.Tuning?.Continuous ?? Defaults.Continuous ?? true;
+        cam.Tuning?.Continuous ?? Defaults.Continuous ?? false;
 
     public string MotionModeFor(CameraConfig cam) =>
         (cam.Tuning?.MotionMode ?? Defaults.MotionMode ?? "auto").ToLowerInvariant();

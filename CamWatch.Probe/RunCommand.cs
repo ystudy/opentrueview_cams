@@ -29,8 +29,12 @@ public static class RunCommand
 
     private static readonly TimeSpan AuditInterval = TimeSpan.FromMinutes(1);
 
+    /// <param name="Substream">
+    /// Open the substream at all - needed for pixel detection, for keeping it, or both.
+    /// </param>
+    /// <param name="KeepSubstream">Write it to disk as well as watching it.</param>
     private sealed record Plan(
-        CameraConfig Cam, string Pass, bool Clips, bool Continuous,
+        CameraConfig Cam, string Pass, bool Clips, bool Substream, bool KeepSubstream,
         bool OnvifMotion, bool PixelMotion, MotionBus Bus, TriggerAudit? Audit);
 
     /// <summary>
@@ -97,12 +101,13 @@ public static class RunCommand
             if (plan.Clips)
                 tasks.Add(SuperviseClipsAsync(config, plan, tally, width, life.Token));
 
-            if (plan.Continuous)
+            if (plan.Substream)
                 tasks.Add(SuperviseContinuousAsync(config, plan, tally, width, life.Token));
         }
 
         tasks.Add(SweepLoopAsync(config, life.Token));
         tasks.Add(AuditLoopAsync(plans, width, life.Token));
+        tasks.Add(HeartbeatLoopAsync(plans, life.Token));
 
         await Task.WhenAll(tasks);
 
@@ -136,36 +141,39 @@ public static class RunCommand
             }
 
             var hasSubstream = cam.View?.Uri is { Length: > 0 };
-            var continuous = config.ContinuousEnabledFor(cam) && hasSubstream;
+            var keepSubstream = config.ContinuousEnabledFor(cam) && hasSubstream;
 
             var (onvifMotion, pixelMotion) = config.MotionSourcesFor(cam);
 
-            // Pixel detection reads the substream the continuous recorder is already pulling,
-            // so it needs that stream to exist and to be running. Requiring it costs nothing -
-            // continuous is on by default - and buys one RTSP session per camera instead of two.
-            if (pixelMotion && !continuous)
+            // Pixel detection needs the substream to be *pulled*, which is a different thing from
+            // the substream being *kept* - and until the two were split, asking for detection
+            // meant accepting 352x240 footage on disk for ever, and declining that footage meant
+            // losing detection on the eight cameras that cannot report their own motion. Both
+            // still ride one RTSP session; only the writing is in question.
+            if (pixelMotion && !hasSubstream)
             {
-                Console.Error.WriteLine(hasSubstream
-                    ? $"  note {cam.Id}: pixel motion detection needs the continuous substream, which is off. " +
-                      $"'config set {cam.Id} continuous true' to enable it."
-                    : $"  note {cam.Id}: pixel motion detection needs a substream and this camera has none.");
+                Console.Error.WriteLine(
+                    $"  note {cam.Id}: pixel motion detection needs a substream and this camera has none.");
                 pixelMotion = false;
             }
+
+            // Opened whenever anything needs it, for either reason.
+            var substream = hasSubstream && (pixelMotion || keepSubstream);
 
             var clips = onvifMotion || pixelMotion;
 
             if (!clips)
-                Console.Error.WriteLine(continuous
-                    ? $"  note {cam.Id}: nothing can trigger a clip, so only the continuous substream is kept"
-                    : $"  skip {cam.Id}: no trigger source and continuous recording is off, so nothing " +
-                      "would be recorded.");
+                Console.Error.WriteLine(keepSubstream
+                    ? $"  note {cam.Id}: nothing can trigger a clip, so only the substream is kept"
+                    : $"  skip {cam.Id}: nothing can trigger a clip and the substream is not being kept, " +
+                      "so nothing would be recorded.");
 
-            if (config.ContinuousEnabledFor(cam) && !continuous && hasSubstream is false)
-                Console.Error.WriteLine($"  note {cam.Id}: continuous recording is on but this camera has no " +
-                                        "substream, so it is skipped rather than recording the main stream " +
-                                        "around the clock. Re-run 'config rescan' if it should have one.");
+            if (config.ContinuousEnabledFor(cam) && !keepSubstream && hasSubstream is false)
+                Console.Error.WriteLine($"  note {cam.Id}: the substream is set to be kept but this camera has " +
+                                        "none, so it is skipped rather than keeping the main stream around " +
+                                        "the clock. Re-run 'config rescan' if it should have one.");
 
-            if (!clips && !continuous) continue;
+            if (!clips && !substream) continue;
 
             // The audit only makes sense where there is something to audit and something to
             // audit it with: the camera's own detector is in use, and the observer is running
@@ -178,7 +186,8 @@ public static class RunCommand
                 Console.Error.WriteLine(
                     $"  note {cam.Id}: trusting its own detector, and watching the substream to check that trust");
 
-            plans.Add(new Plan(cam, pass, clips, continuous, onvifMotion, pixelMotion, new MotionBus(), audit));
+            plans.Add(new Plan(cam, pass, clips, substream, keepSubstream,
+                               onvifMotion, pixelMotion, new MotionBus(), audit));
         }
 
         return plans;
@@ -208,11 +217,15 @@ public static class RunCommand
             else
                 Console.WriteLine("    clips      (none - no event service)");
 
-            if (plan.Continuous)
+            if (plan.KeepSubstream)
             {
                 var c = config.ContinuousOptionsFor(cam, "");
                 Console.WriteLine($"    continuous {cam.View!.Summary}  {c.SegmentLength.TotalMinutes:0.#}m segments");
                 contMbps += Mbps(cam.View);
+            }
+            else if (plan.Substream)
+            {
+                Console.WriteLine($"    substream  {cam.View!.Summary}  watched for motion, not kept");
             }
             else
             {
@@ -543,6 +556,48 @@ public static class RunCommand
     /// recording with it - losing detection on one camera is bad, losing its footage is worse -
     /// so this reports and returns rather than propagating.
     /// </summary>
+    /// <summary>
+    /// Says the recorder is alive, every few seconds, for as long as it runs.
+    ///
+    /// <para>Necessary since the substream stopped being kept: silence in the footage tree used
+    /// to mean a fault and now means an empty corridor, so nothing downstream can tell a stopped
+    /// recorder from a quiet night without being told. See <see cref="RecorderHeartbeat"/>.</para>
+    ///
+    /// <para>The file is removed on the way out, so a clean stop is noticed at once rather than
+    /// a minute later - and left behind by a crash, which is exactly when going stale is the
+    /// right behaviour.</para>
+    /// </summary>
+    private static async Task HeartbeatLoopAsync(List<Plan> plans, CancellationToken ct)
+    {
+        var started = DateTimeOffset.Now;
+        var pid = Environment.ProcessId;
+
+        var cameras = plans
+            .Select(p => new HeartbeatCamera(p.Cam.Id, p.Clips, p.Substream, p.KeepSubstream))
+            .ToList();
+
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                RecorderHeartbeat.Write(new Heartbeat
+                {
+                    Pid = pid,
+                    StartedAt = started,
+                    At = DateTimeOffset.Now,
+                    Cameras = cameras
+                });
+
+                await Task.Delay(RecorderHeartbeat.Interval, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            RecorderHeartbeat.Clear();
+        }
+    }
+
     private static async Task RunDetectorAsync(PixelMotionDetector detector, Action<string> log, CancellationToken ct)
     {
         try

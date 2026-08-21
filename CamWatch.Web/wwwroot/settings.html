@@ -280,7 +280,7 @@
         </div>
         <label class="row" style="flex-direction:row;align-items:center;gap:.6rem">
           <input type="checkbox" id="d_cont">
-          <span>Record the substream continuously</span>
+          <span>Keep the substream as a safety net</span>
         </label>
         <p class="hint">
           Pre-roll reaches back before the trigger; the clip then runs until motion has been quiet
@@ -439,7 +439,9 @@ async function boot() {
   $('#d_merge').value = d.mergeWindowSeconds ?? 20;
   $('#d_max').value = d.maxClipMinutes ?? 10;
   $('#d_seg').value = d.segmentMinutes ?? 5;
-  $('#d_cont').checked = d.continuous !== false;
+  // Matches the built-in default, which is off. Reading an absent value as "on" was right while
+  // the safety net was the default and is a silent policy change now that it is not.
+  $('#d_cont').checked = d.continuous === true;
 
   renderClipFloor();
   for (const id of ['#d_pre', '#d_post', '#d_merge'])
@@ -661,6 +663,12 @@ function renderCameras() {
           <label><span class="lab">Max clip (min)</span><input type="number" data-f="maxClipMinutes" value="${t.maxClipMinutes ?? ''}" placeholder="inherit"></label>
           <label><span class="lab">Segment (min)</span><input type="number" data-f="segmentMinutes" value="${t.segmentMinutes ?? ''}" placeholder="inherit"></label>
         </div>
+        <p class="eyebrow" style="margin:.4rem 0 0">What starts a recording</p>
+        <p class="inherit" style="margin:0">Motion is found on the substream; the clip is then cut
+           from the main stream, reaching back before the trigger. Two things can raise it &mdash; the
+           camera's own detector, and CamWatch's. On this fleet eight of fourteen cameras cannot be
+           relied on to report their own, which is what <b>auto</b> exists to find out.</p>
+
         <div class="grid">
           <label><span class="lab">Motion from</span>
             <select data-f="motionMode">
@@ -692,8 +700,13 @@ function renderCameras() {
         <div class="topics" data-topiclist hidden></div>
         <div class="row">
           <label class="row" style="gap:.5rem"><input type="checkbox" data-f="enabled" ${c.enabled?'checked':''}><span>Enabled</span></label>
-          <label class="row" style="gap:.5rem"><input type="checkbox" data-f="continuous" ${c.continuous?'checked':''}><span>Continuous</span></label>
+          <label class="row" style="gap:.5rem"><input type="checkbox" data-f="continuous" ${c.continuous?'checked':''}><span>Keep the substream</span></label>
         </div>
+        <p class="inherit" style="margin:0">Off by default. The substream is watched for motion
+           either way &mdash; this only decides whether it is also <b>written to disk</b> as a safety net.
+           It is ${c.view ? c.view.width + '×' + c.view.height : 'low resolution'}, which is too poor to
+           identify anyone from, so it is insurance rather than evidence: it is the only record of
+           anything the detector misses, and it costs roughly ten times less than the clips.</p>
         <p class="inherit">${c.view ? 'substream ' + c.view.width + '×' + c.view.height : 'no substream'}</p>
         <div class="msgs" data-msgs></div>
         <div class="row">

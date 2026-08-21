@@ -10,6 +10,28 @@ public sealed record ContinuousOptions
     /// </summary>
     public TimeSpan SegmentLength { get; init; } = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// Whether the substream is written to disk at all, as opposed to only being watched.
+    ///
+    /// <para><b>These are two jobs and they were one flag until this was split.</b> The substream
+    /// is where motion detection reads its pixels - decoding 4K for fourteen cameras is not
+    /// viable and decoding 640x360 is - and it is separately a safety net against everything the
+    /// detector misses. Tying them together meant a site that did not want 352x240 footage on
+    /// disk could not have pixel detection either, and a site that wanted detection was made to
+    /// keep the footage.</para>
+    ///
+    /// <para>With this false the stream is still pulled, still depacketised and still handed to
+    /// <see cref="ContinuousRecorder.FrameReceived"/>; nothing is opened and nothing is written.
+    /// It costs the same one RTSP session either way.</para>
+    ///
+    /// <para><b>What it gives up is real and worth stating where somebody will read it.</b> The
+    /// clips are only ever what a detector decided was worth keeping, so with the net off, a
+    /// moment nothing triggered on did not happen as far as this archive is concerned. That is a
+    /// site's decision - substream footage is poor evidence and good insurance - and it is the
+    /// reason this is a switch rather than a deletion.</para>
+    /// </summary>
+    public bool Keep { get; init; } = true;
+
     public string OutputDirectory { get; init; } = ".";
 
     /// <summary>Resolved per segment, so a recorder up for weeks files each day under its own date.</summary>
@@ -114,7 +136,9 @@ public sealed class ContinuousRecorder(Uri rtspUrl, string user, string pass, Co
         await client.SetupAsync(video, life.Token);
         await client.PlayAsync(life.Token);
 
-        Log?.Invoke($"continuous: {video.Codec}, {options.SegmentLength.TotalMinutes:0.#}m segments");
+        Log?.Invoke(options.Keep
+            ? $"continuous: {video.Codec}, {options.SegmentLength.TotalMinutes:0.#}m segments"
+            : $"substream: {video.Codec}, watched for motion and not kept");
 
         Fmp4Writer? writer = null;
         FileStream? file = null;
@@ -165,6 +189,11 @@ public sealed class ContinuousRecorder(Uri rtspUrl, string user, string pass, Co
                         }
                     }
                 }
+
+                // Watching without keeping. Everything above this line has already happened -
+                // the frame was depacketised, its clock corrected and handed to the detector -
+                // so the substream costs exactly what it did before and leaves nothing behind.
+                if (!options.Keep) { FramesNotWritten++; continue; }
 
                 if (paused) { FramesNotWritten++; continue; }
 
