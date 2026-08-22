@@ -18,6 +18,7 @@ try
         ["record", var target, ..] => await RecordAsync(target, SecondsArg(args, 2) ?? 20, Arg(args, 3)),
         ["watch", var host, ..] => await WatchAsync(host, SecondsArg(args, 2) ?? 300, Arg(args, 3)),
         ["motion", var target, ..] => await MotionAsync(target, SecondsArg(args, 2) ?? 60, args),
+        ["detect", var target, ..] => await AiCommands.WatchAsync(target, SecondsArg(args, 2) ?? 60, cts.Token),
         ["config", ..] => await ConfigCommands.RunAsync(args, cts.Token),
         ["run", ..] => await RunCommand.RunAsync(args, cts.Token),
         ["retention", ..] when args.Contains("--drill") => Drill_(args),

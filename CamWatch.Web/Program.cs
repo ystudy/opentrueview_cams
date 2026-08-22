@@ -586,7 +586,7 @@ app.MapGet("/api/clips", (string? camera, string? from, string? to,
         clips = clips.Select(c => new
         {
             c.Id, c.Camera, c.Started, c.Seconds, c.Bytes, c.Frames,
-            c.Width, c.Height, c.Codec, c.Trigger, c.TriggerAt,
+            c.Width, c.Height, c.Codec, c.Trigger, c.TriggerAt, c.Subject,
             indexed = c.FromSidecar, c.Recording, c.Held
         }),
         // The poster is what lets the camera filter be a row of pictures. It is deliberately not
@@ -754,7 +754,7 @@ app.MapGet("/api/continuous", (string camera, string date) =>
         segments = segments.Select(s => new { s.Id, s.Started, s.Seconds, s.Bytes }),
         clips = clips.Select(c => new
         {
-            c.Id, c.Started, c.Seconds, c.TriggerAt, c.Trigger, c.Codec, indexed = c.FromSidecar, c.Recording
+            c.Id, c.Started, c.Seconds, c.TriggerAt, c.Trigger, c.Subject, c.Codec, indexed = c.FromSidecar, c.Recording
         })
     });
 }).RequireAuthorization(CamWatch.Web.Auth.Viewer);

@@ -79,7 +79,8 @@ public static class AiCommands
         foreach (var problem in config.AiProblems()) Console.WriteLine($"\n  ! {problem}");
 
         Console.WriteLine("\n  Does it work?  config ai --check          start it and see what it says");
-        Console.WriteLine("                 config ai --try <camera>   put a real picture through it\n");
+        Console.WriteLine("                 config ai --try <camera>   put a real picture through it");
+        Console.WriteLine("                 detect <camera> [secs]     watch what it sees, live\n");
 
         return 0;
     }
@@ -388,6 +389,192 @@ public static class AiCommands
         return File.Exists(path);
     }
 
+    // ------------------------------------------------------------------ watching it work
+
+    /// <summary>
+    /// A live meter for the object tier: what the classifier is seeing on one camera, frame by
+    /// frame, with a tally at the end.
+    ///
+    /// <para>The direct analogue of <c>motion &lt;camera&gt;</c>, and it exists for the same
+    /// reason. Sensitivity cannot honestly be chosen at a desk, and neither can trust: <c>--try</c>
+    /// answers "does this work" about one frame, and the question somebody actually has is "what
+    /// does it see out there, and how sure is it". A confidence floor is a number nobody can pick
+    /// until they have watched the scores it is filtering.</para>
+    ///
+    /// <para>It reads the substream directly rather than going through the recorder, so it can be
+    /// run against a camera whose <c>aiMode</c> is off - which is the normal case, because the
+    /// point of watching is to decide whether to switch it on.</para>
+    /// </summary>
+    public static async Task<int> WatchAsync(string target, int seconds, CancellationToken ct)
+    {
+        var config = CamWatchConfig.Load();
+
+        if (config.Ai is not { Configured: true } ai)
+        {
+            Console.Error.WriteLine("No detector is configured. See 'config ai'.");
+            return 2;
+        }
+
+        var cam = config.Find(target);
+
+        if (cam is null)
+        {
+            Console.Error.WriteLine($"No camera '{target}'. Try 'config list'.");
+            return 2;
+        }
+
+        if (cam.View?.Uri is not { Length: > 0 } uri)
+        {
+            Console.Error.WriteLine($"{cam.Id} has no substream, which is what the detector reads.");
+            return 2;
+        }
+
+        if (cam.Password.Reveal(w => Console.WriteLine($"  ! {w}")) is not { } pass)
+        {
+            Console.Error.WriteLine($"Could not read {cam.Id}'s password.");
+            return 2;
+        }
+
+        Console.WriteLine($"\n  {cam.Display}   {seconds}s, {ai.Fps} fps, {ai.Width}x{ai.Height}");
+        Console.WriteLine($"  looking for {(ai.Classes.Length == 0 ? "anything" : string.Join(", ", ai.Classes))} " +
+                          $"at {ai.Confidence * 100:0}% or better");
+
+        var mode = config.AiModeFor(cam);
+        Console.WriteLine(mode == CamWatchConfig.AiMode.Off
+            ? "  this camera is set to off, so nothing here is affecting what gets recorded\n"
+            : $"  this camera is set to {mode}\n");
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(seconds));
+
+        using var client = new RtspClient(new Uri(uri), cam.Username, pass);
+        await client.ConnectAsync(cts.Token);
+
+        var video = (await client.DescribeAsync(cts.Token)).FirstOrDefault(m => m.IsVideo);
+        if (video is null) { Console.Error.WriteLine("No video in the substream."); return 1; }
+
+        DepacketiserBase depack = video.Codec?.ToUpperInvariant() switch
+        {
+            "H264" or "AVC" => new H264Depacketiser(),
+            "H265" or "HEVC" => new H265Depacketiser(),
+            _ => null!
+        };
+
+        if (depack is null)
+        {
+            Console.Error.WriteLine($"Substream codec '{video.Codec}' is not one this can decode.");
+            return 1;
+        }
+
+        depack.SeedParameterSets(video.ParameterSets);
+        await client.SetupAsync(video, cts.Token);
+        await client.PlayAsync(cts.Token);
+
+        using var detector = new ObjectDetector(video.Codec!, ai);
+        detector.Log += m => Console.WriteLine($"  {m}");
+
+        // Per class: how many frames it appeared in at all, and the best it ever scored. Kept
+        // over every detection rather than only the ones that pass, because the whole use of this
+        // is deciding where the floor should be - and a floor cannot be chosen from the scores
+        // that already clear it.
+        var seenIn = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var best = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        var frames = 0;
+        var withSubject = 0;
+
+        detector.Detected += s =>
+        {
+            frames++;
+
+            foreach (var group in s.Detections.GroupBy(d => d.Class, StringComparer.OrdinalIgnoreCase))
+            {
+                seenIn[group.Key] = seenIn.GetValueOrDefault(group.Key) + 1;
+                var top = group.Max(d => d.Confidence);
+                if (top > best.GetValueOrDefault(group.Key)) best[group.Key] = top;
+            }
+
+            var subject = s.Detections
+                .Where(d => d.Confidence >= ai.Confidence && ai.Wanted(d.Class))
+                .OrderByDescending(d => d.Confidence)
+                .ToList();
+
+            if (subject.Count > 0) withSubject++;
+
+            // Strongest first, and everything is shown - including what will be filtered out -
+            // with the filtered ones dimmed by parentheses. A meter that only showed what passed
+            // would be useless for the one decision it is meant to inform.
+            var shown = s.Detections
+                .OrderByDescending(d => d.Confidence)
+                .Take(4)
+                .Select(d => d.Confidence >= ai.Confidence && ai.Wanted(d.Class)
+                    ? d.ToString()
+                    : $"({d})");
+
+            var line = string.Join("  ", shown);
+
+            Console.WriteLine($"  {DateTime.Now:HH:mm:ss}  {(subject.Count > 0 ? "*" : " ")} " +
+                              (line.Length == 0 ? "-" : line));
+        };
+
+        var analysis = detector.RunAsync(cts.Token);
+
+        try
+        {
+            await foreach (var packet in client.ReadPacketsAsync(cts.Token))
+                if (depack.Push(packet.Payload, packet.Marker, packet.Timestamp, DateTimeOffset.UtcNow)
+                    is { } frame)
+                    detector.Push(frame);
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            await client.TeardownAsync(CancellationToken.None);
+            detector.Dispose();
+            try { await analysis; } catch { }
+        }
+
+        Console.WriteLine($"\n  {frames} frame(s) classified, {Share(withSubject, frames)} with something " +
+                          "this site counts as a subject\n");
+
+        if (frames == 0)
+        {
+            Console.WriteLine("  Nothing was classified at all. 'config ai --check' says whether the " +
+                              "detector starts.\n");
+            return 1;
+        }
+
+        if (seenIn.Count == 0)
+        {
+            Console.WriteLine("  It recognised nothing in any frame. On an empty scene that is correct; " +
+                              "on a busy one\n  it is worth a look at 'config ai --try " + cam.Id + "'.\n");
+            return 0;
+        }
+
+        Console.WriteLine($"  {"what it saw",-18} {"frames",6} {"of the time",12} {"best",8}   counts here");
+
+        foreach (var (label, count) in seenIn.OrderByDescending(p => p.Value))
+        {
+            var top = best[label];
+
+            var verdict = !ai.Wanted(label)
+                ? "no - not a class this site asked for"
+                : top < ai.Confidence
+                    ? $"no - never reached the {ai.Confidence * 100:0}% floor"
+                    : "yes";
+
+            Console.WriteLine($"  {label,-18} {count,6} {Share(count, frames),12} {$"{top * 100:0}%",8}   {verdict}");
+        }
+
+        Console.WriteLine("\n  * marks a frame that would count. Everything in (brackets) was seen and " +
+                          "filtered out,\n    either by the confidence floor or by the class list - which is " +
+                          "what to look at\n    before changing either.\n");
+
+        return 0;
+    }
+
+    private static string Share(int part, int whole) =>
+        whole == 0 ? "0%" : $"{(double)part / whole * 100:0}%";
+
     // ------------------------------------------------------------------ the test harness
 
     /// <summary>
@@ -498,6 +685,9 @@ public static class AiCommands
           config ai --check                     start it and see whether it answers
           config ai --try <camera|picture>      put a real picture through it and show what it found
           config ai --off                       forget it. CamWatch does not need one
+          detect <camera> [secs]                watch what it sees on one camera, live, with the
+                                                scores it is filtering out as well as the ones it
+                                                keeps - which is the only way to pick a floor
         """);
 
     /// <summary>

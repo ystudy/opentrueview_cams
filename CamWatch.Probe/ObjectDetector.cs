@@ -132,7 +132,16 @@ public sealed record AiOptions
 /// <summary>One thing a detector says it found, as a fraction of the frame it was given.</summary>
 public sealed record Detection(string Class, double Confidence, double X, double Y, double W, double H)
 {
-    public override string ToString() => $"{Class} {Confidence:0.00}";
+    /// <summary>
+    /// <c>person 91%</c> - the one spelling, used by the live meter, the gate's reason and the
+    /// string written into every clip's sidecar.
+    ///
+    /// <para>A percentage rather than a fraction because this is read by people and "0.91" invites
+    /// the question "out of what". Written out by hand rather than with <c>:P0</c>, which under
+    /// invariant globalization renders "91 %" with a space - fine in a console column and wrong in
+    /// a badge on a thumbnail.</para>
+    /// </summary>
+    public override string ToString() => $"{Class} {Confidence * 100:0}%";
 }
 
 /// <summary>What a detector said about itself when it started. Absent means it never said.</summary>

@@ -115,6 +115,13 @@
              font-size:.68rem;padding:.1rem .3rem;border-radius:3px;background:rgba(0,0,0,.7);color:#fff}
   .shot .pending{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
                  color:#6b7b88;font-family:"IBM Plex Mono",monospace;font-size:.7rem}
+  /* What the object detector made of the scene when this clip was triggered, on the picture
+     rather than down in the fact line - because it is the only thing on a card that says what
+     the clip is *of*, and scanning a page of forty for "the one with a person in it" is the
+     whole reason observe mode writes it down. Top-left, opposite the length. */
+  .shot .saw{position:absolute;left:.4rem;top:.4rem;font-family:"IBM Plex Mono",monospace;
+             font-size:.68rem;padding:.1rem .3rem;border-radius:3px;
+             background:var(--live);color:#fff;font-weight:600}
 
   .meta{padding:.5rem .6rem;display:flex;flex-direction:column;gap:.15rem}
   .meta .when{font-family:"IBM Plex Mono",monospace;font-size:.85rem;font-weight:600}
@@ -420,6 +427,7 @@ function render() {
               <img alt="" loading="lazy" src="/api/clips/thumb?id=${encodeURIComponent(c.id)}">
               <span class="pending">no preview</span>
               <span class="len">${length(c.seconds)}</span>
+              ${c.subject ? `<span class="saw">${esc(c.subject)}</span>` : ''}
             </span>
             <span class="meta">
               <span class="when">${new Date(c.started).toLocaleTimeString()}</span>
@@ -614,7 +622,10 @@ function paintPlayer() {
   $('#sub').textContent =
     `${transport.direction < 0 ? '◀' : '▶'} ${transport.rate === 1 ? '1x' : transport.rate + 'x'} · ` +
     (transport.fps ? `${transport.fps.toFixed(1)} fps` : 'measuring…') +
-    ` · ${(video.currentTime - (current.triggerAt || 0)).toFixed(1)}s from the trigger`;
+    ` · ${(video.currentTime - (current.triggerAt || 0)).toFixed(1)}s from the trigger` +
+    // What the classifier made of the scene at the trigger, and only at the trigger - it is one
+    // reading of one moment, not a claim about the whole clip, so it is worded as one.
+    (current.subject ? ` · saw ${current.subject} at the trigger` : '');
 }
 
 function open(id) {
