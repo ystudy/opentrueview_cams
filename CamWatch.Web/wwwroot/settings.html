@@ -987,7 +987,20 @@ It fills the form; nothing is written until you press Save.">Back to site defaul
         <div class="row">
           <input type="password" data-f="password" placeholder="new password (blank is a real value here)"
                  autocomplete="new-password" style="flex:1 1 14rem">
-          <label class="row" style="gap:.4rem"><input type="checkbox" data-f="machine"><span>service account</span></label>
+          <!--
+            No backticks in this data-info, deliberately. The camera cards are built inside a
+            JavaScript template literal, so a single backtick in an explanation ends the string
+            and the page renders no cameras at all. That has now happened twice in this file.
+          -->
+          <label class="row" style="gap:.4rem" data-info="Ticked, the password is encrypted for
+            this whole machine instead of for your own account, so anything running here can read
+            it. Left alone, only the account that saved it can.
+
+            It matters for exactly one thing, and it is worth knowing before ticking it: a
+            recorder set to start at boot runs as SYSTEM, before anybody has logged in, and SYSTEM
+            cannot open a password saved for one account. So a camera whose password is not saved
+            this way is a camera that a boot-started recorder silently skips. See &quot;After a
+            reboot&quot; on the Machine page."><input type="checkbox" data-f="machine"><span>service account</span></label>
           <button class="ghost" data-passwd>Set</button>
           <span class="hint" data-pwstate></span>
         </div>

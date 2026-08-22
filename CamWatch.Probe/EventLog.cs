@@ -93,6 +93,17 @@ public static class EventLog
     public const string RecorderStarted = "recorder-started";
     public const string RecorderStopped = "recorder-stopped";
 
+    /// <summary>
+    /// Whether the recorder comes back by itself after a restart, being turned on or off.
+    ///
+    /// <para>A different question from the two above and worth its own line, because it is a
+    /// standing decision rather than an action: a stop says the property was not recorded that
+    /// afternoon, and this says whether anybody would have noticed. It is also the change most
+    /// likely to be made once and forgotten - somebody removes the entry to test something and
+    /// the next power cut is the thing that finds out.</para>
+    /// </summary>
+    public const string AutostartChanged = "autostart-changed";
+
     public const string SignedIn = "signed-in";
     public const string SignInRefused = "sign-in-refused";
     public const string SignedOut = "signed-out";

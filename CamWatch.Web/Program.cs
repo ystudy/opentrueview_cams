@@ -424,6 +424,91 @@ app.MapPost("/api/recorder/stop", (HttpContext http) =>
         : Results.BadRequest(new { errors = new[] { message } });
 }).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
+/// Whether the recorder comes back by itself after this machine restarts.
+///
+/// **Administrator only, including the reading half**, which the recorder's own running/stopped
+/// bit deliberately is not. That bit is one fact about the site and every role is entitled to it.
+/// This is a fact about the host: it names an account, a path into the install, and what the host
+/// manages its services with - the same reasons `/api/machine` is admin-only.
+///
+/// It also carries the two accounts side by side, because on a fleet whose camera passwords are
+/// bound to one account the choice between a start-up entry and a log-on one is not a preference.
+/// See `Autostart.AccountBoundCameras`.
+app.MapGet("/api/autostart", () =>
+{
+    var report = Autostart.Report();
+
+    var accountBound = CamWatchConfig.Exists()
+        ? Autostart.AccountBoundCameras(CamWatchConfig.Load())
+        : [];
+
+    return Results.Ok(new
+    {
+        manager = report.Manager,
+        installed = report.Installed,
+        armed = report.Armed,
+        runsAs = report.RunsAs,
+        trigger = report.Trigger,
+        command = report.Command,
+        notes = report.Notes,
+        faults = report.Faults,
+
+        // What an install would land on, so the panel can say it before anybody presses anything -
+        // an entry cannot carry CAMWATCH_CONFIG, so this is not always the config this process is
+        // reading, and that difference is the second thing the install refuses over.
+        config = Autostart.ConfigTheEntryWouldUse(),
+        accountBound,
+        thisAccount = $"{Environment.UserDomainName}\\{Environment.UserName}"
+    });
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
+
+app.MapPost("/api/autostart", (HttpContext http, AutostartRequest? body) =>
+{
+    if (!CamWatchConfig.Exists())
+        return Results.BadRequest(new { errors = new[] { "There is no config, so there is no fleet to arm." } });
+
+    var atLogon = body?.AtLogon ?? false;
+
+    // The same two judgements the command line makes, from the same method. A second copy here
+    // would be a second opinion about whether an install is honest, and the one in the page is
+    // the one people would believe.
+    var blockers = Autostart.Blockers(
+        Autostart.AccountBoundCameras(CamWatchConfig.Load()),
+        atLogon,
+        CamWatchConfig.ResolvePath(),
+        Autostart.ConfigTheEntryWouldUse(),
+
+        // Same judgement, different remedy: nobody reading this in a browser has a console in
+        // front of them, and a refusal whose only way out is a command they cannot run is a
+        // refusal with no way out.
+        atAConsole: false);
+
+    if (blockers.Count > 0) return Results.BadRequest(new { errors = blockers });
+
+    var (installed, message) = Autostart.Install(atLogon);
+
+    if (installed)
+        EventLog.Write(EventLog.AutostartChanged, CamWatch.Web.Auth.ActorOf(http), null,
+            $"the recorder will start {(atLogon ? "at log on" : "at start-up")}");
+
+    return installed
+        ? Results.Ok(new { message })
+        : Results.BadRequest(new { errors = new[] { message } });
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
+
+app.MapDelete("/api/autostart", (HttpContext http) =>
+{
+    var (removed, message) = Autostart.Remove();
+
+    if (removed)
+        EventLog.Write(EventLog.AutostartChanged, CamWatch.Web.Auth.ActorOf(http), null,
+            "the recorder will no longer start by itself");
+
+    return removed
+        ? Results.Ok(new { message })
+        : Results.BadRequest(new { errors = new[] { message } });
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
+
 app.MapGet("/api/clips", (string? camera, string? from, string? to,
                           string? fromTime, string? toTime, int limit = 200) =>
 {
@@ -1531,3 +1616,10 @@ record CameraOrder(string[]? Ids);
 
 record EncoderUpdate(
     bool Substream, int? Fps, int? Gop, bool GopAuto, int? Bitrate, bool Apply, bool Verify);
+
+/// <summary>
+/// Which of the two autostart entries to install. Defaults to false, i.e. at start-up, because
+/// that is the one somebody asking for autostart means - a log-on entry is the compromise a
+/// fleet reaches for when its camera passwords are bound to an account, not the plain answer.
+/// </summary>
+record AutostartRequest(bool AtLogon);

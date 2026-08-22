@@ -195,3 +195,24 @@ journalctl -u camwatch-recorder -f
 backs off and resets only after a camera has survived two minutes. `TimeoutStopSec=60s` is
 generous on purpose: `SIGTERM` runs the clean-shutdown path that closes every open clip and
 flushes every open segment, and on a fourteen-camera fleet that is up to twenty-eight files.
+
+**Check it afterwards with CamWatch's own `autostart`**, which reads back what systemd thinks
+rather than what the copy above was meant to do:
+
+```bash
+sudo -u camwatch /opt/camwatch/CamWatch.Probe autostart
+```
+
+It reports and never installs off Windows — loading a unit needs root and a file copied into
+`/etc/systemd/system`, and neither is something CamWatch should do behind somebody's back. It is
+also the honest position given the note at the top of this file: these units have never been
+loaded by systemd, so an installer for them written on this project could not have been tried on
+this project. `autostart` will say `enabled` once they have been, and will say so from
+`systemctl` rather than from an assumption.
+
+**On Windows the same command installs a scheduled task**, and there it refuses when the entry
+would run as an account the fleet's camera passwords will not open for. That refusal has a Linux
+counterpart worth knowing about before the first real install here: off Windows the passwords come
+from `EnvironmentFile=` above, so the equivalent mistake is a unit that starts before that file is
+readable by the service user, or one whose variables are named differently from what
+`config passwd <camera> --env VAR` recorded. `config check` names both, per camera.

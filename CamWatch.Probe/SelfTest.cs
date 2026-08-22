@@ -156,6 +156,10 @@ public static class SelfTest
         ASplicedExportIsNotDescribedAsARange();
         AWindowCanBeTypedTheWayPeopleSayIt();
 
+        Console.WriteLine("\n== Coming back after a reboot ==\n");
+
+        AutostartRefusesAnInstallThatWouldRecordNothing();
+
         Console.WriteLine("\n== Clip archive ==\n");
 
         TheArchiveListsClipsWithAndWithoutAnIndexEntry();
@@ -4276,6 +4280,71 @@ public static class SelfTest
 
         Check("nonsense is refused rather than guessed at",
             ExportCommand.When("sometime tuesday") is null);
+    }
+
+    /// <summary>
+    /// The two judgements <c>autostart</c> makes before it will arm anything.
+    ///
+    /// <para>Both are checks about a fleet and a path rather than about Task Scheduler, which is
+    /// why <see cref="Autostart.Blockers"/> takes them as arguments - the alternative is a check
+    /// that can only run on a Windows host with an entry already installed, which is to say a
+    /// check that never runs.</para>
+    ///
+    /// <para>The direction matters more than the wording. Both of these fail towards
+    /// <b>not installing</b>: a refusal costs somebody a second command, and the thing being
+    /// refused is a recorder that comes up every morning and records nothing while every visible
+    /// signal - the light, the page, the task's own history - looks exactly as it did before.</para>
+    /// </summary>
+    private static void AutostartRefusesAnInstallThatWouldRecordNothing()
+    {
+        const string live = @"C:\ProgramData\CamWatch\camwatch.json";
+
+        var fleet = new[] { "cam-17", "cam-20" };
+
+        Check("a start-up entry is refused when a password is bound to one account",
+            Autostart.Blockers(fleet, atLogon: false, live, live).Count == 1);
+
+        Check("and the refusal names the cameras rather than counting them",
+            Autostart.Blockers(fleet, atLogon: false, live, live)[0].Contains("cam-17, cam-20"));
+
+        // The same fleet at log on is fine, because the account that saved the secrets is the
+        // account that would be reading them. This is the whole reason there are two ways in.
+        Check("the same fleet installs at log on, where the account is the one that saved them",
+            Autostart.Blockers(fleet, atLogon: true, live, live).Count == 0);
+
+        Check("a fleet with nothing account-bound installs either way",
+            Autostart.Blockers([], atLogon: false, live, live).Count == 0);
+
+        // An entry cannot carry CAMWATCH_CONFIG, so installing from a scratch environment would
+        // arm the live fleet under the impression of arming the scratch one.
+        var scratch = @"C:\scratch\camwatch.json";
+
+        Check("installing while pointed at another config is refused",
+            Autostart.Blockers([], atLogon: true, scratch, live).Count == 1);
+
+        Check("and it says which config each one is",
+            Autostart.Blockers([], atLogon: true, scratch, live)[0].Contains(scratch)
+            && Autostart.Blockers([], atLogon: true, scratch, live)[0].Contains(live));
+
+        // Both at once is two refusals and not one: somebody who clears CAMWATCH_CONFIG and
+        // re-runs should meet the password one rather than a fresh surprise.
+        Check("two problems are reported as two, not the first one found",
+            Autostart.Blockers(fleet, atLogon: false, scratch, live).Count == 2);
+
+        // The same path spelled differently is the same path. On Windows that includes case,
+        // which is how a config named on the command line and one resolved from ProgramData
+        // would otherwise read as a disagreement.
+        Check("the same config spelled differently is not a disagreement",
+            Autostart.Blockers([], atLogon: true,
+                @"C:\ProgramData\CamWatch\..\CamWatch\camwatch.json", live).Count == 0);
+
+        Check("a build output directory is recognised as one",
+            Autostart.LooksLikeBuildOutput(@"C:\src\CamWatch\CamWatch.Probe\bin\Debug\net10.0\CamWatch.Probe.exe")
+            && Autostart.LooksLikeBuildOutput("/home/x/CamWatch.Probe/bin/Release/net10.0/CamWatch.Probe"));
+
+        Check("and an install is not",
+            !Autostart.LooksLikeBuildOutput(@"C:\Program Files\CamWatch\CamWatch.Probe.exe")
+            && !Autostart.LooksLikeBuildOutput("/opt/camwatch/CamWatch.Probe"));
     }
 
     private static void Check(string label, bool ok, string? detail = null)

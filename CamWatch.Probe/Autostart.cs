@@ -1,0 +1,720 @@
+using System.Diagnostics;
+using System.Text;
+using System.Xml.Linq;
+
+namespace CamWatch.Probe;
+
+/// <summary>What this host is set up to do about the recorder after a restart.</summary>
+public sealed record AutostartReport
+{
+    /// <summary>windows-task | systemd | none.</summary>
+    public string Manager { get; init; } = "none";
+
+    /// <summary>There is an entry.</summary>
+    public bool Installed { get; init; }
+
+    /// <summary>There is an entry <b>and</b> it is switched on. A disabled task is not autostart.</summary>
+    public bool Armed { get; init; }
+
+    /// <summary>The account it would run as, as the manager spells it.</summary>
+    public string? RunsAs { get; init; }
+
+    /// <summary>"at start-up", or "when {account} logs on".</summary>
+    public string? Trigger { get; init; }
+
+    /// <summary>What it would run - the whole command line, so a stale one is visible.</summary>
+    public string? Command { get; init; }
+
+    /// <summary>True about the entry, worth saying, and not a fault.</summary>
+    public List<string> Notes { get; init; } = [];
+
+    /// <summary>Reasons this entry will not do what somebody thinks it does.</summary>
+    public List<string> Faults { get; init; } = [];
+}
+
+/// <summary>
+/// Bringing the recorder back after the machine restarts.
+///
+/// <para>Until this existed the recorder was a process somebody started. There is a panel to
+/// start and stop it and a heartbeat that says whether it is running, and none of that survives a
+/// reboot - so the last thing between this site and a system that records the property without
+/// anybody remembering to start it was a power cut at four in the morning.</para>
+///
+/// <para><b>It installs on Windows and reports on Linux, and the asymmetry is deliberate.</b> A
+/// scheduled task is something this process can create, read back and remove, all of which has
+/// been exercised on this host. A systemd unit needs root and needs a file copied into
+/// <c>/etc/systemd/system</c>, and the only Linux here is a WSL distro that does not run systemd
+/// at all - so an installer for it could be written and could not be tried, which is exactly how
+/// <c>deploy/systemd/</c> came to hold four units nobody has ever loaded. Off Windows this says
+/// what is there and hands over the commands, the shape <see cref="HostFirewall"/> settled on for
+/// the same reason: it never claims something is running that it has not read.</para>
+///
+/// <para><b>The sharp edge is the account, not the trigger.</b> See
+/// <see cref="AccountBoundCameras"/>. A start-up entry runs as SYSTEM, every camera password on
+/// this fleet is user-scoped DPAPI, and SYSTEM cannot open one - so the install refuses rather
+/// than producing a recorder that starts every morning and records nothing.</para>
+/// </summary>
+public static class Autostart
+{
+    /// <summary>
+    /// What the entry is called, in both dialects. Fixed, because a tool that cannot find the
+    /// entry it installed last time is a tool that installs a second one.
+    /// </summary>
+    public const string TaskName = "CamWatch recorder";
+
+    public const string UnitName = "camwatch-recorder.service";
+
+    // ------------------------------------------------------------------ which manager
+
+    /// <summary>
+    /// Which init this host has, read from the filesystem rather than by running anything - the
+    /// rule <see cref="HostFirewall.Tool"/> arrived at, for the same reason: <c>systemctl</c>
+    /// lives in a directory a service user's PATH omits, so a check built on "does it run" would
+    /// answer "no systemd" on a host that is entirely run by it.
+    /// </summary>
+    public static string Manager()
+    {
+        if (OperatingSystem.IsWindows()) return "windows-task";
+
+        // The test systemd's own documentation gives: this directory exists if and only if
+        // systemd is the running init. Its absence in a WSL distro is not a mistake, it is the
+        // answer - and it is why nothing here tries to install a unit.
+        return Directory.Exists("/run/systemd/system") ? "systemd" : "none";
+    }
+
+    // ------------------------------------------------------------------ the account question
+
+    /// <summary>
+    /// The cameras whose password only opens for the account that saved it.
+    ///
+    /// <para><b>This is the whole of what makes autostart harder than a checkbox.</b> An entry
+    /// triggered at start-up runs before anybody logs in, which on Windows means it runs as
+    /// SYSTEM - and a <c>dpapi-user</c> secret is wrapped to one user's own master key, which
+    /// SYSTEM does not have. On this fleet that is <b>all fourteen cameras</b>, including the four
+    /// Reolinks whose password is empty and was encrypted anyway.</para>
+    ///
+    /// <para>What that failure looks like is why it is a refusal rather than a warning. The task
+    /// is created, it runs at boot, the recorder starts, <c>BuildPlans</c> skips every camera with
+    /// <c>password unreadable</c>, and <c>run</c> exits saying <i>"Nothing left to record"</i> -
+    /// into a scheduled task's standard error, which is nowhere. No heartbeat is written, so the
+    /// light in the menu bar stays grey, which is indistinguishable from nobody having installed
+    /// anything at all. Somebody reboots the NVR, sees the grey light they saw before, and has no
+    /// reason to think an install failed.</para>
+    ///
+    /// <para>Both remedies exist already and neither is this code's to choose:
+    /// <c>config passwd &lt;camera&gt; --machine</c> re-encodes to a scope any account on this
+    /// host can read, which is precisely what <c>dpapi-machine</c> was built for; or the entry
+    /// runs at log on as the account that saved them, which keeps the narrower scope and costs a
+    /// logon.</para>
+    ///
+    /// <para>Enabled cameras only. A disabled camera is not recorded whoever runs the recorder,
+    /// so counting it here would be an objection to an install on the grounds of a camera nobody
+    /// is using.</para>
+    /// </summary>
+    public static List<string> AccountBoundCameras(CamWatchConfig config) =>
+        config.Cameras
+            .Where(c => c.Enabled && c.Password.Enc == "dpapi-user")
+            .Select(c => c.Id)
+            .ToList();
+
+    /// <summary>
+    /// Everything that would make an install a lie, in the order somebody should read them.
+    ///
+    /// <para>Separated from the installing so the self-test can drive it: both of these are
+    /// judgements about a fleet and a path, and neither needs Task Scheduler to decide.</para>
+    /// </summary>
+    /// <param name="accountBound">Cameras whose password is bound to one account.</param>
+    /// <param name="atLogon">The entry would run as the current account rather than as SYSTEM.</param>
+    /// <param name="configInForce">The config this command is looking at.</param>
+    /// <param name="configTheEntryWouldUse">The config the entry would resolve at boot.</param>
+    /// <param name="atAConsole">
+    /// Whether the reader is at a console. <b>Only the remedy changes</b>, never the judgement:
+    /// telling somebody looking at a web page to run <c>config passwd --machine</c> is the same
+    /// fault as handing out <c>w32tm</c> on a host that has never heard of it, or spelling a
+    /// command <c>CamWatch.Probe.exe</c> on Linux - advice that cannot be followed, printed at the
+    /// exact moment somebody is stuck. Both surfaces have the remedy; they spell it differently,
+    /// the way <see cref="HostFirewall.AllowCommand"/> spells one rule in four dialects.
+    /// </param>
+    public static List<string> Blockers(
+        IReadOnlyList<string> accountBound,
+        bool atLogon,
+        string configInForce,
+        string configTheEntryWouldUse,
+        bool atAConsole = true)
+    {
+        var blockers = new List<string>();
+
+        // First, because it is the one that produces a working-looking install of nothing.
+        if (!atLogon && accountBound.Count > 0)
+            blockers.Add(
+                $"{accountBound.Count} camera(s) hold a password that only opens for the account " +
+                "that saved it, and a start-up entry runs as SYSTEM before anybody logs in:\n\n" +
+                $"{Listed(accountBound)}\n\n" +
+                "The recorder would start every morning, skip all of them and exit - writing no " +
+                "heartbeat, so the light would stay grey exactly as if nothing had been installed.\n\n" +
+                (atAConsole
+                    ? "Either re-encode them to a scope any account on this host can read:\n\n" +
+                      "    config passwd <camera> --machine        (once per camera)\n\n" +
+                      "or have it run when that account logs on instead, which keeps the narrower " +
+                      "scope and costs a logon:\n\n" +
+                      "    autostart --install --at-logon"
+                    // The control is named as the Settings page names it. A remedy that sends
+                    // somebody looking for a tick-box called something else is the same fault as
+                    // a command they cannot run.
+                    : "Either re-enter each of those passwords on the Settings page with " +
+                      "\"service account\" ticked - which is a real trade rather than a " +
+                      "formality, because a machine-scoped secret opens for anything running " +
+                      "here. Or press \"Start it when I log on\" instead, which keeps the " +
+                      "narrower scope and costs a logon."));
+
+        // Second, because it aims a correct install at the wrong property.
+        if (!PathsEqual(configInForce, configTheEntryWouldUse))
+            blockers.Add(
+                "This is looking at a different config than the entry would use.\n\n" +
+                $"    now         {configInForce}\n" +
+                $"    at boot     {configTheEntryWouldUse}\n\n" +
+                "Task Scheduler has no way to set an environment variable, so the entry cannot " +
+                "carry CAMWATCH_CONFIG the way a systemd unit's Environment= line does. It resolves " +
+                "the config the ordinary way instead, from a working directory with no camwatch.json " +
+                "in it, which lands on the installed path. Installing from a scratch environment " +
+                "would therefore arm the live fleet without saying so.\n\n" +
+                "Clear CAMWATCH_CONFIG and try again, from the install this is meant to arm.");
+
+        return blockers;
+    }
+
+    /// <summary>
+    /// The camera ids, indented so both surfaces treat them as a block, and broken across lines
+    /// so a fourteen-camera fleet does not run off the side of a console.
+    ///
+    /// <para>Named rather than counted, always. "14 cameras" is a number somebody has to go and
+    /// resolve into a list before they can act on it, and the list is the work.</para>
+    /// </summary>
+    private static string Listed(IReadOnlyList<string> ids)
+    {
+        var rows = ids.Chunk(7).ToList();
+
+        return string.Join("\n", rows.Select((row, i) =>
+            "    " + string.Join(", ", row) + (i < rows.Count - 1 ? "," : "")));
+    }
+
+    private static bool PathsEqual(string a, string b)
+    {
+        try
+        {
+            return string.Equals(
+                Path.GetFullPath(a), Path.GetFullPath(b),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        }
+        catch
+        {
+            return string.Equals(a, b, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// The config an installed entry would resolve at boot, which is not necessarily the one this
+    /// process is using.
+    ///
+    /// <para>The entry's working directory is the install directory, and an install directory
+    /// deliberately has no <c>camwatch.json</c> in it - so rules one and two of the resolution
+    /// order both fall through and it lands on the installed path. That is the only way Task
+    /// Scheduler can express "pinned", and it is worth being explicit that it is a consequence of
+    /// the working directory rather than a fourth resolution rule.</para>
+    /// </summary>
+    public static string ConfigTheEntryWouldUse()
+    {
+        if (RecorderControl.ExecutablePath() is { } exe)
+        {
+            var beside = Path.Combine(Path.GetDirectoryName(exe)!, "camwatch.json");
+
+            // Rule two. Reporting the installed path here regardless would be describing the
+            // resolution order rather than running it.
+            if (File.Exists(beside)) return beside;
+        }
+
+        return CamWatchConfig.InstalledPath;
+    }
+
+    // ------------------------------------------------------------------ reading what is there
+
+    public static AutostartReport Report() => Manager() switch
+    {
+        "windows-task" => WindowsReport(),
+        "systemd" => SystemdReport(),
+        _ => new AutostartReport { Manager = "none" }
+    };
+
+    private const string TaskNs = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+
+    private static AutostartReport WindowsReport()
+    {
+        var xml = Run("schtasks", $"/query /tn \"{TaskName}\" /xml ONE");
+
+        if (xml is null || !xml.Contains("<Task", StringComparison.Ordinal))
+            return new AutostartReport { Manager = "windows-task", Installed = false };
+
+        try
+        {
+            XNamespace ns = TaskNs;
+            var doc = XDocument.Parse(xml.Trim().TrimStart('﻿'));
+            var task = doc.Root!;
+
+            var settings = task.Element(ns + "Settings");
+            var principal = task.Element(ns + "Principals")?.Element(ns + "Principal");
+            var exec = task.Element(ns + "Actions")?.Element(ns + "Exec");
+            var triggers = task.Element(ns + "Triggers");
+
+            var enabled = settings?.Element(ns + "Enabled")?.Value is not "false";
+            var user = Describe(principal?.Element(ns + "UserId")?.Value);
+            var command = exec?.Element(ns + "Command")?.Value;
+            var arguments = exec?.Element(ns + "Arguments")?.Value;
+
+            var boot = triggers?.Element(ns + "BootTrigger");
+            var logon = triggers?.Element(ns + "LogonTrigger");
+
+            var report = new AutostartReport
+            {
+                Manager = "windows-task",
+                Installed = true,
+                Armed = enabled && (boot is not null || logon is not null),
+                RunsAs = user,
+                Trigger = boot is not null ? "at start-up"
+                        : logon is not null ? $"when {user} logs on"
+                        : null,
+                Command = command is null ? null : $"{command} {arguments}".TrimEnd()
+            };
+
+            if (!enabled)
+                report.Faults.Add(
+                    "The task is there and switched off, which is not autostart. Switch it on in " +
+                    "Task Scheduler, or run 'autostart --install' again.");
+
+            if (boot is null && logon is null)
+                report.Faults.Add(
+                    "The task has no start-up or log-on trigger, so nothing runs it after a restart.");
+
+            // A task left behind after the install moved is an entry that does nothing, and Task
+            // Scheduler reports it as a perfectly healthy task until the day it runs.
+            if (command is { Length: > 0 } && !File.Exists(command))
+                report.Faults.Add(
+                    $"It would run {command}, and there is nothing there. The install has moved " +
+                    "since this was created.");
+
+            // Task Scheduler's own default is three days, after which it stops whatever is
+            // running. See TaskXml - this is the one that would work for a week and then not.
+            var limit = settings?.Element(ns + "ExecutionTimeLimit")?.Value;
+            if (limit is { Length: > 0 } && limit != "PT0S")
+                report.Faults.Add(
+                    $"Its execution time limit is {limit}, so Task Scheduler stops the recorder after " +
+                    "that long and the property quietly stops being recorded. Run 'autostart --install' " +
+                    "to replace it with one that has no limit.");
+
+            if (settings?.Element(ns + "StopIfGoingOnBatteries")?.Value is "true")
+                report.Faults.Add(
+                    "It stops if the host goes on battery, which on a UPS means a mains blip ends the " +
+                    "recording rather than being the thing the UPS was bought to survive.");
+
+            if (logon is not null)
+                report.Notes.Add(
+                    "It runs at log on rather than at start-up, so the recorder comes back when that " +
+                    "account signs in and not before.");
+
+            // A note rather than a fault, deliberately: this site's recorder genuinely runs out of
+            // a Debug build today, so refusing would refuse the install that exists. But an entry
+            // pointing into build output is one that a clean or a rebuild breaks - and the coupling
+            // runs both ways, because a running recorder holds a lock on the DLL the build is
+            // trying to replace.
+            if (command is { Length: > 0 } && LooksLikeBuildOutput(command))
+                report.Notes.Add(
+                    "It points into a build output directory, so a clean or a rebuild of the solution " +
+                    "moves the ground under it. Publish somewhere stable before relying on this.");
+
+            return report;
+        }
+        catch (Exception ex)
+        {
+            return new AutostartReport
+            {
+                Manager = "windows-task",
+                Installed = true,
+                Faults =
+                {
+                    $"There is a task called '{TaskName}' and its definition could not be read " +
+                    $"({ex.Message}). Look at it in Task Scheduler."
+                }
+            };
+        }
+    }
+
+    /// <summary>
+    /// The account, as a person would say it.
+    ///
+    /// <para><b>Task Scheduler normalises what it is given.</b> An entry registered with the
+    /// principal <c>MPMS-CAM\Camera</c> reads back as
+    /// <c>S-1-5-21-1810292657-1622978294-615905392-1001</c> - and, in the same file, the trigger's
+    /// own <c>UserId</c> stays as the name. So the readback is not the string that was written,
+    /// and a report that echoed it would answer "who does this run as" with a SID.</para>
+    ///
+    /// <para>The three built-in accounts are spelled out from a table rather than looked up,
+    /// because they are the answer when nobody is logged in and that is the case this feature is
+    /// about. Everything else is asked of Windows, and a SID that will not translate is printed
+    /// as itself - a deleted account is a real state and one worth seeing rather than hiding
+    /// behind a failed lookup.</para>
+    /// </summary>
+    private static string? Describe(string? user) => user switch
+    {
+        null or "" => null,
+        "S-1-5-18" => "SYSTEM",
+        "S-1-5-19" => "LOCAL SERVICE",
+        "S-1-5-20" => "NETWORK SERVICE",
+        var sid when sid.StartsWith("S-1-", StringComparison.Ordinal) => Translate(sid),
+        var other => other
+    };
+
+    /// <summary>
+    /// Whether a path is inside a build's output rather than an install.
+    ///
+    /// <para>Matched on the directory names either configuration produces, not on the whole path,
+    /// because the interesting case is a repository anywhere at all. It is only ever a note, so
+    /// erring towards saying it is cheap and missing one costs nothing that was not already
+    /// there.</para>
+    /// </summary>
+    public static bool LooksLikeBuildOutput(string path)
+    {
+        var parts = path.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+        return parts.Any(p => p.Equals("bin", StringComparison.OrdinalIgnoreCase))
+               && parts.Any(p => p.Equals("Debug", StringComparison.OrdinalIgnoreCase)
+                              || p.Equals("Release", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string Translate(string sid)
+    {
+        if (!OperatingSystem.IsWindows()) return sid;
+
+        try
+        {
+            return new System.Security.Principal.SecurityIdentifier(sid)
+                .Translate(typeof(System.Security.Principal.NTAccount))
+                .Value;
+        }
+        catch
+        {
+            return sid;
+        }
+    }
+
+    private static AutostartReport SystemdReport()
+    {
+        // is-enabled exits non-zero for "disabled" and for "not found" alike, so the text decides
+        // rather than the exit code - the same reading HostFirewall makes of firewall-cmd.
+        var state = Run("systemctl", $"is-enabled {UnitName}")?.Trim();
+        var active = Run("systemctl", $"is-active {UnitName}")?.Trim();
+
+        var known = state is { Length: > 0 }
+                    && !state.Contains("No such file", StringComparison.OrdinalIgnoreCase);
+
+        var armed = state is "enabled" or "enabled-runtime";
+
+        var report = new AutostartReport
+        {
+            Manager = "systemd",
+            Installed = known,
+            Armed = armed,
+            Trigger = armed ? "at start-up" : null,
+            Command = $"{UnitName} - {state ?? "not installed"}, currently {active ?? "unknown"}"
+        };
+
+        if (known && !armed)
+            report.Faults.Add(
+                $"The unit is installed and says '{state}', so it will not start after a reboot:\n" +
+                $"      sudo systemctl enable --now {UnitName}");
+
+        return report;
+    }
+
+    // ------------------------------------------------------------------ installing
+
+    /// <summary>
+    /// Creates the entry, or explains why it did not.
+    ///
+    /// <para>Off Windows this reports rather than installs - see the class note - and the message
+    /// is the install guide's own three commands, so there is one account of how a unit gets
+    /// loaded and it is the one that has been reviewed.</para>
+    /// </summary>
+    public static (bool Installed, string Message) Install(bool atLogon) =>
+        OperatingSystem.IsWindows() ? InstallWindows(atLogon) : (false, SystemdInstructions());
+
+    private static string SystemdInstructions() =>
+        $"""
+        Installing a unit needs root and a file copied into /etc/systemd/system, and neither is
+        something CamWatch should do behind somebody's back. It has also never been exercised:
+        the only Linux on this project is a WSL distro that does not run systemd, so an installer
+        written here could not be tried here - which is how deploy/systemd/ came to hold four
+        units nobody has ever loaded.
+
+        The units are written and reviewed. deploy/systemd/README.md is the install, and the part
+        that arms the recorder is three commands:
+
+            sudo cp deploy/systemd/{UnitName} /etc/systemd/system/
+            sudo systemctl daemon-reload
+            sudo systemctl enable --now {UnitName}
+
+        Then run 'autostart' again, which reads what systemd thinks rather than what the copy was
+        meant to do.
+        """;
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static (bool, string) InstallWindows(bool atLogon)
+    {
+        if (RecorderControl.ExecutablePath() is not { } exe)
+            return (false,
+                """
+                The recorder executable is not beside this one, so there is nothing to point an entry at.
+
+                  Install the published build first. 'dotnet run' is not something to put in a
+                  scheduled task: it rebuilds on every invocation and only resolves from the
+                  repository root, so a task running it would be a task that stops working the
+                  first time somebody moves the source.
+                """);
+
+        var account = atLogon ? $"{Environment.UserDomainName}\\{Environment.UserName}" : "S-1-5-18";
+        var temp = Path.Combine(Path.GetTempPath(), $"camwatch-autostart-{Environment.ProcessId}.xml");
+
+        try
+        {
+            // UTF-16, which is what schtasks writes itself and what it expects back. A UTF-8 file
+            // is refused with a parse error that names a line number rather than an encoding.
+            File.WriteAllText(temp, TaskXml(exe, account, atLogon), new UnicodeEncoding(false, true));
+
+            var output = Run("schtasks", $"/create /tn \"{TaskName}\" /xml \"{temp}\" /f", out var code);
+
+            if (code != 0)
+            {
+                var said = (output ?? "").Trim();
+
+                if (said.Contains("Access is denied", StringComparison.OrdinalIgnoreCase))
+                    return (false,
+                        """
+                        Access denied. An entry that runs at start-up runs as SYSTEM, and creating one needs
+                        an elevated console.
+
+                          Run this again from an administrator prompt - or install one that runs when this
+                          account logs on, which does not need elevation:
+
+                              autostart --install --at-logon
+                        """);
+
+                return (false, $"Task Scheduler refused it:\n\n  {said}");
+            }
+
+            // Read back rather than trust the exit code - the rule this project applies to every
+            // setting it writes to a camera, and Task Scheduler is no more honest than an encoder:
+            // it will accept a principal and substitute another.
+            var back = WindowsReport();
+
+            if (!back.Armed)
+                return (false,
+                    "The task was created and does not read back as autostart:\n\n  " +
+                    string.Join("\n  ", back.Faults.DefaultIfEmpty("it has no trigger")));
+
+            return (true,
+                $"""
+                Installed. The recorder starts {back.Trigger}, as {back.RunsAs}.
+                It will use {ConfigTheEntryWouldUse()}.
+
+                Nothing has been started by this - it takes effect at the next restart. Start one
+                now from the light in the menu bar, or from the machine page.
+                """);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"The entry could not be installed: {ex.Message}");
+        }
+        finally
+        {
+            try { File.Delete(temp); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// The task definition, written out rather than assembled from <c>schtasks</c> switches -
+    /// because the four settings that decide whether this survives a month have no switch at all,
+    /// and three of their defaults are wrong for a recorder.
+    ///
+    /// <list type="bullet">
+    /// <item><b><c>ExecutionTimeLimit</c> defaults to three days</b>, after which Task Scheduler
+    ///       stops the task. A recorder installed with a bare <c>schtasks /create</c> would
+    ///       therefore record the property for three days and then stop, on a timer, with nothing
+    ///       anywhere saying why - the exact shape of failure this project keeps meeting. It is
+    ///       <c>PT0S</c> here, which means no limit.</item>
+    /// <item><b><c>StopIfGoingOnBatteries</c> and <c>DisallowStartIfOnBatteries</c> default to
+    ///       true.</b> An NVR on a UPS presents as a machine on battery the moment the mains
+    ///       flickers, so the defaults turn the thing bought to keep it recording into the thing
+    ///       that stops it.</item>
+    /// <item><b><c>MultipleInstancesPolicy</c></b> is <c>IgnoreNew</c>, so pressing Run in Task
+    ///       Scheduler while one is going does not start a second recorder on one fleet - which
+    ///       is what <see cref="RecorderControl.Start"/> refuses for the same reasons.</item>
+    /// <item><b><c>RestartOnFailure</c></b> is the outer supervisor, matching the systemd unit's
+    ///       <c>Restart=always</c>. The recorder absorbs a camera dropping; this absorbs the
+    ///       process itself going.</item>
+    /// </list>
+    ///
+    /// <para>The half-minute delay is the poor relation of the unit file's
+    /// <c>After=network-online.target</c>. It is not load-bearing - the recorder's own supervisor
+    /// retries a camera it cannot reach - but starting into a network stack that is not up yet
+    /// means fourteen failures in the log of every boot, and a log with routine failures in it is
+    /// a log nobody reads.</para>
+    /// </summary>
+    private static string TaskXml(string exe, string account, bool atLogon)
+    {
+        var dir = Path.GetDirectoryName(exe)!;
+
+        var trigger = atLogon
+            ? $"""
+                   <LogonTrigger>
+                     <Enabled>true</Enabled>
+                     <UserId>{Esc(account)}</UserId>
+                     <Delay>PT30S</Delay>
+                   </LogonTrigger>
+               """
+            : """
+                   <BootTrigger>
+                     <Enabled>true</Enabled>
+                     <Delay>PT30S</Delay>
+                   </BootTrigger>
+               """;
+
+        // LeastPrivilege at log on: the recorder writes to the footage root and beside the config
+        // and needs nothing else, so asking for elevation would put a consent prompt between
+        // somebody logging in and the property being recorded.
+        var runLevel = atLogon ? "LeastPrivilege" : "HighestAvailable";
+
+        return $"""
+        <?xml version="1.0" encoding="UTF-16"?>
+        <Task version="1.2" xmlns="{TaskNs}">
+          <RegistrationInfo>
+            <Description>Watches every configured camera for motion and writes the clips. Created by CamWatch's own 'autostart' command.</Description>
+            <URI>\{TaskName}</URI>
+          </RegistrationInfo>
+          <Triggers>
+        {trigger}
+          </Triggers>
+          <Principals>
+            <Principal id="Author">
+              <UserId>{Esc(account)}</UserId>
+              <RunLevel>{runLevel}</RunLevel>
+            </Principal>
+          </Principals>
+          <Settings>
+            <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+            <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+            <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+            <AllowHardTerminate>false</AllowHardTerminate>
+            <StartWhenAvailable>true</StartWhenAvailable>
+            <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+            <IdleSettings>
+              <StopOnIdleEnd>false</StopOnIdleEnd>
+              <RestartOnIdle>false</RestartOnIdle>
+            </IdleSettings>
+            <AllowStartOnDemand>true</AllowStartOnDemand>
+            <Enabled>true</Enabled>
+            <Hidden>false</Hidden>
+            <RunOnlyIfIdle>false</RunOnlyIfIdle>
+            <WakeToRun>false</WakeToRun>
+            <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+            <Priority>5</Priority>
+            <RestartOnFailure>
+              <Interval>PT1M</Interval>
+              <Count>3</Count>
+            </RestartOnFailure>
+          </Settings>
+          <Actions Context="Author">
+            <Exec>
+              <Command>{Esc(exe)}</Command>
+              <Arguments>run</Arguments>
+              <WorkingDirectory>{Esc(dir)}</WorkingDirectory>
+            </Exec>
+          </Actions>
+        </Task>
+        """;
+    }
+
+    private static string Esc(string value) =>
+        value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+
+    // ------------------------------------------------------------------ removing
+
+    public static (bool Removed, string Message) Remove()
+    {
+        if (!OperatingSystem.IsWindows())
+            return (false,
+                $"""
+                Off Windows this is systemd's to do, and it needs root:
+
+                    sudo systemctl disable --now {UnitName}
+
+                  The disable is what stops it coming back after a reboot. The --now also stops the
+                  one that is running, which closes any open clip before it goes.
+                """);
+
+        if (!WindowsReport().Installed)
+            return (false, $"There is no '{TaskName}' entry to remove.");
+
+        var output = Run("schtasks", $"/delete /tn \"{TaskName}\" /f", out var code);
+
+        if (code != 0)
+            return (false,
+                $"Task Scheduler refused it:\n\n  {(output ?? "").Trim()}\n\n" +
+                "  An entry that runs as SYSTEM needs an elevated console to delete, the same way it\n" +
+                "  needed one to create.");
+
+        return (true,
+            """
+            Removed. The recorder will not come back after a restart.
+
+            Anything running now is left alone - this changes what happens next time, not what is
+            happening.
+            """);
+    }
+
+    // ------------------------------------------------------------------ running things
+
+    private static string? Run(string exe, string args) => Run(exe, args, out _);
+
+    /// <summary>
+    /// Bounded, because the web app reaches this from a request and a hung <c>schtasks</c> must
+    /// not hold a page open. Standard error is folded in: these tools put their refusals there and
+    /// their answers on stdout, and both are things to show somebody.
+    /// </summary>
+    private static string? Run(string exe, string args, out int code)
+    {
+        code = -1;
+
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(exe, args)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+
+            if (process is null) return null;
+
+            var stdout = process.StandardOutput.ReadToEnd();
+            var stderr = process.StandardError.ReadToEnd();
+
+            if (!process.WaitForExit(8000)) { try { process.Kill(true); } catch { } return null; }
+
+            code = process.ExitCode;
+            return string.IsNullOrWhiteSpace(stdout) ? stderr : stdout + stderr;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}

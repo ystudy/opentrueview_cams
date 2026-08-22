@@ -29,6 +29,7 @@ try
         ["cert", ..] => CertCommand.Run(args),
         ["log", ..] => LogCommand.Run(args),
         ["machine", ..] => await MachineCommand.RunAsync(args, cts.Token),
+        ["autostart", ..] => AutostartCommand.Run(args),
         ["export", ..] => await ExportCommand.RunAsync(args, cts.Token),
         _ => Usage()
     };
@@ -66,6 +67,7 @@ int Usage()
           triggers [camera] [--days n]        what has been cutting the clips, per camera
           hold [clip-id] [reason]              stop retention deleting a clip  [--release] [--list]
           export <clip-id|camera from to>    cut footage out to hand to somebody  [--write]
+          autostart [--install|--remove]      does the recorder come back after a reboot  [--at-logon]
 
         Who can use the web app
         """);
