@@ -67,33 +67,62 @@ The first two look identical on disk and could not be more different.
   first as `camwatch.json.backup-20260821-151356`. `cam-25` ignores the palm in its bottom-right
   corner (14% of the frame); `cam-20` ignores the band across the top that is the public road
   beyond the boundary fence (17%). Both were measured rather than guessed - see "Detection
-  zones". **They take effect when the recorder next starts**, since it reads the config once.
-- **The recorder is STOPPED.** It ran twice on 2026-08-21 for about twelve and twenty minutes.
-  Start it from `/machine.html` or with `run`.
-- **No accounts exist on the live installation**, so the web app offers to create the first
-  administrator. That is deliberate and unchanged since user management landed: the first
-  administrator is the site's to choose. **Nothing else can be done through the pages until it
-  is created.**
+  zones". **They have been in force since the recorder restarted at 16:06**, so the evening's
+  footage is the first recorded with them and is what next-step 3 should be measured against.
+- **The recorder is RUNNING**, armed on all fourteen cameras, and it has been on and off through
+  the evening. **It was last started from a terminal, which means it dies with that terminal** -
+  a recorder started from the green light or `/machine.html` is spawned detached and survives.
+  Worth restarting it from the light if it is not running when you arrive.
+- **The site has an administrator now**, created 2026-08-21 at 16:02 through the first-run form.
+  This file said for weeks that no accounts existed and that the first one was the site's to
+  choose; it was chosen. `users` lists it.
+- **The site has started naming the cameras**, which this file has been saying since the survey is
+  unavoidable human work that nothing can import. **Five of fourteen are done**: `cam-17` OFFICE 1,
+  `cam-21` PARKING 1, `cam-22` GARAGE 2, `cam-23` PARKING 2, `cam-24` DRIVE ENTRY. The other nine
+  are still on ONVIF model strings, four of which are the same string.
+- **The running order was changed by the site too**, on the settings page: the four Reolinks are
+  now last, positions 11-14. The wall, the archive, the review picker, the health page and
+  `config list` all follow it, because they all read the one list.
 - **Audio is off on all fourteen cameras**, which is where it stays until somebody decides
   otherwise per camera.
-- **`V:\CamWatch` holds 99 GB: 1,619 clips and 2,032 substream segments, 5,581 files.** Counted
-  2026-08-21 at the end of the session, and it corrects a "93 GB across 3,651 clips" that was
-  already stale when it was written - that figure counted every file as a clip. **Eleven clips
-  have no sidecar**: the seven from the 11:03 migration kill this file already recorded, plus
-  four from 2026-08-19 that the earlier count missed. They play, and have lost their trigger
-  position.
-- **Nothing this session wrote into `V:`.** Every verification ran against a scratch config with
-  its own footage root - `find -newermt` over the live tree returns zero files since noon. The
+- **`V:\CamWatch` held 99 GB at 1,619 clips** when counted mid-session, and **1,966 clips by the
+  end** - 347 of them recorded by the site's own evening run, which is the first footage this
+  archive has taken with detection zones in force. That count corrected a "93 GB across 3,651
+  clips" which was already stale when written, because it counted every file as a clip.
+  **Eleven clips have no sidecar**: the seven from the 11:03 migration kill this file already
+  recorded, plus four from 2026-08-19 that the earlier count missed. They play, and have lost
+  their trigger position.
+- **Nothing this session's *testing* wrote into `V:`.** Every verification ran against a scratch
+  config with its own footage root; the 347 new clips are the site's own recorder, started from
+  its own interface. The
   same rule as the two sessions before it, and worth keeping: that archive is real footage of a
   real property.
 
-**Twenty-two commits this session. The backlog is empty of code.** Audio was the last item on it;
-**detection zones came after it, from a question rather than the list**, and they are the first
-thing here that acts on *where* something changed rather than how much. What remains below is a
-decision the site owns, a job for somebody at the property, one long measurement, and the ONNX
-tier.
+**Twenty-eight commits this session. The backlog is empty of code.** Audio was the last item on
+it; **detection zones came after it, from a question rather than the list**, and they are the
+first thing here that acts on *where* something changed rather than how much. The last four
+commits are chrome rather than recorder - the site started using the pages in earnest and said
+what was wrong with them. What remains below is a decision the site owns, a job for somebody at
+the property, one long measurement, and the ONNX tier.
 
-### The last four commits, which a fresh session should read as one thing
+### And the second half of the day was the site using it
+
+Worth reading as its own thing, because it is the first session where the feedback came from
+somebody looking at the running system rather than from the backlog:
+
+- **The recorder is a light in the menu bar now** - green running, grey stopped, amber for a
+  heartbeat that went stale, which means it died rather than stopped. Readable by a viewer,
+  clickable by an admin. No red anywhere in it, deliberately.
+- **The log moved off the navigation** onto a settings card that opens it over the page.
+- **`data-info` icons** put an explanation one click away instead of a paragraph on the page,
+  and the long prose moved behind them.
+- **Filesystem paths came off the pages**, in particular the account store off the sign-in page,
+  which was being shown to anyone who could load it.
+- **The CPU figure took four goes** and the last one was the site's own wording. See "The CPU
+  number was right and did not mean what it looked like" - it is a short read and it is the
+  clearest example in this file of a number being correct and useless.
+
+### The four commits before those, which a fresh session should read as one thing
 
 They started with "why do `cam-20` and `cam-25` trigger every few seconds", and every one of them
 came from measuring rather than reasoning:
@@ -2796,11 +2825,17 @@ will bite:
 4. **`.28` exists in its config but is disabled**, which is why the network scan never found
    it. There is a fifteenth camera position, not fourteen.
 
-**No friendly camera names exist anywhere yet.** Blue Iris still calls them
-`My Camera 1`-`My Camera 15`, i.e. the factory defaults, and CamWatch currently derives names
-from the ONVIF model string (`General VD-2T81-AS`). The `LinseyDoor_Cam2...mp4` on the Desktop
-was a hand-renamed export, not a configured name. So naming the fleet is real, unavoidable,
-human work — nothing can be imported. `config set <cam> name "Front gate"` is how it lands.
+**~~No friendly camera names exist anywhere yet.~~ Five of fourteen now do**, named by the site
+through the settings page on 2026-08-21: `cam-17` **OFFICE 1**, `cam-21` **PARKING 1**, `cam-22`
+**GARAGE 2**, `cam-23` **PARKING 2**, `cam-24` **DRIVE ENTRY**. The reasoning below stands for the
+other nine.
+
+Blue Iris still calls them `My Camera 1`-`My Camera 15`, i.e. the factory defaults, and CamWatch
+derives an unnamed camera's name from the ONVIF model string (`General VD-2T81-AS`) - four of
+which are the same string, which is why this matters more here than on most fleets. The
+`LinseyDoor_Cam2...mp4` on the Desktop was a hand-renamed export, not a configured name. So naming
+the fleet is real, unavoidable, human work — nothing can be imported. `config set <cam> name
+"Front gate"` is how it lands, or the name field on the settings page.
 
 **Security finding, worth fixing before anything ships.** Blue Iris addresses `.17` as
 `/stream0?username=admin&password=<md5-of-a-trivial-default>`. That hash is
