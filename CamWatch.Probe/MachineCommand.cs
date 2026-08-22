@@ -42,7 +42,9 @@ public static class MachineCommand
             return 0;
         }
 
-        Console.WriteLine($"\nSampling every {every.TotalSeconds:0.#}s. Ctrl+C to stop.\n");
+        Console.WriteLine($"\nSampling every {every.TotalSeconds:0.#}s. Ctrl+C to stop.");
+        Console.WriteLine($"  cpu is share of one core - 100% is one core busy, and this host has "
+                          + $"{Environment.ProcessorCount}.\n");
         Console.WriteLine("  time      cpu%    working   private  handles  threads  ffmpeg  conns  free GB");
         Console.WriteLine("  --------  ------  --------  -------  -------  -------  ------  -----  -------");
 
@@ -93,16 +95,28 @@ public static class MachineCommand
         }
         else
         {
-            Console.WriteLine("  process         pid     cpu%   working   private  handles  threads  up");
-            Console.WriteLine("  --------------  ------  -----  --------  -------  -------  -------  --");
+            Console.WriteLine("  process         pid     1 core   of box   working   private  handles  threads  up");
+            Console.WriteLine("  --------------  ------  -------  -------  --------  -------  -------  -------  --");
 
             foreach (var p in s.Processes)
                 Console.WriteLine(
                     $"  {p.Name,-14}  {p.Pid,6}  " +
-                    $"{(p.CpuPercent is { } c ? $"{c,4:0.0}%" : "    -")}  " +
+                    $"{(p.CpuPercent is { } c ? $"{c,6:0.0}%" : "      -")}  " +
+                    $"{(p.CpuPercent is { } c2 ? $"{c2 / s.Processors,6:0.0}%" : "      -")}  " +
                     $"{Mb(p.WorkingSetBytes),8}  {Mb(p.PrivateBytes),7}  " +
                     $"{p.Handles,7}  {p.Threads,7}  {(p.Uptime is { } u ? Span(u) : "?")}" +
                     (p.Self ? "   <- this command" : ""));
+
+            // Two columns because they answer different questions and one of them was being read
+            // as the other. "1 core" is how much work a process is doing and is comparable
+            // between machines; "of box" is that divided by the core count, which is the number
+            // Task Manager shows. A process is not confined to one core - the recorder runs
+            // sixty-odd threads across all of them - so the first column can and does exceed
+            // 100%, which is exactly what makes it look alarming next to a Task Manager reading
+            // twenty-four times smaller.
+            Console.WriteLine($"\n  '1 core' is share of a single core, so 100% is one core busy and this host has "
+                              + $"{s.Processors}.\n  'of box' is the same number over all of them, which is what "
+                              + "Task Manager shows.");
         }
 
         // The only thing on this box that decodes anything, and much the most common answer to

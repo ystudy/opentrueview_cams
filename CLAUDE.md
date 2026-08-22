@@ -563,6 +563,7 @@ question is what found both:
 | counting the frames a new report was built on | **pixel detection running at 0.64 fps for its whole life, while saying 4** |
 | drawing a rectangle and reading back where it landed | a drag measured against the border box and drawn against the padding box |
 | counting how many cameras the settings page drew | **a backtick in an explanation ending the template literal it sat in - no cameras at all** |
+| being asked why a CPU figure disagreed with Task Manager | a percentage printed for years without saying what it was a percentage of |
 | re-running the map four hours later | **it offered a zone over the car park, because a passing car outranks a becalmed palm** |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
@@ -6344,6 +6345,84 @@ with"* tile beside the ffmpeg count rather than a GPU reading — because what m
 decoder is in use and whether that was measured or is the default, and on this host software is
 both. Reporting the adapter would still be decoration: this box has two, and the one that could
 help cannot load its runtime. See "Decoding for review, measured".
+
+### The CPU number was right and did not mean what it looked like
+
+Asked 2026-08-21: *"what is confusing is % of 1 core, that you are displaying, where task manager
+says 7%. Why 1 core? are we only running on 1 core?"*
+
+**No - and the question is the fault of the number, not the reader.** `MachineSample.CpuPercent` is
+CPU time over wall-clock time, which is **share of one core**: 100% means one core fully busy, and
+a process with sixty-odd threads can and does exceed it. Task Manager divides the same work by the
+core count. On this 24-processor host the two differ by 24x, so a recorder at 22% of a core is
+**0.9%** in Task Manager, and a host at 7% in Task Manager is about 170% of a core - nearly two
+cores' worth - across everything running.
+
+Nothing was ever confined to one core. It is a unit, not a limit, and it is a good unit: it is what
+lets a measurement here be compared with one taken on a different box, which is why the soak
+numbers in this file are in it. But it was printed as a bare `cpu%` next to figures a reader has
+Task Manager open beside, and that is the whole of the problem.
+
+Both surfaces now print both, and say which is which:
+
+```
+  process         pid     1 core   of box   working   private  handles  threads  up
+  CamWatch.Probe   20528    22.0%     0.9%    214 MB   179 MB      742       63  6m
+
+  '1 core' is share of a single core, so 100% is one core busy and this host has 24.
+  'of box' is the same number over all of them, which is what Task Manager shows.
+```
+
+**It is the same fault this file keeps recording, in the mildest possible form**: a number that is
+correct, and is read as something else. Frames written that never decoded, decoders timed without
+counting their output, a clock check about the wrong clock, a detector's score that says magnitude
+and not place - and now a percentage with an unstated denominator. The remedy is the same every
+time, which is to say what the number is of.
+
+### What the recorder actually costs, measured 2026-08-21
+
+Sampled per process over twenty seconds, with the recorder running and the wall open:
+
+| | share of one core | of this 24-core host |
+|---|---|---|
+| **AnyDesk** | **63.6%** | 2.7% |
+| CamWatch recorder | 22-26% | ~1.0% |
+| the browser showing these pages | 10.9% | 0.5% |
+| all fourteen ffmpeg detectors together | ~7% | 0.3% |
+| **whole machine** | | **9%** |
+
+**All of CamWatch is about 30% of one core, or 1.2% of this host** - and the largest consumer on
+the box, by a factor of three over the recorder and a factor of five over everything else by
+lifetime CPU, is **AnyDesk**. That is worth knowing rather than filing away: this host is
+administered over remote desktop, AnyDesk's cost is proportional to how much of the screen is
+changing, and the live wall is fourteen tiles of moving video. Watching the recorder is more
+expensive than running it.
+
+**There is a real burst, and it is at start-up.** Watched settling, twenty seconds apart:
+
+```
+  cpu   55% → 33% → 30% → 22% → 23% → 21%      (share of one core)
+  ffmpeg 14 →  14 →   9 →   9 →   9 →   9
+  memory                    1169 MB → 637 MB
+```
+
+All fourteen pixel detectors start at once and the trigger audit then stands down the ones whose
+cameras have a working detector of their own. About double the steady cost for a minute or two,
+which matches what the twelve-hour soak measured, and it is the thing anybody would describe as a
+spike.
+
+**Nothing here is worth optimising, and that is the finding.** The steady 22% is the job - 28 RTSP
+sessions, ~7 MB/s of RTP depacketised, fourteen pre-roll buffers holding ten seconds of main stream
+each, and fMP4 writing. The detectors are 7% of a core between them, so even removing detection
+entirely would reclaim a third of one core out of twenty-four.
+
+One genuine inefficiency was found and **deliberately not fixed**: the frame-rate repair earlier the
+same day moved decimation out of FFmpeg into C#, so FFmpeg now scales every decoded frame rather
+than one in five on the faster cameras. `-use_wallclock_as_timestamps 1` was verified to fix that
+properly on a live pipe - 100 frames from 25 seconds of cam-25, exactly 4 fps - but all fourteen
+decoders together are 7% of one core, so the recoverable amount is around 2%, against a change to a
+detection path that had only just started working correctly. Written down rather than done, in case
+a future site runs this on something much smaller.
 
 ### Sampled whether or not anybody is looking
 
