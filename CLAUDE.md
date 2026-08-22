@@ -177,7 +177,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **482 of 482** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **486 of 486** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `camwatch` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `CamWatch.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -300,7 +300,7 @@ correctly on screen.
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **482 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **486 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -598,6 +598,9 @@ question is what found both:
 | the site asking why one card appeared twice | **a dialog setting its own `display`, so the closed log sat at the foot of the settings page** |
 | the site asking whether the CPU text changes per machine | this property's core count, thread count, subnet, camera counts and **Blue Iris** written into pages that ship |
 | the same sweep, counting bytes rather than reading | **nine characters of the perl encoding bug still live on the wall page**, two days after the repair was recorded as done |
+| the site asking for a way back to the defaults | **the built-in settings written down twice, disagreeing on post-roll - 30 against 10** |
+| listing which cameras had overrides | eleven of fourteen with the safety net **pinned** by a tick-box that could not say "inherit" |
+| looking at the recorder buttons | `class="save"` and `class="ghost"` on a page that defines neither, so three buttons were raw browser defaults |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -2475,6 +2478,122 @@ also left an MP4 with no `moov` atom and nothing could read it — which is exac
 writes fragmented MP4 and a useful reminder of what the plain container costs.
 
 
+## Somewhere to get back to
+
+Built 2026-08-21, asked for by the site after it started using the settings page: *should settings
+like this have a return back to default, and are there other tweaks that might benefit?*
+
+Yes - and the question found that **the defaults did not agree with themselves.**
+
+```
+config reset <camera>                 empty a camera's overrides so it follows the site again
+config reset defaults|storage         put the site defaults or the retention policy back
+                                      [--apply]  - a dry run until then
+```
+
+and three buttons: **Back to built-in** on the site defaults and on the retention policy, **Back
+to site defaults (N overrides)** on every camera card.
+
+### The built-in settings were written down twice, and one pair had drifted
+
+A new config was seeded with a **30 second post-roll**. The fallback used when the field is absent
+said **10**. Same setting, two answers, and which one a site got depended on how the field came to
+be unset. Everything else in the two tables agreed, which is what made the odd one out invisible.
+
+**Neither copy was wrong where it was read**, and that is the whole difficulty: `ClipOptionsFor`
+was right, the seed was right, and nothing ever asked them the same question at once. Reading the
+code would not have found it. It surfaced the moment somebody asked for a button, because "put it
+back" has exactly one answer or it is not a button.
+
+It matters by more than tidiness. Post-roll is a floor under every clip - pre 10 + post 30 + merge
+20 is the 60 second minimum this file records the soak measuring, at about a seventh of the clip
+tier - so the two tables differ by 20 seconds of 4K on the end of every clip a fresh site records.
+
+**And the settings page held a third and fourth copy**, as `?? 10` and `?? 20` behind each field.
+That is the worst of the four: it is the copy somebody reads off the screen and believes.
+
+`RecordingDefaults` is now the only place they exist, `StorageOptions` names its three, and
+`/api/settings` reports them so the page asks rather than remembers. **The self-test asks both
+tables at once**, and re-introducing the drift on purpose makes it fail:
+
+```
+[FAIL] what a new config is seeded with is what an unset field falls back to
+       (seeded pre 10 post 30, resolved pre 10 post 30)
+```
+
+The general rule, and it is the same one this file keeps arriving at from a new direction: **a
+default written down twice is a default that will eventually disagree with itself, and the
+disagreement is invisible because each copy is right where it is read.**
+
+### Four decisions in the buttons
+
+**They fill the form; Save writes it.** A reset that saved by itself would be a second path into
+the config that looks like tidying up rather than changing what the property records. Filling the
+form runs it through the same Save, the same validation and the same live clip-floor line, so
+`65s / 27 MB → 40s / 16 MB` is on screen before anybody agrees to it.
+
+**A camera's reset empties its overrides rather than typing the site's numbers into them.** Those
+are identical on the day and are different futures: an emptied field follows a later change to the
+site default, and a copied one never does again. The button cannot show that difference, so the
+self-test pins it.
+
+**Absent rather than inert when there is nothing to undo.** A control that does nothing when
+pressed teaches people the page is broken; one that is not there says "you are already on the
+defaults" without a sentence. On this site both site-level buttons are correctly absent.
+
+**Retention says what it would delete, in days of footage.** It is the one reset here that
+destroys evidence, and lowering a clock is not a policy that applies from now on - the next sweep
+deletes everything already older than the new number, and `retention --drill` says this volume is
+in the space pass daily anyway:
+
+```
+Back to built-in would change clips 90 → 30 days, continuous 60 → 14 days — and the next
+retention sweep would then delete every motion clip between 30 and 90 days old, and every
+substream segment between 14 and 60 days old. That footage does not come back.
+```
+
+Raising reads *"Nothing would be deleted by it: every clock is going up or staying put."* A
+warning that fires on the safe direction too is a warning nobody reads.
+
+### And four things deliberately have no reset
+
+Each for its own reason, and the reasons are not the same one:
+
+| | why not |
+|---|---|
+| **Audio** | inherits from nothing by design - a legal exposure, not a preference. There is no default to return to |
+| **The detection zone** | describes *this camera's view*. Clearing `cam-25`'s silently would put the palm back to 181 motion events in three minutes, so the reset keeps it **and says it is keeping it** |
+| **Trigger topics, object classes** | what a camera says about itself, discovered rather than chosen - `cam-27`'s topic is not a departure from a site default |
+| **The footage root** | there is no built-in answer to where a site's video lives. The value a reset would "restore" is a first-run placeholder on `C:`, so it would undo the most consequential storage decision this site has made |
+
+### The tick-box that could not say "inherit", and the eleven cameras living with it
+
+`Continuous` is `bool?` everywhere behind the page - null means "follow the site" - and the page
+sent `.checked`, which has two states. So **saving any camera pinned it either way**, and a later
+change to the site default silently stopped reaching that camera.
+
+Listing what each card had pinned found it: **eleven of fourteen cameras have the safety net
+pinned to false**, against a site default that is also false. Identical today. The day somebody
+turns the safety net back on site-wide, it reaches **three cameras** and nothing says so.
+
+It is a three-state select now, reading `inherit (no)` so the resolved value is on screen next to
+the choice. The eleven are still pinned on the live config - `config reset <camera>` is how they
+would be cleared, and it is a decision rather than a tidy-up, so it is left to the site.
+
+### The recorder buttons were never styled
+
+Found while answering the same message. `machine.html` puts `class="save"` and `class="ghost"` on
+three buttons and **defines neither**, so Start recording, Stop recording and the binding preview's
+Check have been rendering as raw browser buttons - which is why that panel reads as unfinished
+beside a settings page whose Save is teal.
+
+The same shape as `[hidden]` not hiding and as `#logdlg` showing: **a class that means "styled like
+the rest of the site" and silently means nothing on the one page that forgot to say what it is.**
+
+The recorder pair now carries the state as well as the verb: Start is `--live`, the same green as
+the menu-bar light, so the two agree; Stop is **outlined** in the refused colour rather than filled
+with it, because stopping recording is a legitimate thing to do that should merely not be a reflex.
+
 ## Detection zones
 
 Built 2026-08-21, immediately after the finding above, because that finding ended with "the fix
@@ -2865,7 +2984,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **482 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **486 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -2878,6 +2997,10 @@ dotnet run -- config set <key> <value>     site setting; three words for a per-c
 dotnet run -- config set <cam> motionIgnore "x,y,w,h[;...]"
                                            parts of the picture pixel detection leaves alone.
                                            Aim it with 'motion <cam> --map'; '-' clears it
+dotnet run -- config reset <cam>           empty a camera's overrides so it follows the site.
+                                           Its audio and its detection zone are kept
+dotnet run -- config reset defaults|storage  put the site defaults or the retention policy back
+                                           to the built-in ones  [--apply]
 dotnet run -- config order <cam> <n>       move a camera in the order every page shows
 dotnet run -- config passwd <cam>          re-enter a password  [--machine] [--env VAR]
 dotnet run -- config rescan [cam|all]      re-read profiles after changing camera settings
@@ -2919,7 +3042,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    482 checks + pre-roll accuracy table
+dotnet run -- selftest                    486 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -3246,7 +3369,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 482 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 486 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
