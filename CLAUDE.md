@@ -695,6 +695,15 @@ struck through so a fresh session does not re-raise them:**
    classification would rest on six. It is also the only item here that needs something fetched
    from outside — a model file — which is worth agreeing before starting rather than during.
 
+   **Designed and being built 2026-08-22 — see "The object tier: CamWatch ships no AI, and can
+   use one".** The thing that needed agreeing was agreed and it settled the whole shape: the
+   site's instruction was *separate from CamWatch, optional, not bundled*, so **neither the model
+   nor the runtime ships**. The detector is a subprocess with a line protocol, the way FFmpeg is
+   a subprocess, which also keeps the zero-NuGet line — `Microsoft.ML.OnnxRuntime` would have
+   been the first dependency and a hundred megabytes of inference binaries in every install that
+   never uses one. What CamWatch ships is the protocol, a reference script, and a settings panel
+   whose job is to make a non-bundled model something a site can actually get working.
+
 6. **Put the wall on the property network, when the site wants it.** Nothing technical is in the
    way any more. Two commands, and both belong to whoever runs the site:
 
@@ -2721,6 +2730,199 @@ and the reason `motion cam-20` works while raw FFmpeg does not. A second capture
 also left an MP4 with no `moov` atom and nothing could read it — which is exactly why the recorder
 writes fragmented MP4 and a useful reminder of what the plain container costs.
 
+
+## The object tier: CamWatch ships no AI, and can use one
+
+Designed 2026-08-22, at the site's instruction, and it is next-step 5 - the last item on that
+list that was ever code. The question it answers is the one the pixel detector cannot: *something
+moved* is what a differencer knows, and **was it a person** is what anybody actually wants.
+
+**The shape, in one rule: CamWatch never needs AI, and turns it on if somebody puts one there.**
+
+```
+config ai                                  what is configured, and whether it answers
+config ai --detector <cmd> [--args <s>]    the command that classifies frames
+config ai --classes person,car             what counts as a subject
+config ai --try <camera>                   run it against a live frame and show what it found
+config ai --off                            forget all of it
+
+config set <camera> aiMode off|observe|gate
+```
+
+Nothing above is set on a fresh install, nothing about the recorder changes while it is unset,
+and `run` says nothing about it. That is the whole of the deployment story.
+
+### Why the model is not bundled, and why the runtime is not linked either
+
+Two separate things could have shipped and neither does.
+
+**The model** is the obvious one, and the site settled it: *"CW should be separate from AI, but
+can use AI at the preference of the person installing it - not bundled."* The three ways to do it
+and what each costs:
+
+| | The site does | The cost |
+|---|---|---|
+| bundle a model | nothing | 10-30 MB in an install that mostly will not use it, and one licence review that has to hold for every future site |
+| fetch on first use | nothing, if it has egress | a download at the worst possible moment, on a host whose camera VLAN is deliberately isolated - and a silent failure when it is blocked |
+| **the site supplies one** | **finds and places a file** | **it has to be explained well, or it goes unused** |
+
+The third, and the third column is what the settings panel exists to pay off.
+
+**The runtime is the less obvious one.** `Microsoft.ML.OnnxRuntime` is a NuGet package, so the
+natural build links it and ships a hundred-odd megabytes of native inference binaries with every
+copy of CamWatch whether or not any model is ever configured. That would be **this project's first
+NuGet dependency**, held at zero deliberately through authentication, HTTPS, `CertificateRequest`,
+DPAPI-by-P/Invoke, the export path and the whole Linux port - and it would put the AI machinery
+inside the install the site had just asked to keep it out of.
+
+So the detector is a **subprocess**, which is exactly the arrangement FFmpeg has and for exactly
+the same reasons - licence separation, no linking, and a crash that cannot take the recorder with
+it. There is already a proven implementation of this shape in the recorder:
+`PixelMotionDetector` pipes raw frames to FFmpeg over stdin and reads results back, bounded and
+drop-oldest so a stalled decoder costs detection latency and never back-pressures the loop feeding
+the recorder. The object tier is that again, one process further out.
+
+**What CamWatch ships instead of a model is a protocol and a reference script** -
+[`deploy/onnx/detect.py`](deploy/onnx/README.md), about a hundred lines of text, no binaries and
+no licence entanglement, which the site points at whichever model it chose.
+
+### The protocol, which is the actual deliverable
+
+Raw frames in, one line of JSON out, one line per frame, forever.
+
+```
+stdin    RGB24, width x height x 3 bytes per frame, back to back. No header, no framing -
+         the sizes are agreed up front, the same way FFmpeg's rawvideo output already is.
+
+stdout   line 1  {"ready":true,"model":"yolox-nano","classes":80,"input":[416,416]}
+         then    {"d":[{"c":"person","p":0.91,"x":0.31,"y":0.22,"w":0.08,"h":0.30}]}
+                 {"d":[]}
+
+stderr   free text, logged with the camera's prefix
+```
+
+Four things in that are decisions rather than syntax:
+
+- **One line per frame, always, including empty ones.** The stream carries no frame numbers, so
+  the only thing keeping the two sides in step is the count. A detector that answers only when it
+  found something drifts silently, and every box after the first miss belongs to a different
+  moment.
+- **Boxes are fractions of the frame**, never pixels - the same choice `MotionRegion` made and for
+  the same reason: the input size is a tuning parameter, and a box in 416x416 units quietly means
+  somewhere else the day somebody changes it.
+- **The ready line is a handshake, and it is what makes the panel possible.** A detector that
+  starts, loads nothing and blocks forever is otherwise indistinguishable from a quiet scene. It
+  is also the only place CamWatch learns what model it is talking to, which is what it prints.
+- **Class names are the detector's, not ours.** CamWatch matches the strings the site listed
+  against the strings the model emits, case-insensitively, and says on the panel which of the
+  wanted classes the model does not know - because `person` against a model whose label is
+  `people` is a gate that silently passes nothing.
+
+### Three modes, and the default is off
+
+Per camera, like the detection zone and like audio, and `off` unless somebody chose otherwise.
+
+| | What it does |
+|---|---|
+| **off** | the detector is not started for this camera. The default, and what an unconfigured site is |
+| **observe** | it runs and **changes no decision**. What it saw is written into the clip's sidecar |
+| **gate** | pixel motion cuts a clip only when a wanted class was seen near it |
+
+**`observe` before `gate` is the same rule `TriggerAudit` already enforces one layer down**, and
+it is worth stating as the rule rather than as a courtesy: *a detector this fleet has not watched
+is a detector this fleet has no reason to believe.* The audit exists because "the camera has an
+event service" was taken as evidence that the camera reports motion, and on this fleet that was
+wrong for four of fourteen - a quarter of the site recording nothing, found by hand after weeks.
+A classifier is the same bet with the same failure mode and a bigger blast radius, because `gate`
+can only ever **suppress** a clip that motion had already decided to cut.
+
+So `observe` is where a camera starts, it costs nothing but CPU, and it produces exactly the
+evidence needed to decide: a week of sidecars saying what the classifier thought was in the frames
+that got recorded anyway.
+
+**Nothing is promoted automatically**, which is deliberate and is the one place this departs from
+the audit. The audit promotes the pixel observer to a trigger by itself, because the failure it
+corrects is *recording nothing*, and recording more than expected is the safe direction. A gate
+fails the other way - towards recording less - so it is never something a run decides.
+
+### The gate is a window, not a frame, and that is honest rather than convenient
+
+Motion detection and object detection are two decoders running at two rates on the same stream,
+so there is no frame identity between them and pretending otherwise would be a fiction. The gate
+therefore asks *"was a wanted class seen within the last N seconds"*, defaulting to 3 - long
+enough to cover one classifier frame at 2 fps plus the jitter either side, short enough that a
+person leaving the scene does not hold the gate open for a car park's worth of shadows.
+
+**And it opens on doubt.** An object detector that has stopped answering, has not answered yet, or
+has never produced a ready line does **not** suppress anything: the gate passes, and the run says
+so once. A gate that failed closed would turn a crashed Python process into a site that silently
+stopped recording, which is the same shape as the boot-entry failure this file spent a session
+on - an install that looks identical to no install.
+
+### What it costs, and where it does not
+
+The pixel detector is **0.8% of one core per camera** - fourteen of them are about 7% of a core
+on this host, measured. An ONNX detector is genuinely more expensive, order of 10-50 ms per frame
+per camera on CPU, which is why two things are true by construction:
+
+- **It runs at its own rate**, default 2 fps rather than the differencer's 4, because a subject
+  crossing a frame is worth classifying twice a second and not four times.
+- **The recording path still never decodes anything.** Same rule as pixel detection: nothing this
+  produces is ever written as video, so the no-transcode constraint is untouched. What lands on
+  disk is a label in a sidecar.
+
+The real number for this fleet is a measurement rather than an estimate, and it belongs with
+next-step 3's overnight run. `machine` is where it will show, as ffmpeg processes and CPU.
+
+### Licence, which is the actual reason the model choice is written down
+
+The hard-constraints table has said since the first day that **Ultralytics YOLO (v5/v8/v11) is
+banned** - AGPL-3.0, in a product that gets sold - and that YOLOX, NanoDet and MobileNet-SSD under
+ONNX Runtime (MIT) are the permitted route. Handing model choice to the site hands that question
+to every site, one of which will download an AGPL checkpoint and put the product in breach with
+nobody at this end knowing.
+
+So the panel and `config ai` **name the models that are safe and name the one that is not**, in
+those words, with links. It is the cheapest possible mitigation and it is the whole of what a
+non-bundled model costs.
+
+Worth knowing separately: **model weights carry their own licence, distinct from the code that
+runs them.** Some published checkpoints are trained on datasets with terms of their own. That is
+the real content of "it needs something fetched from outside" - not the download, the provenance.
+
+### The settings panel: links, a path that is checked, and a picture
+
+The site asked for *"helpful links and tools in settings to make that happen"*, and this is the
+half that decides whether a non-bundled model is a good decision or an unused feature.
+
+- **Links to the permitted models**, with file name and size beside each so somebody knows they
+  got the right thing. Built the way `CameraWeb` builds a camera link - never assembled from
+  something stored, `rel="noopener noreferrer"`.
+- **The detector command, checked by running it.** `StorageTarget` validates a footage root by
+  *actually writing a file*, because share/NTFS/inherited-deny layering means inspecting
+  permissions proves nothing. Same here: the check starts the detector and waits for its ready
+  line, because a path that exists proves nothing about a model that loads.
+- **A `data-info` icon** carrying the licence rule, so it is one click away rather than a
+  paragraph nobody reads. **No backticks in it** - that has killed the settings page twice, and
+  there is a comment beside the last one saying so.
+- **What it costs on this host, measured.** The same restraint as `machine --decode`: run it, time
+  it, print what happened, and let a weaker box get its own answer.
+
+**The one that earns the panel is the picture.** `ZoneFrame` already pulls a live substream frame
+in exactly the geometry the detector works in - it exists because the wall's snapshot path returns
+the *main* stream on this fleet, in a different aspect ratio, so a rectangle drawn on it would
+cover the wrong part of the scene with nothing looking wrong. Run the model on that same frame,
+draw the boxes it returns on top, and the install check, the tuning instrument and the proof it
+works are all one click:
+
+```
+  cam-26   FRONT ENTRY        2 detections, 340 ms
+           person 0.91        vehicle 0.68
+```
+
+That is the standing rule of this project applied to one more thing: **decide it by attempting it,
+never by inspecting a name.** A model file that loads and detects nothing is the quiet failure
+here, and a picture with no boxes on it is the only thing that catches it.
 
 ## Somewhere to get back to
 
