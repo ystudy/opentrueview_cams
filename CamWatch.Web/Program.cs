@@ -853,6 +853,11 @@ app.MapGet("/api/machine", (CamWatch.Web.MachineMonitor monitor) =>
         uptimeSeconds = s.HostUptime.TotalSeconds,
         memory = new { s.Memory.TotalBytes, s.Memory.AvailableBytes, s.Memory.UsedBytes, s.Memory.UsedPercent },
         cpuPercent = s.CpuPercent,
+
+        // The whole host, and CamWatch's share of it. Both here rather than computed in the page,
+        // so the CLI and the panel cannot come to different answers about the same two numbers.
+        hostCpuPercent = s.HostCpuPercent,
+        camWatchShareOfHost = s.CamWatchShareOfHost,
         processes = s.Processes.Select(p => new
         {
             p.Name,

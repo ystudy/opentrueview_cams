@@ -6396,6 +6396,49 @@ to anything. The old display demonstrated it in passing without anybody noticing
 `103.4%` during the start-up burst, and a figure above 100% of one core is not something one core
 can do.
 
+### And then a second tile beside it, which is what actually cleared it up
+
+Asked for straight after: *"next to the CPU box display put one for Machine total CPU that is the
+same as what the task manager is. this will help clear up any confusion."* Right, and it does more
+than the three rewrites above it did - **a percentage is only large or small next to something.**
+"CamWatch is using 1.0%" invites "of what, and is that a lot"; the two tiles side by side answer
+both without a sentence:
+
+```
+  CAMWATCH CPU                         MACHINE TOTAL CPU
+  1.0%                                 9.1%
+  of this machine's CPU, across 2      everything on this host — CamWatch is 11% of it
+```
+
+The share is computed rather than left to the reader, because "1.0 and 9.1" is two numbers and
+"CamWatch is 11% of it" is the answer.
+
+**Measured with `GetSystemTimes` on Windows and `/proc/stat` off it**, in both cases as the change
+between two samples - the same shape as the memory reading beside it, and reached the same way.
+Not a `PerformanceCounter`: `"Processor", "% Processor Time", "_Total"` is the obvious call and it
+needs `System.Diagnostics.PerformanceCounter`, which would have been this project's **first NuGet
+dependency** for a number two OS calls already hold.
+
+Two things in the arithmetic that would have been quietly wrong:
+
+- **Windows counts idle inside kernel time**, so the total is kernel + user and the busy part is
+  that less idle. Adding all three overstates the denominator and reports a busy machine as calm.
+- **`iowait` counts as idle** in `/proc/stat`. A core waiting on a disk is not doing work, and on
+  an NVR writing several megabytes a second that is not a rounding error.
+
+**Verified against a known load rather than against another reading**, because three tools
+sampling a fluctuating host over three different windows disagree by a few points and prove
+nothing. Six busy threads on a 24-processor box is +25 points:
+
+| | host CPU |
+|---|---|
+| baseline | 10.9%, 10.6% |
+| during six busy threads | 26.2% (ramping), **35.8%, 36.4%** |
+
+10.7 + 25 = 35.7 against 35.8 observed. CamWatch's own column stayed at ~1% throughout, which is
+the other half of the check: the two figures are independent, and the synthetic load correctly
+belonged to neither.
+
 **It is the same fault this file keeps recording, in the mildest possible form**: a number that is
 correct, and is read as something else. Frames written that never decoded, decoders timed without
 counting their output, a clock check about the wrong clock, a detector's score that says magnitude

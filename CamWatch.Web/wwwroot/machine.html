@@ -284,6 +284,7 @@ async function load() {
          `of this machine's CPU, across ${m.processes.length} process(es)`,
          h.map(p => p.cpuPercent == null ? null : p.cpuPercent / m.processors), { floorRange: 2 },
          'How CamWatch CPU is measured',
+
          `The share of this whole machine's processing power that CamWatch is using - the same `
          + `figure Task Manager shows for a process, and on this host that is ${m.processors} `
          + `logical processors.\n\n`
@@ -295,6 +296,29 @@ async function load() {
          + `process using several cores at once can exceed it. Right now CamWatch is at `
          + `${m.cpuPercent == null ? '—' : m.cpuPercent.toFixed(0) + '%'} in those units. It is `
          + `the same work, counted against one core rather than against ${m.processors}.`),
+
+    // Beside it, because a number is only alarming or reassuring next to something. "CamWatch is
+    // using 1.9%" invites "of what, and is that a lot"; "and the machine is at 8%" answers both
+    // without a sentence of explanation, and it is the figure at the top of Task Manager, so
+    // anybody who doubts either can check in two seconds.
+    tile('Machine total CPU',
+         m.hostCpuPercent == null ? '—' : m.hostCpuPercent.toFixed(1) + '%',
+         m.hostCpuPercent == null
+           ? 'measuring…'
+           : m.camWatchShareOfHost == null
+             ? `everything running on this host`
+             : `everything on this host — CamWatch is ${m.camWatchShareOfHost.toFixed(0)}% of it`,
+         h.map(p => p.hostCpuPercent), { floorRange: 10 },
+         'Machine total CPU',
+         `Everything running on this host, not just CamWatch - the same number Task Manager puts `
+         + `at the top of its CPU graph.\n\n`
+         + `It is here so the CamWatch figure beside it means something. On its own "CamWatch is `
+         + `using 1.9%" does not say whether that is a lot; next to a host at 8% it says CamWatch `
+         + `is about a quarter of the work being done, and the rest is everything else - the `
+         + `browser showing this page, the remote desktop you may be reading it through, and on `
+         + `this host Blue Iris.\n\n`
+         + `Read on Windows from GetSystemTimes and off Windows from /proc/stat, in both cases as `
+         + `the change between two samples ten seconds apart. Blank until the second one.`),
 
     tile('Working set', mb(m.processes.reduce((a, p) => a + p.workingSetBytes, 0)),
          'both processes together', h.map(p => p.workingSetBytes), { floorRange: 33554432 }),

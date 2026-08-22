@@ -12,7 +12,10 @@ public sealed record MachinePoint(
     int Ffmpeg,
     int Rtsp,
     int Established,
-    long FreeBytes);
+    long FreeBytes,
+
+    /// <summary>The whole host, so the tile beside CamWatch has a trend line too.</summary>
+    double? HostCpuPercent = null);
 
 /// <summary>
 /// Samples the host on a timer and keeps an hour of it.
@@ -92,7 +95,8 @@ public sealed class MachineMonitor : IDisposable
                 sample.FfmpegCount,
                 sample.Connections.ByCamera.Sum(c => c.Rtsp),
                 sample.Connections.Established,
-                free);
+                free,
+                sample.HostCpuPercent);
 
             lock (_gate)
             {

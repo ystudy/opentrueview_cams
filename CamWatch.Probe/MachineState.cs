@@ -64,9 +64,37 @@ public sealed record MachineSample(
     List<VolumeInfo> Volumes,
     string? FootageVolume)
 {
+    /// <summary>
+    /// What CamWatch is using, as a share of <b>one core</b> - the sum of its processes.
+    ///
+    /// Both surfaces divide this by <see cref="Processors"/> before showing it, because what a
+    /// reader wants is the figure Task Manager shows. It is kept in per-core units here because
+    /// that is what the processes report and what every soak measurement in CLAUDE.md is quoted
+    /// in; converting at the point of display keeps one definition rather than two.
+    /// </summary>
     public double? CpuPercent => Processes.Any(p => p.CpuPercent is not null)
         ? Processes.Sum(p => p.CpuPercent ?? 0)
         : null;
+
+    /// <summary>
+    /// What the <b>whole machine</b> is doing, 0-100, already a share of every processor - so
+    /// unlike <see cref="CpuPercent"/> it is not divided by anything before it is shown.
+    ///
+    /// Null until two samples have been taken, and on a host where neither <c>GetSystemTimes</c>
+    /// nor <c>/proc/stat</c> answers. Null rather than zero, for the reason the process figure
+    /// gives: an idle machine and an unmeasured one must not draw the same.
+    /// </summary>
+    public double? HostCpuPercent { get; init; }
+
+    /// <summary>
+    /// CamWatch's share of everything running, or null when either half is unknown. What somebody
+    /// actually means by "is CamWatch heavy" - 1.9% of a host that is at 8% is a quarter of the
+    /// work being done, and the same 1.9% on a host at 80% is a rounding error.
+    /// </summary>
+    public double? CamWatchShareOfHost =>
+        CpuPercent is { } ours && HostCpuPercent is { } host && host > 0.05 && Processors > 0
+            ? Math.Clamp(100.0 * (ours / Processors) / host, 0, 100)
+            : null;
 
     /// <summary>Things worth a person's attention. Empty is the normal state and says so.</summary>
     public List<string> Concerns
@@ -127,6 +155,39 @@ public sealed class MachineSampler
     private readonly Dictionary<int, (double CpuSeconds, DateTimeOffset At)> _previous = new();
     private readonly Lock _gate = new();
 
+    /// <summary>Ticks from the last host-wide reading, for the same reason process CPU keeps one.</summary>
+    private (ulong Busy, ulong Total)? _hostTicks;
+
+    /// <summary>
+    /// What the whole machine is doing, measured between calls the same way process CPU is.
+    ///
+    /// It exists so the CamWatch figure has something to be read against. On its own "CamWatch is
+    /// using 1.9%" invites the question "of what, and is that a lot" - and the answer is next to
+    /// it: the host is at 8%, so CamWatch is about a quarter of what is running. That comparison
+    /// is the whole reason the number was confusing in the first place.
+    /// </summary>
+    private double? HostCpu()
+    {
+        var ticks = HostCpuTicks();
+        if (ticks is not { } now) return null;
+
+        double? percent = null;
+
+        if (_hostTicks is { } last && now.Total > last.Total)
+        {
+            var total = now.Total - last.Total;
+            var busy = now.Busy >= last.Busy ? now.Busy - last.Busy : 0;
+
+            // Same guard as the per-process figure: too small an interval divides by nearly
+            // nothing. Ticks rather than seconds here, and a hundred of them is a millisecond of
+            // one core - far below any interval this is sampled at.
+            if (total > 100) percent = Math.Clamp(100.0 * busy / total, 0, 100);
+        }
+
+        _hostTicks = now;
+        return percent;
+    }
+
     /// <summary>
     /// Take a sample. CPU percent is measured against the previous call, so the first sample of a
     /// session reports null rather than a number derived from process start - a recorder that has
@@ -183,7 +244,10 @@ public sealed class MachineSampler
             ffmpegCpu,
             Connections(config),
             volumes,
-            FootageVolume(config, volumes));
+            FootageVolume(config, volumes))
+        {
+            HostCpuPercent = HostCpu()
+        };
     }
 
     private static IEnumerable<Process> Snapshot()
@@ -448,4 +512,75 @@ public sealed class MachineSampler
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx buffer);
+
+    // ------------------------------------------------------------------ whole-host CPU
+
+    /// <summary>
+    /// Busy and total processor ticks for the whole machine, or null where neither source is
+    /// available. Two consecutive readings give the host's CPU usage.
+    ///
+    /// <para><b>Why not a PerformanceCounter.</b> <c>"Processor", "% Processor Time", "_Total"</c>
+    /// is the obvious way to do this on Windows and it needs the
+    /// <c>System.Diagnostics.PerformanceCounter</c> package, which would be this project's first
+    /// NuGet dependency for a number two OS calls already hold. <c>GetSystemTimes</c> is in
+    /// kernel32 and is reached the same way DPAPI and <c>GlobalMemoryStatusEx</c> are.</para>
+    ///
+    /// <para>Off Windows the same two numbers are the first line of <c>/proc/stat</c>, where idle
+    /// is the fourth field and iowait the fifth. <b>iowait counts as idle</b>, because a core
+    /// waiting on a disk is not doing work - and on an NVR writing several megabytes a second
+    /// that is not a rounding error.</para>
+    /// </summary>
+    private static (ulong Busy, ulong Total)? HostCpuTicks()
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                if (!GetSystemTimes(out var idle, out var kernel, out var user)) return null;
+
+                // Windows counts idle inside kernel, so kernel+user is the total and the busy
+                // part is that less idle. Adding all three would overstate the total and quietly
+                // report a busy machine as calm.
+                var idleTicks = idle.Value;
+                var total = kernel.Value + user.Value;
+
+                return total <= idleTicks ? (0, total) : (total - idleTicks, total);
+            }
+
+            if (File.Exists("/proc/stat"))
+            {
+                var first = File.ReadLines("/proc/stat").FirstOrDefault();
+                if (first is null || !first.StartsWith("cpu ")) return null;
+
+                var fields = first.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                ulong total = 0, idle = 0;
+
+                for (var i = 1; i < fields.Length; i++)
+                {
+                    if (!ulong.TryParse(fields[i], out var v)) continue;
+                    total += v;
+                    if (i is 4 or 5) idle += v;   // idle, iowait
+                }
+
+                return total == 0 ? null : (total - idle, total);
+            }
+        }
+        catch { /* a reading nobody can take is not an error, it is a blank tile */ }
+
+        return null;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileTime
+    {
+        public uint Low;
+        public uint High;
+
+        public ulong Value => ((ulong)High << 32) | Low;
+    }
+
+    [SupportedOSPlatform("windows")]
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetSystemTimes(out FileTime idle, out FileTime kernel, out FileTime user);
 }

@@ -45,8 +45,8 @@ public static class MachineCommand
         Console.WriteLine($"\nSampling every {every.TotalSeconds:0.#}s. Ctrl+C to stop.");
         Console.WriteLine($"  cpu is share of this whole {Environment.ProcessorCount}-processor host, "
                           + "the same as Task Manager.\n");
-        Console.WriteLine("  time      cpu%    working   private  handles  threads  ffmpeg  conns  free GB");
-        Console.WriteLine("  --------  ------  --------  -------  -------  -------  ------  -----  -------");
+        Console.WriteLine("  time      cpu%   host%   working   private  handles  threads  ffmpeg  conns  free GB");
+        Console.WriteLine("  --------  -----  ------  --------  -------  -------  -------  ------  -----  -------");
 
         try
         {
@@ -58,7 +58,8 @@ public static class MachineCommand
                 // CamWatch costs and not which half of it. `machine` on its own breaks it down.
                 Console.WriteLine(
                     $"  {sample.At.LocalDateTime:HH:mm:ss}  " +
-                    $"{(sample.CpuPercent is { } cpu ? $"{cpu / sample.Processors,5:0.0}%" : "     -")}  " +
+                    $"{(sample.CpuPercent is { } cpu ? $"{cpu / sample.Processors,4:0.0}%" : "    -")}  " +
+                    $"{(sample.HostCpuPercent is { } hostCpu ? $"{hostCpu,5:0.0}%" : "     -")}  " +
                     $"{Mb(sample.Processes.Sum(p => p.WorkingSetBytes)),8}  " +
                     $"{Mb(sample.Processes.Sum(p => p.PrivateBytes)),7}  " +
                     $"{sample.Processes.Sum(p => p.Handles),7}  " +
@@ -113,6 +114,15 @@ public static class MachineCommand
             // with a footnote, which still led with the alarming one; and now the plain answer to
             // the plain question, with the per-core figure kept for the places that need to
             // compare between machines rather than put on screen beside a number it contradicts.
+            // The host figure goes directly under the CamWatch one, because a percentage is only
+            // large or small next to something. "CamWatch 4.4%" invites "of what, and is that a
+            // lot"; "and the machine is at 9%" answers both without a sentence.
+            if (s.HostCpuPercent is { } host)
+                Console.WriteLine($"\n  whole machine   {host,4:0.0}%"
+                                  + (s.CamWatchShareOfHost is { } share
+                                      ? $"   of which CamWatch is {share:0}%"
+                                      : ""));
+
             Console.WriteLine($"\n  cpu is the share of this whole {s.Processors}-processor host that CamWatch is "
                               + "using -\n  the same figure Task Manager shows, and not a share of one core. Nothing "
                               + "here\n  is pinned to a core: the recorder's threads run across all of them.");
