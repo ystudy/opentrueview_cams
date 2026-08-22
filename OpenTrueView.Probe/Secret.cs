@@ -28,6 +28,13 @@ namespace OpenTrueView.Probe;
 /// </summary>
 public sealed record Secret
 {
+    /// <summary>
+    /// <b>This says CamWatch and must keep saying CamWatch. It is not a name, it is key material.</b>
+    /// See <see cref="Dpapi"/> for what changing it costs; the self-test pins it as a literal
+    /// precisely because a round-trip check cannot notice, and did not.
+    /// </summary>
+    internal const string DpapiEntropy = "CamWatch/camera-credential/v1";
+
     public string Enc { get; init; } = "plain";
     public string Value { get; init; } = "";
 
@@ -179,7 +186,32 @@ public sealed record Secret
 internal static class Dpapi
 {
     private const int CryptprotectLocalMachine = 0x4;
-    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("OpenTrueView/camera-credential/v1");
+
+    /// <summary>
+    /// <b>This string says CamWatch and must keep saying CamWatch. It is not a name, it is key
+    /// material.</b>
+    ///
+    /// <para>DPAPI's optional entropy is mixed into the encryption, so a blob written with one
+    /// value cannot be read back with another. Every camera password already stored on every
+    /// installed site was sealed with this exact string, and changing it does not rename
+    /// anything - it destroys the ability to open all of them, permanently and with no way back
+    /// short of somebody retyping every credential.</para>
+    ///
+    /// <para>It was changed once, by the sweep that renamed CamWatch to Open True View, and the
+    /// consequence is worth writing down because it is this project's own favourite shape: the
+    /// recorder would have started, skipped all fourteen cameras for "password unreadable",
+    /// written no heartbeat, and left a scheduled task reporting success. An install
+    /// indistinguishable from no install. It was caught by <c>config check</c> reporting
+    /// <c>could not decrypt</c> against a copy of the live config, before the migration ran.</para>
+    ///
+    /// <para>The description passed to <c>CryptProtectData</c> below is the opposite: purely
+    /// informational, stored alongside the blob and never mixed into the key, so it was free to
+    /// move with the name. The two literals sit four lines apart and only one of them may ever
+    /// change. If this value ever genuinely has to move, it needs a migration that decrypts under
+    /// the old entropy and re-encrypts under the new one - the shape
+    /// <c>config passwd --rescope</c> already has - and not an edit.</para>
+    /// </summary>
+    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes(Secret.DpapiEntropy);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct DataBlob

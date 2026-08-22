@@ -1081,6 +1081,23 @@ public static class SelfTest
     {
         const string password = "n0t-the-real-one!";
 
+        // A literal, deliberately, and the only check in here that asserts on a constant rather
+        // than on behaviour.
+        //
+        // DPAPI's optional entropy is mixed into the key, so every camera password ever stored by
+        // any installed site was sealed with this exact string. The round-trip below cannot notice
+        // it changing - it encrypts and decrypts with whatever the current value is, so it passes
+        // just as happily with the wrong one - and that is exactly what happened when the sweep
+        // renaming CamWatch to Open True View rewrote it. Every stored credential on the live site
+        // would have become permanently unreadable, and the recorder's way of saying so is to skip
+        // all fourteen cameras and exit into a scheduled task's standard error.
+        //
+        // So this is a tripwire against a class of edit rather than a test of logic: it fails the
+        // moment somebody renames their way through this file, and the comment on the constant
+        // says what to do instead.
+        Check("the DPAPI entropy is unchanged, because it is key material and not a name",
+            Secret.DpapiEntropy == "CamWatch/camera-credential/v1", Secret.DpapiEntropy);
+
         // Null off Windows, where there is no DPAPI and storing it would mean plaintext. That is
         // the refusal, and the rest of this check is about the platform that can encrypt.
         var protectedSecret = Secret.Protect(password);
