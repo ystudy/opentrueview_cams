@@ -44,18 +44,28 @@ public sealed record AiOptions
     public double Confidence { get; init; } = 0.4;
 
     /// <summary>
-    /// The frame size handed to the detector, which is the model's input size.
+    /// The frame size handed to the detector. <b>The camera's shape, not the model's input.</b>
     ///
     /// <para>Frames are <b>stretched</b> to it rather than letterboxed, the same way the pixel
     /// differencer stretches to 160x90. That is what makes the contract simple enough to be
     /// correct: a box returned as a fraction of the frame it was given is the same fraction of the
-    /// original picture, because an axis-aligned stretch preserves fractions in each axis. A
-    /// detector that would rather letterbox internally is free to, as long as what it returns is
-    /// fractions of the frame it was handed.</para>
+    /// original picture, because an axis-aligned stretch preserves fractions in each axis.</para>
+    ///
+    /// <para><b>Which is exactly why this must not be set to a square model input</b>, and the
+    /// default was 416x416 until it was measured. Point it at 416x416 and a 16:9 camera is
+    /// stretched to 1:1 before anything has looked at it. Against four cameras here, letterboxing
+    /// instead raised the best score on three - 0.121 to 0.241 on cam-25, 0.069 to 0.192 on
+    /// cam-24 - and it helps most on the marginal scenes, which are the only ones where a
+    /// classifier decides anything.</para>
+    ///
+    /// <para>So CamWatch sends the camera's own shape and the <i>detector</i> letterboxes into
+    /// whatever its model wants, which is ordinary preprocessing and belongs on the side that
+    /// knows the model. 640x360 is the substream shape on this fleet and a reasonable default
+    /// anywhere; a site whose cameras are 4:3 should say so.</para>
     /// </summary>
-    public int Width { get; init; } = 416;
+    public int Width { get; init; } = 640;
 
-    public int Height { get; init; } = 416;
+    public int Height { get; init; } = 360;
 
     /// <summary>
     /// How often to classify. Two a second rather than the differencer's four, because a subject

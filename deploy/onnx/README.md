@@ -54,15 +54,27 @@ something fetched from outside" — not the download, the provenance.
 ```
 pip install onnxruntime numpy
 
-config ai --detector python ^
-          --args "C:\CamWatch-AI\detect.py --model C:\CamWatch-AI\yolox_nano.onnx --size 416x416" ^
-          --size 416x416 ^
+config ai --detector C:\CamWatch-AI\venv\Scripts\python.exe ^
+          --args "C:\CamWatch-AI\detect.py --model C:\CamWatch-AI\yolox_nano.onnx --size 640x360" ^
+          --size 640x360 ^
           --classes person,car,truck,bus,bicycle
 ```
 
-The `--size` has to match on both sides. CamWatch stretches every frame to it before sending, and
-`detect.py` reads exactly that many bytes per frame — get them different and the two go out of
-step immediately. The script says so on stderr if the model disagrees with what it is being sent.
+**`--size` is the camera's shape, not the model's input**, and it has to match on both sides —
+CamWatch sends exactly that many bytes per frame and `detect.py` reads exactly that many. Get them
+different and the two go out of step immediately.
+
+Pointing `--size` at the model's input is the tempting mistake and it is expensive. CamWatch
+*stretches* to whatever you ask for, so `416x416` squashes a 16:9 camera to 1:1 before anything
+looks at it. Measured against four cameras on this fleet, letterboxing instead raised the best
+score on three of them — **0.121 → 0.241** on one and **0.069 → 0.192** on another — and it helps
+most on the marginal scenes, which are the only ones where a classifier decides anything. So send
+the camera's shape and let the script letterbox; it says on stderr when it is doing so.
+
+**If `import onnxruntime` fails** with *"DLL load failed … initialization routine failed"*, the
+host's Visual C++ runtime is older than the wheel wants. **Pin an older onnxruntime before
+reaching for a machine-wide redistributable** — on this NVR, 1.29 and 1.22 both fail and 1.19.2
+works.
 
 **Then check it, because nothing so far has:**
 
@@ -129,10 +141,20 @@ reason the footage exists.
 
 Watch it on `/machine.html`, which counts processes and CPU.
 
-## Untested here
+## What has actually been run
 
-**This script has been reviewed and never run.** There is no Python on the NVR it was written on,
-so `config ai --check` against a real model is the first time any of it executes — the same honest
-caveat as [`deploy/systemd/`](../systemd/README.md), and for the same reason. What *has* been
-exercised end to end is the protocol itself, over a real pipe, with a stub standing in for the
-model.
+~~This script has been reviewed and never run.~~ **Run on 2026-08-22** against `yolox_nano.onnx`
+and this fleet's own cameras — Python 3.12.10, onnxruntime 1.19.2, numpy 2.5.2. It loaded on its
+first execution, answered a blank frame correctly, and its boxes land **to the pixel**: on cam-30
+the `keyboard` box sits exactly on the keyboard and the `laptop` box exactly on the monitor,
+checked by burning them into the frame the model was given rather than by trusting the numbers.
+
+Also measured: **15% of one core and 78 MB per camera** at 2 fps, which is about 19× the pixel
+differencer and roughly 2.1 cores across a fourteen-camera fleet. Not free. Switch it on per
+camera and watch `/machine.html` — note the detector is a Python process, so it lands in the
+machine total rather than in the CamWatch column, and the ffmpeg count moves by one per camera.
+
+**What it has not had is a night.** Every figure here comes from single frames pulled by hand and
+one four-minute recording run. Whether 0.40 is the right confidence floor for these scenes, and
+how often a nano model misses a person at the distances these cameras see, are questions only a
+long run answers.

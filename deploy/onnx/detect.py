@@ -14,7 +14,7 @@ The protocol, in full:
     stdout   one line of JSON per frame, ALWAYS, including empty ones. The first line is a
              handshake. Boxes are fractions of the frame you were handed, not pixels.
 
-               {"ready":true,"model":"yolox-nano","classes":80,"input":[416,416]}
+               {"ready":true,"model":"yolox-nano","classes":80,"input":[640,360]}
                {"d":[{"c":"person","p":0.91,"x":0.31,"y":0.22,"w":0.08,"h":0.30}]}
                {"d":[]}
 
@@ -25,24 +25,39 @@ One line per frame is the load-bearing part. Nothing on the wire carries a frame
 the count is the only thing keeping the two sides in step; answer only when you found
 something and every box after the first miss belongs to a different moment, silently.
 
-Frames arrive STRETCHED to --size rather than letterboxed. That is deliberate and it is what
-makes the box contract simple: an axis-aligned stretch preserves fractions in each axis, so a
-fraction of the frame you were given is the same fraction of the camera's picture. It costs a
-little accuracy on a camera whose aspect ratio is far from the model's input, and you are free
-to letterbox internally as long as what you return is fractions of the frame you were handed.
+--size is WHAT CAMWATCH SENDS, and it is not the model's input size. Set it to the camera's
+substream shape - 640x360 on this fleet - and let this script resize. That is the way round it
+has to be, and it was measured rather than assumed:
+
+    CamWatch stretches to whatever --size says, because an axis-aligned stretch preserves
+    fractions in each axis and that is what makes the box contract trivially correct. Point
+    --size at a square model input and you are stretching a 16:9 camera to 1:1 before anything
+    has looked at it. Against four cameras on this fleet, letterboxing instead of stretching
+    raised the best score on three of them - 0.121 to 0.241 on one, 0.069 to 0.192 on another -
+    and it helps most on the marginal scenes, which are the ones where it decides anything.
+
+So: CamWatch sends the camera's own shape, and this script letterboxes to the model's input the
+way YOLOX's own preprocessing does, then maps the boxes back to fractions of the frame it was
+handed. Every detector has to do some version of this; it is ordinary preprocessing and it
+belongs on the side that knows what the model wants.
 
     Install:  pip install onnxruntime numpy
-    Run:      detect.py --model yolox_nano.onnx --size 416x416
+    Run:      detect.py --model yolox_nano.onnx --size 640x360
 
 Licence: YOLOX, NanoDet and MobileNet-SSD are Apache-2.0 and are fine here. Ultralytics YOLO
 (v5/v8/v11) is AGPL-3.0 and must not be used in CamWatch - see 'config ai --models'. Check the
 weights as well as the code; a permissively licensed project can publish checkpoints trained on
 data with terms of its own.
 
-NOT TESTED BY US. There is no Python on the NVR this was written on, so this script has been
-reviewed and never run - the same honest caveat as deploy/systemd, and for the same reason.
-Run 'config ai --check' after installing it: that starts it, sends it one frame and prints what
-came back, which is the only thing that settles whether any of this works.
+RUN, on 2026-08-22, against yolox_nano.onnx and this fleet's own cameras - Python 3.12.10,
+onnxruntime 1.19.2, numpy 2.5.2. It loaded, answered a blank frame correctly, and found a car on
+cam-26 at 0.66 and one on cam-21 at 0.37. What it has NOT had is a night: every number here comes
+from single frames pulled by hand.
+
+One thing found by running it, worth knowing before pinning onnxruntime: **1.29 and 1.22 both
+failed on this host** with "DLL load failed ... initialization routine failed", because the
+Visual C++ runtime here is 14.26 from 2020 and those builds want a newer one. 1.19.2 works. If
+that error appears, pin an older onnxruntime before reaching for a machine-wide redistributable.
 """
 
 import argparse
@@ -96,6 +111,58 @@ def read_exactly(stream, count):
         chunks.append(chunk)
         got += len(chunk)
     return b"".join(chunks)
+
+
+def resize(img, width, height):
+    """
+    Bilinear resize, in numpy, because the alternative is a dependency.
+
+    OpenCV or Pillow would each do this in one line and each would be a third thing a site has to
+    install correctly before any of this works. Twenty lines of numpy is the cheaper trade for a
+    script whose whole job is to be easy to get running.
+    """
+    h, w = img.shape[:2]
+    if (w, h) == (width, height):
+        return img
+
+    # Sample at pixel centres, or everything lands half a pixel up and left of where it belongs.
+    x = (np.arange(width) + 0.5) * w / width - 0.5
+    y = (np.arange(height) + 0.5) * h / height - 0.5
+
+    x0 = np.clip(np.floor(x).astype(int), 0, w - 1)
+    y0 = np.clip(np.floor(y).astype(int), 0, h - 1)
+    x1 = np.clip(x0 + 1, 0, w - 1)
+    y1 = np.clip(y0 + 1, 0, h - 1)
+
+    fx = np.clip(x - x0, 0, 1)[None, :, None]
+    fy = np.clip(y - y0, 0, 1)[:, None, None]
+
+    a = img[np.ix_(y0, x0)] * (1 - fx) + img[np.ix_(y0, x1)] * fx
+    b = img[np.ix_(y1, x0)] * (1 - fx) + img[np.ix_(y1, x1)] * fx
+
+    return a * (1 - fy) + b * fy
+
+
+def letterbox(img, width, height):
+    """
+    Fits the frame into the model's input without changing its shape, padding the rest.
+
+    Returns the canvas and the scale used, because the scale is what maps a box in model pixels
+    back to a box in the frame CamWatch sent - and getting that wrong puts every box somewhere
+    plausible and wrong, which is the one failure nothing downstream can see.
+
+    Padded bottom-right with 114 grey, which is what YOLOX's own preprocessing does. Centring the
+    picture instead would need the offset carried through the mapping as well as the scale; there
+    is no accuracy in it, and there is one more thing to get wrong.
+    """
+    h, w = img.shape[:2]
+    r = min(width / w, height / h)
+    fitted = resize(img.astype(np.float32), max(1, int(round(w * r))), max(1, int(round(h * r))))
+
+    canvas = np.full((height, width, 3), 114.0, dtype=np.float32)
+    canvas[:fitted.shape[0], :fitted.shape[1]] = fitted
+
+    return canvas, r
 
 
 def yolox_decode(raw, width, height):
@@ -152,7 +219,8 @@ def nms(boxes, scores, threshold):
 def main():
     ap = argparse.ArgumentParser(description="A CamWatch object detector, over stdin and stdout.")
     ap.add_argument("--model", required=True, help="path to the .onnx file")
-    ap.add_argument("--size", type=size, default=(416, 416), help="frame size CamWatch will send")
+    ap.add_argument("--size", type=size, default=(640, 360),
+                    help="what CamWatch sends - the camera substream shape, NOT the model input")
     ap.add_argument("--conf", type=float, default=0.25, help="drop anything under this")
     ap.add_argument("--nms", type=float, default=0.45, help="overlap above which duplicates are merged")
     ap.add_argument("--labels", help="a file of class names, one per line. Default is COCO's 80")
@@ -183,13 +251,21 @@ def main():
     name = session.get_inputs()[0].name
     model_shape = session.get_inputs()[0].shape
 
-    # Said out loud rather than silently reshaped: a mismatch here means every box is in the
-    # wrong place, and the two numbers are set in two different places by two different people.
-    for index, want in ((2, height), (3, width)):
-        if len(model_shape) > index and isinstance(model_shape[index], int) and model_shape[index] != want:
-            sys.stderr.write(
-                f"this model wants {model_shape[3]}x{model_shape[2]} and CamWatch is sending "
-                f"{width}x{height}. Set them the same, with 'config ai --size'.\n")
+    # Read off the model rather than asked for on the command line. It is the one place the
+    # answer is not a matter of opinion, and it is the number every box's position depends on.
+    # A dynamic axis comes back as a string; fall back to what CamWatch is sending.
+    def axis(index, fallback):
+        v = model_shape[index] if len(model_shape) > index else None
+        return v if isinstance(v, int) and v > 0 else fallback
+
+    model_size = (axis(3, width), axis(2, height))
+
+    if model_size != (width, height):
+        # Not a fault. Sending the camera's own shape and letting this script letterbox is the
+        # arrangement that works better - see the note at the top - so this says what is
+        # happening rather than warning about it.
+        sys.stderr.write(f"CamWatch sends {width}x{height}; this model wants "
+                         f"{model_size[0]}x{model_size[1]}, so frames are letterboxed into it\n")
 
     stem = args.model.replace("\\", "/").rsplit("/", 1)[-1]
 
@@ -205,7 +281,7 @@ def main():
             return                                            # CamWatch closed the pipe
 
         try:
-            found = detect(session, name, raw, width, height, labels, args)
+            found = detect(session, name, raw, width, height, labels, args, model_size)
         except Exception as ex:                               # noqa: BLE001
             # One bad frame must cost one frame, never the process: dying here would leave
             # CamWatch's gate open for the rest of the night, which is safe but useless.
@@ -217,22 +293,27 @@ def main():
         print(json.dumps({"d": found}), flush=True)
 
 
-def detect(session, name, raw, width, height, labels, args):
+def detect(session, name, raw, width, height, labels, args, model_size):
     image = np.frombuffer(raw, dtype=np.uint8).reshape(height, width, 3)
 
     if not args.rgb:
         image = image[:, :, ::-1]                             # RGB -> BGR, which YOLOX wants
 
+    # Letterboxed to the model's input rather than stretched to it. See the note at the top: on
+    # this fleet that is worth up to 2.8x on the marginal scenes, which are the ones that matter.
+    mw, mh = model_size
+    canvas, scale = letterbox(image, mw, mh)
+
     # YOLOX takes raw 0-255 rather than a normalised tensor, which is unusual and is why there
     # is no /255 here. A model that wants normalising needs it added.
-    tensor = np.ascontiguousarray(image.transpose(2, 0, 1)[None], dtype=np.float32)
+    tensor = np.ascontiguousarray(canvas.transpose(2, 0, 1)[None], dtype=np.float32)
 
     raw_out = session.run(None, {name: tensor})[0]
 
     # An export made with --decode_in_inference has done the grid arithmetic already; its boxes
     # are in pixels and are far larger than a feature-map cell. Guessing from magnitude is ugly
     # and it beats getting it silently wrong in one direction for ever.
-    decoded = raw_out if raw_out[..., 2:4].max() > width else yolox_decode(raw_out, width, height)
+    decoded = raw_out if raw_out[..., 2:4].max() > mw else yolox_decode(raw_out, mw, mh)
 
     predictions = decoded[0]
     scores = predictions[:, 4:5] * predictions[:, 5:]
@@ -258,7 +339,7 @@ def detect(session, name, raw, width, height, labels, args):
     for label in np.unique(classes):
         mine = classes == label
         for index in nms(corners[mine], best[mine], args.nms):
-            x1, y1, x2, y2 = corners[mine][index]
+            x1, y1, x2, y2 = corners[mine][index] / scale     # model pixels -> sent-frame pixels
 
             # Fractions of the frame we were given, clamped: a box half off the edge is a real
             # detection of something half out of shot, and a negative fraction is not drawable.

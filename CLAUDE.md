@@ -180,11 +180,12 @@ AI, and can use one" for the whole of it; the four things a fresh session most n
   crashed, has not answered yet, or was never set up suppresses nothing. Verified by pointing a
   gated camera at a detector that could not start: it recorded, said why at the moment, and said
   it again in the summary.
-- **What is left is not code**: a model, which is the site's to fetch; what it costs on this
-  fleet, which belongs with next-step 3's overnight run; and whether a gate is worth having here,
-  which is what `observe` exists to answer over a week rather than an afternoon.
-  `deploy/onnx/detect.py` is the reference detector and has been **reviewed and never run** -
-  there is no Python on this host, the same caveat `deploy/systemd/` carries.
+- **A real model is installed and has been run** — Python 3.12.10, onnxruntime 1.19.2 and
+  `yolox_nano.onnx` at `C:\CamWatch-AI`, configured on the **live** config with **no camera
+  switched on**, so nothing about what this property records has changed. It cost **15% of one
+  core and 78 MB per camera**, about 19x the pixel differencer, and it found that CamWatch was
+  sending frames in the wrong shape — the stretch to a square model input was worth up to **2.8x**
+  of a detection on the marginal scenes. Read "And then a real model was installed and run".
 
 **540 self-test checks**, up from 508, including the one property a parser test cannot reach:
 **N frames in is N answers out over a real pipe**, driven against `config ai --stub`, a detector
@@ -900,6 +901,9 @@ question is what found both:
 | pointing a gated camera at a detector that could not start | nothing, and that is the finding: it recorded anyway, said why, and said it again in the summary |
 | letting a detector die on purpose | **its last words were thrown away** - stderr snapshotted before it was drained, losing the one line that says why |
 | measuring a drawn box against the wrong rectangle | **not a bug** - `getBoundingClientRect` reports the border box and an absolute child is placed against the padding box |
+| running a real model against real cameras | **the frames were the wrong shape** - stretching 16:9 to a square model input cost up to 2.8x of a detection on the marginal scenes |
+| a detector reporting 0.0s of CPU while plainly working | **a venv `python.exe` is a shim** that re-execs the base interpreter, so a filter on its path measures a process that does nothing |
+| an import that failed on a host nobody had tried | **onnxruntime 1.29 wants a newer VC++ runtime than this 2020-vintage host has** - pin an older wheel before touching the machine |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -1711,7 +1715,7 @@ dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <co
 | Motion clips | `{root}\{camera id}\{yyyy-MM-dd}\*.mp4` | kept `storage.retentionDays` (30) |
 | Continuous | `{root}\{camera id}\{yyyy-MM-dd}\continuous\cont-*.mp4` | kept `storage.continuousRetentionDays` (14) |
 | FFmpeg | `%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\ffmpeg-9.0-full_build\bin` | on PATH; validation only, never linked |
-| **The object detector** | wherever the site put it — `config ai` prints it | **not part of the install.** CamWatch ships no model and no inference runtime; it runs whatever command the site configured, as a subprocess. **None is installed on this host**, so the tier is off and nothing depends on it |
+| **The object detector** | **`C:\CamWatch-AI`** on this host — `config ai` prints it | **not part of the install**, and outside the repository on purpose. CamWatch ships no model and no runtime; it runs whatever command the site configured, as a subprocess. Here that is a venv on Python 3.12.10 with **onnxruntime 1.19.2** (1.29 and 1.22 both fail on this host's 2020-vintage VC++ runtime) and `yolox_nano.onnx`. **Configured on the live config, with no camera switched on** |
 
 **Config resolution order**, highest first — worth knowing because it is easy to edit one file
 and run against another:
@@ -3085,17 +3089,187 @@ right: the boxes measured 25.1% against the frame's bounding rect rather than 25
 exactly 25. The zone editor next door has the same structure for the same reason, and this is the
 mirror of the drag bug already written up there. Nothing was changed.
 
-### What is left, and it is not code
+### What was left, and what happened to it
 
-- **A model.** Nobody has run a real one through this. `deploy/onnx/detect.py` is written for
-  YOLOX, is about two hundred lines, and **has been reviewed and never run** - there is no Python
-  on this host, which is the same honest caveat `deploy/systemd/` carries and for the same reason.
-  `config ai --check` against a real model is the first time any of it executes.
-- **What it costs on this fleet.** The estimate is 10-50 ms per frame per camera on CPU against
-  the differencer's 0.8% of a core, and an estimate is not a measurement. It belongs with
-  next-step 3's overnight run, and `machine` is where it will show.
-- **Whether a gate is worth having here at all.** That is what `observe` is for, and answering it
-  takes a week of sidecars rather than an afternoon.
+Written at the end of the build, and **the first two were closed the same day** - see the next
+section, which is what running a real model found.
+
+- ~~**A model.** Nobody has run a real one through this.~~ **Installed and run 2026-08-22**:
+  Python 3.12.10, onnxruntime 1.19.2, `yolox_nano.onnx`. It worked on its first execution, and it
+  found that the frames were being sent in the wrong shape.
+- ~~**What it costs on this fleet.**~~ **Measured: 15% of one core and 78 MB per camera** at
+  2 fps, which is about 19x the pixel differencer and roughly 2.1 cores across all fourteen.
+- **Whether a gate is worth having here at all.** Still open, still what `observe` is for, and
+  still a week of sidecars rather than an afternoon. **No camera on this site is switched on**;
+  that is the site's call and it is one command.
+
+### And then a real model was installed and run, which changed one of the decisions above
+
+Done 2026-08-22, at the site's instruction, and it is the reason the caveat above about
+`detect.py` being reviewed-and-never-run is gone. **What is installed on this host:**
+
+| | |
+|---|---|
+| Python | **3.12.10**, per-user via winget, into `%LOCALAPPDATA%\Programs\Python\Python312` |
+| A venv | **`C:\CamWatch-AI\venv`**, so nothing lands in a system site-packages |
+| Runtime | **onnxruntime 1.19.2** and numpy 2.5.2 — the version matters, see below |
+| Model | **`C:\CamWatch-AI\yolox_nano.onnx`**, 3,659,407 bytes, SHA-256 `c789161e…18a0b7d` |
+| Licence | **Apache-2.0, read off the GitHub API** rather than from anybody's memory |
+
+The model is 416x416 in, `[1, 3549, 85]` out — 3549 being 52² + 26² + 13², so it is the
+un-decoded grid form and the script's `yolox_decode` is the path it needs. Nothing about that was
+guessed: the shapes were read off the model before it was ever handed a frame.
+
+**The reference script worked on its first execution**, which is worth saying plainly because
+this file has spent two sessions warning that a reviewed-and-never-run file is not a tested one.
+It was right to warn and the warning was discharged by running it.
+
+### onnxruntime 1.29 does not work on this host, and the fix is not the obvious one
+
+`import onnxruntime` fails with *"DLL load failed while importing onnxruntime_pybind11_state: A
+dynamic link library (DLL) initialization routine failed"*. The module wants `MSVCP140.dll` and
+`VCRUNTIME140.dll`, both of which are **present** — at **14.26, from 2020**. Recent onnxruntime
+builds want a newer one.
+
+The obvious fix is a machine-wide Visual C++ redistributable, which needs elevation and is a real
+change to the host this property is recorded by. **The cheaper fix is a version pin**, found by
+walking backwards: 1.29 fails, 1.22 fails, **1.19.2 works**. No system change, no elevation, and
+the NVR is left as it was.
+
+Worth generalising, because it will recur on any older host: **when a Python native module fails
+to initialise, try an older wheel before touching the machine.** The dependency is real but the
+version that needs it is a choice.
+
+### The frame was the wrong shape, and it was costing real detections
+
+**This is the finding that changed a design decision.** The tier shipped sending frames
+**stretched** to `--size`, with `--size` defaulting to the model's input of 416x416 — so a 16:9
+substream was squashed to 1:1 before anything looked at it. The reasoning was sound as far as it
+went: a stretch preserves fractions in each axis, which makes the box contract trivially correct.
+
+It was also expensive. The same camera pixels, stretched against letterboxed, through the same
+model:
+
+| | stretched | letterboxed | |
+|---|---|---|---|
+| `cam-25` SIDE PARKING | 0.121 | **0.241** | 2.0x |
+| `cam-24` DRIVE ENTRY | 0.069 | **0.192** | 2.8x |
+| `cam-26` FRONT ENTRY | 0.655 | **0.715** | 1.1x |
+| `cam-21` PARKING 1 | **0.365** | 0.331 | 0.9x |
+
+Three of four improve, and **the two that improve most are the two that were finding nothing** -
+which is the half that decides anything. A detector that is already confident stays confident
+either way.
+
+**The fix is on the detector's side, not CamWatch's**, and that is the important part of it.
+CamWatch now sends **the camera's own shape** - the default is 640x360 rather than 416x416 - and
+`detect.py` letterboxes into whatever its model wants, exactly as YOLOX's own preprocessing does,
+then maps the boxes back through the scale. That is ordinary preprocessing and it belongs on the
+side that knows the model. The wire contract is unchanged: boxes are still fractions of the frame
+the detector was handed.
+
+The letterbox resize is **twenty lines of numpy** rather than a dependency. OpenCV or Pillow would
+each be one line and each would be a third thing a site must install correctly before any of this
+works, which is the wrong trade for a script whose whole job is to be easy to get running.
+
+### The boxes are in the right place, and only a picture could say so
+
+A box can be plausible and wrong, and the letterbox mapping is precisely the arithmetic that
+fails by putting everything a consistent few per cent out - which reads as "the model is a bit
+vague" rather than as a bug. So the boxes were burned into the frame the model was actually given
+and looked at:
+
+- **`cam-30` BACK OFFICE** - `laptop 0.42` sits exactly on the monitor and `keyboard 0.46` exactly
+  on the keyboard, to the pixel. (COCO has both `tv` and `laptop`; a monitor on a desk is a fair
+  confusion and not an error.)
+- **`cam-29` BACK ENTRY** - `potted plant 0.75` sits exactly on the dried arrangement in the
+  corner. The two `refrigerator` boxes at 0.26 and 0.37 are the glass door and the stairwell, and
+  **the 0.40 confidence floor rejects both** - which is the floor doing its job on real false
+  positives rather than on a hypothesis.
+
+### The whole chain, in the recorder
+
+Four minutes on `cam-26` and `cam-21` in `observe`, against a scratch footage root:
+
+```
+cam-26  cont   ai: CamWatch sends 640x360; this model wants 416x416, so frames are letterboxed
+cam-26  cont   ai: detector ready - yolox_nano.onnx, 80 classes, 640x360
+cam-26  clips  motion: RuleEngine/CellMotionDetector/Motion
+cam-26  clips  clip: opened ...-111508.mp4 with 63 pre-roll frames (10.1s before trigger)
+
+cam-26   object tier (observe): 503 frame(s) classified, 503 with something wanted
+cam-21   object tier (observe): 481 frame(s) classified, 0 with something wanted
+```
+
+503 frames in 240 s is **2.1 fps**, which is the configured rate. And the sidecar of that 4K H.265
+clip carries the whole point of `observe`:
+
+```json
+"trigger":"RuleEngine/CellMotionDetector/Motion", "subject":"car 0.69", "triggerAt":10.077
+```
+
+The clip was cut by the camera's own detector and labelled by ours, and neither decision changed
+the other. `cam-21`'s 0 is correct rather than a failure - the car it can see is at 0.28, under
+the floor.
+
+### What it costs, measured rather than estimated
+
+The open question from the day it was built, now answered on this host: **yolox_nano at 2 fps,
+letterboxed into 416x416.**
+
+| | |
+|---|---|
+| Per camera | **15% of one core, 78 MB** |
+| Two cameras, measured over 100 s | 29.2 s of CPU = 29% of one core = **1.21% of this 24-processor host** |
+| Extrapolated to all fourteen | **~2.1 cores and ~1.1 GB** |
+
+**That is roughly 19x the pixel differencer**, which is 0.8% of a core per camera, and it is an
+order of magnitude more than everything else CamWatch does put together - the whole recorder is
+about 1% of this host. Affordable here, at about 8.75% of a 24-core box, and **not free anywhere**.
+A site running this on four cores should switch it on per camera and watch `machine`, not switch
+it on fleet-wide and hope.
+
+**And `machine` will not show it**, which is worth knowing before somebody goes looking: the
+detector is a Python process, not a CamWatch one, so it lands in the machine total and not in the
+CamWatch column. The ffmpeg count does move, by one per camera.
+
+### The measurement error, which is the usual shape
+
+The first cost reading said **0.0 seconds of CPU and 8 MB** for two detectors that were plainly
+working. The filter was `Get-Process python | where Path -like "C:\CamWatch-AI\*"`, and it matched
+exactly the wrong thing: **a venv's `python.exe` is a 4 MB launcher shim that re-executes the base
+interpreter**, so the process doing 15% of a core is `%LOCALAPPDATA%\Programs\Python\Python312\
+python.exe` and the one being measured had done nothing at all.
+
+Same shape as everything else in this file - a number that is correct about what it measured and
+wrong about the question - and found the same way, by disbelieving a figure that was too good.
+Match detectors on their **command line**, not on the interpreter's path.
+
+### Where it is now
+
+**The detector is configured on the live site** as of 2026-08-22, backed up first as
+`camwatch.json.backup-20260822-112424`. The diff is **one added `ai` block and nothing removed**,
+and **no camera is using it** - so the running recorder is untouched and nothing about what this
+property records has changed. `config ai --try` works against the live fleet:
+
+```
+cam-22  GARAGE 2      * car 0.62 at 0.24,0.00 0.13x0.10
+cam-26  FRONT ENTRY   * car 0.69 at 0.23,0.01 0.12x0.12
+cam-30  BACK OFFICE     keyboard 0.46, laptop 0.40   (not classes this site asked for)
+```
+
+**Switching a camera on is one command and it is the site's to make**, because it is the point at
+which this starts costing CPU and, on `gate`, the point at which it can stop a clip being
+recorded:
+
+```
+config set cam-26 aiMode observe        watch, change nothing, and label every clip
+```
+
+What is still open is unchanged in kind and much sharper in detail: **a night**. Every number here
+comes from single frames pulled by hand and one four-minute run. Whether 0.40 is the right floor
+on this fleet, how often yolox_nano misses a person at the distances these cameras see, and what
+2.1 cores does to a host that is also writing 196 GB/day are all next-step 3's business.
 ## Somewhere to get back to
 
 Built 2026-08-21, asked for by the site after it started using the settings page: *should settings
