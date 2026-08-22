@@ -54,6 +54,28 @@ public sealed record ClipOptions
 
     /// <summary>Guards against a stuck sensor recording until the disk fills.</summary>
     public TimeSpan MaxClipLength { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// What the outside classifier makes of the scene right now, if this site has one and this
+    /// camera is using it. Null is the ordinary case and means the tier is off here.
+    ///
+    /// <para>Consulted on <b>every</b> trigger, whichever source noticed the motion - the
+    /// camera's own detector and ours reach the same place by design, and a palm tree fools both
+    /// of them equally. Whether the answer is acted on is <see cref="GateOnSubject"/>: the
+    /// observation and the policy are separate on purpose, because 'observe' wants the first
+    /// without the second.</para>
+    /// </summary>
+    public Func<GateDecision>? Subject { get; init; }
+
+    /// <summary>
+    /// Whether a trigger with no subject behind it is dropped rather than merely noted.
+    ///
+    /// <para><b>The only setting in CamWatch that can stop a clip being recorded</b>, which is why
+    /// it is off unless a site set it per camera, and why <see cref="GateDecision.Record"/> is
+    /// true for every verdict except one. A classifier that has crashed or has not answered yet
+    /// suppresses nothing.</para>
+    /// </summary>
+    public bool GateOnSubject { get; init; }
 }
 
 public sealed record ClipResult(string Path, DateTimeOffset Started, int Frames, int Fragments, long Bytes, string? Trigger)
@@ -71,6 +93,16 @@ public sealed record ClipResult(string Path, DateTimeOffset Started, int Frames,
     public int Width { get; init; }
     public int Height { get; init; }
     public string? Codec { get; init; }
+
+    /// <summary>
+    /// What the outside classifier saw when this clip was triggered, e.g. <c>person 0.91</c>.
+    /// Null when no classifier was running on this camera, which is the ordinary case.
+    ///
+    /// <para>Recorded whether or not it was acted on, which is the whole value of 'observe': a
+    /// week of these says whether the classifier is worth gating on, without a single clip having
+    /// been lost to finding out.</para>
+    /// </summary>
+    public string? Subject { get; init; }
 }
 
 /// <summary>
@@ -103,6 +135,71 @@ public sealed class ClipRecorder(
     /// matters more now that the trigger audit can switch a camera over on its own.
     /// </summary>
     private string? _pendingSource;
+
+    /// <summary>What the classifier saw when this clip was triggered, if one is running here.</summary>
+    private string? _pendingSubject;
+
+    /// <summary>Triggers the object gate dropped. Reported, never silent.</summary>
+    public int GateSuppressed { get; private set; }
+
+    /// <summary>Triggers where the classifier could not be asked, so the gate opened anyway.</summary>
+    public int GateUnknown { get; private set; }
+
+    /// <summary>
+    /// Asks the classifier about this trigger, if there is one, and says whether to go on.
+    ///
+    /// <para>Called from both trigger paths - the camera's own detector and ours - because they
+    /// are the same question. A camera-side detector firing on a palm in the wind is exactly the
+    /// thing this is for, and gating only our own triggers would leave half the fleet ungated for
+    /// no reason anybody could later reconstruct.</para>
+    ///
+    /// <para>Returns the subject when it saw one, whether or not gating is switched on. That is
+    /// the whole of 'observe': the classifier's opinion reaches the sidecar and changes nothing,
+    /// so a week of clips says whether to believe it without a clip having been lost to finding
+    /// out.</para>
+    /// </summary>
+    private bool PassesGate(DateTimeOffset now, out string? subject)
+    {
+        subject = null;
+
+        if (options.Subject is not { } ask) return true;
+
+        GateDecision decision;
+
+        try
+        {
+            decision = ask();
+        }
+        catch (Exception ex)
+        {
+            // A classifier that throws must not stop this camera recording. Same direction as
+            // every other judgement here: the gate opens when it cannot be asked.
+            Log?.Invoke($"ai: could not ask the detector, so this is being recorded anyway ({ex.Message})");
+            GateUnknown++;
+            return true;
+        }
+
+        if (decision.Verdict == GateVerdict.Subject) subject = decision.Reason;
+        if (decision.Verdict == GateVerdict.Unknown) GateUnknown++;
+
+        if (!options.GateOnSubject || decision.Record) return true;
+
+        GateSuppressed++;
+
+        // Once every ten seconds, like the external-motion log above and for the same reason:
+        // this fires several times a second while something is moving. But it is logged at all,
+        // deliberately - a gate that dropped clips silently would be indistinguishable from a
+        // camera that had stopped seeing anything.
+        if (_lastGateLog is null || now - _lastGateLog > TimeSpan.FromSeconds(10))
+        {
+            Log?.Invoke($"ai: not recording - {decision.Reason}");
+            _lastGateLog = now;
+        }
+
+        return false;
+    }
+
+    private DateTimeOffset? _lastGateLog;
 
     public List<ClipResult> Clips { get; } = [];
     public int EventsSeen { get; private set; }
@@ -253,12 +350,15 @@ public sealed class ClipRecorder(
 
         var now = DateTimeOffset.UtcNow;
 
+        if (!PassesGate(now, out var subject)) return;
+
         lock (_gate)
         {
             _lastMotion = now;
             _pendingTrigger ??= now;
             _pendingClass ??= objectClass;
             _pendingSource ??= source;
+            _pendingSubject ??= subject;
         }
 
         // Only announce the start of a burst. The detector fires several times a second while
@@ -326,6 +426,12 @@ public sealed class ClipRecorder(
         }
 
         OnvifTriggers++;
+
+        // Raised before the gate, on purpose. This is what TriggerAudit counts to decide whether
+        // a camera's own detector works at all, and that question is about the camera rather than
+        // about what we did with what it said - gating here would have the audit condemn a
+        // perfectly good detector on a quiet night, which is the exact mistake it exists to stop
+        // somebody making by hand.
         OnvifTriggered?.Invoke();
 
         // Trust our own clock, not the camera's. Camera clocks on this fleet were up to
@@ -333,12 +439,15 @@ public sealed class ClipRecorder(
         // for a moment it has never held.
         var now = DateTimeOffset.UtcNow;
 
+        if (!PassesGate(now, out var subject)) return;
+
         lock (_gate)
         {
             _lastMotion = now;
             _pendingTrigger ??= now;
             _pendingClass ??= e.ObjectClass;
             _pendingSource ??= Short(e.Topic);
+            _pendingSubject ??= subject;
         }
 
         Log?.Invoke($"motion: {Short(e.Topic)}{(e.ObjectClass is { } c ? $" <{c}>" : "")}");
@@ -452,6 +561,7 @@ public sealed class ClipRecorder(
         DateTimeOffset clipTrigger = default;
         DateTimeOffset closeAt = default;
         string? trigger = null;
+        string? subject = null;
         var clipFrames = 0;
         long clipBytes = 0;
         uint lastWritten = 0;
@@ -497,7 +607,7 @@ public sealed class ClipRecorder(
 
                 DateTimeOffset? startNow = null;
                 DateTimeOffset lastMotion;
-                string? cls, src;
+                string? cls, src, sub;
 
                 lock (_gate)
                 {
@@ -506,6 +616,7 @@ public sealed class ClipRecorder(
                     lastMotion = _lastMotion;
                     cls = _pendingClass;
                     src = _pendingSource;
+                    sub = _pendingSubject;
                 }
 
                 // ---- open a clip -------------------------------------------------
@@ -558,6 +669,7 @@ public sealed class ClipRecorder(
                     // The class when the camera gave one, otherwise what noticed it. Almost always the
                     // latter here: one camera of fourteen classifies anything.
                     trigger = cls ?? src;
+                    subject = sub;
                     lastWritten = preRoll[^1].RtpTimestamp;
                     haveLastWritten = true;
                     gop.Clear();
@@ -618,15 +730,16 @@ public sealed class ClipRecorder(
                     TriggerAt = clipTrigger - clipStart,
                     Width = writer.Width,
                     Height = writer.Height,
-                    Codec = writer.Codec
+                    Codec = writer.Codec,
+                    Subject = subject
                 }));
 
                 Log?.Invoke($"clip: closed {Path.GetFileName(path!)} - {clipFrames} frames, " +
                             $"{length.TotalSeconds:0.0}s{(tooLong ? " (hit max length)" : "")}");
 
-                writer = null; file = null; path = null; trigger = null;
+                writer = null; file = null; path = null; trigger = null; subject = null;
                 haveLastWritten = false;
-                lock (_gate) { _pendingClass = null; _pendingSource = null; }
+                lock (_gate) { _pendingClass = null; _pendingSource = null; _pendingSubject = null; }
             }
         }
         catch (OperationCanceledException) { }
@@ -646,7 +759,8 @@ public sealed class ClipRecorder(
                     TriggerAt = clipTrigger - clipStart,
                     Width = writer.Width,
                     Height = writer.Height,
-                    Codec = writer.Codec
+                    Codec = writer.Codec,
+                    Subject = subject
                 }));
                 Log?.Invoke($"clip: closed {Path.GetFileName(path!)} at shutdown - {clipFrames} frames");
             }

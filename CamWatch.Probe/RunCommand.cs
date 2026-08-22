@@ -33,9 +33,15 @@ public static class RunCommand
     /// Open the substream at all - needed for pixel detection, for keeping it, or both.
     /// </param>
     /// <param name="KeepSubstream">Write it to disk as well as watching it.</param>
+    /// <param name="AiMode">off, observe or gate. See <see cref="CamWatchConfig.AiModeFor"/>.</param>
+    /// <param name="Subjects">
+    /// What the outside classifier has seen lately on this camera, or null when the tier is off
+    /// here - which is the ordinary case and what a site with no detector always is.
+    /// </param>
     private sealed record Plan(
         CameraConfig Cam, string Pass, bool Clips, bool Substream, bool KeepSubstream,
-        bool OnvifMotion, bool PixelMotion, MotionBus Bus, TriggerAudit? Audit);
+        bool OnvifMotion, bool PixelMotion, MotionBus Bus, TriggerAudit? Audit,
+        string AiMode = CamWatchConfig.AiMode.Off, SubjectWindow? Subjects = null);
 
     /// <summary>
     /// Carries motion from whatever noticed it to whatever should record it.
@@ -157,8 +163,20 @@ public static class RunCommand
                 pixelMotion = false;
             }
 
-            // Opened whenever anything needs it, for either reason.
-            var substream = hasSubstream && (pixelMotion || keepSubstream);
+            // The object tier reads the same substream, for the same reason and at its own rate.
+            // A camera without one cannot have it, and says so rather than quietly resolving to
+            // off - somebody set that field expecting something to happen.
+            var aiMode = config.AiModeFor(cam);
+
+            if (aiMode != CamWatchConfig.AiMode.Off && !hasSubstream)
+            {
+                Console.Error.WriteLine(
+                    $"  note {cam.Id}: the object detector needs a substream and this camera has none.");
+                aiMode = CamWatchConfig.AiMode.Off;
+            }
+
+            // Opened whenever anything needs it, for any of the three reasons.
+            var substream = hasSubstream && (pixelMotion || keepSubstream || aiMode != CamWatchConfig.AiMode.Off);
 
             var clips = onvifMotion || pixelMotion;
 
@@ -186,8 +204,19 @@ public static class RunCommand
                 Console.Error.WriteLine(
                     $"  note {cam.Id}: trusting its own detector, and watching the substream to check that trust");
 
+            // One window per camera, shared by the two supervisors and outliving both - the same
+            // arrangement the motion bus and the audit already have, and for the same reason:
+            // either recorder can restart without the other, and the classifier's recent history
+            // must not restart with it.
+            var subjects = aiMode == CamWatchConfig.AiMode.Off ? null : new SubjectWindow(config.Ai!);
+
+            if (subjects is not null)
+                Console.Error.WriteLine(aiMode == CamWatchConfig.AiMode.Gate
+                    ? $"  note {cam.Id}: only clips where the detector recognises something wanted"
+                    : $"  note {cam.Id}: the detector is watching, and changes nothing");
+
             plans.Add(new Plan(cam, pass, clips, substream, keepSubstream,
-                               onvifMotion, pixelMotion, new MotionBus(), audit));
+                               onvifMotion, pixelMotion, new MotionBus(), audit, aiMode, subjects));
         }
 
         return plans;
@@ -281,6 +310,11 @@ public static class RunCommand
         public int MotionFrames, MotionSuppressed, MotionAnalysed;
         public long ContinuousBytes;
 
+        /// <summary>The object tier: frames classified, frames it found something in, and what
+        /// the gate did with that. <see cref="AiUnknown"/> is the count that matters most -
+        /// triggers where the classifier could not be asked and the clip was recorded anyway.</summary>
+        public int AiFrames, AiSightings, AiSuppressed, AiUnknown;
+
         /// <summary>Topics that arrived but did not trigger, so a missed detector is visible.</summary>
         public readonly Dictionary<string, int> Ignored = [];
     }
@@ -312,6 +346,38 @@ public static class RunCommand
             if (t.FramesNotKept > 0)
                 Console.WriteLine($"                   {t.FramesNotKept} substream frame(s) watched for " +
                                   "motion and not kept");
+        }
+
+        // What the object tier did, per camera, and it is written to be read by somebody deciding
+        // whether to move a camera from observe to gate. Two numbers earn their place beyond the
+        // obvious ones: how many triggers were dropped, which is the cost, and how many were let
+        // through because the classifier could not be asked - because a run whose second number is
+        // large is a run whose gate was mostly not a gate, and nothing else would say so.
+        foreach (var plan in plans)
+        {
+            if (plan.Subjects is not { } subjects) continue;
+
+            var t = totals[plan.Cam.Id];
+            var line = $"  {plan.Cam.Id,-14} object tier ({plan.AiMode}): ";
+
+            if (subjects.Answers == 0)
+            {
+                Console.WriteLine(line + "! the detector never answered, so nothing was classified " +
+                                  "and every trigger was recorded. 'config ai --check'");
+                continue;
+            }
+
+            Console.WriteLine(line +
+                $"{t.AiFrames} frame(s) classified, {subjects.Subjects} with something wanted" +
+                (subjects.Ready is { } ready ? $"  [{ready.Describe()}]" : ""));
+
+            if (plan.AiMode == CamWatchConfig.AiMode.Gate && t.AiSuppressed > 0)
+                Console.WriteLine($"                 {t.AiSuppressed} trigger(s) NOT recorded - " +
+                                  "nothing it was asked to look for");
+
+            if (t.AiUnknown > 0)
+                Console.WriteLine($"                 ! {t.AiUnknown} trigger(s) recorded without being " +
+                                  "classified, because the detector could not be asked");
         }
 
         // What the audit concluded, for anyone reading the tail of a long run rather than
@@ -380,6 +446,13 @@ public static class RunCommand
                 DirectoryFor = when => config.OutputDirectoryFor(cam, when.ToLocalTime().Date)
             };
 
+            if (plan.Subjects is { } subjects)
+                options = options with
+                {
+                    Subject = () => subjects.Judge(DateTimeOffset.UtcNow),
+                    GateOnSubject = plan.AiMode == CamWatchConfig.AiMode.Gate
+                };
+
             var recorder = new ClipRecorder(
                 new Uri(cam.Record!.Uri),
                 plan.OnvifMotion ? cam.EventsUrl : null,
@@ -419,6 +492,8 @@ public static class RunCommand
                 }
 
                 tally.Clips += recorder.Clips.Count;
+                tally.AiSuppressed += recorder.GateSuppressed;
+                tally.AiUnknown += recorder.GateUnknown;
                 tally.Events += recorder.EventsSeen;
                 tally.OnvifTriggers += recorder.OnvifTriggers;
                 tally.ClipBytes += recorder.Clips.Sum(c => c.Bytes);
@@ -479,6 +554,24 @@ public static class RunCommand
                 watch = StopObservingWhenSettledAsync(plan, recorder, detector, observing, ct);
             }
 
+            // The object tier is a second reader of the same frames, at its own rate. Separate
+            // from the differencer rather than folded into it: they want different pictures - one
+            // greyscale at 160x90 four times a second, the other RGB at the model's input size
+            // twice - and a stalled classifier must not be able to slow motion detection down.
+            ObjectDetector? objects = null;
+            Task classifying = Task.CompletedTask;
+
+            if (plan.Subjects is { } subjects && config.Ai is { Configured: true } ai)
+            {
+                objects = new ObjectDetector(cam.View.Codec ?? "H264", ai);
+                objects.Log += log;
+                objects.Detected += subjects.Record;
+                objects.ReadyReceived += subjects.RecordReady;
+
+                recorder.FrameReceived += objects.Push;
+                classifying = RunObjectDetectorAsync(objects, log, ct);
+            }
+
             try
             {
                 await recorder.RunAsync(TimeSpan.MaxValue, ct);
@@ -499,6 +592,17 @@ public static class RunCommand
                     detector.Dispose();
                     try { await analysis; } catch { }
                     try { await watch; } catch { }
+                }
+
+                if (objects is not null)
+                {
+                    recorder.FrameReceived -= objects.Push;
+
+                    tally.AiFrames += objects.FramesAnalysed;
+                    tally.AiSightings += objects.SightingsWithSomething;
+
+                    objects.Dispose();
+                    try { await classifying; } catch { }
                 }
             }
         }, () => tally.ContinuousRestarts++);
@@ -643,6 +747,33 @@ public static class RunCommand
         {
             log($"motion: detection stopped - {ex.Message.Trim()}. Recording continues.");
         }
+    }
+
+    /// <summary>
+    /// Runs the object tier, and says loudly when it stops.
+    ///
+    /// <para>Deliberately <b>not</b> restarted here. The gate opens when the classifier cannot be
+    /// asked, so a dead detector costs precision and never footage - and restarting a helper that
+    /// is failing for a permanent reason, every few seconds, all night, would fill the log of a
+    /// site that is recording perfectly well. It comes back when the substream recorder does,
+    /// which is the same restart every other part of this camera gets.</para>
+    /// </summary>
+    private static async Task RunObjectDetectorAsync(ObjectDetector detector, Action<string> log, CancellationToken ct)
+    {
+        try
+        {
+            await detector.RunAsync(ct);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            log($"ai: the detector stopped - {ex.Message.Trim()}");
+        }
+
+        if (ct.IsCancellationRequested) return;
+
+        log("ai: nothing is classifying this camera now, so every trigger will be recorded. " +
+            "Check it with 'config ai --check'.");
     }
 
     /// <summary>

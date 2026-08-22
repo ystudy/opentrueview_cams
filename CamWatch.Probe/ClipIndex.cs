@@ -29,6 +29,16 @@ public sealed record ClipEntry
     /// <summary>What raised the trigger - an object class, or the source that reported it.</summary>
     public string? Trigger { get; init; }
 
+    /// <summary>
+    /// What an outside classifier made of the scene when this clip was triggered, e.g.
+    /// <c>person 0.91</c>. Null on every clip recorded without one, which is most of them.
+    ///
+    /// <para>Written whether or not it was acted on. That is the point of the observe mode: a
+    /// week of these says whether the classifier is worth gating on, and no clip was lost to
+    /// finding out.</para>
+    /// </summary>
+    public string? Subject { get; init; }
+
     /// <summary>Seconds into the clip at which the trigger fired. The pre-roll, as it came out.</summary>
     public double TriggerAt { get; init; }
 
@@ -110,7 +120,8 @@ public static class ClipIndex
             Height = clip.Height,
             Codec = clip.Codec,
             Trigger = clip.Trigger,
-            TriggerAt = Math.Round(clip.TriggerAt.TotalSeconds, 3)
+            TriggerAt = Math.Round(clip.TriggerAt.TotalSeconds, 3),
+            Subject = clip.Subject
         };
 
         // Temp file then replace, the same way the config is saved: a crash mid-write must not
