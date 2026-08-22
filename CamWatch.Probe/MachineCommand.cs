@@ -123,9 +123,19 @@ public static class MachineCommand
                                       ? $"   of which CamWatch is {share:0}%"
                                       : ""));
 
+            // "Nothing is pinned to a core" was written as a fact and is one about this host only.
+            // It is the answer to the question a surprising CPU figure prompts, so it is read off
+            // the processes' own affinity now - and left unsaid where that could not be read,
+            // rather than reassuring on no evidence.
+            var pinned = s.Processes.Where(p => p.Cores is { } c && c < s.Processors).ToList();
+            var affinity = pinned.Count == 0
+                ? "\n  Nothing here is pinned: its threads run across all of them."
+                : $"\n  ! {pinned[0].Name} ({pinned[0].Pid}) is allowed only {pinned[0].Cores} of them, "
+                  + "which caps what it can do.";
+
             Console.WriteLine($"\n  cpu is the share of this whole {s.Processors}-processor host that CamWatch is "
-                              + "using -\n  the same figure Task Manager shows, and not a share of one core. Nothing "
-                              + "here\n  is pinned to a core: the recorder's threads run across all of them.");
+                              + "using -\n  the same figure Task Manager shows, and not a share of one core."
+                              + affinity);
         }
 
         // The only thing on this box that decodes anything, and much the most common answer to
@@ -154,12 +164,15 @@ public static class MachineCommand
 
         Console.WriteLine("""
 
-              RTSP is the column a session leak shows up in, and it is split out because the
-              other one is noise: Blue Iris holds two RTSP sessions per camera *and* an HTTP
-              one, so a raw count of three is what a perfectly healthy camera looks like here.
-              Expect up to five RTSP - two from Blue Iris, two from `run`, one while the wall
-              is open. Sustained more than that is a leak, and a leak on this fleet eventually
-              costs recording frames rather than announcing itself.
+              RTSP is the column a session leak shows up in, and the other one is split out
+              because it is mostly noise: ONVIF and the snapshot path are HTTP, and another
+              NVR sharing this machine usually holds an HTTP connection per camera too, so a
+              raw count of three can be what a perfectly healthy camera looks like.
+
+              CamWatch accounts for up to three RTSP per camera - two from `run`, one more
+              while the wall is open - and anything else watching these cameras adds its own.
+              Sustained above six is a leak, and a leak eventually costs recording frames
+              rather than announcing itself.
             """);
 
         Console.WriteLine("\n== Volumes ==\n");

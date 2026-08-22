@@ -868,6 +868,7 @@ app.MapGet("/api/machine", (CamWatch.Web.MachineMonitor monitor) =>
             p.Threads,
             p.CpuPercent,
             p.Self,
+            p.Cores,
             uptimeSeconds = p.Uptime?.TotalSeconds
         }),
         ffmpeg = new { count = s.FfmpegCount, cpuSeconds = s.FfmpegCpuSeconds },

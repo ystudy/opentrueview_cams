@@ -195,10 +195,14 @@
      squeezing them into a settings column would wrap every one of them. */
   #logdlg{border:1px solid var(--line);border-radius:10px;padding:0;background:var(--surface);
           color:var(--ink);width:min(72rem,calc(100vw - 3rem));max-width:none;
-          max-height:calc(100vh - 4rem);overflow:hidden;
-          display:flex;flex-direction:column}
+          max-height:calc(100vh - 4rem);overflow:hidden}
   #logdlg::backdrop{background:rgba(0,0,0,.5)}
-  #logdlg[open]{display:flex}
+  /* The display belongs to [open] and to nowhere else. A closed dialog is hidden by the
+     browser's own dialog:not([open]){display:none}, and a rule of ours setting display on the
+     element itself beats it - which left the whole log card, heading and controls and all,
+     sitting at the foot of the page as a second copy of the section above it. Same fault as
+     [hidden] not hiding: our display wins, and the thing meant to be invisible is on screen. */
+  #logdlg[open]{display:flex;flex-direction:column}
   .logdlg-head{padding:1rem 1.2rem .7rem;border-bottom:1px solid var(--line);
                display:flex;flex-direction:column;gap:.6rem;flex:0 0 auto}
   .logdlg-head h2{margin:0;font-size:1rem}
@@ -296,7 +300,7 @@ A thirty-day policy keeps 31 dated folders, because a folder dated exactly thirt
           <label>
             <span class="lab" data-info-title="Keep continuous" data-info="How long substream segments are kept, when a camera is set to keep them at all.
 
-A separate and shorter clock than the clips, on purpose: the substream is the expendable tier. It is written whether or not anything happens, it is the first thing deleted when space runs short, and on most of this fleet it is 352x240 - insurance rather than evidence.
+A separate and shorter clock than the clips, on purpose: the substream is the expendable tier. It is written whether or not anything happens, it is the first thing deleted when space runs short, and it is small enough - often 352x240 - that it is insurance rather than evidence. Each camera's own substream size is on its card below.
 
 It must not be longer than the clip retention. That would mean the bulky safety net outliving the evidence it was insuring, which is almost certainly backwards, and the page refuses to save it.">Keep continuous (days)</span>
             <input type="number" id="continuousRetentionDays" min="0" max="3650">
@@ -406,7 +410,7 @@ Footage on legal hold is never deleted by either pass. If holds are all that is 
         </p>
         <div class="grid">
           <label><span class="lab">Address</span>
-            <input type="text" id="a_host" placeholder="192.168.20.17" spellcheck="false" autocomplete="off"></label>
+            <input type="text" id="a_host" placeholder="the camera's address" spellcheck="false" autocomplete="off"></label>
           <label><span class="lab">Username</span>
             <input type="text" id="a_user" value="admin" spellcheck="false" autocomplete="off"></label>
           <label><span class="lab">Password</span>
@@ -539,8 +543,9 @@ async function boot() {
   $('#cfgpath').textContent = settings.path;
 
   if (!settings.configured) {
-    $('#boot').innerHTML = 'No configuration yet. Run <code>config init</code> then ' +
-                           '<code>config add-subnet 192.168.20</code> first.';
+    $('#boot').innerHTML = 'No configuration yet. Run <code>config init</code>, then ' +
+                           '<code>config add &lt;address&gt;</code> for one camera or ' +
+                           '<code>config add-subnet &lt;first three octets&gt;</code> to sweep a /24.';
     return;
   }
 
@@ -549,6 +554,7 @@ async function boot() {
   $('#app').hidden = false;
 
   renderVolumes();
+  suggestAddress();
   $('#root').value = S.storage.root;
   $('#retentionDays').value = S.storage.retentionDays;
   $('#continuousRetentionDays').value = S.storage.continuousRetentionDays;
@@ -599,6 +605,22 @@ function renderClipFloor() {
   $('#clipFloor').innerHTML =
     `<b>Shortest possible clip: ${floor}s</b> — pre-roll ${n('#d_pre')} + post-roll ${n('#d_post')} ` +
     `+ merge ${n('#d_merge')}. A single second of motion records that much.${perSecond}`;
+}
+
+/// What to show in the empty address field, taken from a camera this site already has.
+///
+/// It was `192.168.20.17` written into the HTML - this property's own camera VLAN, which on any
+/// other install is a placeholder pointing at somebody else's network. A placeholder is read as
+/// an example of the shape wanted, so the useful one is drawn from the addresses actually here:
+/// the last camera added, with its final octet dropped, because cameras are nearly always
+/// neighbours on one subnet. With no cameras yet there is nothing to draw from and the field
+/// keeps its wording rather than inventing a subnet.
+function suggestAddress() {
+  const hosts = (S.cameras || []).map(c => c.host).filter(h => /^\d+\.\d+\.\d+\.\d+$/.test(h));
+  if (!hosts.length) return;
+
+  const octets = hosts[hosts.length - 1].split('.');
+  $('#a_host').placeholder = `${octets[0]}.${octets[1]}.${octets[2]}.`;
 }
 
 function renderVolumes() {
@@ -787,8 +809,9 @@ function renderCameras() {
         <p class="eyebrow" style="margin:.4rem 0 0">What starts a recording</p>
         <p class="inherit" style="margin:0">Motion is found on the substream; the clip is then cut
            from the main stream, reaching back before the trigger. Two things can raise it &mdash; the
-           camera's own detector, and CamWatch's. On this fleet eight of fourteen cameras cannot be
-           relied on to report their own, which is what <b>auto</b> exists to find out.</p>
+           camera's own detector, and CamWatch's. A camera can advertise motion detection and never
+           once report any, which looks exactly like a quiet corridor &mdash; that is what
+           <b>auto</b> exists to find out, by watching the picture itself and comparing.</p>
 
         <div class="grid">
           <label><span class="lab">Motion from</span>

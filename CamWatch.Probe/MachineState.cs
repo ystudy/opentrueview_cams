@@ -31,6 +31,14 @@ public sealed record ProcessSample(
     /// </summary>
     public bool Self { get; init; }
 
+    /// <summary>
+    /// How many logical processors this process is actually allowed to run on, or null where the
+    /// affinity could not be read. Measured rather than assumed: the machine page answers "are we
+    /// only using one core" with it, and the honest answer is a number read off the process, not a
+    /// sentence written on a 24-processor host that would be wrong on a four-core one.
+    /// </summary>
+    public int? Cores { get; init; }
+
     public TimeSpan? Uptime => Started is { } s ? DateTimeOffset.Now - s : null;
 }
 
@@ -119,7 +127,7 @@ public sealed record MachineSample(
             // is RTSP: two from Blue Iris, up to two from `run`, one more while the wall is open.
             foreach (var camera in Connections.ByCamera.Where(c => c.Rtsp > 6))
                 concerns.Add($"{camera.Camera} is carrying {camera.Rtsp} RTSP sessions from this host - " +
-                             "more than the recorder, the wall and Blue Iris together should need");
+                             "more than the recorder, the wall and one other NVR together should need");
 
             return concerns;
         }
@@ -291,8 +299,23 @@ public sealed class MachineSampler
             started)
         {
             CpuPercent = percent,
-            Self = process.Id == Environment.ProcessId
+            Self = process.Id == Environment.ProcessId,
+            Cores = AffinityCores(process)
         };
+    }
+
+    /// <summary>
+    /// How many logical processors this process may be scheduled on, from its affinity mask.
+    ///
+    /// Best-effort in every direction: a process we are not allowed to query, and a platform with
+    /// no such notion, both answer null rather than guessing. A wrong number here would answer
+    /// exactly the question somebody asks when a CPU figure looks odd - "are we pinned to one
+    /// core?" - and answer it confidently.
+    /// </summary>
+    private static int? AffinityCores(Process process)
+    {
+        try { return System.Numerics.BitOperations.PopCount((ulong)(long)process.ProcessorAffinity); }
+        catch { return null; }
     }
 
     private static int SafeHandles(Process process)

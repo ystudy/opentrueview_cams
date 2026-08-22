@@ -140,11 +140,11 @@
     <div id="conns"></div>
     <p class="note" style="margin-top:.7rem">
       <b>RTSP is the column a leak shows up in</b>, and the other one is split out because it is
-      noise: Blue Iris holds two RTSP sessions per camera <em>and</em> an HTTP one, so three
-      connections is what a perfectly healthy camera looks like here. Expect up to five RTSP —
-      two from Blue Iris, two from the recorder, one more while the wall is open. Sustained above
-      that is a session leak, which on this fleet costs recording frames long before it announces
-      itself.
+      mostly noise: ONVIF and the snapshot path are HTTP, and another NVR on the same machine
+      typically holds an HTTP connection per camera as well as its video. CamWatch itself accounts
+      for up to three RTSP sessions per camera — two from the recorder, one more while the wall is
+      open — and anything else watching these cameras adds its own. Sustained above six is a
+      session leak, which costs recording frames long before it announces itself.
     </p>
   </div>
 
@@ -214,6 +214,29 @@ function spark(values, { floorRange = 1 } = {}) {
   }).join(' ');
 
   return `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="${d}"/></svg>`;
+}
+
+/// The answer to "are we only running on one core", read off the processes rather than written
+/// down.
+///
+/// It used to be a sentence quoting this host's own affinity mask as a hex literal - a claim
+/// about a 24-processor Windows box, wrong on any other machine, and wrong in the reassuring
+/// direction on the one case it exists to catch: a process genuinely restricted to one core.
+/// Now it says what the processes report, and says so plainly when it could not be read.
+function affinitySentence(m) {
+  const known = m.processes.filter(p => p.cores != null);
+  if (!known.length)
+    return `Which processors each process may use could not be read on this platform, so this `
+         + `figure is simply CPU time over elapsed time, counted against every processor here.`;
+
+  const least = Math.min(...known.map(p => p.cores));
+  const threads = m.processes.reduce((n, p) => n + (p.threads || 0), 0);
+
+  return least >= m.processors
+    ? `CamWatch runs ${threads} thread(s) between its process(es) and the operating system `
+      + `schedules them across all ${m.processors} of them - none is restricted to fewer.`
+    : `One of its processes is allowed only ${least} of the ${m.processors} processors. That is `
+      + `a processor-affinity setting made outside CamWatch, and it caps what the recorder can do.`;
 }
 
 /// The last two arguments are optional: a title and body for the shared info icon, which puts
@@ -288,9 +311,7 @@ async function load() {
          `The share of this whole machine's processing power that CamWatch is using - the same `
          + `figure Task Manager shows for a process, and on this host that is ${m.processors} `
          + `logical processors.\n\n`
-         + `CamWatch is not confined to one of them. The recorder alone runs around thirty `
-         + `threads and Windows schedules them across all ${m.processors}; its processor `
-         + `affinity mask is 0xFFFFFF, which is every core on the box.\n\n`
+         + `CamWatch is not confined to one of them. ${affinitySentence(m)}\n\n`
          + `Engineering notes elsewhere quote CPU as a share of a single core instead, because `
          + `that is what compares between machines - 100% there means one core fully busy, and a `
          + `process using several cores at once can exceed it. Right now CamWatch is at `
@@ -315,8 +336,8 @@ async function load() {
          + `It is here so the CamWatch figure beside it means something. On its own "CamWatch is `
          + `using 1.9%" does not say whether that is a lot; next to a host at 8% it says CamWatch `
          + `is about a quarter of the work being done, and the rest is everything else - the `
-         + `browser showing this page, the remote desktop you may be reading it through, and on `
-         + `this host Blue Iris.\n\n`
+         + `browser showing this page, the remote desktop you may be reading it through, and any `
+         + `other NVR sharing this machine.\n\n`
          + `Read on Windows from GetSystemTimes and off Windows from /proc/stat, in both cases as `
          + `the change between two samples ten seconds apart. Blank until the second one.`),
 

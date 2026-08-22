@@ -148,7 +148,7 @@
   <header>
     <div class="titles">
       <h1>Live wall</h1>
-      <p class="status" id="status">connectingâ¦</p>
+      <p class="status" id="status">connecting…</p>
     </div>
 
     <div class="controls">
@@ -193,12 +193,12 @@
   </dialog>
 
   <footer>
-    <p><b>Video</b> where the substream is H.264 â the camera's own bytes, remuxed to fragmented MP4
+    <p><b>Video</b> where the substream is H.264 — the camera's own bytes, remuxed to fragmented MP4
        and pushed to the browser, which does the decoding. Nothing here transcodes.</p>
-    <p><b>Stills</b> everywhere else: ten of the fourteen cameras are HEVC on every profile, and
-       browser H.265 playback needs hardware decode this fleet's viewers may not have. Those tiles
-       poll the camera's own JPEG encoder, which works regardless of codec. Expanding one switches
-       to the main stream.</p>
+    <p><b>Stills</b> everywhere else: a camera whose substream is H.265 needs hardware decode the
+       machine you are reading this on may not have, and this page finds that out by trying rather
+       than by asking. Those tiles poll the camera's own JPEG encoder instead, which works whatever
+       the codec. Expanding one switches to the main stream.</p>
     <p><b>Watching</b> means a recorder has that camera open and is watching its substream for
        motion. <b>REC</b> means motion was found and a clip is being written from the main stream
        right now — read from the disk, not from the settings. Both are needed, because a camera
@@ -224,8 +224,11 @@ async function boot() {
   if (!s.configured || !s.cameras.length) {
     $('#wall').hidden = true;
     $('#empty').hidden = false;
-    $('#empty').innerHTML = 'No cameras configured yet. Add them with <code>config add-subnet 192.168.20</code>, ' +
-                            'then reload.';
+    // The example used to carry this property's own camera VLAN, which reads as an instruction
+    // rather than as a shape. Angle brackets say "put yours here" in a way an address never can.
+    $('#empty').innerHTML = 'No cameras configured yet. Add one on the settings page, or from the ' +
+                            'console with <code>config add &lt;address&gt;</code> — or sweep a whole ' +
+                            '/24 with <code>config add-subnet &lt;first three octets&gt;</code>. Then reload.';
     $('#status').textContent = '';
     return;
   }
@@ -275,9 +278,9 @@ async function recording() {
     el.textContent = state === 'on' ? 'rec' : state === 'armed' ? 'watching' : 'not recording';
 
     el.title =
-      state === 'on'   ? 'Recording now â a clip is being written for this camera.' :
+      state === 'on'   ? 'Recording now — a clip is being written for this camera.' :
       state === 'armed' ? (cam.canTrigger
-        ? 'Watching for motion. Nothing is being written because nothing has moved â recording ' +
+        ? 'Watching for motion. Nothing is being written because nothing has moved — recording ' +
           'starts by itself when it does.'
         : 'The recorder has this camera open, but nothing can trigger a clip on it. ' +
           'Check its triggers in Settings.')
@@ -300,10 +303,10 @@ async function recording() {
 
 function render() {
   $('#wall').innerHTML = cameras.map(c => `
-    <button class="tile" data-id="${c.id}" title="${esc(c.name)} â click to expand">
+    <button class="tile" data-id="${c.id}" title="${esc(c.name)} — click to expand">
       <img alt="${esc(c.name)} live view">
       <video muted playsinline hidden></video>
-      <div class="offline" hidden><b>no picture</b><span>retryingâ¦</span></div>
+      <div class="offline" hidden><b>no picture</b><span>retrying…</span></div>
       <span class="rec" data-for="${c.id}" hidden></span>
       <div class="cap">
         <span class="dot wait"></span>
@@ -643,8 +646,8 @@ function updateStatus() {
 // Wheel to magnify, drag to pan, double-click to reset.
 //
 // The interesting part is what magnifying *means* here, and it is the two-tier design showing
-// through. The expanded viewer offers live video â which is the substream, 640x360 at best and
-// 320x240 on two cameras â and the main-stream still, which is up to 4096x1944. Magnifying the
+// through. The expanded viewer offers live video — which is the substream, 640x360 at best and
+// 320x240 on two cameras — and the main-stream still, which is up to 4096x1944. Magnifying the
 // substream past about 2x reveals nothing: it makes the same pixels bigger, and past 3x the zoom
 // stops smoothing them precisely so that nobody mistakes interpolation for detail.
 //
@@ -663,7 +666,7 @@ function initZoom() {
       const onVideo = $('#zoomVideo').hidden === false;
 
       if (onVideo && scale > 2) {
-        setZoomMode('still', 'pulled the main stream â the substream has no more detail at this size');
+        setZoomMode('still', 'pulled the main stream — the substream has no more detail at this size');
         return;
       }
 
