@@ -160,6 +160,23 @@ public static class SelfTest
 
         AutostartRefusesAnInstallThatWouldRecordNothing();
 
+        Console.WriteLine("\n== The object tier ==\n");
+
+        OneLinePerFrameIsWhatKeepsTheTwoSidesInStep();
+        AHandshakeIsNotAFramesAnswer();
+        RubbishOnStdoutCostsAFrameAndNotTheTier();
+        BoxesComeBackAsFractionsOfTheFrame();
+        AnEmptyClassListMeansAnythingCounts();
+        ClassesMatchTheModelsSpellingNotOurs();
+        SomethingBelowTheConfidenceFloorIsNotASubject();
+        ASubjectInsideTheWindowOpensTheGate();
+        ASubjectOlderThanTheWindowDoesNot();
+        ADetectorThatHasNotAnsweredYetSuppressesNothing();
+        ADetectorThatStoppedAnsweringSuppressesNothing();
+        SeeingNothingAndSayingNothingAreOppositeVerdicts();
+        WithNoDetectorConfiguredEveryCameraIsOff();
+        NothingAboutTheObjectTierCanStopTheRecorderStarting();
+
         Console.WriteLine("\n== Clip archive ==\n");
 
         TheArchiveListsClipsWithAndWithoutAnIndexEntry();
@@ -4409,6 +4426,276 @@ public static class SelfTest
         Check("and an install is not",
             !Autostart.LooksLikeBuildOutput(@"C:\Program Files\CamWatch\CamWatch.Probe.exe")
             && !Autostart.LooksLikeBuildOutput("/opt/camwatch/CamWatch.Probe"));
+    }
+
+    // ---------------------------------------------------------------- the object tier
+
+    private static AiOptions Ai(params string[] classes) => new()
+    {
+        Command = "detector",
+        Classes = classes,
+        Confidence = 0.4,
+        WindowSeconds = 3,
+        StaleSeconds = 10
+    };
+
+    private static readonly DateTimeOffset T0 = new(2026, 8, 22, 9, 0, 0, TimeSpan.Zero);
+
+    private static ObjectSighting Saw(DateTimeOffset at, params Detection[] found) => new(at, found);
+
+    /// <summary>
+    /// The protocol carries no frame numbers, so the count of answers is the only thing keeping
+    /// the request and answer streams in step. An answer with nothing in it is still an answer.
+    /// </summary>
+    private static void OneLinePerFrameIsWhatKeepsTheTwoSidesInStep()
+    {
+        var empty = DetectorProtocol.Parse("""{"d":[]}""");
+        var full = DetectorProtocol.Parse("""{"d":[{"c":"person","p":0.91,"x":0.3,"y":0.2,"w":0.1,"h":0.3}]}""");
+
+        Check("an empty answer is a frame's answer, not a silence",
+            empty.Kind == AnswerKind.Detections && empty.Detections.Count == 0,
+            $"{empty.Kind}, {empty.Detections.Count} detections");
+
+        Check("a populated answer parses to one detection",
+            full.Kind == AnswerKind.Detections && full.Detections.Count == 1
+            && full.Detections[0].Class == "person",
+            full.Detections.Count == 1 ? full.Detections[0].ToString() : $"{full.Detections.Count}");
+    }
+
+    private static void AHandshakeIsNotAFramesAnswer()
+    {
+        var hello = DetectorProtocol.Parse(
+            """{"ready":true,"model":"yolox-nano","classes":80,"input":[416,416]}""");
+
+        Check("the handshake is read as a handshake",
+            hello.Kind == AnswerKind.Ready
+            && hello.Ready?.Model == "yolox-nano"
+            && hello.Ready?.Classes == 80
+            && hello.Ready?.Width == 416 && hello.Ready?.Height == 416,
+            hello.Ready?.Describe());
+
+        // If this ever counted as a frame's answer, every box for the rest of the run would be
+        // attributed to the frame before the one it came from.
+        Check("and carries no detections, so it cannot be counted as a frame",
+            hello.Detections.Count == 0);
+
+        var quiet = DetectorProtocol.Parse("""{"ready":true}""");
+
+        Check("a detector that will not say what it is is still ready",
+            quiet.Kind == AnswerKind.Ready && quiet.Ready is not null,
+            quiet.Ready?.Describe());
+    }
+
+    private static void RubbishOnStdoutCostsAFrameAndNotTheTier()
+    {
+        foreach (var line in new[] { "Loading model...", "", "[1,2,3]", """{"oops":1}""" })
+        {
+            var answer = DetectorProtocol.Parse(line);
+
+            Check($"'{(line.Length == 0 ? "<blank>" : line)}' is skipped rather than fatal",
+                answer.Kind == AnswerKind.Unrecognised && answer.Complaint is not null,
+                answer.Complaint);
+        }
+
+        // A box with no label is not a detection of anything, and inventing a name for it would
+        // put an unfilterable class into a gate that has to decide what to do with it.
+        var unlabelled = DetectorProtocol.Parse("""{"d":[{"p":0.9,"x":0,"y":0,"w":1,"h":1}]}""");
+
+        Check("a box with no class is dropped, and the answer still counts as a frame",
+            unlabelled.Kind == AnswerKind.Detections && unlabelled.Detections.Count == 0);
+    }
+
+    /// <summary>
+    /// Fractions rather than pixels, for the reason MotionRegion is fractions: the input size is a
+    /// tuning parameter, and a box in 416x416 units means somewhere else the day it changes.
+    /// </summary>
+    private static void BoxesComeBackAsFractionsOfTheFrame()
+    {
+        var answer = DetectorProtocol.Parse(
+            """{"d":[{"c":"car","p":0.55,"x":0.25,"y":0.5,"w":0.125,"h":0.0625}]}""");
+
+        var box = answer.Detections.Single();
+
+        Check("a box round-trips as fractions",
+            Math.Abs(box.X - 0.25) < 1e-9 && Math.Abs(box.Y - 0.5) < 1e-9
+            && Math.Abs(box.W - 0.125) < 1e-9 && Math.Abs(box.H - 0.0625) < 1e-9,
+            $"{box.X},{box.Y} {box.W}x{box.H}");
+    }
+
+    /// <summary>
+    /// The safe reading of "nobody filled the list in". A gate that suppressed everything because
+    /// a field was blank would fail towards recording less, which is the one direction this tier
+    /// must never fail in.
+    /// </summary>
+    private static void AnEmptyClassListMeansAnythingCounts()
+    {
+        var any = Ai();
+
+        Check("with no classes named, anything the model reports is a subject",
+            any.Wanted("person") && any.Wanted("umbrella") && any.Wanted("aeroplane"));
+
+        var window = new SubjectWindow(any);
+        window.Record(Saw(T0, new Detection("umbrella", 0.8, 0, 0, 1, 1)));
+
+        Check("and it opens the gate",
+            window.Judge(T0).Verdict == GateVerdict.Subject,
+            window.Judge(T0).Reason);
+    }
+
+    private static void ClassesMatchTheModelsSpellingNotOurs()
+    {
+        var wanted = Ai("person", " Car ");
+
+        Check("matched case-insensitively and trimmed",
+            wanted.Wanted("PERSON") && wanted.Wanted("car"));
+
+        // The failure this guards is a gate that silently passes nothing: 'person' against a model
+        // whose label is 'people' looks configured and detects no one.
+        Check("and a label the model does not use is not a subject",
+            !wanted.Wanted("people") && !wanted.Wanted("truck"));
+    }
+
+    private static void SomethingBelowTheConfidenceFloorIsNotASubject()
+    {
+        var window = new SubjectWindow(Ai("person"));
+        window.Record(Saw(T0, new Detection("person", 0.2, 0, 0, 1, 1)));
+
+        Check("a detection under the confidence floor does not open the gate",
+            window.Judge(T0).Verdict == GateVerdict.NothingWanted,
+            window.Judge(T0).Reason);
+
+        // But it was still an answer - the detector is plainly alive, which is what separates
+        // this from the Unknown verdict.
+        Check("though it still counts as the detector having answered",
+            window.Answers == 1 && window.Subjects == 0);
+    }
+
+    private static void ASubjectInsideTheWindowOpensTheGate()
+    {
+        var window = new SubjectWindow(Ai("person"));
+        window.Record(Saw(T0, new Detection("person", 0.91, 0, 0, 1, 1)));
+        window.Record(Saw(T0.AddSeconds(1)));   // nothing this frame, detector still answering
+
+        var verdict = window.Judge(T0.AddSeconds(2.5));
+
+        Check("a subject 2.5s ago still opens a 3s window",
+            verdict.Verdict == GateVerdict.Subject, verdict.Reason);
+    }
+
+    private static void ASubjectOlderThanTheWindowDoesNot()
+    {
+        var window = new SubjectWindow(Ai("person"));
+        window.Record(Saw(T0, new Detection("person", 0.91, 0, 0, 1, 1)));
+        window.Record(Saw(T0.AddSeconds(4)));
+
+        var verdict = window.Judge(T0.AddSeconds(4));
+
+        Check("a subject 4s ago does not open a 3s window",
+            verdict.Verdict == GateVerdict.NothingWanted, verdict.Reason);
+    }
+
+    /// <summary>
+    /// The property the whole tier rests on. A dead helper process must not become a site that
+    /// silently stopped recording - the same shape as a boot entry that looked identical to no
+    /// install, and as four cameras that streamed perfectly and recorded nothing for weeks.
+    /// </summary>
+    private static void ADetectorThatHasNotAnsweredYetSuppressesNothing()
+    {
+        var verdict = new SubjectWindow(Ai("person")).Judge(T0);
+
+        Check("before the detector has said anything, the gate is open",
+            verdict.Verdict == GateVerdict.Unknown && verdict.Record, verdict.Reason);
+    }
+
+    private static void ADetectorThatStoppedAnsweringSuppressesNothing()
+    {
+        var window = new SubjectWindow(Ai("person"));
+        window.Record(Saw(T0));
+
+        var soon = window.Judge(T0.AddSeconds(5));
+        var later = window.Judge(T0.AddSeconds(30));
+
+        Check("a detector answering 5s ago is still trusted, and it saw nothing",
+            soon.Verdict == GateVerdict.NothingWanted && !soon.Record, soon.Reason);
+
+        Check("one that went quiet 30s ago is not trusted, so the gate opens",
+            later.Verdict == GateVerdict.Unknown && later.Record, later.Reason);
+    }
+
+    /// <summary>
+    /// The two states a naive implementation collapses into one, with opposite consequences:
+    /// "it looked and there was nobody there" suppresses, "it never looked" must not.
+    /// </summary>
+    private static void SeeingNothingAndSayingNothingAreOppositeVerdicts()
+    {
+        var looked = new SubjectWindow(Ai("person"));
+        looked.Record(Saw(T0));
+
+        var silent = new SubjectWindow(Ai("person"));
+
+        Check("saw nothing -> do not record",
+            !looked.Judge(T0).Record && looked.Judge(T0).Verdict == GateVerdict.NothingWanted);
+
+        Check("said nothing -> record anyway",
+            silent.Judge(T0).Record && silent.Judge(T0).Verdict == GateVerdict.Unknown);
+    }
+
+    /// <summary>
+    /// A camera left on 'gate' after the detector was removed reads as filtering and is not.
+    /// Neither of the two obvious answers is safe - "still gating" stops it recording, "gating is
+    /// working" is a lie - so the honest third answer is that the tier is not on at all.
+    /// </summary>
+    private static void WithNoDetectorConfiguredEveryCameraIsOff()
+    {
+        var cam = new CameraConfig { Id = "cam-1", Host = "10.0.0.1", Tuning = new() { AiMode = "gate" } };
+
+        var without = new CamWatchConfig { Cameras = [cam] };
+        var with = new CamWatchConfig { Cameras = [cam], Ai = new AiOptions { Command = "detector" } };
+
+        Check("no detector configured means the tier is off however the camera is set",
+            without.AiModeFor(cam) == CamWatchConfig.AiMode.Off, without.AiModeFor(cam));
+
+        Check("and it comes back on when one is",
+            with.AiModeFor(cam) == CamWatchConfig.AiMode.Gate, with.AiModeFor(cam));
+
+        var typo = new CameraConfig { Id = "cam-2", Host = "10.0.0.2", Tuning = new() { AiMode = "gated" } };
+        var mistyped = new CamWatchConfig { Cameras = [typo], Ai = new AiOptions { Command = "detector" } };
+
+        Check("a mode nothing recognises resolves to off",
+            mistyped.AiModeFor(typo) == CamWatchConfig.AiMode.Off);
+
+        Check("and says so rather than doing it silently",
+            mistyped.AiProblems().Any(p => p.Contains("gated")),
+            mistyped.AiProblems().FirstOrDefault());
+    }
+
+    /// <summary>
+    /// Validate is a refusal - 'run' exits 2 on anything it returns - so none of this tier's own
+    /// misconfiguration may reach it. An optional classifier that could stop the property being
+    /// recorded would be the failure it exists to prevent, built into the front door.
+    /// </summary>
+    private static void NothingAboutTheObjectTierCanStopTheRecorderStarting()
+    {
+        var broken = new CamWatchConfig
+        {
+            Cameras =
+            [
+                new CameraConfig
+                {
+                    Id = "cam-1", Host = "10.0.0.1",
+                    Record = new ProfileRef { Uri = "rtsp://10.0.0.1/main" },
+                    Tuning = new() { AiMode = "gated" }
+                }
+            ],
+            Ai = new AiOptions { Command = "detector", Width = 2, Height = 2, Confidence = 7, Fps = 900 }
+        };
+
+        Check("a thoroughly broken object tier is no reason to refuse to record",
+            broken.Validate().Count == 0,
+            string.Join("; ", broken.Validate()));
+
+        Check("and every one of its problems is still reported",
+            broken.AiProblems().Count >= 4, $"{broken.AiProblems().Count} reported");
     }
 
     private static void Check(string label, bool ok, string? detail = null)

@@ -207,12 +207,30 @@ public sealed record RecordingOverrides
     /// </summary>
     public MotionRegion[]? MotionIgnore { get; init; }
 
+    /// <summary>
+    /// What the outside classifier does on this camera: <c>off</c>, <c>observe</c> or <c>gate</c>.
+    /// Null is off.
+    ///
+    /// <para><b>Per camera and with no site default</b>, like the detection zone and like audio,
+    /// and for a reason of its own: <c>gate</c> is the only setting anywhere in CamWatch that can
+    /// cause a clip <i>not</i> to be recorded. A site-wide default would be a way to stop fourteen
+    /// cameras recording with one edit, on the strength of a classifier that had been watched on
+    /// none of them.</para>
+    ///
+    /// <para><c>observe</c> is where a camera starts: the detector runs, what it saw is written
+    /// into the clip's sidecar, and no decision changes. That is <see cref="TriggerAudit"/>'s rule
+    /// one layer up - a detector this fleet has not watched is a detector this fleet has no reason
+    /// to believe - with the difference that nothing is ever promoted automatically. The audit
+    /// promotes because the failure it corrects is recording nothing; a gate fails the other way.</para>
+    /// </summary>
+    public string? AiMode { get; init; }
+
     [JsonIgnore]
     public bool IsEmpty =>
         PreRollSeconds is null && PostRollSeconds is null &&
         MergeWindowSeconds is null && MaxClipMinutes is null &&
         Continuous is null && SegmentMinutes is null && RecordAudio is null &&
-        MotionMode is null && MotionThreshold is null &&
+        MotionMode is null && MotionThreshold is null && AiMode is null &&
         (MotionIgnore is null || MotionIgnore.Length == 0);
 }
 
@@ -341,6 +359,17 @@ public sealed record CamWatchConfig
     public RecordingOverrides Defaults { get; init; } = RecordingDefaults.Block;
 
     /// <summary>
+    /// The outside classifier, if this site has one. <b>Null on every fresh install</b>, and
+    /// nothing about the recorder changes while it stays null.
+    ///
+    /// <para>Site-wide rather than per camera because it is a fact about the machine - which
+    /// program to run and what its input size is - and not about a view. What each camera does
+    /// with it is <see cref="RecordingOverrides.AiMode"/>, which <i>is</i> per camera and has no
+    /// site default at all.</para>
+    /// </summary>
+    public AiOptions? Ai { get; init; }
+
+    /// <summary>
     /// The fleet, <b>in the order it should be shown in</b>.
     ///
     /// <para>There is deliberately no separate position field. The list already had an order -
@@ -459,6 +488,82 @@ public sealed record CamWatchConfig
 
     public string MotionModeFor(CameraConfig cam) =>
         (cam.Tuning?.MotionMode ?? Defaults.MotionMode ?? RecordingDefaults.MotionMode).ToLowerInvariant();
+
+    /// <summary>The three modes the object tier can be in on one camera. See <see cref="AiMode"/>.</summary>
+    public static class AiMode
+    {
+        public const string Off = "off";
+        public const string Observe = "observe";
+        public const string Gate = "gate";
+
+        public static readonly string[] All = [Off, Observe, Gate];
+
+        public static bool Known(string mode) => All.Contains(mode, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// What the object tier does on this camera, resolved.
+    ///
+    /// <para>Answers <c>off</c> when there is no detector configured, whatever the camera says.
+    /// That is not tidying: a camera left on <c>gate</c> after somebody removed the detector would
+    /// otherwise be a camera whose mode field says its clips are being filtered when nothing is
+    /// filtering them - and the reverse mistake, treating a missing detector as a closed gate,
+    /// would stop it recording. Both readings are wrong in a way nobody would see; not being on
+    /// at all is the honest third answer.</para>
+    ///
+    /// <para>Deliberately no site default, unlike every other recording setting - see
+    /// <see cref="RecordingOverrides.AiMode"/>.</para>
+    /// </summary>
+    public string AiModeFor(CameraConfig cam)
+    {
+        if (Ai is not { Configured: true }) return AiMode.Off;
+
+        var mode = (cam.Tuning?.AiMode ?? AiMode.Off).ToLowerInvariant();
+        return AiMode.Known(mode) ? mode : AiMode.Off;
+    }
+
+    /// <summary>Cameras this tier is switched on for, in the running order.</summary>
+    public IEnumerable<CameraConfig> AiCameras() =>
+        Cameras.Where(c => AiModeFor(c) != AiMode.Off);
+
+    /// <summary>
+    /// What is wrong with the object tier's configuration - reported, and deliberately
+    /// <b>separate from <see cref="Validate"/></b>.
+    ///
+    /// <para>Validate is a refusal: <c>run</c> exits 2 on anything it returns. Nothing about an
+    /// optional classifier may stop this site recording, so none of these live there. A camera
+    /// left on <c>gate</c> after somebody removed the detector must not be the reason the property
+    /// goes unrecorded overnight - that is the exact failure this tier is shaped to avoid, and
+    /// putting its own misconfiguration on the refusal path would be building it into the front
+    /// door.</para>
+    ///
+    /// <para>So they are said by <c>config ai</c>, by <c>config check</c> and by the settings
+    /// panel, at the moment somebody is looking at the thing they refer to.</para>
+    /// </summary>
+    public List<string> AiProblems()
+    {
+        var problems = new List<string>();
+
+        problems.AddRange(Ai?.Problems() ?? []);
+
+        foreach (var cam in Cameras)
+        {
+            if (cam.Tuning?.AiMode is not { Length: > 0 } mode) continue;
+
+            // A mode nothing recognises resolves to off, which is the safe direction and also a
+            // silent one: 'gate' spelled 'gated' reads on the page as filtering and does nothing.
+            if (!AiMode.Known(mode))
+                problems.Add($"camera '{cam.Id}' has aiMode '{mode}', which is not one of " +
+                             $"{string.Join(", ", AiMode.All)} - it is being treated as off");
+
+            else if (Ai is not { Configured: true } &&
+                     !string.Equals(mode, AiMode.Off, StringComparison.OrdinalIgnoreCase))
+                problems.Add($"camera '{cam.Id}' is set to '{mode}' but no detector is configured, so the " +
+                             "object tier is off. Point one at it with 'config ai --detector <command>'");
+        }
+
+        return problems;
+    }
 
     /// <summary>
     /// Resolves where this camera's motion triggers come from. <c>auto</c> is answered from
@@ -640,6 +745,7 @@ public sealed record CamWatchConfig
                 foreach (var r in ignore.Where(r => r.Width <= 0 || r.Height <= 0))
                     problems.Add($"camera '{cam.Id}' has a motion zone region with no area ({r.Format()})");
             }
+
         }
 
         if (Storage.RetentionDays <= 0) problems.Add("storage.retentionDays must be at least 1");
