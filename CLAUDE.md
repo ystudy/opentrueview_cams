@@ -73,6 +73,14 @@ The first two look identical on disk and could not be more different.
   20:48, twelve minutes after the edit, so the running process has read it. **The recorder is
   pid 4680 as of the end of that session**, started from the site's own interface rather than
   from a terminal, which means it survives the window it was started from.
+  **It has since held under the site's own use, which is the real verification**: naming the
+  remaining nine cameras saved nine cards through the settings page, and not one of them re-pinned
+  `continuous`. The old tick-box would have pinned every one. Their browser had picked up the new
+  three-state select, which is what `no-cache, must-revalidate` on the static files is for.
+  **Thirteen of fourteen now carry an explicit `recordAudio: false`** from those same saves - that
+  is correct rather than a repeat of the same fault: audio inherits from nothing by design, so an
+  explicit false is the only thing it can mean, and it is the one setting where "somebody decided"
+  is worth recording in the file.
 - **Two detection zones are live, applied 2026-08-21 at the site's instruction** and backed up
   first as `camwatch.json.backup-20260821-151356`. `cam-25` ignores the palm in its bottom-right
   corner (14% of the frame); `cam-20` ignores the band across the top that is the public road
@@ -89,10 +97,20 @@ The first two look identical on disk and could not be more different.
 - **The site has an administrator now**, created 2026-08-21 at 16:02 through the first-run form.
   This file said for weeks that no accounts existed and that the first one was the site's to
   choose; it was chosen. `users` lists it.
-- **The site has started naming the cameras**, which this file has been saying since the survey is
-  unavoidable human work that nothing can import. **Five of fourteen are done**: `cam-17` OFFICE 1,
-  `cam-21` PARKING 1, `cam-22` GARAGE 2, `cam-23` PARKING 2, `cam-24` DRIVE ENTRY. The other nine
-  are still on ONVIF model strings, four of which are the same string.
+- **The fleet is named. All fourteen**, finished by the site on the evening of 2026-08-21 through
+  the settings page - this file has said since the survey that it is unavoidable human work that
+  nothing can import, and it is now done:
+
+  ```
+  cam-17 OFFICE 1      cam-24 DRIVE ENTRY   cam-30 BACK OFFICE    cam-25 SIDE PARKING
+  cam-21 PARKING 1     cam-26 FRONT ENTRY   cam-45 DATA ROOM      cam-31 GARAGE BAY 2
+  cam-22 GARAGE 2      cam-27 OFFICE 2      cam-20 GARAGE DOOR 1  cam-32 GARAGE BAY 1
+  cam-23 PARKING 2     cam-29 BACK ENTRY
+  ```
+
+  **Use these names when talking to the site about a camera**, not `cam-29` and certainly not the
+  ONVIF model string - four cameras shared one of those, which is the whole reason this mattered.
+  The ids are still what the CLI and the footage tree use.
 - **The running order was changed by the site too**, on the settings page: the four Reolinks are
   now last, positions 11-14. The wall, the archive, the review picker, the health page and
   `config list` all follow it, because they all read the one list.
@@ -3044,10 +3062,10 @@ will bite:
 4. **`.28` exists in its config but is disabled**, which is why the network scan never found
    it. There is a fifteenth camera position, not fourteen.
 
-**~~No friendly camera names exist anywhere yet.~~ Five of fourteen now do**, named by the site
-through the settings page on 2026-08-21: `cam-17` **OFFICE 1**, `cam-21` **PARKING 1**, `cam-22`
-**GARAGE 2**, `cam-23` **PARKING 2**, `cam-24` **DRIVE ENTRY**. The reasoning below stands for the
-other nine.
+**~~No friendly camera names exist anywhere yet.~~ All fourteen now do**, named by the site
+through the settings page on 2026-08-21 - see the list at the top of this file. The reasoning
+below is why it had to be a person doing it, and it is kept because it explains why the ONVIF
+model string is not a name.
 
 Blue Iris still calls them `My Camera 1`-`My Camera 15`, i.e. the factory defaults, and CamWatch
 derives an unnamed camera's name from the ONVIF model string (`General VD-2T81-AS`) - four of
