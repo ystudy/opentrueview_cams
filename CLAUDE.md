@@ -1,6 +1,7 @@
-# CamWatch
+# Open True View
 
-Self-hosted NVR and web viewer for the property-management cameras. Started 2026-08-18.
+Self-hosted NVR and web viewer for the property-management cameras. Started 2026-08-18 as
+**CamWatch**, renamed 2026-08-22. Information site: **opentrueview.com** (not stood up yet).
 
 Two deliverables:
 
@@ -9,6 +10,130 @@ Two deliverables:
    watched and thrown away; keeping it is a per-camera switch that is off by default.
 2. **Web viewer** — ASP.NET Core. Live wall of all cameras on substreams, click-to-expand
    to main stream, plus a browsable clip archive.
+
+## STOP: the code is Open True View and this site's installation is still CamWatch
+
+**Renamed 2026-08-22 at the site's instruction. The repository is done and committed; the running
+installation is not, and until somebody runs one script the two disagree about where everything
+lives.** Kept above the outage below because a fresh session that starts a renamed build against
+this host will get the quietest failure this project has.
+
+### What a fresh session must not do
+
+**Do not start a build from this repository against the live site expecting it to work.** A
+renamed build resolves `C:\ProgramData\OpenTrueView\opentrueview.json`, finds nothing, concludes
+the site is new, and offers to create a first administrator on a site that already has one. The
+live install is still:
+
+```
+  C:\Program Files\CamWatch      the two running processes, an older build
+  C:\ProgramData\CamWatch        camwatch.json, users.json, web-cert.pfx, events.jsonl
+  V:\CamWatch                    the footage, ~99 GB
+  "CamWatch recorder"            scheduled task, SYSTEM, start-up trigger
+  "CamWatch web"                 scheduled task, SYSTEM, start-up trigger
+```
+
+### The migration is one script, and it is a dry run until told otherwise
+
+```
+  (elevated)
+  dotnet publish OpenTrueView.Probe -c Release -o <staging>
+  dotnet publish OpenTrueView.Web   -c Release -o <staging>
+  deploy\migrate-to-opentrueview.ps1 -Staging <staging>            # preview
+  deploy\migrate-to-opentrueview.ps1 -Staging <staging> -Apply     # act
+```
+
+It is one ordered script rather than steps in a document because **the ordering is the whole
+difficulty**: the config, the footage, the binaries and the two boot entries all name each other,
+and a site left half-moved records nothing while looking installed. Five things in it are
+deliberate:
+
+- **Everything checkable is checked before the recorder stops**, so a site that cannot be migrated
+  never stops recording in order to find that out.
+- **The recorder is stopped with a stop file, never killed.** A clip can be ten minutes long and
+  its sidecar — which records where the trigger fell inside the file — is written when the clip
+  closes. A hard stop during the last install move left seven clips with no index entry.
+- **It copies a staged build that has already been self-tested** rather than publishing inside the
+  elevated step. Same reasoning as the move to Program Files: the one step that cannot easily be
+  undone should not also be the step that introduces a fresh build nobody has looked at.
+- **The footage move is a same-volume rename**, so ~99 GB moves as a metadata operation and every
+  clip id, sidecar, thumbnail and legal-hold marker moves intact. Clip ids are relative to the
+  root, so none of them change. The script refuses if the two paths are on different volumes.
+- **It verifies with `Detecting`, not `Watching`.** Armed is not detecting — see the outage below.
+
+**It also deploys the pending build.** The processes running now predate the FFmpeg fix, which is
+why the live heartbeat carries no `Detecting` field. Migrating finally lands that work, so
+afterwards the heartbeat, the wall's fourth state and the amber menu-bar light all become live.
+Checked before writing this: FFmpeg **is** resolvable for a service on this host, and
+`config check` from the renamed build reports **14/14 cameras reachable and consistent**.
+
+### The one string in this codebase that must never be renamed
+
+**`Secret.DpapiEntropy` says `CamWatch/camera-credential/v1` and must keep saying it. It is not a
+name, it is key material.**
+
+DPAPI's optional entropy is mixed into the encryption key, so every camera password ever stored by
+any installed site was sealed with that exact string. The rename sweep rewrote it, and the
+consequence would have been permanent: ten credentials that no longer open, with no way back short
+of somebody retyping every one.
+
+What it would have looked like is the reason it is at the top of this file. The recorder starts,
+skips all fourteen cameras for *"password unreadable"*, prints *"Nothing left to record"* into a
+scheduled task's standard error, exits 1, and writes no heartbeat. Task Scheduler calls the entry
+healthy. The light in the menu bar is grey, which is what a site that chose not to record looks
+like. **An install indistinguishable from no install** — the third time this project has met that
+exact shape, after the boot entry and the six blind cameras.
+
+It was caught by running `config check` against a *copy of the live config* rather than against a
+fixture, which is the only thing that could have caught it:
+
+```
+  before    password  FAIL  could not decrypt (The data is invalid.)   x10
+  after     password  ok    (DPAPI, this machine)                      x10
+            password  ok    (empty, stored in the clear)               x4
+```
+
+**The round-trip test could not see it, and that is the lesson worth carrying.** It encrypts and
+decrypts with whatever the current value is, so it passes just as happily with the wrong one. *A
+property that is only true against data written by an earlier build is invisible to any test that
+writes its own fixture.* So check 567 is a **literal pin** rather than a behaviour — a tripwire
+against a class of edit, not a test of logic — and re-running the sweep makes it fail.
+
+Four lines below it in `Secret.cs`, the description passed to `CryptProtectData` is the exact
+opposite: stored beside the blob, never mixed into the key, free to move with the name. **Two
+literals, four lines apart, and only one of them may ever change.** Both now say so.
+
+### What else was audited for the same shape, and what it found
+
+One instance means the sweep was capable of it, so everything a rename could have quietly turned
+into key material or a persisted identifier was checked rather than assumed:
+
+| | |
+|---|---|
+| `Secret` DPAPI entropy | **key material** — reverted, and pinned by the self-test |
+| the `CryptProtectData` description | informational only — renamed, harmless |
+| the certificate subject (`O=`) | **safe**: `Ensure` remakes on expiry, renewal or a missing SAN and **never compares the subject**, so the live fingerprint survives the migration. It is `6F:9C:96:77:…:59:2E` before and must be after |
+| the auth cookie name | `camwatch` → `opentrueview`, so the one account signs out once. Correct for a rename, and recoverable in a click |
+| PBKDF2 | per-user random salt, no literal involved |
+| clip ids, holds, sidecars | relative to the footage root, so a root rename moves them intact |
+
+### How the name is spelled, and why it is two ways
+
+| | | |
+|---|---|---|
+| **Open True View** | the name, presented to a person | page titles, the nav mark, the sign-in eyebrow, the CLI banner, UI prose |
+| **OpenTrueView** | the name as a token | namespaces, `OpenTrueView.Probe.exe`, `opentrueview.json`, `OPENTRUEVIEW_CONFIG`, the `otv-` CSS prefix |
+
+That line is why *"OpenTrueView.Web refuses to start"* still reads correctly: it names a program,
+and sits beside a filename spelled the same way.
+
+**The rename was verified by conservation rather than by eye**, which is the only honest way to
+check something this wide — every token counted before and after, old count to zero and new count
+identical. It found the one spelling that matched none of the obvious patterns:
+**`camWatchShareOfHost`**, mixed case, the wire name of a field `Program.cs` writes and
+`machine.html` reads. A case-sensitive sweep left it untouched on *both* sides, which is why it
+kept working and why nothing would have complained. Both ends moved together; had one moved alone
+the machine panel would have read `undefined%` and still rendered.
 
 ## The six-camera outage of 2026-08-22, fixed the same day — and what it cost to make it sayable
 
@@ -79,7 +204,7 @@ then read it back and check nothing was lost, duplicated, or expanded.
 processes came up — the documented start-up burst before the audit stands the observers down —
 and **`cam-25` cut a clip 55 seconds after the restart**, its first since 08:16.
 
-### Then the real defect, which was that CamWatch depended silently on something it cannot run without
+### Then the real defect, which was that OpenTrueView depended silently on something it cannot run without
 
 `Ffmpeg.cs` is the answer, and **the subtlety in it is the whole point rather than a detail.**
 
@@ -158,11 +283,11 @@ no pixel-only camera is *not* refused an install over it, and that a machine `PA
 read settles nothing. A test that only asserted the happy path would have re-created the blind spot.
 
 **Nothing on the live installation was changed except the machine `PATH` and the two restarts.**
-`camwatch.json` is untouched, every verification ran against a scratch config with its own footage
+`opentrueview.json` is untouched, every verification ran against a scratch config with its own footage
 root, and the only footage this session wrote is one `cam-26` clip in the scratchpad.
 
 **What is not yet done: the running processes are still the old build.** The fix to the outage was
-environmental and needed no new code, so `C:\Program Files\CamWatch` still holds the binaries from
+environmental and needed no new code, so `C:\Program Files\OpenTrueView` still holds the binaries from
 before this work — which means the live heartbeat does not yet carry `Detecting`, and the pages
 correctly show nothing new. Deploying needs an elevated console with both processes stopped, per
 "Where it is installed".
@@ -189,7 +314,7 @@ The reasoning the site gave is sound and worth carrying: substream footage is 35
 these cameras, which is not something anybody identifies a person from, so it is insurance rather
 than evidence. **What it costs is real and is not hypothetical on this fleet**: the clips are only
 ever what a detector decided was worth keeping, and `cam-26` fires 35 clips an hour on changes
-CamWatch's own detector scores **0.00%** on - the two instruments genuinely see different things,
+OpenTrueView's own detector scores **0.00%** on - the two instruments genuinely see different things,
 and the net is what used to cover the gap. That is why it is a switch rather than a deletion.
 
 **Watching and keeping used to be one flag**, which meant a site that did not want the footage
@@ -216,12 +341,12 @@ The first two look identical on disk and could not be more different.
 
 ### Where this site actually is, right now
 
-- **The config is on the real installation** at `C:\ProgramData\CamWatch\camwatch.json`, moved
+- **The config is on the real installation** at `C:\ProgramData\OpenTrueView\opentrueview.json`, moved
   there 2026-08-21 from the scratch copy everything had been verified against. Backed up first as
-  `camwatch.json.backup-20260821-110325`. It carries `cam-17` renamed to **OFFICE 1**, the
+  `opentrueview.json.backup-20260821-110325`. It carries `cam-17` renamed to **OFFICE 1**, the
   substream not kept anywhere, and `cam-17` pinned to `motionMode pixel`.
 - **The substream setting is now inherited on every camera**, cleared 2026-08-21 at the site's
-  instruction and backed up first as `camwatch.json.backup-20260821-203609`. Ten cameras had it
+  instruction and backed up first as `opentrueview.json.backup-20260821-203609`. Ten cameras had it
   *pinned* to false by a tick-box that could not express "inherit"; nothing about what is recorded
   changed - both values were `off` - but a future site-wide change to the safety net now reaches
   all fourteen instead of four. `motionMode pixel`, the two detection zones, `cam-32`'s pre-roll
@@ -248,7 +373,7 @@ The first two look identical on disk and could not be more different.
   ```
 
   `cam-25`'s is unchanged and is the one measured on 2026-08-21 (backed up then as
-  `camwatch.json.backup-20260821-151356`) - see "Detection zones". **The other two moved without
+  `opentrueview.json.backup-20260821-151356`) - see "Detection zones". **The other two moved without
   being written down**: `cam-20`'s band across the public road is **gone**, and `cam-45` has one
   that no session recorded. Neither was touched by this session; they are the site's own edits
   through the settings page, which is exactly what that page is for.
@@ -262,15 +387,15 @@ The first two look identical on disk and could not be more different.
   The lesson is the ordinary one for this file: *a fleet fact written down once is a fleet fact
   that drifts.* `config show <cam>` is the authority, not this paragraph.
 - **The recorder is RUNNING**, armed on all fourteen cameras, **and both it and the web app now
-  run from `C:\Program Files\CamWatch` rather than out of the repository's `bin\Debug`** - moved
+  run from `C:\Program Files\OpenTrueView` rather than out of the repository's `bin\Debug`** - moved
   2026-08-22 at the site's instruction, because a recorder running out of build output blocks
-  `dotnet build` on the solution. **The install is read-only to the account CamWatch runs as**,
+  `dotnet build` on the solution. **The install is read-only to the account OpenTrueView runs as**,
   which is the point of it being there; deploying to it needs an elevated console. See "Where it
   is installed".
 - **It comes back after a reboot, with nobody logged in - and this host was rebooted on
   2026-08-22 to prove it.** The **boot** entry is installed at the site's instruction: a scheduled
   task with a start-up trigger, principal `SYSTEM`, running
-  `C:\Program Files\CamWatch\CamWatch.Probe.exe run`. Next-step 8 is closed, on measurement rather
+  `C:\Program Files\OpenTrueView\OpenTrueView.Probe.exe run`. Next-step 8 is closed, on measurement rather
   than on argument - see "The reboot".
   **The camera passwords were re-scoped to `dpapi-machine` to make it possible**, which is a real
   widening - they now open for anything running on this host - and it is the trade the site chose
@@ -289,7 +414,7 @@ The first two look identical on disk and could not be more different.
 - **Start it detached or it dies with whatever started it.** Re-confirmed the hard way on
   2026-08-22: a recorder spawned by PowerShell's `Start-Process` shut itself down cleanly when
   that console went. The three ways that survive are the green light in the menu bar,
-  `/machine.html`, and `schtasks /run "CamWatch recorder"` - the last being how the running one
+  `/machine.html`, and `schtasks /run "OpenTrueView recorder"` - the last being how the running one
   was started, which is also the honest end-to-end test of the autostart entry.
 - **The site has an administrator now**, created 2026-08-21 at 16:02 through the first-run form.
   This file said for weeks that no accounts existed and that the first one was the site's to
@@ -313,7 +438,7 @@ The first two look identical on disk and could not be more different.
   `config list` all follow it, because they all read the one list.
 - **Audio is off on all fourteen cameras**, which is where it stays until somebody decides
   otherwise per camera.
-- **`V:\CamWatch` held 99 GB at 1,619 clips** when counted mid-session, and **1,966 clips by the
+- **`V:\OpenTrueView` held 99 GB at 1,619 clips** when counted mid-session, and **1,966 clips by the
   end** - 347 of them recorded by the site's own evening run, which is the first footage this
   archive has taken with detection zones in force. That count corrected a "93 GB across 3,651
   clips" which was already stale when written, because it counted every file as a clip.
@@ -334,14 +459,14 @@ what was wrong with them. What remains below is a decision the site owns, a job 
 the property, one long measurement, and the object tier - which was built on 2026-08-22 and now
 wants a model rather than code.
 
-### And the session after that built the last item on the list: CamWatch can use AI, and ships none
+### And the session after that built the last item on the list: OpenTrueView can use AI, and ships none
 
 **Five commits, 2026-08-22, and the next-step list now holds nothing that is code.** Item 5 - the
-ONNX tier, outstanding since the fleet survey - is built. Read "The object tier: CamWatch ships no
+ONNX tier, outstanding since the fleet survey - is built. Read "The object tier: OpenTrueView ships no
 AI, and can use one" for the whole of it; the four things a fresh session most needs are:
 
 - **Neither the model nor the inference runtime ships**, and that is the site's own instruction
-  rather than an omission: *separate from CamWatch, optional, not bundled*. The detector is a
+  rather than an omission: *separate from OpenTrueView, optional, not bundled*. The detector is a
   **subprocess with a line protocol**, exactly the arrangement FFmpeg has, which is also what keeps
   the zero-NuGet line - `Microsoft.ML.OnnxRuntime` would have been the first dependency and a
   hundred megabytes of inference binaries in every install that never uses one.
@@ -355,9 +480,9 @@ AI, and can use one" for the whole of it; the four things a fresh session most n
   gated camera at a detector that could not start: it recorded, said why at the moment, and said
   it again in the summary.
 - **A real model is installed and has been run** — Python 3.12.10, onnxruntime 1.19.2 and
-  `yolox_nano.onnx` at `C:\CamWatch-AI`, configured on the **live** config with **no camera
+  `yolox_nano.onnx` at `C:\OpenTrueView-AI`, configured on the **live** config with **no camera
   switched on**, so nothing about what this property records has changed. It cost **15% of one
-  core and 78 MB per camera**, about 19x the pixel differencer, and it found that CamWatch was
+  core and 78 MB per camera**, about 19x the pixel differencer, and it found that OpenTrueView was
   sending frames in the wrong shape — the stretch to a square model input was worth up to **2.8x**
   of a detection on the marginal scenes. Read "And then a real model was installed and run".
 
@@ -366,7 +491,7 @@ AI, and can use one" for the whole of it; the four things a fresh session most n
 that detects nothing. There is no Python here and deliberately never has to be, so the honest way
 to test the protocol end to end is to be the other end.
 
-**Nothing on the live installation was touched.** `camwatch.json` is untouched since 08:12, no
+**Nothing on the live installation was touched.** `opentrueview.json` is untouched since 08:12, no
 clip in `V:` carries a subject field, and the site's own recorder ran all fourteen cameras
 throughout - the same rule as the four sessions before it.
 
@@ -385,9 +510,9 @@ app both start at boot as SYSTEM, and that was verified by restarting the machin
 them come back 80 seconds before anybody logged in. Read "Coming back after a reboot" for the
 whole arc; the four things a fresh session most needs are:
 
-- **The install is `C:\Program Files\CamWatch`**, not the repository's `bin\Debug`. That move was
+- **The install is `C:\Program Files\OpenTrueView`**, not the repository's `bin\Debug`. That move was
   forced by a build failure that was never a compile error - the running recorder held
-  `CamWatch.Probe.dll` open in the output directory MSBuild was writing to. **Deploying now needs
+  `OpenTrueView.Probe.dll` open in the output directory MSBuild was writing to. **Deploying now needs
   an elevated console and both processes stopped**, and the second of those is not a bug: you
   cannot overwrite a running program.
 - **The camera passwords are `dpapi-machine` now** - ten of them; the four Reolinks came out
@@ -550,15 +675,15 @@ question for the overnight run.** See "Detection zones".
 **Asked for on 2026-08-21, built the same day, and it now runs and records there.** WSL was
 installed at the site's request, this host was rebooted for it, and **Ubuntu 26.04 came up mirrored
 onto the camera VLAN** — the VM's `eth0` is `192.168.20.19/24` rather than a NAT address, which is
-the difference between answering the question and answering something next to it. CamWatch lives at
-`/opt/camwatch` inside it, on ext4.
+the difference between answering the question and answering something next to it. OpenTrueView lives at
+`/opt/opentrueview` inside it, on ext4.
 
 | | |
 |---|---|
-| Self-test | **566 of 566** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **567 of 567** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
-| Recording | 7 minutes as the `camwatch` service user: rotation exact, pre-roll 10.7s, every file decoding |
-| `CamWatch.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
+| Recording | 7 minutes as the `opentrueview` service user: rotation exact, pre-roll 10.7s, every file decoding |
+| `OpenTrueView.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
 
 **The first self-test run there failed nine checks, from three real defects.** The sharpest by a
 distance: `WebCertificate` read its own subject alternative names off `X509Extension.Format()`,
@@ -586,7 +711,7 @@ measurement.
 - **Twelve of fourteen cameras have a burnt-in clock an hour behind** their own correct UTC. Only
   `cam-17` and `cam-31` read right. The review page and the clip player now say so against the
   footage itself.
-- **More than half this archive was cut by CamWatch's own detector, not by the cameras** — 859
+- **More than half this archive was cut by OpenTrueView's own detector, not by the cameras** — 859
   clips of 1,523. That is the trigger audit's promotion, measured for the first time.
 - **`cam-45` is recording its main stream continuously** — 7.5 clips an hour at a mean of eight
   minutes each, which is sixty minutes of footage per hour. It never showed in the storage split
@@ -628,12 +753,15 @@ reading before starting. The night of 2026-08-19/20 is thirteen commits and most
 findings rather than features: read them in order and the soak tells its own story. The
 twenty-six after it are the day that followed.
 
-**Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
+**Two projects, under git on `master`, local only with no remote.** `OpenTrueView.Probe` is the
 recorder and its CLI (**72 files, ~29,500 lines** — counted 2026-08-22; the "60 files, ~21,900"
-that stood here was two sessions stale). `CamWatch.Web` is **11 files, eight pages and four shared
+that stood here was two sessions stale). `OpenTrueView.Web` is **11 files, eight pages and four shared
 scripts, ~12,200 lines**. Plus [`deploy/systemd/`](deploy/systemd/README.md), four unit files and
 an install guide, and [`deploy/onnx/`](deploy/onnx/README.md), a reference detector and its guide —
-**neither of which has ever been executed here**, for the same reason in both cases.
+**neither of which has ever been executed here**, for the same reason in both cases. And
+[`deploy/migrate-to-opentrueview.ps1`](deploy/migrate-to-opentrueview.ps1), which moves an
+installed CamWatch site onto the new name — **dry-run previewed here and not yet applied**; see
+the STOP section at the top of this file.
 **Zero NuGet dependencies**, and worth keeping that way — the
 authentication, export, HTTPS, the whole Linux port and now the object tier all held that line,
 using `Rfc2898DeriveBytes`, ASP.NET's own cookie scheme, `CertificateRequest`,
@@ -649,7 +777,7 @@ correctly on screen.
 
 | | State |
 |---|---|
-| 14 cameras configured | `C:\ProgramData\CamWatch\camwatch.json` — **the real installation, as of 2026-08-21** |
+| 14 cameras configured | `C:\ProgramData\OpenTrueView\opentrueview.json` — **the real installation, as of 2026-08-21** |
 | Motion clips off the main stream | pre-roll / post-roll / merge, verified reaching ~11s before the trigger |
 | Substream | **watched for motion and not kept** — segments still work, and are off by default |
 | **Audio on the clips** | **pcm_mulaw, pcm_alaw and aac all verified against real cameras — off on every camera until opted in** |
@@ -659,11 +787,11 @@ correctly on screen.
 | **Bringing it back after a reboot** | **done and in force, both processes - start-up tasks running as SYSTEM, measured arming all fourteen cameras and serving the pages with nobody logged in** |
 | Pixel motion detection | verified producing real clips on `.20` and `.25` |
 | **Detection zones** | **parts of a picture left alone, drawn on the settings page - `motion --map` says where to put one** |
-| **Recognising what moved** | **an object detector as a subprocess, per camera, off by default - CamWatch ships no model and no runtime. `detect <camera>` watches it live with the scores it is filtering out, and every clip records what it saw** |
+| **Recognising what moved** | **an object detector as a subprocess, per camera, off by default - OpenTrueView ships no model and no runtime. `detect <camera>` watches it live with the scores it is filtering out, and every clip records what it saw** |
 | **How fast it looks** | **4 fps, as it always said. It had been 0.64 - see "Detection zones"** |
 | Trigger audit | `auto` measures whether a camera's own detector works instead of assuming it |
 | Two-clock retention | clips 30 days, continuous 14 days, verified |
-| Live wall | `dotnet run --project CamWatch.Web` → http://127.0.0.1:5087 |
+| Live wall | `dotnet run --project OpenTrueView.Web` → http://127.0.0.1:5087 |
 | **Live video on the wall** | **14 of 14 cameras, H.264 and H.265 alike, MSE over WebSocket - 9.1% of one core for the lot** |
 | Clip archive | `/clips.html` and `clips` on the CLI; index beside the footage, thumbnails at the trigger |
 | **Finding a clip** | **time-of-day filter that wraps midnight, a picture per camera to filter by, and in/out marks to export a piece rather than the whole thing** |
@@ -685,7 +813,7 @@ correctly on screen.
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **566 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **567 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -693,12 +821,12 @@ would drift, and the one in the UI would be the one people believed.
 
 **Fleet state right now:**
 
-- **Updated 2026-08-21: `V:\CamWatch` now holds 93 GB across 3,651 clips**, after two short
+- **Updated 2026-08-21: `V:\OpenTrueView` now holds 93 GB across 3,651 clips**, after two short
   recorder runs on the new motion-first model added a day folder and the substream stopped being
   written at all. **Seven clips have no sidecar**, from a hard kill during the config migration -
   they play and have lost their trigger position. The paragraph below is the soak-era description
   and its ratios no longer hold, because the continuous tier is no longer part of the bill.
-- Footage root is `V:\CamWatch`. It held **95.2 GB across 5,134 files** spanning two day folders,
+- Footage root is `V:\OpenTrueView`. It held **95.2 GB across 5,134 files** spanning two day folders,
   almost all of it from the twelve-hour soak — real recordings of a real property, and the raw
   material for tuning anything about detection. Clip sidecars (`*.mp4.json`) and thumbnails
   (`*.mp4.jpg`) sit beside their clips, so deleting a day folder takes all three. The file count
@@ -708,7 +836,7 @@ would drift, and the one in the UI would be the one people believed.
 - **`cam-25` is 24.6% of that**, on half the clips of the cameras below it — see next-step 2. It
   is the largest single lever on this site's storage and it is our own detector, not the camera's.
 - ~~**No accounts exist yet.**~~ **One does, created by the site 2026-08-21 at 16:02** through the
-  first-run form: `admin`, an administrator, in `C:\ProgramData\CamWatch\users.json`. The two
+  first-run form: `admin`, an administrator, in `C:\ProgramData\OpenTrueView\users.json`. The two
   bullets that stood here for weeks - that the account store did not exist, and that this was the
   one thing standing between the site and its own interface - are both closed. The web app will
   now start off loopback if somebody asks it to.
@@ -721,7 +849,7 @@ would drift, and the one in the UI would be the one people believed.
   this file, a column that is correct about what it measures ("last used the sign-in form") and
   wrong about the question anybody reads it for ("has this account ever been used"). **Read the
   event log, not that column**, until it is fixed.
-- **`C:\ProgramData\CamWatch\web-cert.pfx` exists** — made 2026-08-20 while verifying HTTPS, and
+- **`C:\ProgramData\OpenTrueView\web-cert.pfx` exists** — made 2026-08-20 while verifying HTTPS, and
   the right artefact to have. `cert` prints its fingerprint. **`events.jsonl` holds a handful of
   entries** — the `web-started` from that verification, and the account creation.
 - **`clocks.jsonl` and `decode.json` were both created 2026-08-21**, and both are measurements of
@@ -729,16 +857,16 @@ would drift, and the one in the UI would be the one people believed.
   as the health page is used; the second says `software` and is what review decodes with. Neither
   changes any behaviour that was not already the default — see "Camera time on the footage" and
   "Decoding for review, measured".
-- **`camwatch.json` was rewritten once on 2026-08-20**, by `config rescan all`, and the only
+- **`opentrueview.json` was rewritten once on 2026-08-20**, by `config rescan all`, and the only
   change is that every camera gained a `mac`. No profile, tuning or password moved — `rescan`
   reported *0 cameras changed* — and that is the one deliberate edit made to the live config all
   day. Everything else this day verified ran against a scratch copy. **Nothing on 2026-08-21
   touched it either**: every Linux verification ran against a scratch copy inside WSL, and the
-  Windows comparison recording wrote to a scratch root. `V:\CamWatch` is untouched by all of it.
+  Windows comparison recording wrote to a scratch root. `V:\OpenTrueView` is untouched by all of it.
 - **This host has been rebooted twice**: 2026-08-21 to bring up `VirtualMachinePlatform` for WSL,
   and **2026-08-22 to prove the start-up entries fire** - see "The reboot". **Blue Iris restarts
   itself** both times, its service being `Automatic`, and it is down for the boot window along
-  with everything else. Nothing of CamWatch's was running for the first one; for the second, both
+  with everything else. Nothing of OpenTrueView's was running for the first one; for the second, both
   processes came back by themselves 80 seconds before anybody logged in.
 - **Post-roll is 10s as of 2026-08-20**, down from 30, which puts the shortest possible clip at
   40s (pre 10 + post 10 + merge 20). That is the first of several levers against the measured
@@ -756,7 +884,7 @@ would drift, and the one in the UI would be the one people believed.
   The recorder supplies a clock for them and warns, so the footage is usable and slightly jittery;
   they want power-cycling. This is a fleet fact, not a code state — check it with
   `stream <camera> 20` before assuming either way.
-- **All fourteen cameras now carry a MAC address** in `camwatch.json`, read 2026-08-20. The four
+- **All fourteen cameras now carry a MAC address** in `opentrueview.json`, read 2026-08-20. The four
   Reolinks share the `EC:71:DB` OUI and `.29`/`.30` differ in one byte, which is the first
   machine-readable confirmation of a vendor grouping this file had only ever asserted from model
   strings - four of which are the same string.
@@ -847,9 +975,9 @@ struck through so a fresh session does not re-raise them:**
    ranking a passing car above a becalmed palm; see "The map pointed at the car park".
 
    The other two, and there is now a choice about how. `.26` fires its own detector on
-   changes CamWatch's cannot see at all - 35 clips an hour of nothing - so its sensitivity wants
+   changes OpenTrueView's cannot see at all - 35 clips an hour of nothing - so its sensitivity wants
    lowering in its own web UI. `.23` is watching a parking-deck light dim every 231 seconds, and
-   as of 2026-08-20 **CamWatch's own detector ignores that light and still sees everything else**:
+   as of 2026-08-20 **OpenTrueView's own detector ignores that light and still sees everything else**:
    scored over its own footage, pixel detection triggers on 41-79% of its daytime clips and on
    0 or 1 frames of its night ones. So `config set cam-23 motionMode pixel` is now an alternative
    to a detection zone, priced from measurement - see "Telling a lamp from a person". Between them
@@ -902,7 +1030,7 @@ struck through so a fresh session does not re-raise them:**
 4. **~~Run it on Linux.~~ Done 2026-08-21, including a recording run.** WSL 2.7.12, Ubuntu 26.04,
    mirrored onto `192.168.20.0/24`. **465 of 465** on both platforms, `config check` against the
    fleet, seven minutes of real recording as the service user with exact segment rotation and
-   every file decoding, and `CamWatch.Web` serving from an arbitrary working directory. Nine
+   every file decoding, and `OpenTrueView.Web` serving from an arbitrary working directory. Nine
    failures on the first self-test run found three real defects — see "What running it found"; the
    certificate one was regenerating its own fingerprint on every start-up.
 
@@ -921,13 +1049,13 @@ struck through so a fresh session does not re-raise them:**
    from outside — a model file — which is worth agreeing before starting rather than during.
 
    **~~Designed and being built 2026-08-22~~ Built 2026-08-22, and the backlog now holds nothing
-   that is code — see "The object tier: CamWatch ships no AI, and can use one".** The thing that
+   that is code — see "The object tier: OpenTrueView ships no AI, and can use one".** The thing that
    needed agreeing was agreed and it settled the whole shape: the site's instruction was
-   *separate from CamWatch, optional, not bundled*, so **neither the model nor the runtime
+   *separate from OpenTrueView, optional, not bundled*, so **neither the model nor the runtime
    ships**. The detector is a subprocess with a line protocol, the way FFmpeg is a subprocess,
    which also keeps the zero-NuGet line — `Microsoft.ML.OnnxRuntime` would have been the first
    dependency and a hundred megabytes of inference binaries in every install that never uses one.
-   What CamWatch ships is the protocol, a reference script, and a settings panel whose job is to
+   What OpenTrueView ships is the protocol, a reference script, and a settings panel whose job is to
    make a non-bundled model something a site can actually get working.
 
    **What is left is not code**, and it is three things: **a model**, which is the site's to
@@ -943,7 +1071,7 @@ struck through so a fresh session does not re-raise them:**
 
    ```
    users add <name> admin                         create the first administrator
-   CamWatch.Web.exe --urls https://0.0.0.0:5443   then check the fingerprint with:  cert
+   OpenTrueView.Web.exe --urls https://0.0.0.0:5443   then check the fingerprint with:  cert
    ```
 
    `/machine.html` answers every question that stands in front of that decision, and its
@@ -1094,36 +1222,36 @@ was still the right call.
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
 site gave them. That list is the product; the six items above are the next moves.
 
-**How to run it, and where the evidence is.** For development, `dotnet run --project CamWatch.Web`
-then http://127.0.0.1:5087, and `dotnet run --project CamWatch.Probe -- run` for the recorder. Add
+**How to run it, and where the evidence is.** For development, `dotnet run --project OpenTrueView.Web`
+then http://127.0.0.1:5087, and `dotnet run --project OpenTrueView.Probe -- run` for the recorder. Add
 `--urls https://127.0.0.1:5443` to serve it over TLS — the certificate makes itself, and `cert`
 prints the fingerprint to check it against.
 
-**But this site's own two processes are the published install at `C:\Program Files\CamWatch`**,
+**But this site's own two processes are the published install at `C:\Program Files\OpenTrueView`**,
 since 2026-08-22, and they should be started from there rather than with `dotnet run` — which
 rebuilds on every invocation and only resolves from the repository root. Deploying a change to
 them needs **an elevated console**, which is the price of the install being somewhere this
 account cannot write:
 
 ```
-dotnet publish CamWatch.Probe -c Release -o "C:\Program Files\CamWatch"
-dotnet publish CamWatch.Web   -c Release -o "C:\Program Files\CamWatch"
+dotnet publish OpenTrueView.Probe -c Release -o "C:\Program Files\OpenTrueView"
+dotnet publish OpenTrueView.Web   -c Release -o "C:\Program Files\OpenTrueView"
 ```
 
 with **both stopped first** — a running program's DLLs cannot be overwritten, and the publish
 fails with the same MSB3021 an ordinary build used to. Stop the recorder with the panel or a
 `recorder.stop` file, never a kill. Start it again with the light in the menu bar, `/machine.html`,
-or `schtasks /run "CamWatch recorder"`; **starting it from a terminal or from PowerShell's
+or `schtasks /run "OpenTrueView recorder"`; **starting it from a terminal or from PowerShell's
 `Start-Process` gets a recorder that dies with that console.**
 
 **And on the Linux box, which exists on this host as of 2026-08-21.** `wsl -d Ubuntu` gets a shell
-on `192.168.20.19`; CamWatch is installed at `/opt/camwatch`, its config at `/etc/camwatch`, and it
-runs as the `camwatch` service user. Rebuild and reinstall it with:
+on `192.168.20.19`; OpenTrueView is installed at `/opt/opentrueview`, its config at `/etc/opentrueview`, and it
+runs as the `opentrueview` service user. Rebuild and reinstall it with:
 
 ```
-dotnet publish CamWatch.Probe -r linux-x64 --self-contained false
-dotnet publish CamWatch.Web   -r linux-x64 --self-contained false
-wsl -d Ubuntu -u root -- cp -r /mnt/c/.../publish/. /opt/camwatch/   # then chmod +x the two apphosts
+dotnet publish OpenTrueView.Probe -r linux-x64 --self-contained false
+dotnet publish OpenTrueView.Web   -r linux-x64 --self-contained false
+wsl -d Ubuntu -u root -- cp -r /mnt/c/.../publish/. /opt/opentrueview/   # then chmod +x the two apphosts
 ```
 
 **Install it onto ext4 and never leave it on `/mnt/c`** — DrvFs carries no Unix permissions, so the
@@ -1132,18 +1260,18 @@ the self-test check for it would be testing the mount rather than the code. Same
 where its scratch files go. [`deploy/systemd/README.md`](deploy/systemd/README.md) is the real
 install.
 
-**Testing against the fleet without touching the site.** Copy `camwatch.json` somewhere scratch,
-point `CAMWATCH_CONFIG` at the copy and `config set storage.root` at a scratch folder, and the
-real recorder runs against the real cameras while writing nothing into `V:\CamWatch` and no
+**Testing against the fleet without touching the site.** Copy `opentrueview.json` somewhere scratch,
+point `OPENTRUEVIEW_CONFIG` at the copy and `config set storage.root` at a scratch folder, and the
+real recorder runs against the real cameras while writing nothing into `V:\OpenTrueView` and no
 accounts into `C:\ProgramData`. That is how today's live verification was done, and it is worth
 doing that way — the archive on `V:` is real footage of a real property. **`users.json`, `web-cert.pfx` and
-`events.jsonl` all follow the config**, so pointing `CAMWATCH_CONFIG` at a scratch copy also gives
+`events.jsonl` all follow the config**, so pointing `OPENTRUEVIEW_CONFIG` at a scratch copy also gives
 a scratch account store, a scratch certificate, a scratch event log and a scratch clock history;
 `users --path`, `cert --path` and `log --path` say which files an invocation is really using, the
-same way `config path` does. **`CAMWATCH_CONFIG` aims the web app too**, which is the only way to
+same way `config path` does. **`OPENTRUEVIEW_CONFIG` aims the web app too**, which is the only way to
 exercise the pages without creating an account on the live site — that first administrator is the
 site's to choose, and it is still not created. Set the variable in the environment that launches
-`CamWatch.Web` and the sign-in page names the account store it read, which is how to check it took. The soak's own measurements are kept in [`soak-2026-08-19/`](soak-2026-08-19/README.md) —
+`OpenTrueView.Web` and the sign-in page names the account store it read, which is how to check it took. The soak's own measurements are kept in [`soak-2026-08-19/`](soak-2026-08-19/README.md) —
 a sample a minute, the run's log with the routine traffic stripped, and the closing per-camera
 tally — because the storage sizing, the audit's grace period and the Reolink packet flood are all
 argued from numbers in there.
@@ -1174,7 +1302,7 @@ argued from numbers in there.
 - **Six cameras still need their encoder set by hand**, in their own web UIs: the four Reolinks
   refuse ONVIF encoder writes outright, `.45` stores them without applying them, and `.27`
   clamps. `config tune --verify` and the health page's `--wire` check both name them correctly;
-  nothing in CamWatch can fix them. Since 2026-08-20 the health page carries a link straight to
+  nothing in OpenTrueView can fix them. Since 2026-08-20 the health page carries a link straight to
   each camera's own UI, which is where all six of those have to be done — along with `.26`'s
   sensitivity, `.23`'s detection zone and the Reolinks' clocks.
 
@@ -1222,7 +1350,7 @@ cookie authentication, PBKDF2 from the framework, **no new dependency**. The rea
 up: the split fell exactly where it was predicted to, along the line between reading footage and
 changing how the site is run. What follows is the case as it was made.
 
-**User management.** This is the gate on ever exposing the web app at all: `CamWatch.Web` is bound
+**User management.** This is the gate on ever exposing the web app at all: `OpenTrueView.Web` is bound
 to **loopback deliberately** (next-step 16) precisely because there is no authentication, and it
 edits where footage is written and lists the camera inventory. Nothing about remote access,
 webserver settings or logging-who-did-what can honestly land before it.
@@ -1320,13 +1448,13 @@ arrows on the settings page. What follows is the case as it was made, and the an
 "position or group" question it poses turned out to be **neither**.
 
 **Sort the cameras on the wall.** Currently the order is whatever order they are in
-`camwatch.json`, which is the order they were added. Wants a position or group per camera in the
+`opentrueview.json`, which is the order they were added. Wants a position or group per camera in the
 config so the wall, the review page and the archive all agree - a sort order that lives only in one
 page's JavaScript is a sort order that disagrees with the others.
 
 **There is no position field, and adding one would have been the mistake.** The list already had
 an order - the order cameras were added - and every surface already rendered them that way. The
-only thing missing was a way to *change* it. So `CamWatchConfig.Reorder` and `MoveCamera` move
+only thing missing was a way to *change* it. So `OpenTrueViewConfig.Reorder` and `MoveCamera` move
 entries in the list, and the list order **is** the display order, everywhere:
 
 ```
@@ -1430,7 +1558,7 @@ file rather than a reading: `ClockReading` measures drift *now*, and the questio
 moment that has passed. It also found that the health page had been reporting success about the
 wrong number on twelve of fourteen cameras. What follows is the case as it was made.
 
-**Server time or camera time on the footage.** Directly on top of the clock work. CamWatch stamps
+**Server time or camera time on the footage.** Directly on top of the clock work. OpenTrueView stamps
 every trigger with **our** clock on purpose, because a camera 3,130 days out would ask
 `PreRollBuffer` for a moment it never held - and that stays the default. What changed on 2026-08-20
 is that camera time became usable at all: fourteen of fourteen are now within six seconds. Two
@@ -1494,7 +1622,7 @@ A **median sitting exactly on the 0.25 % threshold** is a scene with continuous 
 movement, and 343 bursts in 625 seconds is one every 1.8 s — far inside the 10 s post-roll plus
 20 s merge window, so every clip runs into the next until it hits the ten-minute cap. That is the
 mechanism behind 210 MB clips, and it is the one thing on the storage list that is entirely
-CamWatch's own: `.25` is a Reolink pinned to `motionMode pixel`, so nothing camera-side is
+OpenTrueView's own: `.25` is a Reolink pinned to `motionMode pixel`, so nothing camera-side is
 involved.
 
 **The measured suggestion is `config set cam-25 motionThreshold 0.009`** — about 0.9 % of the
@@ -1650,14 +1778,14 @@ correctly show 2026-08-20 as **substream only** — 50 segments, no clips, which
 quiet Reolinks actually did.
 
 **Camera stats: bitrate, triggers, fps, resolution, codec, IP, MAC, name.** Most of it is already
-pinned in `camwatch.json` - codec, resolution, frame rate, GOP and bitrate are all recorded per
+pinned in `opentrueview.json` - codec, resolution, frame rate, GOP and bitrate are all recorded per
 profile - and `CameraHealth` measures the ones that matter on the wire rather than trusting ONVIF.
 Two genuinely missing: **MAC address**, which ONVIF's `GetNetworkInterfaces` returns and nothing
 here asks for; and **trigger counts**, which exist at runtime in the run summary and the trigger
 audit but are not persisted anywhere.
 
 **MAC done 2026-08-20**, and **all fourteen cameras now have one** — read on `config add` and on
-`config rescan`, stored in `camwatch.json`, and shown by `config show`, the health page and
+`config rescan`, stored in `opentrueview.json`, and shown by `config show`, the health page and
 `/api/settings`. Best-effort throughout: a camera that will not say must still be addable, and a
 stored MAC is kept when a later call is refused, because a MAC does not change and losing one to a
 single failed call would be a silent downgrade.
@@ -1725,13 +1853,13 @@ not optional. Same reasoning that got QuestPDF removed from InvenCloud.
 | Rule | Why |
 |---|---|
 | No vendor SDKs (Hikvision, Dahua, Uniview) | Binary blobs with EULAs. The cameras speak RTSP + ONVIF; that is enough. |
-| **Ultralytics YOLO (v5/v8/v11) is banned** | AGPL-3.0. Use YOLOX / NanoDet / MobileNet-SSD (Apache 2.0) under ONNX Runtime (MIT). **Since 2026-08-22 CamWatch ships neither a model nor a runtime** — the site installs one and CamWatch runs it as a subprocess, so this rule is enforced by naming it in `config ai --models` and on the settings panel rather than by a build. Note that **model weights carry their own licence, separate from the code that runs them.** |
-| FFmpeg only as a subprocess, never linked | LGPL when stock, **GPL** if built `--enable-gpl`. A separate process is mere aggregation. The build installed on the NVR host (Gyan 9.0 full) **is** `--enable-gpl --enable-version3`, though not `--enable-nonfree`, so it is redistributable but carries GPL obligations if ever shipped alongside the product. If CamWatch is to bundle FFmpeg rather than expect it present, prefer an LGPL build. |
+| **Ultralytics YOLO (v5/v8/v11) is banned** | AGPL-3.0. Use YOLOX / NanoDet / MobileNet-SSD (Apache 2.0) under ONNX Runtime (MIT). **Since 2026-08-22 OpenTrueView ships neither a model nor a runtime** — the site installs one and OpenTrueView runs it as a subprocess, so this rule is enforced by naming it in `config ai --models` and on the settings panel rather than by a build. Note that **model weights carry their own licence, separate from the code that runs them.** |
+| FFmpeg only as a subprocess, never linked | LGPL when stock, **GPL** if built `--enable-gpl`. A separate process is mere aggregation. The build installed on the NVR host (Gyan 9.0 full) **is** `--enable-gpl --enable-version3`, though not `--enable-nonfree`, so it is redistributable but carries GPL obligations if ever shipped alongside the product. If OpenTrueView is to bundle FFmpeg rather than expect it present, prefer an LGPL build. |
 | Never transcode, only remux | Keeps CPU near zero and stays clear of codec-patent licensing — the browser does the decoding. |
-| **Support H.264 and H.265 equally** | Decided 2026-08-18. The installed fleet is genuinely mixed and reconfiguring it away is not on the table. Because we only ever remux, CamWatch implements neither an encoder nor a decoder — the camera encodes, the browser decodes. See the codec section below for what this costs. |
+| **Support H.264 and H.265 equally** | Decided 2026-08-18. The installed fleet is genuinely mixed and reconfiguring it away is not on the table. Because we only ever remux, OpenTrueView implements neither an encoder nor a decoder — the camera encodes, the browser decodes. See the codec section below for what this costs. |
 | Rejected outright | ZoneMinder (GPL), Shinobi, Emgu CV (GPL/commercial dual). |
 
-`CamWatch.Probe` currently has **zero NuGet dependencies** — raw SOAP over `HttpClient`.
+`OpenTrueView.Probe` currently has **zero NuGet dependencies** — raw SOAP over `HttpClient`.
 Keep it that way where practical.
 
 ## Design decisions already made
@@ -1751,7 +1879,7 @@ Keep it that way where practical.
   to serve to a browser.
 - **Event merging matters more than it sounds.** Without a merge window, one person pacing a
   lot produces 22 separate clips and the archive becomes useless.
-- **Everything a site differs on lives in `camwatch.json`, and adding a camera is one command
+- **Everything a site differs on lives in `opentrueview.json`, and adding a camera is one command
   with an IP in it.** Decided 2026-08-19. The fleet survey is the argument: the right record
   profile, the right view profile, the real codec, and whether the GOP will wreck pre-roll all
   vary per camera and none of them is something an installer should be expected to know. So
@@ -1868,55 +1996,62 @@ Pre-roll RAM is a non-issue: 16 cameras × 20s × 6 Mbps ≈ 229 MB.
 
 ## Paths
 
-**Running it.** `CamWatch.slnx` at the repo root means `dotnet build` works from there. But
+**Every path in this section is the name after the rename, and this site has not been migrated
+yet.** On disk right now the three that matter are still `C:\Program Files\CamWatch`,
+`C:\ProgramData\CamWatch` and `V:\CamWatch`, and two scheduled tasks still carry the old names.
+`deploy\migrate-to-opentrueview.ps1` is what makes the table below true; until it has been run,
+read every `OpenTrueView` in a path here as the target rather than as the state. See the STOP
+section at the top.
+
+**Running it.** `OpenTrueView.slnx` at the repo root means `dotnet build` works from there. But
 `dotnet run` still needs to know *which* project, so either `cd` into one or use `--project`:
 
 ```
-cd C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe
+cd C:\Users\Camera\Desktop\CODE\CamWatch\OpenTrueView.Probe
 dotnet run -- <command>
 
-dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <command>
+dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\OpenTrueView.Probe -- <command>
 ```
 
 | What | Where | Notes |
 |---|---|---|
-| Source | `C:\Users\Camera\Desktop\CODE\CamWatch` | `CamWatch.slnx` builds both projects |
-| **Install** | **`C:\Program Files\CamWatch`** | **the Release publish both live processes run from, since 2026-08-22. Read-only to the account they run as, so deploying needs an elevated console. Deliberately has no `camwatch.json` in it, so config resolution falls through to the installed path — that is the pin a scheduled task cannot express any other way** |
-| Config | `C:\ProgramData\CamWatch\camwatch.json` | all 14 cameras, written 2026-08-19 |
-| **On Linux** | `/etc/camwatch/` and `/var/lib/camwatch/footage` | the same layout, per platform. **Not** `CommonApplicationData`, which is the root-only `/usr/share` there. The binaries live at `/opt/camwatch` in this host's WSL |
-| Accounts | `C:\ProgramData\CamWatch\users.json` | beside whichever config is in force; `users --path` prints it. **None created yet on this site** |
-| Web certificate | `C:\ProgramData\CamWatch\web-cert.pfx` | beside the config, same as accounts; `cert` prints its fingerprint. Machine-scope DPAPI, owner + Administrators only. **Made 2026-08-20 on this host** |
-| Event log | `C:\ProgramData\CamWatch\events.jsonl` | beside the config, not under the footage root - the root moving is one of the things it records. Bounded at 4 MB plus one rollover |
-| Clock readings | `C:\ProgramData\CamWatch\clocks.jsonl` | beside the config too. Every reading any command has taken of a camera's clock, so footage can be placed against the clock that camera had *then*. Written by `config check` and the health page; 2 MB plus one rollover |
-| Decode verdict | `C:\ProgramData\CamWatch\decode.json` | which decoder review uses on this host and the timings behind it. Absent means software, which is also the right default. `machine --decode` prints it |
-| Recorder heartbeat | `C:\ProgramData\CamWatch\recorder.json` | written every 10s while `run` is going, removed on a clean stop, stale after 60s. **Present means a recorder is running**; it is a liveness signal and not a lock |
-| Stop request | `C:\ProgramData\CamWatch\recorder.stop` | put down to ask the recorder to shut down cleanly, cleared when it does or when one starts |
-| Footage root | `V:\CamWatch` | `storage.root`; change on the settings page or with `config set storage.root <path>` |
+| Source | `C:\Users\Camera\Desktop\CODE\CamWatch` | `OpenTrueView.slnx` builds both projects. **The folder is still called CamWatch, deliberately** — renaming it changes the key this project's Claude Code memory and session history are filed under, which is a real cost for a cosmetic gain. Rename it on purpose or not at all |
+| **Install** | **`C:\Program Files\OpenTrueView`** | **the Release publish both live processes run from, since 2026-08-22. Read-only to the account they run as, so deploying needs an elevated console. Deliberately has no `opentrueview.json` in it, so config resolution falls through to the installed path — that is the pin a scheduled task cannot express any other way** |
+| Config | `C:\ProgramData\OpenTrueView\opentrueview.json` | all 14 cameras, written 2026-08-19 |
+| **On Linux** | `/etc/opentrueview/` and `/var/lib/opentrueview/footage` | the same layout, per platform. **Not** `CommonApplicationData`, which is the root-only `/usr/share` there. The binaries live at `/opt/opentrueview` in this host's WSL |
+| Accounts | `C:\ProgramData\OpenTrueView\users.json` | beside whichever config is in force; `users --path` prints it. **None created yet on this site** |
+| Web certificate | `C:\ProgramData\OpenTrueView\web-cert.pfx` | beside the config, same as accounts; `cert` prints its fingerprint. Machine-scope DPAPI, owner + Administrators only. **Made 2026-08-20 on this host** |
+| Event log | `C:\ProgramData\OpenTrueView\events.jsonl` | beside the config, not under the footage root - the root moving is one of the things it records. Bounded at 4 MB plus one rollover |
+| Clock readings | `C:\ProgramData\OpenTrueView\clocks.jsonl` | beside the config too. Every reading any command has taken of a camera's clock, so footage can be placed against the clock that camera had *then*. Written by `config check` and the health page; 2 MB plus one rollover |
+| Decode verdict | `C:\ProgramData\OpenTrueView\decode.json` | which decoder review uses on this host and the timings behind it. Absent means software, which is also the right default. `machine --decode` prints it |
+| Recorder heartbeat | `C:\ProgramData\OpenTrueView\recorder.json` | written every 10s while `run` is going, removed on a clean stop, stale after 60s. **Present means a recorder is running**; it is a liveness signal and not a lock |
+| Stop request | `C:\ProgramData\OpenTrueView\recorder.stop` | put down to ask the recorder to shut down cleanly, cleared when it does or when one starts |
+| Footage root | `V:\OpenTrueView` | `storage.root`; change on the settings page or with `config set storage.root <path>` |
 | Motion clips | `{root}\{camera id}\{yyyy-MM-dd}\*.mp4` | kept `storage.retentionDays` (30) |
 | Continuous | `{root}\{camera id}\{yyyy-MM-dd}\continuous\cont-*.mp4` | kept `storage.continuousRetentionDays` (14) |
 | **FFmpeg** | **`C:\Program Files\FFmpeg\bin`, on the machine `PATH`** | **Put there 2026-08-22, and it is what the two services resolve.** A second copy remains at `%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\ffmpeg-9.0-full_build\bin`, on the **user** `PATH` only, and that is what a console resolves - `config check` names both when they differ. Never linked; a subprocess only. **Do not point the machine `PATH` into a user profile**: a service that depends on somebody's `AppData` breaks when that profile is touched, which is precisely what cost six cameras six hours |
-| **The object detector** | **`C:\CamWatch-AI`** on this host — `config ai` prints it | **not part of the install**, and outside the repository on purpose. CamWatch ships no model and no runtime; it runs whatever command the site configured, as a subprocess. Here that is a venv on Python 3.12.10 with **onnxruntime 1.19.2** (1.29 and 1.22 both fail on this host's 2020-vintage VC++ runtime) and `yolox_nano.onnx`. **Configured on the live config, with no camera switched on** |
+| **The object detector** | **`C:\OpenTrueView-AI`** on this host — `config ai` prints it | **not part of the install**, and outside the repository on purpose. OpenTrueView ships no model and no runtime; it runs whatever command the site configured, as a subprocess. Here that is a venv on Python 3.12.10 with **onnxruntime 1.19.2** (1.29 and 1.22 both fail on this host's 2020-vintage VC++ runtime) and `yolox_nano.onnx`. **Configured on the live config, with no camera switched on** |
 
 **Config resolution order**, highest first — worth knowing because it is easy to edit one file
 and run against another:
 
-1. `CAMWATCH_CONFIG` environment variable, if set to a path
-2. `camwatch.json` in the **current working directory** — so a stray copy in `CamWatch.Probe`
+1. `OPENTRUEVIEW_CONFIG` environment variable, if set to a path
+2. `opentrueview.json` in the **current working directory** — so a stray copy in `OpenTrueView.Probe`
    would silently shadow the installed one. There is deliberately none there.
-3. `C:\ProgramData\CamWatch\camwatch.json` — the installed location, and what is in use now
+3. `C:\ProgramData\OpenTrueView\opentrueview.json` — the installed location, and what is in use now
 
 `config path` prints which file is actually being used. Run it first whenever a command seems
 to be looking at the wrong fleet.
 
 **Running it unattended is a different question, and both halves of it bite.** `dotnet run
---project CamWatch.Probe` only resolves from the repo root, and it rebuilds on every invocation, so
+--project OpenTrueView.Probe` only resolves from the repo root, and it rebuilds on every invocation, so
 neither part of it belongs in a scheduled task. Use the built executable and **pin the config** -
 a task runs with whatever working directory the scheduler hands it, and rule 2 above means a stray
-`camwatch.json` anywhere in that path silently aims the command at a different fleet:
+`opentrueview.json` anywhere in that path silently aims the command at a different fleet:
 
 ```
-set CAMWATCH_CONFIG=C:\ProgramData\CamWatch\camwatch.json
-C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe\bin\Debug\net10.0\CamWatch.Probe.exe config time all --apply
+set OPENTRUEVIEW_CONFIG=C:\ProgramData\OpenTrueView\opentrueview.json
+C:\Users\Camera\Desktop\CODE\CamWatch\OpenTrueView.Probe\bin\Debug\net10.0\OpenTrueView.Probe.exe config time all --apply
 ```
 
 Verified from three unrelated working directories. `config path` is still how to find out what a
@@ -1934,7 +2069,7 @@ and now a **refusal**: a web root that is not there stops start-up and names bot
 **On Linux this is a systemd unit rather than a scheduled task**, and `deploy/systemd/` carries
 four of them - the recorder, the web app, and a `config time all --apply` service with a daily
 timer for the seven cameras on hand-set clocks. Same two rules, in unit-file form:
-`Environment=CAMWATCH_CONFIG=...` because a service gets whatever working directory the manager
+`Environment=OPENTRUEVIEW_CONFIG=...` because a service gets whatever working directory the manager
 hands it, and the built executable rather than `dotnet run`. It is also where the camera passwords
 arrive, through `EnvironmentFile=`.
 
@@ -1947,13 +2082,13 @@ the right drives:
 | `V:` (Vid1) | 3,711 GB | 1,745 GB | `V:\VideoStor` — Blue Iris archive, 1,966 GB / 2,336 files |
 | `W:` (Vid2) | 1,895 GB | 707 GB | `W:\Video` — Blue Iris "New", 1,187 GB / 1,454 files |
 
-`storage.root` was moved off `C:` to **`V:\CamWatch`** on 2026-08-19, through the settings
+`storage.root` was moved off `C:` to **`V:\OpenTrueView`** on 2026-08-19, through the settings
 page. `W:` is the other candidate but is the fuller of the two and is where Blue Iris writes
 its current footage.
 
 ## The live wall
 
-Built 2026-08-19, at `/` in `CamWatch.Web` (settings moved to `/settings.html`). All 14 cameras
+Built 2026-08-19, at `/` in `OpenTrueView.Web` (settings moved to `/settings.html`). All 14 cameras
 on one page, tiles on the substream, click to expand onto the main stream.
 
 **It is video wherever the browser can decode the substream and stills everywhere else** — on this
@@ -1985,7 +2120,7 @@ carrying forward, because it silently defeated the password protection everywher
 - its ONVIF **stream** URI contains `password=<md5>`, and that MD5 *is* what the camera accepts,
   so it is a credential, not a redaction. Confirmed it is the MD5 of the fleet's actual password.
 
-That stream URI was being stored verbatim in `camwatch.json`, so one camera's working credential
+That stream URI was being stored verbatim in `opentrueview.json`, so one camera's working credential
 sat in the clear in a file whose entire point is that passwords live in DPAPI. Now fixed:
 `ProfilePicker.StripCredentials` removes `username`/`password`-style query parameters and any
 `user:pass@host` userinfo before a URL is stored, and snapshot URIs are resolved at runtime and
@@ -2034,7 +2169,7 @@ That camera most likely needs a power cycle.
 
 ## Live video, without a relay and without transcoding
 
-Built 2026-08-19, `CamWatch.Web/LiveStream.cs` plus the MSE client in `index.html`. This is
+Built 2026-08-19, `OpenTrueView.Web/LiveStream.cs` plus the MSE client in `index.html`. This is
 next-step 17's hybrid, and it is the recorder's own pipeline pointed at a socket instead of a
 file: `RtspClient` → depacketiser → `Fmp4Writer` → WebSocket → MediaSource. **No new dependency,
 no relay process, no transcode anywhere** — the camera encodes and the browser decodes, exactly
@@ -2048,7 +2183,7 @@ deleting a check rather than by adding a feature.
 `ProfilePicker` had already chosen H.264 *view* profiles for `.21` (1280x720) and `.24` (704x480)
 back at config time, because those genuinely are the best sub-720p streams those units offer.
 CLAUDE.md had recorded that six cameras *could* offer H.264 — what was not noticed is that the
-config already pinned it. **The capability was sitting in `camwatch.json` unused.** Worth a
+config already pinned it. **The capability was sitting in `opentrueview.json` unused.** Worth a
 general lesson: before building a feature for a subset, read what the config already decided.
 
 Measured on the live fleet, all six playing at once for 25 seconds:
@@ -2169,7 +2304,7 @@ old   hvcC 01 01 60 00 00 03 00 80 00 00 03 00 00 f0 ...   compat 60000003, leve
 new   hvcC 01 01 60 00 00 00 80 00 00 00 00 00 78 f0 ...   compat 60000000, level 0x78 = 4.0
 ```
 
-So **every H.265 file CamWatch has ever written carries a malformed decoder configuration
+So **every H.265 file OpenTrueView has ever written carries a malformed decoder configuration
 record** — wrong compatibility flags, shifted constraint flags, and a general_level_idc of zero,
 which is not a level at all.
 
@@ -2299,7 +2434,7 @@ after probing and health, for the same reason: a second implementation would eve
 about *whether a camera had done what it was told*, which is precisely the question this exists
 to answer.
 
-Frame rate, keyframe interval and bitrate are on the camera and not in `camwatch.json`, and the
+Frame rate, keyframe interval and bitrate are on the camera and not in `opentrueview.json`, and the
 no-transcode rule forces that: without decoding there is no way to drop frames from an H.264 or
 H.265 stream, because every non-keyframe is a delta from its predecessor. So there is nothing for
 the recorder to do with a frame-rate preference except pass it on — and then check.
@@ -2328,7 +2463,7 @@ Verified through both the CLI and the endpoint, using writes that are idempotent
   to change it in the camera's own web UI. Exactly the documented behaviour.
 
 The page defaults to a dry run and the Apply confirmation says plainly that it changes the camera
-itself, not just CamWatch.
+itself, not just OpenTrueView.
 
 ### Adding and removing cameras from the page
 
@@ -2400,7 +2535,7 @@ tonight for reporting no motion, and the obvious suspicion was a topic nothing r
 not: all three advertise `RuleEngine/CellMotionDetector/Motion`, the classifier already treats it
 as a trigger, and they subscribe and answer polls. So **a topic override would not fix them** —
 their detectors are switched off or unconfigured in their own web UIs, which is a job for the
-camera and not for `camwatch.json`. That took one click per camera to establish and would have
+camera and not for `opentrueview.json`. That took one click per camera to establish and would have
 taken an evening of guessing without it.
 
 **The fleet uses two topic names, not one, and that was not noticed until 2026-08-21.** Everything
@@ -2489,7 +2624,7 @@ closes.
 **The timeline is the page.** A 24-hour ruler carrying both tiers at once: a bar for every
 continuous segment, a mark for every motion clip, and a playhead. Scroll zooms about the cursor,
 drag scrubs, and clicking a moment loads whichever file covers it — *which file that is, is
-CamWatch's problem and never the reviewer's*. Clips and segments are the same timeline because
+OpenTrueView's problem and never the reviewer's*. Clips and segments are the same timeline because
 they are the same day: find the moment in the substream, then switch to the main stream for the
 detail, at the same wall clock.
 
@@ -2809,7 +2944,7 @@ It is the same rule that already governs the codec, the dimensions and the keyfr
 this fleet, applied one layer further out: **ONVIF is a statement of intent, and only something
 measured settles it.** The promotion is deliberate — recording nothing is a worse outcome than
 recording more than expected, and it is justified by measurement rather than by advertisement.
-It is deliberately **not** written back to `camwatch.json`: that is a standing decision about the
+It is deliberately **not** written back to `opentrueview.json`: that is a standing decision about the
 site, so the run says loudly what to pin and leaves the pinning to whoever runs it.
 
 **What it costs, measured:** an observer is **~0.8% of one core** (four of them consumed 0.9 CPU
@@ -2861,7 +2996,7 @@ Measured 2026-08-21, against the live cameras rather than against the archive, b
 previous answer was inferred from clip counts and turned out to be about the wrong thing.
 
 **The question was why those two fire every few seconds.** Both are Reolinks pinned to
-`motionMode pixel`, so it is entirely CamWatch's own differencer, and every sidecar on both says
+`motionMode pixel`, so it is entirely OpenTrueView's own differencer, and every sidecar on both says
 `pixel`. What nothing had asked before is **where in the frame** the changed pixels are, and that
 single question answers it for both cameras and overturns the remedy this file had recorded.
 
@@ -2979,13 +3114,13 @@ also left an MP4 with no `moov` atom and nothing could read it — which is exac
 writes fragmented MP4 and a useful reminder of what the plain container costs.
 
 
-## The object tier: CamWatch ships no AI, and can use one
+## The object tier: OpenTrueView ships no AI, and can use one
 
 Designed 2026-08-22, at the site's instruction, and it is next-step 5 - the last item on that
 list that was ever code. The question it answers is the one the pixel detector cannot: *something
 moved* is what a differencer knows, and **was it a person** is what anybody actually wants.
 
-**The shape, in one rule: CamWatch never needs AI, and turns it on if somebody puts one there.**
+**The shape, in one rule: OpenTrueView never needs AI, and turns it on if somebody puts one there.**
 
 ```
 config ai                                  what is configured, and whether it answers
@@ -3020,7 +3155,7 @@ The third, and the third column is what the settings panel exists to pay off.
 
 **The runtime is the less obvious one.** `Microsoft.ML.OnnxRuntime` is a NuGet package, so the
 natural build links it and ships a hundred-odd megabytes of native inference binaries with every
-copy of CamWatch whether or not any model is ever configured. That would be **this project's first
+copy of OpenTrueView whether or not any model is ever configured. That would be **this project's first
 NuGet dependency**, held at zero deliberately through authentication, HTTPS, `CertificateRequest`,
 DPAPI-by-P/Invoke, the export path and the whole Linux port - and it would put the AI machinery
 inside the install the site had just asked to keep it out of.
@@ -3032,7 +3167,7 @@ it. There is already a proven implementation of this shape in the recorder:
 drop-oldest so a stalled decoder costs detection latency and never back-pressures the loop feeding
 the recorder. The object tier is that again, one process further out.
 
-**What CamWatch ships instead of a model is a protocol and a reference script** -
+**What OpenTrueView ships instead of a model is a protocol and a reference script** -
 [`deploy/onnx/detect.py`](deploy/onnx/README.md), about a hundred lines of text, no binaries and
 no licence entanglement, which the site points at whichever model it chose.
 
@@ -3062,8 +3197,8 @@ Four things in that are decisions rather than syntax:
   somewhere else the day somebody changes it.
 - **The ready line is a handshake, and it is what makes the panel possible.** A detector that
   starts, loads nothing and blocks forever is otherwise indistinguishable from a quiet scene. It
-  is also the only place CamWatch learns what model it is talking to, which is what it prints.
-- **Class names are the detector's, not ours.** CamWatch matches the strings the site listed
+  is also the only place OpenTrueView learns what model it is talking to, which is what it prints.
+- **Class names are the detector's, not ours.** OpenTrueView matches the strings the site listed
   against the strings the model emits, case-insensitively, and says on the panel which of the
   wanted classes the model does not know - because `person` against a model whose label is
   `people` is a gate that silently passes nothing.
@@ -3194,7 +3329,7 @@ installed is a model**, which is the site's to choose and is the whole point of 
 **What it was verified against.** There is no model on this host and no Python to run one, so the
 stub is what stood in: `config ai --stub` is a detector that detects nothing, or one thing on
 demand, and it is a test harness rather than a feature - deliberately absent from the usage text,
-because somebody finding it in the help would reasonably conclude CamWatch came with a detector.
+because somebody finding it in the help would reasonably conclude OpenTrueView came with a detector.
 
 | Checked | Result |
 |---|---|
@@ -3291,9 +3426,9 @@ Done 2026-08-22, at the site's instruction, and it is the reason the caveat abov
 | | |
 |---|---|
 | Python | **3.12.10**, per-user via winget, into `%LOCALAPPDATA%\Programs\Python\Python312` |
-| A venv | **`C:\CamWatch-AI\venv`**, so nothing lands in a system site-packages |
+| A venv | **`C:\OpenTrueView-AI\venv`**, so nothing lands in a system site-packages |
 | Runtime | **onnxruntime 1.19.2** and numpy 2.5.2 — the version matters, see below |
-| Model | **`C:\CamWatch-AI\yolox_nano.onnx`**, 3,659,407 bytes, SHA-256 `c789161e…18a0b7d` |
+| Model | **`C:\OpenTrueView-AI\yolox_nano.onnx`**, 3,659,407 bytes, SHA-256 `c789161e…18a0b7d` |
 | Licence | **Apache-2.0, read off the GitHub API** rather than from anybody's memory |
 
 The model is 416x416 in, `[1, 3549, 85]` out — 3549 being 52² + 26² + 13², so it is the
@@ -3341,8 +3476,8 @@ Three of four improve, and **the two that improve most are the two that were fin
 which is the half that decides anything. A detector that is already confident stays confident
 either way.
 
-**The fix is on the detector's side, not CamWatch's**, and that is the important part of it.
-CamWatch now sends **the camera's own shape** - the default is 640x360 rather than 416x416 - and
+**The fix is on the detector's side, not OpenTrueView's**, and that is the important part of it.
+OpenTrueView now sends **the camera's own shape** - the default is 640x360 rather than 416x416 - and
 `detect.py` letterboxes into whatever its model wants, exactly as YOLOX's own preprocessing does,
 then maps the boxes back through the scale. That is ordinary preprocessing and it belongs on the
 side that knows the model. The wire contract is unchanged: boxes are still fractions of the frame
@@ -3372,7 +3507,7 @@ and looked at:
 Four minutes on `cam-26` and `cam-21` in `observe`, against a scratch footage root:
 
 ```
-cam-26  cont   ai: CamWatch sends 640x360; this model wants 416x416, so frames are letterboxed
+cam-26  cont   ai: OpenTrueView sends 640x360; this model wants 416x416, so frames are letterboxed
 cam-26  cont   ai: detector ready - yolox_nano.onnx, 80 classes, 640x360
 cam-26  clips  motion: RuleEngine/CellMotionDetector/Motion
 cam-26  clips  clip: opened ...-111508.mp4 with 63 pre-roll frames (10.1s before trigger)
@@ -3404,19 +3539,19 @@ letterboxed into 416x416.**
 | Extrapolated to all fourteen | **~2.1 cores and ~1.1 GB** |
 
 **That is roughly 19x the pixel differencer**, which is 0.8% of a core per camera, and it is an
-order of magnitude more than everything else CamWatch does put together - the whole recorder is
+order of magnitude more than everything else OpenTrueView does put together - the whole recorder is
 about 1% of this host. Affordable here, at about 8.75% of a 24-core box, and **not free anywhere**.
 A site running this on four cores should switch it on per camera and watch `machine`, not switch
 it on fleet-wide and hope.
 
 **And `machine` will not show it**, which is worth knowing before somebody goes looking: the
-detector is a Python process, not a CamWatch one, so it lands in the machine total and not in the
-CamWatch column. The ffmpeg count does move, by one per camera.
+detector is a Python process, not an OpenTrueView one, so it lands in the machine total and not in the
+OpenTrueView column. The ffmpeg count does move, by one per camera.
 
 ### The measurement error, which is the usual shape
 
 The first cost reading said **0.0 seconds of CPU and 8 MB** for two detectors that were plainly
-working. The filter was `Get-Process python | where Path -like "C:\CamWatch-AI\*"`, and it matched
+working. The filter was `Get-Process python | where Path -like "C:\OpenTrueView-AI\*"`, and it matched
 exactly the wrong thing: **a venv's `python.exe` is a 4 MB launcher shim that re-executes the base
 interpreter**, so the process doing 15% of a core is `%LOCALAPPDATA%\Programs\Python\Python312\
 python.exe` and the one being measured had done nothing at all.
@@ -3428,7 +3563,7 @@ Match detectors on their **command line**, not on the interpreter's path.
 ### Where it is now
 
 **The detector is configured on the live site** as of 2026-08-22, backed up first as
-`camwatch.json.backup-20260822-112424`. The diff is **one added `ai` block and nothing removed**,
+`opentrueview.json.backup-20260822-112424`. The diff is **one added `ai` block and nothing removed**,
 and **no camera is using it** - so the running recorder is untouched and nothing about what this
 property records has changed. `config ai --try` works against the live fleet:
 
@@ -3529,7 +3664,7 @@ clip on the live site carries either, because no camera is switched on.
   app was writing its event log to. That was my test harness posting `username` where the endpoint
   takes `name`. What settled it before anything got "fixed" was `/api/session`, which **names the
   file it read** - so the store could be eliminated as a suspect in one call. That field exists
-  because this file already recorded how easily `CAMWATCH_CONFIG` aims the web app somewhere
+  because this file already recorded how easily `OPENTRUEVIEW_CONFIG` aims the web app somewhere
   unexpected; it earned its place today.
 ## Somewhere to get back to
 
@@ -3634,7 +3769,7 @@ It is a three-state select now, reading `inherit (no)` so the resolved value is 
 the choice.
 
 **Cleared on the live config 2026-08-21 at the site's instruction**, backed up first as
-`camwatch.json.backup-20260821-203609`. Ten `config set <cam> continuous -`, one per camera, and
+`opentrueview.json.backup-20260821-203609`. Ten `config set <cam> continuous -`, one per camera, and
 **not `config reset`** - that would have taken `motionMode pixel` off `cam-17`, `cam-20`, `cam-25`,
 `cam-31` and `cam-32` as well, which is the pin those five depend on to detect anything at all.
 The diff against the backup is **ten removed lines, all of them `"continuous": false,`, and
@@ -3842,7 +3977,7 @@ no use for a heatmap.
 
 ### Saved is not the same as in force, and nothing had ever said so
 
-The recorder loads `camwatch.json` once, at start-up, and never again. That is right - re-reading
+The recorder loads `opentrueview.json` once, at start-up, and never again. That is right - re-reading
 it mid-run would mean re-deriving a camera's profile while a clip is open - but it means every
 recording setting on the settings page has always had a gap between being saved and being used,
 and neither the page nor `config set` mentioned it.
@@ -3998,7 +4133,7 @@ will bite:
 
 1. **Keeping it running is a development asset, not a problem** — decided 2026-08-19. It is a
    working reference NVR on the same footage, its clips are test material for `motion --file`,
-   and it means the site keeps recording while CamWatch is still being built. Worth knowing
+   and it means the site keeps recording while OpenTrueView is still being built. Worth knowing
    that every camera is already carrying two RTSP sessions from it and `run` adds up to two
    more; cameras do cap concurrent sessions, so if unexplained stream drops ever appear across
    the fleet at once, this is the first thing to rule out. Nothing has hit that limit so far —
@@ -4014,10 +4149,10 @@ will bite:
    has no substream configured in Blue Iris and `.27` has no path at all.
 2. **It is a working reference for storage.** ~3.15 TB of footage for 14 cameras across the
    two drives, with the "New" folder capped at ~1.7 TB / **15 days** before it moves to the
-   archive. That independently corroborates CamWatch's 14-day continuous default, and the
+   archive. That independently corroborates OpenTrueView's 14-day continuous default, and the
    two-folder new→archive arrangement is the same shape as the two-tier retention.
 3. **Its camera list cross-validates `ProfilePicker`.** Blue Iris pairs a main and a sub URL
-   per camera, and every pairing matches what CamWatch chose independently over ONVIF —
+   per camera, and every pairing matches what OpenTrueView chose independently over ONVIF —
    Hikvision `Channels/101` + `/102`, Dahua `subtype=0` + `subtype=1`, Reolink
    `h264Preview_01_main` + `_sub`. Two exceptions worth noting: `.26` has **no** substream
    configured in Blue Iris, and `.27` has **no path at all** (`:80//:554:1[]`).
@@ -4029,7 +4164,7 @@ through the settings page on 2026-08-21 - see the list at the top of this file. 
 below is why it had to be a person doing it, and it is kept because it explains why the ONVIF
 model string is not a name.
 
-Blue Iris still calls them `My Camera 1`-`My Camera 15`, i.e. the factory defaults, and CamWatch
+Blue Iris still calls them `My Camera 1`-`My Camera 15`, i.e. the factory defaults, and OpenTrueView
 derives an unnamed camera's name from the ONVIF model string (`General VD-2T81-AS`) - four of
 which are the same string, which is why this matters more here than on most fleets. The
 `LinseyDoor_Cam2...mp4` on the Desktop was a hand-renamed export, not a configured name. So naming
@@ -4041,14 +4176,14 @@ the fleet is real, unavoidable, human work — nothing can be imported. `config 
 `MD5("123456")` — verified. So the one camera on this fleet with genuine person/vehicle
 classification is on a trivial default password, passed in a query string. Two separate
 problems: the weak credential, and a scheme that puts it in URLs, logs and process lists.
-CamWatch itself never does this — it uses RTSP Digest and keeps the password in DPAPI — but
+OpenTrueView itself never does this — it uses RTSP Digest and keeps the password in DPAPI — but
 the camera still needs its password changed.
 
 ### Cameras can always be adjusted by hand, and for six of them that is the only way
 
 `config tune` is a convenience, not the authority. The six cameras that refused it over ONVIF
 (`.20 .25 .31 .32` Reolink, `.45`, and `.27`'s clamp) can simply be set in their own web UI,
-and anything CamWatch cannot reach — encoder profile, zones, schedules, IR cut, password —
+and anything OpenTrueView cannot reach — encoder profile, zones, schedules, IR cut, password —
 belongs there anyway. After changing a camera by hand, run:
 
 ```
@@ -4061,12 +4196,12 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **566 self-test checks pass**, and has now run twelve hours
+`OpenTrueView.Probe` — builds clean, **567 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
 Setting up
-dotnet run -- config init [--local]        create camwatch.json
+dotnet run -- config init [--local]        create opentrueview.json
 dotnet run -- config add <host> [u] [p]    probe a camera and add it  [--name] [--id] [--machine]
 dotnet run -- config add-subnet 192.168.20 scan a /24 and add everything that answers
 dotnet run -- config list | show <cam>     what is configured
@@ -4091,7 +4226,7 @@ dotnet run -- config check [cam] [--wire]  validate, check FFmpeg is startable b
 dotnet run -- config time [cam|all] [--apply]  read every camera's clock; point them at NTP
 dotnet run -- config time <cam> --history      every reading ever taken of it  [--at <moment>]
 dotnet run -- config ai                    is an object classifier set up, and does it work.
-                                           CamWatch ships no model and no inference runtime;
+                                           OpenTrueView ships no model and no inference runtime;
                                            this is how a site points at one it installed
 dotnet run -- config ai --models           what may legally be installed, and the one thing not to
 dotnet run -- config ai --detector <cmd> [--args "..."] [--classes person,car] [--size 416x416]
@@ -4103,7 +4238,7 @@ dotnet run -- config ai --try <cam>        put a real frame from a real camera t
 dotnet run -- config set <cam> aiMode <off, observe or gate>
                                            what it does on that camera. Off unless set, per
                                            camera, and no site default - gate is the only
-                                           setting in CamWatch that can stop a clip being recorded
+                                           setting in OpenTrueView that can stop a clip being recorded
 
 Recording
 dotnet run -- run [cam...] [--for secs]    record the fleet: motion clips, and the substream
@@ -4130,7 +4265,7 @@ dotnet run -- cert --new [name...]        replace it - everyone who trusted the 
 
 What was done to this site
 dotnet run -- log [--days n]               sign-ins, holds, exports, and every change  [--who] [--did]
-dotnet run -- machine [--watch]              what this host is doing, and what CamWatch costs it
+dotnet run -- machine [--watch]              what this host is doing, and what OpenTrueView costs it
 dotnet run -- machine --decode [--measure]   which decoder review uses here, and why
 dotnet run -- autostart                      does this site come back after a reboot? Both the
                                              recorder and the web app  [--web for one of them]
@@ -4147,7 +4282,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    566 checks + pre-roll accuracy table
+dotnet run -- selftest                    567 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -4159,8 +4294,8 @@ dotnet run -- watch  <cam|host> [secs] [outdir]    motion-triggered clips from o
 ```
 
 Once a camera is in the config, its id works anywhere a host does, and its stored
-credentials, chosen profile and tuning are used. `CAMWATCH_CONFIG` overrides the config path;
-otherwise a `camwatch.json` in the working directory wins, then `%ProgramData%\CamWatch\`.
+credentials, chosen profile and tuning are used. `OPENTRUEVIEW_CONFIG` overrides the config path;
+otherwise a `opentrueview.json` in the working directory wins, then `%ProgramData%\OpenTrueView\`.
 
 Credentials come from `CAM_USER` / `CAM_PASS` or a masked prompt — deliberately not from
 argv, which is world-readable in the process list.
@@ -4278,7 +4413,7 @@ argv, which is world-readable in the process list.
   - Pre-roll is written as a single fragment. Legal, because `PreRollBuffer.Since` guarantees
     it starts on a keyframe and a fragment may span several GOPs.
   - `MaxClipLength` exists so a stuck sensor cannot record until the disk fills.
-- `Config.cs` — `camwatch.json`: storage, site defaults, and a list of cameras each pinning
+- `Config.cs` — `opentrueview.json`: storage, site defaults, and a list of cameras each pinning
   its **record** and **view** profile. Both streams are stored explicitly rather than
   re-derived at start-up, because the fleet survey proved there is no fleet-wide rule (see
   `ProfilePicker`). Overrides are nullable throughout so "not set" stays distinct from "set
@@ -4360,7 +4495,7 @@ argv, which is world-readable in the process list.
   replays the frames it saw through the **real** `FrameDifferencer` to say what ignoring it would
   buy. Declines to suggest anything when the change is spread evenly, because a zone is a promise
   to stop looking somewhere. Opt-in: the recorder has no use for a heatmap.
-- `Ffmpeg.cs` - the one binary CamWatch cannot work without, and the check that says whether it is
+- `Ffmpeg.cs` - the one binary OpenTrueView cannot work without, and the check that says whether it is
   there. **It answers two questions, not one**: whether the caller can start it, and whether the
   account that actually records the property can - which are different, and only the second one
   matters. `OnlyForMe` is the state that reads as healthy and is not, and it is what six cameras
@@ -4430,7 +4565,7 @@ argv, which is world-readable in the process list.
 - `UserCommands.cs` - the `users` verb. The web app is the thing being protected, so it cannot be
   the only way to manage the protection: losing the last administrator has to be recoverable by
   somebody standing at the machine.
-- `WebCertificate.cs` - the certificate the web app serves HTTPS with, made by CamWatch on demand
+- `WebCertificate.cs` - the certificate the web app serves HTTPS with, made by OpenTrueView on demand
   and kept beside the config. Machine-scope DPAPI over the private key, because unlike a camera
   password a key cannot be re-entered. Names every address this machine answers to, in the IP form
   a browser matches, and gives each one a single spelling so the fingerprint stays put - see
@@ -4446,8 +4581,8 @@ argv, which is world-readable in the process list.
   it protected nothing and both callers suppressed the warning - see "Running it on Linux".
   `ReadableByOthers` is the question asked of the same class that sets the mode, for the same
   reason.
-- `Executable.cs` - how to spell a CamWatch command in advice printed to a person, per platform.
-  Twenty lines, and it exists because five messages hard-coded `CamWatch.Probe.exe` - every one of
+- `Executable.cs` - how to spell an OpenTrueView command in advice printed to a person, per platform.
+  Twenty lines, and it exists because five messages hard-coded `OpenTrueView.Probe.exe` - every one of
   them the kind somebody follows literally, at the moment they are stuck. Same fault as printing
   `w32tm` on a host that has never heard of it.
 - `EventLog.cs` - what was done to this site and by whom, one JSON line per event beside the
@@ -4460,7 +4595,7 @@ argv, which is world-readable in the process list.
   else. Two shortcuts it deliberately refuses: reusing a stored URL, which on `.17` would carry a
   live credential into an href; and reusing the ONVIF port, which on the four Reolinks is 8000
   and is not where their UI is.
-- `MachineState.cs` - what this host is doing and what CamWatch costs it: both processes, the
+- `MachineState.cs` - what this host is doing and what OpenTrueView costs it: both processes, the
   ffmpeg count, physical memory by P/Invoke, the volumes, and established connections split per
   camera into RTSP and everything else. That split is the feature: a raw count of three per camera
   is what healthy looks like here, and a panel that called it a leak would be switched off.
@@ -4541,7 +4676,7 @@ argv, which is world-readable in the process list.
   pinned in fourteen, the sharpest being that a correction is never averaged across and that a
   moment falling inside one is flagged rather than answered confidently.
 
-`CamWatch.Web` is eight files plus six pages, and it project-references the recorder so there is
+`OpenTrueView.Web` is eight files plus six pages, and it project-references the recorder so there is
 one implementation of everything, never two:
 
 - `Program.cs` — the endpoints. Loopback-bound by default, and every one of them declares which
@@ -4715,14 +4850,14 @@ icon.
 
 ### And the paths came off the pages
 
-`C:\ProgramData\CamWatch\users.json` was printed at the foot of the **sign-in page**, to anyone who
+`C:\ProgramData\OpenTrueView\users.json` was printed at the foot of the **sign-in page**, to anyone who
 could load it. That was fine while the app was loopback-only and is not now that it can be served
 over HTTPS to the property network: a filesystem path is a small thing to hand an unauthenticated
 caller and it is nothing at all to hand somebody who has not signed in yet.
 
 It earns its place in exactly one case, which is the case it was written for: **there are no
 accounts**, somebody is about to create the first administrator, and which file it lands in is
-worth checking - a scratch `CAMWATCH_CONFIG` being the reason it might not be the one they expect.
+worth checking - a scratch `OPENTRUEVIEW_CONFIG` being the reason it might not be the one they expect.
 That case is loopback-only by construction, because the app refuses to start off loopback without
 an account. So the line now reads *"the account will be created in ..."* and appears only then.
 
@@ -5058,7 +5193,7 @@ server over SNTP - forty lines, no dependency - **before** writing anything, bec
 cannot tell you its time source is unreachable. It stays wrong and says nothing, which is exactly
 the state two cameras on this fleet were in.
 
-**CamWatch still never trusts a camera clock**, and none of this changes that: triggers are stamped
+**OpenTrueView still never trusts a camera clock**, and none of this changes that: triggers are stamped
 with our clock because a camera 3,130 days out would ask `PreRollBuffer` for a moment it has never
 held. What camera time governs is the OSD burnt into the footage, the camera's own event
 timestamps, and whether two angles of one incident line up.
@@ -5075,7 +5210,7 @@ in it already says that. Measured on cam-30, both ways, twice:
 | off | -1.0 h | **right** |
 
 That firmware applies the rule *and* the flag, to the stored clock rather than to the display. UTC
-wins: it is what CamWatch compares, what ONVIF event timestamps carry, and what reconstruction
+wins: it is what OpenTrueView compares, what ONVIF event timestamps carry, and what reconstruction
 needs. The cost is that most of the fleet's on-screen clock reads an hour behind until November,
 which is ugly and is burnt into the footage - a firmware fault worth knowing about rather than one
 worth breaking UTC for.
@@ -5145,7 +5280,7 @@ the trigger audit caught advertising motion it never reports.
 - **The hand-set cameras drift.** `.21 .22 .45` and the four Reolinks are on Manual clocks now.
   Re-running `config time all --apply` re-seeds anything more than five seconds out, so this wants
   a scheduled task rather than a memory - and one that runs the built executable with
-  `CAMWATCH_CONFIG` pinned, not `dotnet run`. See "Paths".
+  `OPENTRUEVIEW_CONFIG` pinned, not `dotnet run`. See "Paths".
 - **On-screen time is an hour behind** on everything using the zone rules, until DST ends in
   November. Cosmetic against UTC, and in the camera's own firmware. **Measured across the fleet
   2026-08-21: twelve of fourteen, with `cam-17` and `cam-31` the exceptions** - and the readout on
@@ -5154,7 +5289,7 @@ the trigger audit caught advertising motion it never reports.
   the rest.
 - **`config check` and `/health.html` now carry a clock row**, because a camera years out streams
   perfectly, records perfectly and passes every other check on the page. It is a warning and not a
-  failure, since nothing CamWatch writes is wrong because of it.
+  failure, since nothing OpenTrueView writes is wrong because of it.
 
 ## Next steps
 
@@ -5278,7 +5413,7 @@ the trigger audit caught advertising motion it never reports.
     several minutes. It most likely needs a power cycle. Treat that camera's ONVIF event stack
     as a known-weak component and avoid rapid re-subscription against it.
 12. ~~Configuration, so cameras can be added at install time.~~ **Done 2026-08-19.**
-    `camwatch.json` plus the `config` verbs, DPAPI-encrypted passwords, per-camera profile
+    `opentrueview.json` plus the `config` verbs, DPAPI-encrypted passwords, per-camera profile
     pinning and tuning overrides, retention, and `run` — the supervised multi-camera recorder.
     Verified against four live cameras (`.22 .26 .32 .45`, three vendors, both codecs): all
     four added by IP in one command each, `config check` connected to all four and confirmed
@@ -5328,7 +5463,7 @@ the trigger audit caught advertising motion it never reports.
     no-op round trip, and the readback confirmed) — **so the SOAP path works, but no camera on
     this fleet has actually had its settings changed yet.** Running `config tune all --gop auto
     --apply` is next-step 4 below, and it is a decision to make deliberately, not a default.
-16. **Settings UI — started 2026-08-19.** `CamWatch.Web` (ASP.NET Core, project-references the
+16. **Settings UI — started 2026-08-19.** `OpenTrueView.Web` (ASP.NET Core, project-references the
     recorder so there is one implementation of the config, not two). Bound to **loopback** on
     port 5087 deliberately: it edits where footage is written and lists the camera inventory,
     so exposing it to the property network should be a decision with authentication in front of
@@ -5339,7 +5474,7 @@ the trigger audit caught advertising motion it never reports.
     app refuses to start off loopback until an administrator exists. See "User management".
 
     ```
-    dotnet run --project CamWatch.Web      then http://127.0.0.1:5087
+    dotnet run --project OpenTrueView.Web      then http://127.0.0.1:5087
     ```
 
     Done: **storage location** (volume picker, live validation, retention and free-space floor),
@@ -5375,7 +5510,7 @@ the trigger audit caught advertising motion it never reports.
 
     The clip archive browser is done too, at `/clips.html` - see "The clip archive".
 
-    The settings half is under way as `CamWatch.Web` (item 16). What the admin UI still has to
+    The settings half is under way as `OpenTrueView.Web` (item 16). What the admin UI still has to
     cover, all of which already exists behind the CLI — the ticked rows are done:
 
     | Page | Backing |
@@ -5682,14 +5817,14 @@ size.
    agreed closely all evening, which is evidence about the scenes rather than about the
    instruments.
 
-None of these is CamWatch's decision to make. Retention is a policy the site owns, and this file
+None of these is OpenTrueView's decision to make. Retention is a policy the site owns, and this file
 has said from the start that holding more than the written policy is a discovery problem. What the
 soak changes is that the choice can now be made against a **measured** 194 GB/day instead of
 against a ceiling nobody expected to reach.
 
 ### Midnight, which had never happened before
 
-At 8h18 the run crossed midnight — **the first time any CamWatch process has**, since the longest
+At 8h18 the run crossed midnight — **the first time any OpenTrueView process has**, since the longest
 previous run was 150 seconds. It is the one moment that tests a decision `RunCommand` has carried
 since it was written: *directories resolve per clip and per segment, not per run*, because a
 recorder up for a month would otherwise file everything under the day it started and
@@ -5841,7 +5976,7 @@ detection. That is a parking-deck light on an occupancy or timer control, and it
 the fleet (35 an hour), and `motion --file` on its footage reports `score range 0.00% to 0.25%,
 would trigger 0 frames`. Its luminance does not move either (118 → 116). So it is firing on
 something our detector cannot see at all: most likely sensor noise at night gain, or slight
-movement in the palms that frame that entrance. Nothing in CamWatch is doing this - it is
+movement in the palms that frame that entrance. Nothing in OpenTrueView is doing this - it is
 camera-side sensitivity, and it is adjustable in that camera's web UI.
 
 **`.20`, `.21`, `.22` — marginal pixel triggers.** Peaks around **0.41%**, one frame, against a
@@ -6136,7 +6271,7 @@ better at.
 
 Ten of fourteen cameras record H.265, and a 4K H.265 file is exactly what a recipient's machine
 will refuse - this project has had that failure written down since the first clip was recorded.
-`--h264` re-encodes, and it is the **only** re-encode anywhere in CamWatch.
+`--h264` re-encodes, and it is the **only** re-encode anywhere in OpenTrueView.
 
 It does not break the no-transcode rule, and the reason is worth stating precisely: that rule
 governs the *recording* path. The archive is never written to, the original stays where it is, and
@@ -6398,22 +6533,22 @@ predicted it would fall:
 The roles are **ordered**, so every check reads `role >= Operator` rather than listing the roles
 that qualify. Adding a fourth role later must not mean revisiting every endpoint.
 
-**Accounts live in `users.json`, beside whichever `camwatch.json` is in force.** Not *in* it:
-`camwatch.json` is an account of the fleet, it is read by the recorder at start-up, copied between
+**Accounts live in `users.json`, beside whichever `opentrueview.json` is in force.** Not *in* it:
+`opentrueview.json` is an account of the fleet, it is read by the recorder at start-up, copied between
 machines and pasted into support tickets - which is precisely the argument `Secret` already makes
 for not putting camera passwords in it in the clear. Logins have a different lifetime, a different
 blast radius, and no business being loaded by a recorder. The file is written with inheritance
 stripped and an ACL of the owner plus Administrators, because it holds password verifiers.
 
 Following the config has a sharp edge worth knowing: the same rule that lets a stray
-`camwatch.json` in a working directory silently aim a command at a different fleet will silently
+`opentrueview.json` in a working directory silently aim a command at a different fleet will silently
 aim the web app at a different set of logins. That is still the right trade - a development config
 sharing the site's real accounts would be worse - which is why `users --path` exists and why the
 sign-in page names the file it read.
 
 ### The binding and the accounts are one decision
 
-This is the finding that shaped the whole feature. `CamWatch.Web` has been bound to loopback since
+This is the finding that shaped the whole feature. `OpenTrueView.Web` has been bound to loopback since
 it was written, and this file has said all along that putting it on the LAN "should be a decision
 someone makes, with authentication in front of it". Authentication existing does not make that
 decision automatic, and the failure that would let the two come apart is quiet and entirely
@@ -6423,11 +6558,11 @@ and it works, and **nothing about a working page says that nobody had created an
 So `WebExposure.Refusals` runs at start-up and the app will not come up in that state:
 
 ```
-CamWatch.Web refuses to start:
+OpenTrueView.Web refuses to start:
 
   Listening on http://0.0.0.0:5099 with no accounts would put the camera inventory, the
   storage settings and the legal holds on the network with nothing in front of them.
-  Create the first administrator first:  CamWatch.Probe.exe users add <name> admin
+  Create the first administrator first:  OpenTrueView.Probe.exe users add <name> admin
 ```
 
 Loopback with no accounts is **allowed**, and is the first-run state: reaching loopback already
@@ -6454,7 +6589,7 @@ So the guarantee is **inverted**. Instead of checking that the protected endpoin
 any `/api` endpoint carries neither an authorization policy nor `AllowAnonymous`:
 
 ```
-CamWatch.Web refuses to start: these API endpoints do not say who may call them.
+OpenTrueView.Web refuses to start: these API endpoints do not say who may call them.
 
   /api/volumes
 
@@ -6572,7 +6707,7 @@ What it does **not** do:
 - ~~**No HTTPS.**~~ **Done 2026-08-20, the next commit - see "HTTPS, and the one number".** The
   reasoning below was half right: a certificate that proves a name to the public internet is
   indeed a site decision, and it is also not the thing a fourteen-camera property on an isolated
-  VLAN can have. CamWatch makes its own instead, and plain HTTP off loopback is now refused rather
+  VLAN can have. OpenTrueView makes its own instead, and plain HTTP off loopback is now refused rather
   than warned about.
 - ~~**Nothing is logged.**~~ **Done 2026-08-20, two commits later - see "The event log".** Who
   signed in, who released a hold and what it undid, who moved the storage root, who took an
@@ -6588,11 +6723,11 @@ What it does **not** do:
 
 Built 2026-08-20, the commit after user management, and it closes the gap that feature left open.
 `WebCertificate.cs` and `CertCommand.cs` in the recorder, about forty lines of wiring in
-`CamWatch.Web/Program.cs`. **Zero new dependencies** - `CertificateRequest` and DPAPI are both in
+`OpenTrueView.Web/Program.cs`. **Zero new dependencies** - `CertificateRequest` and DPAPI are both in
 the framework, the latter reached exactly the way `Secret` reaches it.
 
 ```
-CamWatch.Web.exe --urls https://0.0.0.0:5443     the certificate appears by itself
+OpenTrueView.Web.exe --urls https://0.0.0.0:5443     the certificate appears by itself
 cert                                             where it is, what it names, its fingerprint
 cert --new [name...]                             replace it, naming more hosts if needed
 ```
@@ -6601,7 +6736,7 @@ cert --new [name...]                             replace it, naming more hosts i
 is true of a certificate that proves a name to the public internet. It is false of what this
 property will actually use: nobody is issuing a public CA certificate for an address on an
 isolated VLAN, so "decide on a certificate" resolves to "stay on plain HTTP for ever", which is
-what had happened. So CamWatch makes its own, on demand, the first time it is asked to serve
+what had happened. So OpenTrueView makes its own, on demand, the first time it is asked to serve
 HTTPS, and the decision left to the site is the honest one - **whether to trust this machine's
 key**.
 
@@ -6647,13 +6782,13 @@ commit would have meant refusing to run until somebody obtained a certificate; n
 adding four characters to a URL.
 
 ```
-CamWatch.Web refuses to start:
+OpenTrueView.Web refuses to start:
 
   Listening on http://0.0.0.0:5099 means the sign-in password and the
   session cookie cross the property network in the clear, where anything on that
   switch can read them.
   Serve HTTPS instead - the certificate is made for you:  --urls https://0.0.0.0:5443
-  Check its fingerprint before trusting it:               CamWatch.Probe.exe cert
+  Check its fingerprint before trusting it:               OpenTrueView.Probe.exe cert
   If something in front of this already terminates TLS:   --insecure-http
 ```
 
@@ -6694,7 +6829,7 @@ installed the certificate as trusted - a lockout delivered by a security header.
 
 ### Where the key lives, and why the scope differs from a camera password
 
-`web-cert.pfx`, beside `camwatch.json` and `users.json` for the same reason they are, wrapped in
+`web-cert.pfx`, beside `opentrueview.json` and `users.json` for the same reason they are, wrapped in
 **machine-scope** DPAPI and taken down to the owner plus Administrators. Verified on this host:
 the file opens `01 00 00 00` rather than a PKCS#12 `30`, and its ACL is exactly
 `BUILTIN\Administrators` and `MPMS-CAM\Camera`, uninherited.
@@ -6797,7 +6932,7 @@ seconds apart, in order.
 
 ### Where it lives, and the one thing that decided that
 
-Beside `camwatch.json`, like `users.json` and `web-cert.pfx` - and specifically **not** under the
+Beside `opentrueview.json`, like `users.json` and `web-cert.pfx` - and specifically **not** under the
 footage root. One of the things it records is *the footage root moving*, and a log that relocates
 itself along with the thing it is logging would have a hole exactly where the interesting entry
 should be.
@@ -6829,7 +6964,7 @@ way it could have been - by running the tool and then reading the file it writes
 The self-test makes about **forty certificates a run**, each into its own temp path, to pin that
 the fingerprint is stable and that a broken one is replaced. `WebCertificate.Create` logs a
 `certificate-replaced` event, correctly - and it logged to `EventLog.ResolvePath()`, which follows
-the config and therefore pointed at `C:\ProgramData\CamWatch\events.jsonl` no matter where the
+the config and therefore pointed at `C:\ProgramData\OpenTrueView\events.jsonl` no matter where the
 certificate itself was written. So **three self-test runs put 120 entries into the live site's
 audit trail**, every one of them claiming this machine had replaced its own web certificate, each
 with a fingerprint that was never served to anybody.
@@ -6902,12 +7037,12 @@ string assembled for a person and then matched on by a machine.
   cam-45       88       7.5         0       88      -       8m02s     18.2 MB
   cam-25      104       5.4         0      102      2       6m51s    210.5 MB
   ...
-       859  pixel   CamWatch's own differencer
+       859  pixel   OpenTrueView's own differencer
        608  RuleEngine/CellMotionDetector/Motion
         56  VideoSource/MotionAlarm
 ```
 
-**1. More than half this archive was cut by CamWatch's own detector, not by the cameras.** 859
+**1. More than half this archive was cut by OpenTrueView's own detector, not by the cameras.** 859
 clips of 1,523. Four of those cameras are the Reolinks, pinned by hand; the rest - `.17`, `.21`,
 `.22`, `.45` - are the trigger audit's promotions, and **this is the first measurement of what that
 promotion actually did.** The soak established that eight of fourteen detectors cannot be relied
@@ -6939,7 +7074,7 @@ low-amplitude movement rather than a scene with events in it.
 
 **So the "three cameras want work" item now has a fourth, and `.45` is the cheapest to fix**: it is
 already on `motionMode pixel` by the audit's own finding, so like `cam-25` this is entirely
-CamWatch's detector and entirely the site's decision. Not applied here, for the same reason: raising
+OpenTrueView's detector and entirely the site's decision. Not applied here, for the same reason: raising
 a threshold on a live security camera trades storage for the chance of missing something.
 
 ### Two things it had to get right
@@ -6967,8 +7102,8 @@ written, and this file's own standing rule applied to it: *"it has never thrown"
 and the rule was right: the first run failed nine checks. See "What running it found".
 
 ```
-dotnet publish CamWatch.Probe -r linux-x64 --self-contained false
-dotnet publish CamWatch.Web   -r linux-x64 --self-contained false
+dotnet publish OpenTrueView.Probe -r linux-x64 --self-contained false
+dotnet publish OpenTrueView.Web   -r linux-x64 --self-contained false
 ```
 
 Both target `net10.0` rather than `net10.0-windows`, every Windows call is behind an
@@ -7001,7 +7136,7 @@ now answers on both platforms and lives beside the thing that sets the mode, so 
 setting cannot drift.
 
 **2. Camera passwords fall back to plaintext.** `Secret` already warns loudly, which is right, but
-a `camwatch.json` full of plaintext camera passwords is what that whole class exists to prevent.
+a `opentrueview.json` full of plaintext camera passwords is what that whole class exists to prevent.
 **The answer on Linux is the `env` encoding, which already exists** - `config passwd <cam> --env
 VAR` - with the variable supplied by systemd's `EnvironmentFile` or a secrets manager. Worth making
 that the documented default there rather than a fallback nobody reads about. A libsecret or
@@ -7016,9 +7151,9 @@ that too). Both already report "unknown" rather than failing.
 ### Two things need a decision rather than code
 
 **`Environment.SpecialFolder.CommonApplicationData` is `/usr/share` on Linux**, which is root-only,
-so the default config path would not be writable by a service user. `/etc/camwatch` for the config
-and `/var/lib/camwatch` for everything that follows it is the conventional answer, and
-`CAMWATCH_CONFIG` already overrides it today. The default footage root is `./clips` off Windows,
+so the default config path would not be writable by a service user. `/etc/opentrueview` for the config
+and `/var/lib/opentrueview` for everything that follows it is the conventional answer, and
+`OPENTRUEVIEW_CONFIG` already overrides it today. The default footage root is `./clips` off Windows,
 which for a systemd unit is wherever it happened to be started - it wants an absolute default.
 
 **And the decode verdict would genuinely differ.** `vaapi` is the Linux video acceleration API and
@@ -7042,16 +7177,16 @@ commit messages and the sharpest findings are summarised under "What it cost to 
 - ~~`SecureFile` hardens to **0600** off Windows instead of doing nothing.~~ Done. This was the
   defect that merely asking the question found.
 
-**1. ~~Default paths.~~ Done.** `CamWatchConfig.InstalledPath` is **`/etc/camwatch/camwatch.json`**
+**1. ~~Default paths.~~ Done.** `OpenTrueViewConfig.InstalledPath` is **`/etc/opentrueview/opentrueview.json`**
 off Windows - `CommonApplicationData` resolves to `/usr/share`, which is root-only, so the
 installed path was one a service user cannot write and the first thing it could not write is its
-own camera list. `StorageOptions.Root` is **`/var/lib/camwatch/footage`**, absolute, because
+own camera list. `StorageOptions.Root` is **`/var/lib/opentrueview/footage`**, absolute, because
 `./clips` for a systemd unit is wherever the manager happened to start it.
 
 Two constants and not one, because footage does not belong under `/etc` - and the self-test now
 pins that they cannot collapse into each other, along with the five files that resolve *beside*
 the config rather than carrying a platform rule of their own. That invariant is what makes
-`CAMWATCH_CONFIG` aim a whole scratch site.
+`OPENTRUEVIEW_CONFIG` aim a whole scratch site.
 
 **2. ~~Camera passwords.~~ Done, and it went further than the note suggested.** `Secret.Protect`
 **refuses** off Windows rather than falling back to plaintext with a warning that both callers
@@ -7093,7 +7228,7 @@ separator and is therefore its own boundary, and `/var` does not claim `/variabl
 
 **7. ~~A systemd unit.~~ Done - four of them, in [`deploy/systemd/`](deploy/systemd/README.md).**
 The recorder, the web app on HTTPS, and `config time all --apply` with a daily timer for the seven
-cameras on hand-set clocks. `Environment=CAMWATCH_CONFIG=` is pinned in every one, because a
+cameras on hand-set clocks. `Environment=OPENTRUEVIEW_CONFIG=` is pinned in every one, because a
 service gets whatever working directory the manager hands it. `EnvironmentFile=` is where item 2's
 camera passwords arrive.
 
@@ -7121,7 +7256,7 @@ wsl -- ip addr                   eth0 = 192.168.20.19/24 - mirrored, not NAT
 apt install aspnetcore-runtime-10.0 ffmpeg      10.0.11 and 8.0.1, both from Ubuntu's own repos
 ```
 
-**CamWatch is installed at `/opt/camwatch` inside the VM, on ext4 rather than left on `/mnt/c`.**
+**OpenTrueView is installed at `/opt/opentrueview` inside the VM, on ext4 rather than left on `/mnt/c`.**
 That is not tidiness: DrvFs does not carry real Unix permissions, so the self-test's mode-0600
 check run from there would have been testing the mount rather than the code - which is exactly the
 class of false result this whole exercise exists to avoid.
@@ -7131,14 +7266,14 @@ class of false result this whole exercise exists to avoid.
 `~/.wslconfig` was written at install time with **`networkingMode=mirrored`**, and this is the one
 setting that decides whether the exercise is worth anything. WSL2 defaults to NAT: the VM sits
 behind a virtual switch on its own subnet and its traffic is translated to this host's address.
-Against the question *"does CamWatch work on a box on the camera VLAN"* that answers something
+Against the question *"does OpenTrueView work on a box on the camera VLAN"* that answers something
 adjacent and not the question:
 
 | under NAT | |
 |---|---|
 | RTSP and ONVIF to a camera | would work - outbound TCP, translated to 192.168.20.19 |
 | `discover` (WS-Discovery) | would **not** - multicast does not cross the NAT |
-| `CamWatch.Web` reachable on the LAN | would **not** - inbound needs a portproxy on the host |
+| `OpenTrueView.Web` reachable on the LAN | would **not** - inbound needs a portproxy on the host |
 | the address a camera sees | this host's, never the VM's |
 
 Mirrored mode gives the VM this host's own interfaces, so it is on `192.168.20.0/24` in the way
@@ -7147,9 +7282,9 @@ needs Windows 11 22H2+ and WSL 2.0+; this host is 10.0.26200 with WSL 2.7.12. `d
 goes with it - without that, name resolution inside the VM is the first thing to break.
 
 **If mirrored ever misbehaves, delete `~/.wslconfig` and WSL falls back to NAT** - at which point
-most of CamWatch still runs and `discover` does not, which is worth knowing before blaming the
+most of OpenTrueView still runs and `discover` does not, which is worth knowing before blaming the
 code. `firewall=true` is deliberately left off and the file says why: this host's firewall rules
-are scoped to `192.168.20.0/24` on purpose, and debugging CamWatch and a new firewall layer at the
+are scoped to `192.168.20.0/24` on purpose, and debugging OpenTrueView and a new firewall layer at the
 same time is two problems.
 
 ## What running it found
@@ -7227,22 +7362,22 @@ recorded. **And it independently reproduced the stopped RTP clock** - 0 ticks ov
 frames not advancing - from a different operating system and a different network stack, which is
 much stronger evidence than a second run on Windows would have been that the fault is the camera's.
 
-`CamWatch.Web` was started **from `/`**, the case that used to serve 404 for every page: `login.html`
+`OpenTrueView.Web` was started **from `/`**, the case that used to serve 404 for every page: `login.html`
 200, the authenticated pages 302 to sign-in, no `WebRootPath` warning. And off loopback with no
 account it refused, correctly, on both grounds at once.
 
 ### And then it recorded
 
-Done 2026-08-21, seven minutes, the four Reolinks, **as the `camwatch` service user rather than as
+Done 2026-08-21, seven minutes, the four Reolinks, **as the `opentrueview` service user rather than as
 root** - so the permission model the systemd units describe was exercised rather than skipped.
 Four cameras and not fourteen for the same reason as `config check`: the other ten hold DPAPI
 blobs this machine cannot read by design, and supplying the real fleet password would mean putting
 it somewhere this project deliberately does not. The four are also the ones pinned to
-`motionMode pixel`, so this runs **CamWatch's own detector** rather than a camera's.
+`motionMode pixel`, so this runs **OpenTrueView's own detector** rather than a camera's.
 
 | | |
 |---|---|
-| Written | 3 clips and 8 segments, 119 MB, by `camwatch:camwatch` |
+| Written | 3 clips and 8 segments, 119 MB, by `opentrueview:opentrueview` |
 | Segment rotation | **every camera exactly 2 segments**, the first 5.0-5.1m against a 5m setting |
 | Pre-roll | 45 frames, **10.6-10.7s before the trigger**, on both cameras that fired |
 | Pixel detection | `analysing 160x90 grey at 4 fps` on all four - the FFmpeg subprocess decode path |
@@ -7304,7 +7439,7 @@ has recorded eleven times already and is the argument for having done the port a
 |---|---|
 | asking whether it would run on Linux | the account store and a private key unprotected there, silently |
 | making the password refusal a failure | `config add` printing the one failure that names its own remedy as a bare sentence, because notes were only printed on the success path |
-| writing the systemd unit | **`CamWatch.Web` serves 404 for every page when started from any other directory** |
+| writing the systemd unit | **`OpenTrueView.Web` serves 404 for every page when started from any other directory** |
 | running the self-test there | **a new certificate, and a new fingerprint, on every start-up** - plus two ways the camera clocks would have been written wrong |
 
 The third is the sharpest of the build items and it is a Windows bug too. ASP.NET Core resolves `wwwroot` against the
@@ -7474,7 +7609,7 @@ overlay read.
 
 **The problem is one number against another.** The page says `00:02:24`. The picture underneath it
 has `23:02:23` burnt into the corner by the camera. Somebody reconstructing an incident has to
-decide which to believe, and until this commit nothing in CamWatch said a word about it.
+decide which to believe, and until this commit nothing in OpenTrueView said a word about it.
 
 ```
 config time <camera> --history [--days n] [--at "2026-08-20 03:36:00"]
@@ -7555,7 +7690,7 @@ The row now says both:
                    recording and review are unaffected; the burnt-in overlay is not
 ```
 
-Still `ok` rather than a warning, and deliberately: nothing CamWatch records is wrong because of
+Still `ok` rather than a warning, and deliberately: nothing OpenTrueView records is wrong because of
 it, and marking twelve of fourteen cameras amber would train people to ignore amber - the same
 argument this file already makes about a down ONVIF service. The advice line is one short clause
 for the same reason, because twelve cameras say it in a row.
@@ -7642,7 +7777,7 @@ own configuration — `.26` has no substream configured there and `.27` has no p
 somebody restarts it; the recorder runs for months and is the one whose handle count means
 anything. A panel that sampled only itself would report the healthy half. And the row for the
 process doing the sampling is **marked as such** — `machine` on the command line is itself a
-`CamWatch.Probe`, so without that the reader sees a row claiming the recorder has been up for no
+`OpenTrueView.Probe`, so without that the reader sees a row claiming the recorder has been up for no
 time at all.
 
 **2. FFmpeg is counted, not listed.** It is the only thing on this box that decodes anything —
@@ -7655,7 +7790,7 @@ rather than zero**. "Not measured yet" and "idle" are different, and a page that
 says a busy recorder is asleep for its first second. There is a quarter-second floor under the
 division too, or two samples taken back to back report a number in the thousands.
 
-**4. GPU is not reported, and that is an answer rather than an omission.** Nothing in CamWatch uses
+**4. GPU is not reported, and that is an answer rather than an omission.** Nothing in OpenTrueView uses
 one: the recording path never decodes by design, the pixel detector runs at 160x90 for 0.8% of a
 core, and the only real decoding is FFmpeg as a subprocess. Reporting an idle adapter's name would
 be decoration. The backlog item that would change this is **hardware accelerated decoding**, whose
@@ -7695,21 +7830,21 @@ Task Manager open beside, and that is the whole of the problem.
    a number somebody has already reacted to** - and a monitoring tile whose headline is alarming,
    whose alarm turns out to be a unit conversion, is worse than no tile: it costs an
    investigation, and the second time it does that nobody believes the panel again.
-3. **One number, in the units of the question.** *"CamWatch utilizes % of CPU is simply the
+3. **One number, in the units of the question.** *"OpenTrueView utilizes % of CPU is simply the
    easiest way to explain what is happening"* - which is right, and is where it should have
    started. One `cpu` column, one tile, the same figure Task Manager shows.
 
 ```
   process         pid     cpu   working   private  handles  threads  up
-  CamWatch.Probe    9052  4.4%    155 MB   118 MB      644       51  0m
+  OpenTrueView.Probe    9052  4.4%    155 MB   118 MB      644       51  0m
 
-  cpu is the share of this whole 24-processor host that CamWatch is using -
+  cpu is the share of this whole 24-processor host that OpenTrueView is using -
   the same figure Task Manager shows, and not a share of one core.
 ```
 
 **The per-core figure did not go away, it went behind the info icon** - which is what that feature
 is for, and it arrived two asks earlier. Somebody who wants to know why the engineering notes quote
-a different number can ask; nobody has to read it to find out CamWatch is using 1.9%.
+a different number can ask; nobody has to read it to find out OpenTrueView is using 1.9%.
 
 The answer to the question underneath it, checked rather than asserted: the recorder's processor
 affinity mask is **`0xFFFFFF`, all 24 logical processors**, across 34 threads. It was never pinned
@@ -7722,17 +7857,17 @@ can do.
 Asked for straight after: *"next to the CPU box display put one for Machine total CPU that is the
 same as what the task manager is. this will help clear up any confusion."* Right, and it does more
 than the three rewrites above it did - **a percentage is only large or small next to something.**
-"CamWatch is using 1.0%" invites "of what, and is that a lot"; the two tiles side by side answer
+"OpenTrueView is using 1.0%" invites "of what, and is that a lot"; the two tiles side by side answer
 both without a sentence:
 
 ```
-  CAMWATCH CPU                         MACHINE TOTAL CPU
+  OPENTRUEVIEW CPU                         MACHINE TOTAL CPU
   1.0%                                 9.1%
-  of this machine's CPU, across 2      everything on this host — CamWatch is 11% of it
+  of this machine's CPU, across 2      everything on this host — OpenTrueView is 11% of it
 ```
 
 The share is computed rather than left to the reader, because "1.0 and 9.1" is two numbers and
-"CamWatch is 11% of it" is the answer.
+"OpenTrueView is 11% of it" is the answer.
 
 **Measured with `GetSystemTimes` on Windows and `/proc/stat` off it**, in both cases as the change
 between two samples - the same shape as the memory reading beside it, and reached the same way.
@@ -7756,7 +7891,7 @@ nothing. Six busy threads on a 24-processor box is +25 points:
 | baseline | 10.9%, 10.6% |
 | during six busy threads | 26.2% (ramping), **35.8%, 36.4%** |
 
-10.7 + 25 = 35.7 against 35.8 observed. CamWatch's own column stayed at ~1% throughout, which is
+10.7 + 25 = 35.7 against 35.8 observed. OpenTrueView's own column stayed at ~1% throughout, which is
 the other half of the check: the two figures are independent, and the synthetic load correctly
 belonged to neither.
 
@@ -7773,12 +7908,12 @@ Sampled per process over twenty seconds, with the recorder running and the wall 
 | | share of one core | of this 24-core host |
 |---|---|---|
 | **AnyDesk** | **63.6%** | 2.7% |
-| CamWatch recorder | 22-26% | ~1.0% |
+| OpenTrueView recorder | 22-26% | ~1.0% |
 | the browser showing these pages | 10.9% | 0.5% |
 | all fourteen ffmpeg detectors together | ~7% | 0.3% |
 | **whole machine** | | **9%** |
 
-**All of CamWatch is about 30% of one core, or 1.2% of this host** - and the largest consumer on
+**All of OpenTrueView is about 30% of one core, or 1.2% of this host** - and the largest consumer on
 the box, by a factor of three over the recorder and a factor of five over everything else by
 lifetime CPU, is **AnyDesk**. That is worth knowing rather than filing away: this host is
 administered over remote desktop, AnyDesk's cost is proportional to how much of the screen is
@@ -7849,7 +7984,7 @@ Built 2026-08-21, the last item of code on the backlog. `AudioDepacketiser.cs`, 
 **The backlog said G.711 is trivial and carries no codec-licensing question, which is true of ten
 cameras and false of four.** Surveyed on the wire rather than from ONVIF, because several of these
 cameras return a fully populated `AudioEncoderConfiguration` and send no audio media section at
-all. What each camera offers is now stored in `camwatch.json` as `audio`, read at `config add` and
+all. What each camera offers is now stored in `opentrueview.json` as `audio`, read at `config add` and
 `config rescan`: **eleven of fourteen offer audio on their record stream**, and `.21`, `.27` and
 `.45` offer none, so the settings page can say "this would record silence" before somebody ticks a
 box.
@@ -8035,12 +8170,12 @@ and a motion threshold are. What the tool does is put the cost of each on the sc
 ways forward. `--at-logon` installs without elevation and is the honest compromise: the recorder
 comes back when somebody signs in, which is weaker than "after a power cut" and is not nothing.
 
-### The second refusal: an entry cannot carry `CAMWATCH_CONFIG`
+### The second refusal: an entry cannot carry `OPENTRUEVIEW_CONFIG`
 
 Task Scheduler has no way to set an environment variable - there is no field for it in the task
 XML and no `schtasks` switch. So the entry cannot pin the config the way
-`Environment=CAMWATCH_CONFIG=` does in the systemd unit. What it *can* pin is a **working
-directory**, and an install directory with no `camwatch.json` in it makes rules one and two of the
+`Environment=OPENTRUEVIEW_CONFIG=` does in the systemd unit. What it *can* pin is a **working
+directory**, and an install directory with no `opentrueview.json` in it makes rules one and two of the
 resolution order fall through to the installed path. That is the pin, expressed the only way that
 surface can express it.
 
@@ -8100,13 +8235,13 @@ it runs.
 
 There is a sixth that is a note rather than a fault: **the entry points into a build output
 directory.** When this was written that was not hypothetical - the live recorder was
-`CamWatch.Web\bin\Debug\net10.0\CamWatch.Probe.exe`, started from the site's own interface, and
+`OpenTrueView.Web\bin\Debug\net10.0\OpenTrueView.Probe.exe`, started from the site's own interface, and
 it is why the install moved to Program Files later the same day. It is a note and not a refusal
 because refusing would have refused the install this site actually had at the time. The coupling
 runs both ways and bit this session: **`dotnet build` on the solution
-fails while the recorder is running**, because the running recorder holds `CamWatch.Probe.dll`
-open in the web app's output directory. Building `CamWatch.Probe` alone works, and
-`dotnet build CamWatch.Web -o <scratch>` is how the web app was built and driven without stopping
+fails while the recorder is running**, because the running recorder holds `OpenTrueView.Probe.dll`
+open in the web app's output directory. Building `OpenTrueView.Probe` alone works, and
+`dotnet build OpenTrueView.Web -o <scratch>` is how the web app was built and driven without stopping
 anything the site is using.
 
 ### Verified
@@ -8117,13 +8252,13 @@ On this host, non-elevated, with the site's own recorder left running throughout
 |---|---|
 | Install, read back, remove | at log on, from the CLI **and** from the page - task created, trigger and principal correct, all four settings landed, gone afterwards |
 | The four settings | read out of the registered XML: `PT0S`, both battery flags false, `IgnoreNew`, `RestartOnFailure 3 x PT1M` |
-| Rule two, in practice | an entry installed beside a `camwatch.json` correctly reported *that* config rather than the installed path |
+| Rule two, in practice | an entry installed beside a `opentrueview.json` correctly reported *that* config rather than the installed path |
 | Refusal: account-bound | all fourteen named, both remedies given, exit 1 |
 | Refusal: config mismatch | both paths printed, exit 1 |
 | The consequence it refuses over | fourteen skips, `Nothing left to record.`, exit 1, no heartbeat |
 | Self-test | **508 checks**, up from 486 |
 
-**Nothing on the live installation changed.** `camwatch.json` was last written at 20:47, before
+**Nothing on the live installation changed.** `opentrueview.json` was last written at 20:47, before
 this session; no footage was written into `V:`; the recorder ran throughout. Two entries *are* in
 the live event log - `autostart-changed` at 22:12 and 22:14 - and they are **correct and stay**:
 an entry really was installed on this host and really was removed. That is the opposite of the
@@ -8131,7 +8266,7 @@ self-test's fabricated `certificate-replaced` entries, which recorded something 
 happened.
 
 **The running web app predates this**, so the panel is not on the site's own machine page until
-somebody restarts `CamWatch.Web`. The CLI is available now.
+somebody restarts `OpenTrueView.Web`. The CLI is available now.
 
 ### Arming the web app, and three ways it looked like it had failed
 
@@ -8173,8 +8308,8 @@ a second entry over one they cannot see, and `Remove` no longer refuses on it, s
 may well work where the query did not. `Autostart.Denied` is pinned three ways, including that a
 zero exit code is never a denial whatever the text says.
 
-**The asymmetry is what made it baffling.** `CamWatch recorder` reads back perfectly and
-`CamWatch web` does not, from the same console - because the recorder entry was first created
+**The asymmetry is what made it baffling.** `OpenTrueView recorder` reads back perfectly and
+`OpenTrueView web` does not, from the same console - because the recorder entry was first created
 *without* elevation and later overwritten with `/f`, and an overwrite keeps the original security
 descriptor. Two identical-looking entries, one readable and one not.
 
@@ -8272,31 +8407,31 @@ Pinned by the self-test, because *"10 machine, 4 plain"* reads as something havi
 until somebody knows why.
 
 **The whole edit was 28 lines** against the backup - fourteen `enc` values, nothing else - and the
-config was backed up first as `camwatch.json.backup-20260822-081214`.
+config was backed up first as `opentrueview.json.backup-20260822-081214`.
 
 ### Where it is installed, and why that mattered on 2026-08-22
 
-**Both live processes ran out of `CamWatch.Web\bin\Debug\net10.0\`** — the recorder started from
+**Both live processes ran out of `OpenTrueView.Web\bin\Debug\net10.0\`** — the recorder started from
 the site's own interface, so it inherited that path. Two consequences, and the second is the one
 that got this moved:
 
 - The autostart panel flagged it as a note: an entry pointing into build output is one that a
   clean or a rebuild moves the ground under.
-- **`dotnet build` on the solution failed**, because the running recorder holds `CamWatch.Probe.dll`
+- **`dotnet build` on the solution failed**, because the running recorder holds `OpenTrueView.Probe.dll`
   open in the web app's output directory. Not a compile error — MSB3021, a file copy. Both
   projects built individually the whole time, which is what made it look like a code problem when
   it was a deployment one.
 
-So both are published Release to **`C:\Program Files\CamWatch`** and started from there, and the
+So both are published Release to **`C:\Program Files\OpenTrueView`** and started from there, and the
 solution builds.
 
 **It went there in two steps and the intermediate one is worth knowing about**, because a fresh
-session will find `C:\CamWatch` in the git history and not on disk. The move was made first to
-`C:\CamWatch`, which needs no elevation — and that is exactly what was wrong with it: an install
+session will find `C:\OpenTrueView` in the git history and not on disk. The move was made first to
+`C:\OpenTrueView`, which needs no elevation — and that is exactly what was wrong with it: an install
 directory this account can write to is one that anything running as this account can replace the
 recorder binary in. The site asked for the protected location the same day, so an elevated
-console created `C:\Program Files\CamWatch`, the verified bits were **copied** rather than
-re-published into it, and `C:\CamWatch` was deleted.
+console created `C:\Program Files\OpenTrueView`, the verified bits were **copied** rather than
+re-published into it, and `C:\OpenTrueView` was deleted.
 
 Copied rather than re-published on purpose: the bits at that point were the ones already running
 and already checked, and re-publishing inside an elevated shell would have introduced a fresh
@@ -8306,7 +8441,7 @@ recorder has no business holding administrator rights.
 
 **Two costs, both worth stating plainly:**
 
-- **Every deploy now needs an elevated console.** `dotnet publish -o "C:\Program Files\CamWatch"`
+- **Every deploy now needs an elevated console.** `dotnet publish -o "C:\Program Files\OpenTrueView"`
   from an ordinary prompt fails on permissions.
 - **Updating still needs the processes stopped**, which is not a defect however identical it looks
   to the bug this whole move fixed: you cannot overwrite a running program. The difference is that
@@ -8316,12 +8451,12 @@ recorder has no business holding administrator rights.
 **Nothing in the install is written to at runtime**, which is what makes a read-only install safe
 here and what made the move a straight copy rather than a permissions exercise: the config,
 accounts, certificate, event log, clock history and decode verdict all resolve *beside*
-`camwatch.json` in `ProgramData`, and the footage is on `V:`. That invariant has been load-bearing
-three times now — it is what lets `CAMWATCH_CONFIG` aim a whole scratch site, what let the Linux
+`opentrueview.json` in `ProgramData`, and the footage is on `V:`. That invariant has been load-bearing
+three times now — it is what lets `OPENTRUEVIEW_CONFIG` aim a whole scratch site, what let the Linux
 port keep `/etc` and `/var/lib` apart, and what lets this directory be one nobody can write to.
 
 **And the autostart entry had to be re-pointed**, because a scheduled task stores an absolute path
-and the old one named `C:\CamWatch\CamWatch.Probe.exe`. One `autostart --install --at-logon` run
+and the old one named `C:\OpenTrueView\OpenTrueView.Probe.exe`. One `autostart --install --at-logon` run
 *from the new location* does it, since the entry is built from the executable beside whatever
 installs it. Left alone it would have been the fault the report already checks for — *"it would
 run X, and there is nothing there"* — which Task Scheduler calls a healthy task until the morning
@@ -8331,7 +8466,7 @@ it runs.
 was built and it was re-confirmed by walking into it: one spawned with PowerShell's
 `Start-Process` armed all fourteen cameras, wrote its heartbeat, and then **shut down cleanly** a
 minute later when that console closed — cleanly, so the heartbeat was removed and it read exactly
-like a deliberate stop. `schtasks /run "CamWatch recorder"` is the detached way from a shell, and
+like a deliberate stop. `schtasks /run "OpenTrueView recorder"` is the detached way from a shell, and
 it is also the honest end-to-end test of the entry: the recorder it starts is the one a log on
 would start, and it decrypted all fourteen `dpapi-user` passwords, which is the at-logon
 arrangement working against the real fleet rather than against an argument.
@@ -8373,7 +8508,7 @@ exists**. Those are different questions with the same answer on any ordinary ins
 different answers the moment the process reading the report lives somewhere else.
 
 Found by driving the panel from a scratch site: it reported the installed entry using the scratch
-config, when the entry points at `C:\CamWatch` and would resolve `C:\ProgramData`. Now
+config, when the entry points at `C:\OpenTrueView` and would resolve `C:\ProgramData`. Now
 `AutostartReport.Config` is derived from **the entry's own executable** via `Autostart.ConfigFor`,
 and two self-test checks pin it.
 
