@@ -1,0 +1,62 @@
+[Unit]
+Description=OpenTrueView recorder - motion clips and the continuous substream tier
+Documentation=file:/opt/opentrueview/CLAUDE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=opentrueview
+Group=opentrueview
+
+# Pinned, and this is the important line. OpenTrueView resolves its config in three steps:
+# OPENTRUEVIEW_CONFIG, then an opentrueview.json in the *working directory*, then the installed path.
+# A service runs with whatever working directory the manager hands it, so without this a stray
+# opentrueview.json anywhere in that path silently aims the recorder at a different fleet - and it
+# would run perfectly while recording the wrong cameras.
+Environment=OPENTRUEVIEW_CONFIG=/etc/opentrueview/opentrueview.json
+WorkingDirectory=/var/lib/opentrueview
+
+# Camera passwords, for installs using the `env` encoding - which is the documented way to hold
+# them off Windows, since there is no DPAPI there and `config passwd` now refuses to write one in
+# the clear. One VAR=value line per camera, named by `config passwd <camera> --env VAR`.
+#
+# The leading '-' means "start anyway if it is absent", which is right: a fleet whose cameras have
+# no password (the Reolinks here) needs no such file. Keep it 0600 and owned by opentrueview - it is
+# the plaintext this whole arrangement exists to keep out of opentrueview.json.
+EnvironmentFile=-/etc/opentrueview/camera-passwords.env
+
+ExecStart=/opt/opentrueview/OpenTrueView.Probe run
+
+# Every failure that matters on this fleet is transient: a camera reboots, a switch blinks, an
+# ONVIF event service runs out of threads. The recorder's own supervisor absorbs those per camera;
+# this is the outer one, for the process itself.
+Restart=always
+RestartSec=10s
+
+# Ctrl+C is what the recorder's clean-shutdown path is written against - it closes every open clip
+# and flushes every open segment, which the twelve-hour soak verified. SIGTERM is the same signal
+# to .NET, and the timeout is generous because that flush touches up to 28 open files.
+KillSignal=SIGTERM
+TimeoutStopSec=60s
+
+# Hardening. ProtectSystem=strict makes the whole filesystem read-only, so the two directories
+# OpenTrueView writes have to be named - and they are named separately because they are separate
+# things: /etc holds the config, the accounts, the certificate, the event log and the clock
+# history; /var/lib holds several terabytes of video.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/etc/opentrueview /var/lib/opentrueview
+
+# RTSP and ONVIF over IPv4 and IPv6; AF_UNIX because the runtime uses it internally. Anything
+# else this process tries to open is not something it was asked to do.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

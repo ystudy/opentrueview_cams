@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="OpenTrueView.Probe/OpenTrueView.Probe.csproj" />
+  <Project Path="OpenTrueView.Web/OpenTrueView.Web.csproj" />
+</Solution>

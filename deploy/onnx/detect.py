@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-A reference detector for CamWatch's object tier.
+A reference detector for OpenTrueView's object tier.
 
-CamWatch ships no model and no inference runtime. This script is the other half of the
+OpenTrueView ships no model and no inference runtime. This script is the other half of the
 contract - about two hundred lines of text with no binaries in it - so that a site can point
-CamWatch at whichever permitted model it chose without anybody writing this from scratch.
+OpenTrueView at whichever permitted model it chose without anybody writing this from scratch.
 
 The protocol, in full:
 
@@ -18,25 +18,25 @@ The protocol, in full:
                {"d":[{"c":"person","p":0.91,"x":0.31,"y":0.22,"w":0.08,"h":0.30}]}
                {"d":[]}
 
-    stderr   anything you like. CamWatch logs it against the camera, and shows it first when
+    stderr   anything you like. OpenTrueView logs it against the camera, and shows it first when
              something goes wrong - which is when it is worth the most.
 
 One line per frame is the load-bearing part. Nothing on the wire carries a frame number, so
 the count is the only thing keeping the two sides in step; answer only when you found
 something and every box after the first miss belongs to a different moment, silently.
 
---size is WHAT CAMWATCH SENDS, and it is not the model's input size. Set it to the camera's
+--size is WHAT OPENTRUEVIEW SENDS, and it is not the model's input size. Set it to the camera's
 substream shape - 640x360 on this fleet - and let this script resize. That is the way round it
 has to be, and it was measured rather than assumed:
 
-    CamWatch stretches to whatever --size says, because an axis-aligned stretch preserves
+    OpenTrueView stretches to whatever --size says, because an axis-aligned stretch preserves
     fractions in each axis and that is what makes the box contract trivially correct. Point
     --size at a square model input and you are stretching a 16:9 camera to 1:1 before anything
     has looked at it. Against four cameras on this fleet, letterboxing instead of stretching
     raised the best score on three of them - 0.121 to 0.241 on one, 0.069 to 0.192 on another -
     and it helps most on the marginal scenes, which are the ones where it decides anything.
 
-So: CamWatch sends the camera's own shape, and this script letterboxes to the model's input the
+So: OpenTrueView sends the camera's own shape, and this script letterboxes to the model's input the
 way YOLOX's own preprocessing does, then maps the boxes back to fractions of the frame it was
 handed. Every detector has to do some version of this; it is ordinary preprocessing and it
 belongs on the side that knows what the model wants.
@@ -45,7 +45,7 @@ belongs on the side that knows what the model wants.
     Run:      detect.py --model yolox_nano.onnx --size 640x360
 
 Licence: YOLOX, NanoDet and MobileNet-SSD are Apache-2.0 and are fine here. Ultralytics YOLO
-(v5/v8/v11) is AGPL-3.0 and must not be used in CamWatch - see 'config ai --models'. Check the
+(v5/v8/v11) is AGPL-3.0 and must not be used in OpenTrueView - see 'config ai --models'. Check the
 weights as well as the code; a permissively licensed project can publish checkpoints trained on
 data with terms of its own.
 
@@ -148,7 +148,7 @@ def letterbox(img, width, height):
     Fits the frame into the model's input without changing its shape, padding the rest.
 
     Returns the canvas and the scale used, because the scale is what maps a box in model pixels
-    back to a box in the frame CamWatch sent - and getting that wrong puts every box somewhere
+    back to a box in the frame OpenTrueView sent - and getting that wrong puts every box somewhere
     plausible and wrong, which is the one failure nothing downstream can see.
 
     Padded bottom-right with 114 grey, which is what YOLOX's own preprocessing does. Centring the
@@ -217,10 +217,10 @@ def nms(boxes, scores, threshold):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="A CamWatch object detector, over stdin and stdout.")
+    ap = argparse.ArgumentParser(description="A OpenTrueView object detector, over stdin and stdout.")
     ap.add_argument("--model", required=True, help="path to the .onnx file")
     ap.add_argument("--size", type=size, default=(640, 360),
-                    help="what CamWatch sends - the camera substream shape, NOT the model input")
+                    help="what OpenTrueView sends - the camera substream shape, NOT the model input")
     ap.add_argument("--conf", type=float, default=0.25, help="drop anything under this")
     ap.add_argument("--nms", type=float, default=0.45, help="overlap above which duplicates are merged")
     ap.add_argument("--labels", help="a file of class names, one per line. Default is COCO's 80")
@@ -244,7 +244,7 @@ def main():
     try:
         session = ort.InferenceSession(args.model, options, providers=["CPUExecutionProvider"])
     except Exception as ex:                                   # noqa: BLE001 - it goes to stderr
-        # This is the line CamWatch shows first when the check fails, so it has to say the path.
+        # This is the line OpenTrueView shows first when the check fails, so it has to say the path.
         sys.stderr.write(f"could not load {args.model}: {ex}\n")
         sys.exit(1)
 
@@ -253,7 +253,7 @@ def main():
 
     # Read off the model rather than asked for on the command line. It is the one place the
     # answer is not a matter of opinion, and it is the number every box's position depends on.
-    # A dynamic axis comes back as a string; fall back to what CamWatch is sending.
+    # A dynamic axis comes back as a string; fall back to what OpenTrueView is sending.
     def axis(index, fallback):
         v = model_shape[index] if len(model_shape) > index else None
         return v if isinstance(v, int) and v > 0 else fallback
@@ -264,7 +264,7 @@ def main():
         # Not a fault. Sending the camera's own shape and letting this script letterbox is the
         # arrangement that works better - see the note at the top - so this says what is
         # happening rather than warning about it.
-        sys.stderr.write(f"CamWatch sends {width}x{height}; this model wants "
+        sys.stderr.write(f"OpenTrueView sends {width}x{height}; this model wants "
                          f"{model_size[0]}x{model_size[1]}, so frames are letterboxed into it\n")
 
     stem = args.model.replace("\\", "/").rsplit("/", 1)[-1]
@@ -278,13 +278,13 @@ def main():
     while True:
         raw = read_exactly(stdin, frame_bytes)
         if raw is None:
-            return                                            # CamWatch closed the pipe
+            return                                            # OpenTrueView closed the pipe
 
         try:
             found = detect(session, name, raw, width, height, labels, args, model_size)
         except Exception as ex:                               # noqa: BLE001
             # One bad frame must cost one frame, never the process: dying here would leave
-            # CamWatch's gate open for the rest of the night, which is safe but useless.
+            # OpenTrueView's gate open for the rest of the night, which is safe but useless.
             sys.stderr.write(f"frame failed: {ex}\n")
             sys.stderr.flush()
             found = []
@@ -364,4 +364,4 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         pass
     except BrokenPipeError:
-        pass                                                  # CamWatch went away first
+        pass                                                  # OpenTrueView went away first

@@ -1,0 +1,726 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open True View Machine</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --ground:#EDF0F3; --surface:#FFFFFF; --surface-2:#F5F7F9;
+    --ink:#101922; --ink-2:#34434F; --muted:#5A6A77;
+    --line:#D3DAE0; --line-soft:#E4E9ED;
+    --signal:#B4720C; --signal-bg:#FBF0DC;
+    --confirmed:#0B6E78; --confirmed-bg:#DDEFF1;
+    --refused:#9E3B26; --refused-bg:#F7E4DF;
+    --tile:#1A2229; --focus:#0B6E78;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground:#0F151A; --surface:#182128; --surface-2:#1E2931;
+      --ink:#E2E9EE; --ink-2:#BAC7D1; --muted:#8B9BA8;
+      --line:#2C3A45; --line-soft:#232F38;
+      --signal:#E5A33C; --signal-bg:#3A2B12;
+      --confirmed:#3FB5C0; --confirmed-bg:#0F3238;
+      --refused:#DC7357; --refused-bg:#3A1F17;
+      --tile:#0A0E12; --focus:#3FB5C0;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground:#0F151A; --surface:#182128; --surface-2:#1E2931;
+    --ink:#E2E9EE; --ink-2:#BAC7D1; --muted:#8B9BA8;
+    --line:#2C3A45; --line-soft:#232F38;
+    --signal:#E5A33C; --signal-bg:#3A2B12;
+    --confirmed:#3FB5C0; --confirmed-bg:#0F3238;
+    --refused:#DC7357; --refused-bg:#3A1F17;
+    --tile:#0A0E12; --focus:#3FB5C0;
+  }
+
+  *{box-sizing:border-box}
+  /* Makes the hidden attribute actually hide. A class here that sets its own display beats the
+     UA stylesheet's [hidden], so an element the script has correctly marked hidden stays on
+     screen - which is how the live wall came to caption fourteen working pictures "no picture"
+     and this page came to caption loaded thumbnails "no preview". Guarding the absence rather
+     than listing the offenders, because the list is what gets forgotten. */
+  [hidden]{display:none !important}
+  body{margin:0;background:var(--ground);color:var(--ink);
+       font-family:"IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;font-size:.95rem;line-height:1.5;
+       -webkit-font-smoothing:antialiased}
+  .wrap{max-width:1100px;margin:0 auto;padding:1.5rem 1.25rem 4rem;display:flex;flex-direction:column;gap:1.5rem}
+  h1{font-family:Saira,sans-serif;font-size:1.7rem;font-weight:700;letter-spacing:-.02em;margin:0;line-height:1.1}
+  h2{font-family:Saira,sans-serif;font-size:1rem;font-weight:600;margin:0 0 .6rem;letter-spacing:-.01em}
+  p{margin:0}
+  .eyebrow{font-family:"IBM Plex Mono",monospace;font-size:.72rem;letter-spacing:.14em;
+           text-transform:uppercase;color:var(--muted);margin:0}
+  a{color:var(--confirmed)}
+
+  header{display:flex;flex-wrap:wrap;gap:1rem 1.5rem;align-items:flex-end;justify-content:space-between;
+         border-bottom:1px solid var(--line);padding-bottom:1rem}
+  .titles{display:flex;flex-direction:column;gap:.25rem}
+  .status{font-family:"IBM Plex Mono",monospace;font-size:.75rem;color:var(--muted)}
+  .status b{color:var(--confirmed);font-weight:600}
+
+  .note{background:var(--surface-2);border:1px solid var(--line-soft);border-radius:7px;
+        padding:.7rem .9rem;font-size:.82rem;color:var(--ink-2)}
+  .alarm{background:var(--signal-bg);border-color:var(--signal);color:var(--signal)}
+
+  .panel{border:1px solid var(--line);border-radius:7px;background:var(--surface);padding:.9rem 1rem}
+
+  .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.7rem}
+  .tile{border:1px solid var(--line);border-radius:7px;background:var(--surface);padding:.7rem .85rem;
+        display:flex;flex-direction:column;gap:.15rem;min-width:0}
+  .tile .k{font-family:"IBM Plex Mono",monospace;font-size:.68rem;letter-spacing:.1em;
+           text-transform:uppercase;color:var(--muted)}
+  .tile .v{font-family:Saira,sans-serif;font-size:1.5rem;font-weight:700;letter-spacing:-.02em;line-height:1.1}
+  .tile .s{font-size:.75rem;color:var(--muted)}
+  .tile svg{display:block;width:100%;height:26px;margin-top:.2rem;overflow:visible}
+  .tile svg path{fill:none;stroke:var(--confirmed);stroke-width:1.5;
+                 stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+
+  table{width:100%;border-collapse:collapse;font-size:.82rem}
+  th{text-align:left;font-family:"IBM Plex Mono",monospace;font-size:.68rem;letter-spacing:.08em;
+     text-transform:uppercase;color:var(--muted);font-weight:500;padding:0 .6rem .35rem 0}
+  th.n,td.n{text-align:right}
+  tbody tr{border-top:1px solid var(--line-soft)}
+  td{padding:.35rem .6rem .35rem 0;vertical-align:baseline}
+  td.m{font-family:"IBM Plex Mono",monospace}
+  .self{color:var(--muted);font-size:.75rem}
+  .bar{display:inline-block;height:.5rem;border-radius:2px;background:var(--confirmed);vertical-align:middle}
+  .bar.rest{background:var(--line)}
+
+  footer{border-top:1px solid var(--line);padding-top:1rem;color:var(--muted);font-size:.78rem;
+         display:flex;flex-direction:column;gap:.3rem}
+  code{font-family:"IBM Plex Mono",monospace;background:var(--surface-2);padding:0 .25rem;border-radius:3px}
+  /* This page used class="save" and class="ghost" on three buttons and defined neither, so all
+     three rendered as raw browser buttons - which is why the recorder panel read as unfinished
+     beside a settings page whose Save is teal. The same shape as the other two faults of this
+     kind here: a class that means "styled like the rest of the site" and silently means nothing
+     on the one page that forgot to say what it is. */
+  button.ghost,button.save{font:inherit;font-size:.82rem;padding:.4rem .75rem;border-radius:5px;
+        border:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer}
+  button.save{background:var(--confirmed);border-color:var(--confirmed);color:#fff;font-weight:600}
+  button:disabled{opacity:.55;cursor:default}
+  button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+  #reccard .ok{color:var(--confirmed)}
+  #reccard .bad{color:var(--refused)}
+  #reccard .lead{font-size:.95rem;margin:.2rem 0 .8rem}
+
+  /* The one control on this page that changes what the property is doing, so it carries the
+     state rather than only the verb. Start is the recording green the menu-bar light uses, so
+     the two agree; Stop is outlined in the refused colour rather than filled with it, because
+     it is not a warning - it is a legitimate thing to do that should not be a reflex. */
+  #recstart{background:var(--live);border-color:var(--live);color:#fff;font-weight:600}
+  #recstop{border-color:var(--refused);color:var(--refused);font-weight:600}
+
+  #reccard hr{border:0;border-top:1px solid var(--line-soft);margin:1.1rem 0 .9rem}
+  #reccard h3{font-family:Saira,sans-serif;font-size:.95rem;font-weight:600;letter-spacing:-.01em}
+  #autodetail{display:flex;flex-direction:column;gap:.4rem;margin:0 0 .8rem}
+  #autodetail .kv{font-family:"IBM Plex Mono",monospace;font-size:.75rem;color:var(--muted);
+                  word-break:break-all}
+  #autodetail .kv b{color:var(--ink-2);font-weight:500}
+</style>
+<script src="/session.js"></script>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="titles">
+      <h1>Machine</h1>
+      <p class="status" id="status">loading</p>
+    </div>
+  </header>
+
+  <div id="concerns"></div>
+
+  <section class="card" id="reccard">
+    <h2>The recorder</h2>
+    <p class="lead" id="recstate">checking…</p>
+    <div class="row" style="gap:.6rem;flex-wrap:wrap;align-items:center">
+      <button class="save" type="button" id="recstart" hidden>Start recording</button>
+      <button class="ghost" type="button" id="recstop" hidden>Stop recording</button>
+      <span class="hint" id="recmsg"></span>
+    </div>
+    <p class="hint">
+      This is the process that watches for motion and writes the clips. The live wall shows
+      <b>REC</b> per camera while one is being written and <b>watching</b> while a camera is armed
+      and nothing has moved &mdash; but neither appears at all unless this is running. Stopping is
+      a request rather than a kill: any clip that is open is closed and indexed first, so it takes
+      a moment.
+    </p>
+
+    <hr>
+
+    <!--
+      After a reboot. Deliberately part of the recorder card rather than a card of its own: the
+      question it answers is the second half of "is anything recording" - a green light says the
+      property is being recorded now, and this says whether it still would be tomorrow.
+    -->
+    <h3 style="margin:.2rem 0 .4rem">After a reboot</h3>
+
+    <p class="lead" id="autostate">checking&hellip;</p>
+    <div id="autodetail"></div>
+
+    <p class="hint">
+      A readout only. <b>How</b> the recorder starts is a standing decision about how this site is
+      run rather than a reading of what the host is doing, so it is set on the
+      <a href="/settings.html#autostart">settings page</a> beside retention and the footage root.
+    </p>
+  </section>
+
+  <div class="tiles" id="tiles"></div>
+
+  <div class="panel">
+    <h2>Open True View processes</h2>
+    <div id="procs"></div>
+  </div>
+
+  <div class="panel">
+    <h2>Connections to the fleet</h2>
+    <div id="conns"></div>
+    <p class="note" style="margin-top:.7rem">
+      <b>RTSP is the column a leak shows up in</b>, and the other one is split out because it is
+      mostly noise: ONVIF and the snapshot path are HTTP, and another NVR on the same machine
+      typically holds an HTTP connection per camera as well as its video. Open True View itself accounts
+      for up to three RTSP sessions per camera — two from the recorder, one more while the wall is
+      open — and anything else watching these cameras adds its own. Sustained above six is a
+      session leak, which costs recording frames long before it announces itself.
+    </p>
+  </div>
+
+  <div class="panel">
+    <h2>Volumes</h2>
+    <div id="vols"></div>
+  </div>
+
+  <div class="panel">
+    <h2>How this is reachable</h2>
+    <div id="web"></div>
+
+    <p class="note" style="margin-top:.7rem">
+      This page reports and changes nothing. Where Open True View listens is decided by
+      <code>--urls</code> on the command line that starts it, so a running server cannot move
+      itself &mdash; a port field with a Save button would either lie or restart the server out
+      from under whoever pressed it. Everything needed to make that decision is here instead.
+    </p>
+
+    <label style="display:flex;align-items:center;gap:.5rem;margin-top:.8rem;font-size:.82rem;flex-wrap:wrap">
+      <span style="color:var(--muted)">What would happen if I bound it here?</span>
+      <input type="text" id="previewurl" value="https://0.0.0.0:5443" size="26"
+             style="font-family:'IBM Plex Mono',monospace;font-size:.8rem;padding:.3rem .5rem;
+                    border-radius:5px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink)">
+      <button class="ghost" id="previewgo" type="button">Check</button>
+    </label>
+    <div id="previewout"></div>
+  </div>
+
+  <footer>
+    <p id="host"></p>
+    <p>Sampled every <span id="every">10</span>s whether or not anybody is looking, and an hour is
+       kept — a monitor that only watched while the page was open could never answer "was it doing
+       that an hour ago", which is the only question about a leak worth asking.</p>
+    <p>For longer than an hour: <code>OpenTrueView.Probe.exe machine --watch</code>, which is the
+       twelve-hour soak's own sampler.</p>
+  </footer>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+const gb = b => (b / 1073741824).toFixed(1) + ' GB';
+const mb = b => Math.round(b / 1048576) + ' MB';
+const span = s => s == null ? '?'
+  : s >= 86400 ? `${Math.floor(s/86400)}d ${Math.floor(s%86400/3600)}h`
+  : s >= 3600  ? `${Math.floor(s/3600)}h ${Math.floor(s%3600/60)}m`
+  : `${Math.floor(s/60)}m`;
+
+// A sparkline rather than a chart library: nine numbers over an hour, and the only question it
+// answers is "flat, climbing, or falling". Scaled to its own range with a floor, so a perfectly
+// steady handle count draws a straight line instead of amplified noise.
+function spark(values, { floorRange = 1 } = {}) {
+  const v = values.filter(x => x != null && isFinite(x));
+  if (v.length < 2) return '';
+
+  const lo = Math.min(...v), hi = Math.max(...v);
+  const range = Math.max(hi - lo, floorRange);
+  const mid = (hi + lo) / 2;
+  const top = mid + range / 2, bottom = mid - range / 2;
+
+  const d = v.map((x, i) => {
+    const px = (i / (v.length - 1)) * 100;
+    const py = 100 - ((x - bottom) / (top - bottom)) * 100;
+    return `${i ? 'L' : 'M'}${px.toFixed(2)},${py.toFixed(2)}`;
+  }).join(' ');
+
+  return `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="${d}"/></svg>`;
+}
+
+/// The answer to "are we only running on one core", read off the processes rather than written
+/// down.
+///
+/// It used to be a sentence quoting this host's own affinity mask as a hex literal - a claim
+/// about a 24-processor Windows box, wrong on any other machine, and wrong in the reassuring
+/// direction on the one case it exists to catch: a process genuinely restricted to one core.
+/// Now it says what the processes report, and says so plainly when it could not be read.
+function affinitySentence(m) {
+  const known = m.processes.filter(p => p.cores != null);
+  if (!known.length)
+    return `Which processors each process may use could not be read on this platform, so this `
+         + `figure is simply CPU time over elapsed time, counted against every processor here.`;
+
+  const least = Math.min(...known.map(p => p.cores));
+  const threads = m.processes.reduce((n, p) => n + (p.threads || 0), 0);
+
+  return least >= m.processors
+    ? `Open True View runs ${threads} thread(s) between its process(es) and the operating system `
+      + `schedules them across all ${m.processors} of them - none is restricted to fewer.`
+    : `One of its processes is allowed only ${least} of the ${m.processors} processors. That is `
+      + `a processor-affinity setting made outside Open True View, and it caps what the recorder can do.`;
+}
+
+/// The last two arguments are optional: a title and body for the shared info icon, which puts
+/// the nuance a tile cannot carry one click away instead of in its subtitle.
+function tile(k, v, s, values, opts, infoTitle, infoText) {
+  const info = infoText
+    ? ` data-info-title="${esc(infoTitle ?? k)}" data-info="${esc(infoText)}"`
+    : '';
+
+  return `<div class="tile">
+    <span class="k"${info}>${esc(k)}</span>
+    <span class="v">${esc(v)}</span>
+    <span class="s">${s ?? ''}</span>
+    ${values ? spark(values, opts) : ''}
+  </div>`;
+}
+
+let lastAt = null;
+
+async function load() {
+  // A monitoring page whose server has gone away must say so. Without this the fetch rejects
+  // every ten seconds for ever, the console fills with unhandled rejections, and the tiles go on
+  // showing numbers from whenever the server was last up - which is the one thing a panel about
+  // liveness must never do.
+  let r;
+  try {
+    r = await fetch('/api/machine');
+  } catch {
+    $('#status').innerHTML =
+      `<b style="color:var(--refused)">not answering</b> · these figures are from ` +
+      `${lastAt ? lastAt.toLocaleTimeString() : 'an earlier moment'} and are no longer live`;
+    return;
+  }
+
+  if (!r.ok) { $('#status').textContent = r.status === 403 ? 'administrators only' : `error ${r.status}`; return; }
+
+  const m = await r.json();
+  lastAt = new Date(m.at);
+  const h = m.history || [];
+
+  $('#every').textContent = m.intervalSeconds ?? 10;
+  $('#host').textContent = `${m.hostName} — ${m.os}, ${m.processors} processors, up ${span(m.uptimeSeconds)}`;
+  $('#status').innerHTML =
+    `<b>${m.processes.length}</b> Open True View process(es) · ` +
+    `${h.length} sample(s) over ${span(h.length * (m.intervalSeconds || 10))} · ` +
+    `${new Date(m.at).toLocaleTimeString()}`;
+
+  $('#concerns').innerHTML = (m.concerns || []).map(c =>
+    `<div class="note alarm">${esc(c)}</div>`).join('');
+
+  const rtsp = m.connections.byCamera.reduce((a, c) => a + c.rtsp, 0);
+  const footage = m.volumes.find(v => v.footage) || m.volumes[0];
+
+  $('#tiles').innerHTML = [
+    // One number, and it is the share of this machine's CPU - the same thing Task Manager means
+    // by CPU, because anybody reading this tile has Task Manager to hand and any other unit
+    // reads as a fault.
+    //
+    // This went through two wrong versions worth remembering. It began as share of *one core*,
+    // which is the honest engineering unit and the one every soak figure in CLAUDE.md is quoted
+    // in - and it showed 32.5% beside a Task Manager reading 8%. The first fix put both numbers
+    // up with a footnote explaining the difference, and that was still wrong, because the
+    // headline was still the alarming one and a footnote does not undo a number somebody has
+    // already reacted to. The per-core detail is now behind the icon, where somebody who wants
+    // it can ask.
+    tile('Open True View CPU',
+         m.cpuPercent == null ? '—' : (m.cpuPercent / m.processors).toFixed(1) + '%',
+         `of this machine's CPU, across ${m.processes.length} process(es)`,
+         h.map(p => p.cpuPercent == null ? null : p.cpuPercent / m.processors), { floorRange: 2 },
+         'How Open True View CPU is measured',
+
+         `The share of this whole machine's processing power that Open True View is using - the same `
+         + `figure Task Manager shows for a process, and on this host that is ${m.processors} `
+         + `logical processors.\n\n`
+         + `Open True View is not confined to one of them. ${affinitySentence(m)}\n\n`
+         + `Engineering notes elsewhere quote CPU as a share of a single core instead, because `
+         + `that is what compares between machines - 100% there means one core fully busy, and a `
+         + `process using several cores at once can exceed it. Right now Open True View is at `
+         + `${m.cpuPercent == null ? '—' : m.cpuPercent.toFixed(0) + '%'} in those units. It is `
+         + `the same work, counted against one core rather than against ${m.processors}.`),
+
+    // Beside it, because a number is only alarming or reassuring next to something. "Open True View is
+    // using 1.9%" invites "of what, and is that a lot"; "and the machine is at 8%" answers both
+    // without a sentence of explanation, and it is the figure at the top of Task Manager, so
+    // anybody who doubts either can check in two seconds.
+    tile('Machine total CPU',
+         m.hostCpuPercent == null ? '—' : m.hostCpuPercent.toFixed(1) + '%',
+         m.hostCpuPercent == null
+           ? 'measuring…'
+           : m.openTrueViewShareOfHost == null
+             ? `everything running on this host`
+             : `everything on this host — Open True View is ${m.openTrueViewShareOfHost.toFixed(0)}% of it`,
+         h.map(p => p.hostCpuPercent), { floorRange: 10 },
+         'Machine total CPU',
+         `Everything running on this host, not just Open True View - the same number Task Manager puts `
+         + `at the top of its CPU graph.\n\n`
+         + `It is here so the Open True View figure beside it means something. On its own "Open True View is `
+         + `using 1.9%" does not say whether that is a lot; next to a host at 8% it says Open True View `
+         + `is about a quarter of the work being done, and the rest is everything else - the `
+         + `browser showing this page, the remote desktop you may be reading it through, and any `
+         + `other NVR sharing this machine.\n\n`
+         + `Read on Windows from GetSystemTimes and off Windows from /proc/stat, in both cases as `
+         + `the change between two samples ten seconds apart. Blank until the second one.`),
+
+    tile('Working set', mb(m.processes.reduce((a, p) => a + p.workingSetBytes, 0)),
+         'both processes together', h.map(p => p.workingSetBytes), { floorRange: 33554432 }),
+
+    // Handles and threads are here because they are what a leak shows up in first, and because
+    // the soak's whole conclusion about this system was that they end below where they start.
+    tile('Handles', m.processes.reduce((a, p) => a + p.handles, 0),
+         'climbing without a plateau is a leak',
+         h.map(p => p.handles), { floorRange: 50 }),
+
+    tile('Threads', m.processes.reduce((a, p) => a + p.threads, 0), 'ditto',
+         h.map(p => p.threads), { floorRange: 8 }),
+
+    tile('RTSP to cameras', rtsp,
+         `${m.connections.established} established in total`,
+         h.map(p => p.rtsp), { floorRange: 4 }),
+
+    tile('ffmpeg', m.ffmpeg.count,
+         m.ffmpeg.count ? 'thumbnails, review frames, detectors' : 'nothing is decoding',
+         h.map(p => p.ffmpeg), { floorRange: 2 }),
+
+    // Beside the ffmpeg count because ffmpeg is the only thing on this box that decodes, so this
+    // is the one setting that changes what that count costs. "Software" is a real answer and on
+    // this host it is the measured one - the subtitle says which, because an unmeasured default
+    // and a measured verdict look identical and mean opposite things.
+    tile('Review decodes with', m.decode ? m.decode.method : 'software',
+         m.decode
+           ? `measured ${new Date(m.decode.measured).toLocaleDateString()} against ${esc(m.decode.against)}`
+           : 'never measured here — the default, and the one that cannot be several times slower'),
+
+    tile('Host memory', `${m.memory.usedPercent.toFixed(0)}%`,
+         `${gb(m.memory.availableBytes)} of ${gb(m.memory.totalBytes)} free`),
+
+    footage ? tile('Footage volume', gb(footage.freeBytes), `free on ${esc(footage.name)}`,
+         h.map(p => p.freeBytes), { floorRange: 1073741824 }) : ''
+
+  ].join('');
+
+  // The tiles are re-rendered every ten seconds, so any info icon among them is new each time
+  // and needs sweeping. Already-marked elements are skipped, so this is cheap.
+  window.OpenTrueView?.explain?.($('#tiles'));
+
+  $('#procs').innerHTML = m.processes.length === 0
+    ? `<p class="note">Neither the recorder nor the web app is running — which, since this page is
+       being served, means the web app does not recognise its own process name. That is worth
+       investigating rather than ignoring.</p>`
+    : `<table>
+        <thead><tr><th>process</th><th class="n">pid</th><th class="n">cpu</th><th class="n">working</th>
+          <th class="n">private</th><th class="n">handles</th><th class="n">threads</th><th class="n">up</th></tr></thead>
+        <tbody>${m.processes.map(p => `<tr>
+          <td class="m">${esc(p.name)}${p.self ? ' <span class="self">this server</span>' : ''}</td>
+          <td class="m n">${p.pid}</td>
+          <td class="m n">${p.cpuPercent == null ? '—' : (p.cpuPercent / m.processors).toFixed(1) + '%'}</td>
+          <td class="m n">${mb(p.workingSetBytes)}</td>
+          <td class="m n">${mb(p.privateBytes)}</td>
+          <td class="m n">${p.handles}</td>
+          <td class="m n">${p.threads}</td>
+          <td class="m n">${span(p.uptimeSeconds)}</td>
+        </tr>`).join('')}</tbody>
+      </table>`;
+
+  const cams = m.connections.byCamera;
+  const most = Math.max(1, ...cams.map(c => c.rtsp));
+
+  $('#conns').innerHTML = cams.length === 0
+    ? `<p class="note">Nothing is connected to any configured camera from this host.</p>`
+    : `<table>
+        <thead><tr><th>camera</th><th>host</th><th class="n">rtsp</th><th></th><th class="n">other</th></tr></thead>
+        <tbody>${cams.map(c => `<tr>
+          <td class="m">${esc(c.camera)}</td>
+          <td class="m">${esc(c.host)}</td>
+          <td class="m n">${c.rtsp}</td>
+          <td style="width:35%"><span class="bar" style="width:${(c.rtsp / most) * 100}%"></span></td>
+          <td class="m n">${c.http}</td>
+        </tr>`).join('')}</tbody>
+      </table>
+      <p class="s" style="color:var(--muted);font-size:.78rem;margin-top:.5rem">
+        ${m.connections.other} further connection(s) from this machine go somewhere that is not a
+        configured camera.</p>`;
+
+  $('#vols').innerHTML = `<table>
+      <thead><tr><th>volume</th><th>label</th><th class="n">size</th><th class="n">free</th><th></th><th></th></tr></thead>
+      <tbody>${m.volumes.map(v => {
+        const used = v.totalBytes ? (v.totalBytes - v.freeBytes) / v.totalBytes : 0;
+        return `<tr>
+          <td class="m">${esc(v.name)}</td>
+          <td>${esc(v.label)}</td>
+          <td class="m n">${gb(v.totalBytes)}</td>
+          <td class="m n">${gb(v.freeBytes)}</td>
+          <td style="width:30%">
+            <span class="bar" style="width:${(used * 100).toFixed(1)}%"></span><span
+                  class="bar rest" style="width:${((1 - used) * 100).toFixed(1)}%"></span></td>
+          <td class="self">${v.footage ? 'footage' : v.isSystemDrive ? 'system' : ''}</td>
+        </tr>`; }).join('')}</tbody>
+    </table>`;
+}
+
+// ------------------------------------------------------------------ how this is reachable
+//
+// Loaded once rather than on the ten-second tick: none of it changes while the server is up, and
+// the firewall read costs a subprocess.
+
+async function loadWeb() {
+  let w;
+  try { const r = await fetch('/api/webserver'); if (!r.ok) return; w = await r.json(); }
+  catch { return; }
+
+  const yes = '<b style="color:var(--confirmed)">yes</b>';
+  const no = '<b style="color:var(--refused)">no</b>';
+
+  // The three things that decide whether this may leave the machine, in the order WebExposure
+  // asks them - and each says what it is rather than only whether it passes.
+  const gates = `
+    <table>
+      <tbody>
+        <tr><td>listening on</td><td class="m">${w.listeningOn.map(esc).join('<br>')}</td></tr>
+        <tr><td>reachable off this machine</td><td class="m">${w.exposed ? yes : 'no — loopback only'}</td></tr>
+        <tr><td>encrypted</td><td class="m">${
+          w.encrypted ? yes : w.insecureHttpAcknowledged
+            ? `${no} — <span style="color:var(--signal)">--insecure-http was passed</span>`
+            : `${no} — plain HTTP, which is only allowed on loopback`}</td></tr>
+        <tr><td>an administrator exists</td><td class="m">${w.administratorExists ? yes : no}</td></tr>
+        <tr><td>firewall</td><td class="m">${esc(w.firewall ?? (
+          w.firewallTool === 'unknown'
+            ? 'no firewall tool found on this host'
+            : 'could not be read'))}</td></tr>
+      </tbody>
+    </table>`;
+
+  // Which addresses this host answers on and how far each reaches. Classified by arithmetic, not
+  // by asking anything - a check that phoned somewhere to find out whether it was public would be
+  // doing the very thing it warns about.
+  const addrs = !w.addresses.length ? '' : `
+    <table style="margin-top:.7rem">
+      <thead><tr><th>address</th><th>interface</th><th>reaches</th></tr></thead>
+      <tbody>${w.addresses.map(a => `<tr>
+        <td class="m">${esc(a.address)}</td>
+        <td>${esc(a.interface)}</td>
+        <td class="m" style="color:${a.scope === 'public' ? 'var(--refused)'
+                                    : a.scope === 'private' ? 'var(--ink)' : 'var(--muted)'}">${
+          a.scope === 'public' ? 'the internet' : a.scope === 'private' ? 'this network' : 'this machine only'}</td>
+      </tr>`).join('')}</tbody>
+    </table>
+    ${w.addresses.some(a => a.scope === 'public') ? `<p class="note alarm" style="margin-top:.6rem">
+      One of this host's addresses is routable from the internet. Any firewall rule opening a port
+      here must be <b>scoped to the camera network</b>, or it opens that port to everybody — the
+      same trap the cameras' NTP rule had to avoid.</p>` : ''}`;
+
+  const cert = !w.certificate ? `<p class="note" style="margin-top:.7rem">
+      No certificate yet. One is made automatically the first time Open True View is asked to serve
+      HTTPS, so there is usually nothing to do about this.</p>` : `
+    <table style="margin-top:.7rem">
+      <tbody>
+        <tr><td>certificate</td><td class="m">${esc(w.certificate.subject)}</td></tr>
+        <tr><td>answers to</td><td class="m">${w.certificate.names.map(esc).join(', ')}</td></tr>
+        <tr><td>valid until</td><td class="m">${new Date(w.certificate.notAfter).toLocaleDateString()}${
+          w.certificate.expired ? ' — <b style="color:var(--refused)">expired</b>'
+          : w.certificate.dueForRenewal ? ' — <span style="color:var(--signal)">renews soon, which changes the fingerprint</span>'
+          : ` (${w.certificate.daysLeft} days)`}</td></tr>
+        <tr><td>SHA-256</td><td class="m" style="word-break:break-all">${esc(w.certificate.fingerprint)}</td></tr>
+      </tbody>
+    </table>
+    <p class="note alarm" style="margin-top:.6rem">
+      <b>Do not check that fingerprint against the browser you are reading it in.</b> If something
+      were sitting between you and this machine, it would be serving you this page too. The
+      comparison is only worth anything made at the console:
+      <code>OpenTrueView.Probe.exe cert</code>.
+    </p>`;
+
+  // firewalld needs two commands and an unrecognised host is offered all three dialects, so the
+  // command is a list of lines rather than one string - a <code> run would collapse the newlines
+  // and hand somebody a single line that is not a command at all.
+  const fw = !w.firewallCommand ? '' : `
+    <p class="note" style="margin-top:.7rem">To let the property network reach this port, scoped to
+    the camera VLAN and nothing wider${
+      w.firewallTool === 'unknown' ? ' — no firewall tool was found here, so all three dialects' : ''}:<br>
+    ${w.firewallCommand.split('\n').map(l => `<code>${esc(l)}</code>`).join('<br>')}</p>`;
+
+  $('#web').innerHTML = gates + addrs + cert + fw;
+}
+
+async function preview() {
+  const url = $('#previewurl').value.trim();
+  const out = $('#previewout');
+  if (!url) { out.innerHTML = ''; return; }
+
+  let p;
+  try {
+    const r = await fetch('/api/webserver?preview=' + encodeURIComponent(url));
+    if (!r.ok) { out.innerHTML = `<div class="note">Could not check that.</div>`; return; }
+    p = (await r.json()).preview;
+  } catch { return; }
+
+  if (!p) { out.innerHTML = ''; return; }
+
+  out.innerHTML =
+    (p.wouldStart
+      ? `<div class="note" style="margin-top:.6rem;border-color:var(--confirmed);color:var(--confirmed)">
+           <b>It would start.</b> ${esc(url)}</div>`
+      : `<div class="note alarm" style="margin-top:.6rem"><b>It would refuse to start.</b></div>`) +
+    p.refusals.map(r => `<div class="note alarm" style="margin-top:.35rem;white-space:pre-wrap">${esc(r)}</div>`).join('') +
+    p.warnings.map(r => `<div class="note" style="margin-top:.35rem;color:var(--signal)">${esc(r)}</div>`).join('');
+}
+
+$('#previewgo').addEventListener('click', preview);
+$('#previewurl').addEventListener('keydown', e => { if (e.key === 'Enter') preview(); });
+
+// ------------------------------------------------------------------ the recorder
+//
+// The one control on this page that changes what the property records, which is why it is here
+// rather than on the wall: the wall is for watching, and a Stop button beside fourteen live
+// pictures is a Stop button somebody eventually presses while looking at something else.
+
+async function loadRecorder() {
+  let r;
+  try {
+    r = await (await fetch('/api/recording')).json();
+  } catch {
+    $('#recstate').textContent = 'Could not reach the Open True View service.';
+    return;
+  }
+
+  const armed = r.cameras.filter(c => c.watching).length;
+  const writing = r.cameras.filter(c => c.writing).length;
+
+  if (r.recorderRunning) {
+    const up = r.recorderUptimeSeconds ?? 0;
+    const uptime = up < 3600
+      ? `${Math.round(up / 60)} minute(s)`
+      : `${Math.floor(up / 3600)}h ${Math.round((up % 3600) / 60)}m`;
+
+    $('#recstate').innerHTML =
+      `<b class="ok">Running</b> for ${uptime} — watching ${armed} camera(s), ` +
+      `writing ${writing} right now.`;
+  } else {
+    // Said plainly. A stopped recorder is not a degraded state, it is no recording at all.
+    $('#recstate').innerHTML =
+      '<b class="bad">Not running.</b> Nothing is watching these cameras, so nothing would be ' +
+      'recorded whatever happened in front of them.';
+  }
+
+  $('#recstart').hidden = r.recorderRunning;
+  $('#recstop').hidden = !r.recorderRunning;
+}
+
+async function recorderAction(path, button) {
+  button.disabled = true;
+  $('#recmsg').textContent = 'working…';
+
+  try {
+    const res = await fetch(path, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+
+    $('#recmsg').textContent = res.ok
+      ? (data.message ?? 'done')
+      : (data.errors ?? ['That did not work.']).join(' ');
+  } catch {
+    $('#recmsg').textContent = 'That did not work.';
+  } finally {
+    button.disabled = false;
+
+    // Asked again shortly rather than assumed: starting spawns a process that takes a moment to
+    // write its first heartbeat, and stopping closes open clips before it goes. Reporting the
+    // outcome from the button press rather than from the recorder would be the page telling
+    // itself what happened.
+    setTimeout(loadRecorder, 1500);
+    setTimeout(loadRecorder, 6000);
+  }
+}
+
+$('#recstart').addEventListener('click', e => recorderAction('/api/recorder/start', e.target));
+$('#recstop').addEventListener('click', e => recorderAction('/api/recorder/stop', e.target));
+
+// ------------------------------------------------------------------ after a reboot
+//
+// A readout, and deliberately not a control. Choosing between "when I log on" and "as a service"
+// is choosing which account the recorder runs as, and on a fleet whose camera passwords are bound
+// to one account that decides whether it records anything - a standing decision about how the
+// site is run, which is what the settings page is for. This page answers "what is true of this
+// host right now", and whether the recorder would come back is exactly that.
+
+async function loadAutostart() {
+  let a;
+  try {
+    a = await (await fetch('/api/autostart')).json();
+  } catch {
+    $('#autostate').textContent = 'Could not reach the Open True View service.';
+    return;
+  }
+
+  const entries = a.entries ?? [];
+  const recorder = entries.find(e => e.role === 'recorder');
+  const armed = entries.filter(e => e.armed).length;
+
+  // The recorder leads, because it is the one that matters when nobody is here. The web app is
+  // said second and plainly, since a site whose recording returns and whose pages do not is a
+  // site somebody will otherwise discover the hard way.
+  $('#autostate').innerHTML = recorder?.armed
+    ? `<b class="ok">Yes</b> — the recorder starts ${esc(recorder.trigger ?? 'by itself')}.`
+    : recorder?.installed
+      ? '<b class="bad">No.</b> There is an entry for the recorder and it will not run.'
+      : '<b class="bad">No.</b> Nothing brings the recorder back — after a power cut it stays ' +
+        'stopped until somebody starts it.';
+
+  const rows = [];
+
+  for (const e of entries) {
+    const label = e.role === 'web' ? 'web app' : 'recorder';
+
+    rows.push(`<div class="kv"><b>${label}</b> ${
+      e.armed ? esc(e.trigger ?? 'starts by itself') + (e.runsAs ? `, as ${esc(e.runsAs)}` : '')
+              : 'does not start by itself'}</div>`);
+
+    if (e.command) rows.push(`<div class="kv"><b>&nbsp;&nbsp;runs</b> ${esc(e.command)}</div>`);
+  }
+
+  // Only the faults, and only here. The choice between the arrangements - and the reason a fleet
+  // with account-bound passwords cannot have the boot one - is on the settings page beside the
+  // buttons that act on it. Repeating it would be two copies of an explanation, and the one next
+  // to the control is the one that matters.
+  for (const e of entries) {
+    for (const note of e.notes ?? []) rows.push(`<div class="note">${esc(note)}</div>`);
+    for (const fault of e.faults ?? []) rows.push(`<div class="note alarm">${esc(fault)}</div>`);
+  }
+
+  if (entries.length && armed < entries.length)
+    rows.push(`<div class="note">${armed} of ${entries.length} come back by themselves.</div>`);
+
+  $('#autodetail').innerHTML = rows.join('');
+}
+
+loadRecorder();
+loadAutostart();
+setInterval(loadRecorder, 10000);
+
+load();
+loadWeb();
+setInterval(load, 10000);
+</script>
+</body>
+</html>

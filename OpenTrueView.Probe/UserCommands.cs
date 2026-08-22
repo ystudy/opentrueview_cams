@@ -1,0 +1,320 @@
+namespace OpenTrueView.Probe;
+
+/// <summary>
+/// The <c>users</c> verb.
+///
+/// <para><b>Why the command line can do all of this.</b> Every other shared implementation here
+/// exists so the page and the CLI cannot drift. This one has a second reason: the web app is the
+/// thing being protected, so it cannot be the only way to manage the protection. Locking out the
+/// last administrator, or losing the password to it, must be recoverable by somebody standing at
+/// the machine - and standing at the machine is already more power than any account grants.</para>
+/// </summary>
+public static class UserCommands
+{
+    public static void Usage()
+    {
+        Console.WriteLine("""
+          users [--path]                       who can sign in to the web app, and as what
+          users add <name> [viewer|operator|admin]   create an account  [--password-env VAR]
+          users passwd <name>                  set a password  [--must-change] [--password-env VAR]
+          users role <name> <viewer|operator|admin>  change what an account may do
+          users disable <name> | users enable <name>   suspend an account without deleting it
+          users remove <name>                  delete an account
+        """);
+    }
+
+    public static int Run(string[] args)
+    {
+        var verb = args.Length > 1 && !args[1].StartsWith('-') ? args[1].ToLowerInvariant() : "list";
+        var name = args.Length > 2 && !args[2].StartsWith('-') ? args[2] : null;
+
+        return verb switch
+        {
+            "list" => List(args),
+            "add" => Add(name, args),
+            "passwd" or "password" => Passwd(name, args),
+            "role" => Role(name, args.Length > 3 ? args[3] : null),
+            "disable" => SetDisabled(name, true),
+            "enable" => SetDisabled(name, false),
+            "remove" or "delete" or "rm" => Remove(name),
+            _ => Unknown(verb)
+        };
+    }
+
+    private static int Unknown(string verb)
+    {
+        Console.Error.WriteLine($"Unknown users command '{verb}'.\n");
+        Usage();
+        return 2;
+    }
+
+    // ------------------------------------------------------------------ list
+
+    private static int List(string[] args)
+    {
+        var path = Users.ResolvePath();
+
+        if (args.Contains("--path"))
+        {
+            Console.WriteLine(path);
+            return 0;
+        }
+
+        var users = Users.Load();
+
+        Console.WriteLine($"{path}\n");
+
+        if (users.Accounts.Count == 0)
+        {
+            Console.WriteLine("  No accounts.\n");
+            Console.WriteLine("Until one exists the web app runs on loopback only, and offers to create");
+            Console.WriteLine("the first administrator to whoever opens it - which is safe exactly because");
+            Console.WriteLine("reaching loopback already means standing at this machine.\n");
+            Console.WriteLine("  users add <name> admin");
+            return 0;
+        }
+
+        var width = Math.Max(8, users.Accounts.Max(a => a.Name.Length));
+
+        Console.WriteLine($"  {"name".PadRight(width)}  role      last signed in       note");
+        Console.WriteLine($"  {new string('-', width)}  --------  -------------------  ----");
+
+        foreach (var a in users.Accounts.OrderByDescending(a => a.Role).ThenBy(a => a.Name))
+        {
+            var note = a.Disabled ? "suspended"
+                : a.MustChangePassword ? "must choose their own password"
+                : a.LastSignIn is null ? "never used"
+                : "";
+
+            Console.WriteLine($"  {a.Name.PadRight(width)}  {a.Role.ToString().ToLowerInvariant().PadRight(8)}  " +
+                              $"{(a.LastSignIn?.LocalDateTime.ToString("yyyy-MM-dd HH:mm") ?? "-"),-19}  {note}");
+        }
+
+        var warnings = users.Warnings(path);
+        if (warnings.Count > 0)
+        {
+            Console.WriteLine();
+            foreach (var w in warnings) Console.WriteLine($"  !  {w}");
+        }
+
+        Console.WriteLine("\n  viewer    the wall, the archive, the review timeline");
+        Console.WriteLine("  operator  and legal holds, and the health checks that touch the fleet");
+        Console.WriteLine("  admin     and storage, cameras, camera passwords, encoders, and these accounts");
+        return 0;
+    }
+
+    // ------------------------------------------------------------------ add
+
+    private static int Add(string? name, string[] args)
+    {
+        if (name is null) return Missing("users add <name> [viewer|operator|admin]");
+
+        var users = Users.Load();
+
+        if (users.Find(name) is not null)
+        {
+            Console.Error.WriteLine($"'{name}' already exists. Use 'users passwd {name}' or 'users role {name} ...'.");
+            return 1;
+        }
+
+        foreach (var problem in Users.ValidateName(name)) Console.Error.WriteLine($"ERROR: {problem}");
+        if (Users.ValidateName(name).Count > 0) return 1;
+
+        if (ParseRole(args.Length > 3 ? args[3] : null) is not { } role)
+        {
+            // The first account has to be an admin or nobody can ever create one.
+            role = users.Accounts.Any(a => a.Role == UserRole.Admin) ? UserRole.Viewer : UserRole.Admin;
+        }
+
+        if (role != UserRole.Admin && !users.Accounts.Any(a => a is { Role: UserRole.Admin, Disabled: false }))
+        {
+            Console.Error.WriteLine("The first account has to be an administrator, or nothing can ever be changed.");
+            return 1;
+        }
+
+        if (ReadPassword(args, name, confirm: true) is not { } password) return 1;
+
+        var mustChange = args.Contains("--must-change");
+        users.With(Users.Create(name, password, role, mustChange)).Save();
+        EventLog.Write(EventLog.AccountCreated, Actor.AtTheConsole(), name, $"as {role.ToString().ToLowerInvariant()}");
+
+        Console.WriteLine($"Created '{name}' as {role.ToString().ToLowerInvariant()}.");
+        if (mustChange) Console.WriteLine("They will be asked to choose their own password at first sign-in.");
+
+        Console.WriteLine($"\n  {Users.ResolvePath()}");
+        return 0;
+    }
+
+    // ------------------------------------------------------------------ passwd
+
+    private static int Passwd(string? name, string[] args)
+    {
+        if (name is null) return Missing("users passwd <name>");
+
+        var users = Users.Load();
+        if (users.Find(name) is not { } account) return NoSuch(name);
+
+        if (ReadPassword(args, name, confirm: true) is not { } password) return 1;
+
+        users.With(Users.WithPassword(account, password, args.Contains("--must-change"))).Save();
+        EventLog.Write(EventLog.PasswordChanged, Actor.AtTheConsole(), name, "set at the console - every session it had open is now signed out");
+
+        Console.WriteLine($"Password set for '{name}'.");
+        Console.WriteLine("Every session that account had open is signed out.");
+        return 0;
+    }
+
+    // ------------------------------------------------------------------ role, disable, remove
+
+    private static int Role(string? name, string? roleArg)
+    {
+        if (name is null || roleArg is null) return Missing("users role <name> <viewer|operator|admin>");
+
+        var users = Users.Load();
+        if (users.Find(name) is not { } account) return NoSuch(name);
+
+        if (ParseRole(roleArg) is not { } role)
+        {
+            Console.Error.WriteLine($"'{roleArg}' is not a role. Use viewer, operator or admin.");
+            return 1;
+        }
+
+        if (LastAdminRefusal(users, account, role != UserRole.Admin ? "demote" : null) is { } refusal)
+            return refusal;
+
+        users.With(Users.WithRole(account, role)).Save();
+
+        if (account.Role != role)
+            EventLog.Write(EventLog.AccountRoleChanged, Actor.AtTheConsole(), name,
+                $"{account.Role.ToString().ToLowerInvariant()} -> {role.ToString().ToLowerInvariant()}");
+
+        Console.WriteLine($"'{name}' is now {role.ToString().ToLowerInvariant()}.");
+        if (account.Role != role) Console.WriteLine("It takes effect on their next click - they are not signed out.");
+        return 0;
+    }
+
+    private static int SetDisabled(string? name, bool disabled)
+    {
+        if (name is null) return Missing(disabled ? "users disable <name>" : "users enable <name>");
+
+        var users = Users.Load();
+        if (users.Find(name) is not { } account) return NoSuch(name);
+
+        if (disabled && LastAdminRefusal(users, account, "suspend") is { } refusal) return refusal;
+
+        users.With(Users.WithDisabled(account, disabled)).Save();
+
+        if (account.Disabled != disabled)
+            EventLog.Write(disabled ? EventLog.AccountDisabled : EventLog.AccountEnabled,
+                Actor.AtTheConsole(), name);
+
+        Console.WriteLine(disabled
+            ? $"'{name}' is suspended. Its record - including any legal holds it placed - is kept."
+            : $"'{name}' can sign in again.");
+        return 0;
+    }
+
+    private static int Remove(string? name)
+    {
+        if (name is null) return Missing("users remove <name>");
+
+        var users = Users.Load();
+        if (users.Find(name) is not { } account) return NoSuch(name);
+
+        if (LastAdminRefusal(users, account, "remove") is { } refusal) return refusal;
+
+        users.Without(name).Save();
+
+        EventLog.Write(EventLog.AccountRemoved, Actor.AtTheConsole(), account.Name,
+            $"was {account.Role.ToString().ToLowerInvariant()}; holds it placed still name it");
+
+        Console.WriteLine($"Removed '{name}'.");
+        Console.WriteLine("Note that legal holds it placed still name it, and still protect their footage.");
+        Console.WriteLine("'users disable' keeps the account's record if that matters.");
+        return 0;
+    }
+
+    /// <summary>
+    /// Refuses to leave the site with no way in. The CLI could recover from that - it is how this
+    /// verb exists at all - but doing it by accident from a settings page, on a machine somebody
+    /// may not have physical access to, is not a mistake worth allowing.
+    /// </summary>
+    private static int? LastAdminRefusal(Users users, UserAccount account, string? verb)
+    {
+        if (verb is null || account.Role != UserRole.Admin) return null;
+
+        var others = users.Accounts.Count(a =>
+            a is { Role: UserRole.Admin, Disabled: false } &&
+            !string.Equals(a.Name, account.Name, StringComparison.OrdinalIgnoreCase));
+
+        if (others > 0) return null;
+
+        Console.Error.WriteLine($"'{account.Name}' is the only administrator left, so it cannot be {verb}d.");
+        Console.Error.WriteLine("Create another administrator first.");
+        return 1;
+    }
+
+    // ------------------------------------------------------------------ shared
+
+    private static UserRole? ParseRole(string? value) => value?.ToLowerInvariant() switch
+    {
+        "viewer" or "view" or "read" => UserRole.Viewer,
+        "operator" or "op" => UserRole.Operator,
+        "admin" or "administrator" => UserRole.Admin,
+        _ => null
+    };
+
+    /// <summary>
+    /// From <c>--password-env VAR</c> or a masked prompt, and never from argv - the same rule the
+    /// camera passwords already follow, for the same reason: the process list is world-readable.
+    /// </summary>
+    private static string? ReadPassword(string[] args, string name, bool confirm)
+    {
+        var index = Array.IndexOf(args, "--password-env");
+
+        if (index >= 0 && args.Length > index + 1)
+        {
+            var variable = args[index + 1];
+            var value = Environment.GetEnvironmentVariable(variable);
+
+            if (string.IsNullOrEmpty(value))
+            {
+                Console.Error.WriteLine($"The environment variable '{variable}' is empty or unset.");
+                return null;
+            }
+
+            return Check(value, name);
+        }
+
+        var password = Credentials.PromptMasked($"Password for {name}: ");
+
+        if (confirm && Credentials.PromptMasked("Again: ") != password)
+        {
+            Console.Error.WriteLine("Those did not match.");
+            return null;
+        }
+
+        return Check(password, name);
+    }
+
+    private static string? Check(string password, string name)
+    {
+        var problems = Users.ValidatePassword(password, name);
+        if (problems.Count == 0) return password;
+
+        foreach (var problem in problems) Console.Error.WriteLine($"ERROR: {problem}");
+        return null;
+    }
+
+    private static int Missing(string usage)
+    {
+        Console.Error.WriteLine($"Usage: {usage}");
+        return 2;
+    }
+
+    private static int NoSuch(string name)
+    {
+        Console.Error.WriteLine($"No account called '{name}'. Try 'users'.");
+        return 1;
+    }
+}

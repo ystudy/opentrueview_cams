@@ -1,0 +1,824 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open True View Live Wall</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --ground:#EDF0F3; --surface:#FFFFFF; --surface-2:#F5F7F9;
+    --ink:#101922; --ink-2:#34434F; --muted:#5A6A77;
+    --line:#D3DAE0; --line-soft:#E4E9ED;
+    --signal:#B4720C; --signal-bg:#FBF0DC;
+    --confirmed:#0B6E78; --confirmed-bg:#DDEFF1;
+    --refused:#9E3B26; --refused-bg:#F7E4DF;
+    --tile:#1A2229; --focus:#0B6E78;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground:#0F151A; --surface:#182128; --surface-2:#1E2931;
+      --ink:#E2E9EE; --ink-2:#BAC7D1; --muted:#8B9BA8;
+      --line:#2C3A45; --line-soft:#232F38;
+      --signal:#E5A33C; --signal-bg:#3A2B12;
+      --confirmed:#3FB5C0; --confirmed-bg:#0F3238;
+      --refused:#DC7357; --refused-bg:#3A1F17;
+      --tile:#0A0E12; --focus:#3FB5C0;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground:#0F151A; --surface:#182128; --surface-2:#1E2931;
+    --ink:#E2E9EE; --ink-2:#BAC7D1; --muted:#8B9BA8;
+    --line:#2C3A45; --line-soft:#232F38;
+    --signal:#E5A33C; --signal-bg:#3A2B12;
+    --confirmed:#3FB5C0; --confirmed-bg:#0F3238;
+    --refused:#DC7357; --refused-bg:#3A1F17;
+    --tile:#0A0E12; --focus:#3FB5C0;
+  }
+
+  *{box-sizing:border-box}
+  /* Several things here set their own display (.offline is flex, tiles are block), which beats the
+     UA stylesheet's [hidden] and leaves them on screen with the attribute correctly set. This is
+     what makes hidden mean hidden - the tile overlay read "no picture / retrying..." over fourteen
+     perfectly good live pictures until it was added. Same rule, same reason, as login.html. */
+  [hidden]{display:none !important}
+  body{margin:0;background:var(--ground);color:var(--ink);
+       font-family:"IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;font-size:.95rem;line-height:1.5;
+       -webkit-font-smoothing:antialiased}
+  .wrap{max-width:1600px;margin:0 auto;padding:1.5rem 1.25rem 4rem;display:flex;flex-direction:column;gap:1.5rem}
+  h1{font-family:Saira,sans-serif;font-size:1.7rem;font-weight:700;letter-spacing:-.02em;margin:0;line-height:1.1}
+  p{margin:0}
+  .eyebrow{font-family:"IBM Plex Mono",monospace;font-size:.72rem;letter-spacing:.14em;
+           text-transform:uppercase;color:var(--muted);margin:0}
+  .mono{font-family:"IBM Plex Mono",monospace;font-variant-numeric:tabular-nums}
+  a{color:var(--confirmed)}
+
+  header{display:flex;flex-wrap:wrap;gap:1rem 1.5rem;align-items:flex-end;justify-content:space-between;
+         border-bottom:1px solid var(--line);padding-bottom:1rem}
+  .titles{display:flex;flex-direction:column;gap:.25rem}
+  .controls{display:flex;gap:.9rem;align-items:center;flex-wrap:wrap}
+  .controls label{display:flex;align-items:center;gap:.45rem;font-size:.8rem;color:var(--ink-2)}
+  select,button.ghost{font:inherit;font-size:.82rem;padding:.4rem .65rem;border-radius:5px;
+        border:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer}
+  select:focus-visible,button:focus-visible,.tile:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+  .status{font-family:"IBM Plex Mono",monospace;font-size:.75rem;color:var(--muted)}
+  .status b{color:var(--confirmed);font-weight:600}
+  .status i{color:var(--refused);font-style:normal;font-weight:600}
+
+  /* ---- the wall ---- */
+  .wall{display:grid;gap:.75rem;grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}
+  .wall.big{grid-template-columns:repeat(auto-fill,minmax(420px,1fr))}
+  .wall.small{grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}
+
+  .tile{position:relative;padding:0;border:1px solid var(--line);border-radius:7px;overflow:hidden;
+        background:var(--tile);cursor:pointer;display:block;width:100%;aspect-ratio:16/9;
+        font:inherit;color:inherit;text-align:left}
+  .tile img,.tile video{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .25s}
+  .tile img.on,.tile video.on{opacity:1}
+  .tile:hover{border-color:var(--confirmed)}
+
+  .cap{position:absolute;left:0;right:0;bottom:0;padding:.45rem .6rem;
+       display:flex;align-items:center;gap:.5rem;
+       background:linear-gradient(to top,rgba(0,0,0,.72),rgba(0,0,0,0));color:#fff}
+  .cap .nm{font-size:.82rem;font-weight:500;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .cap .cid{font-family:"IBM Plex Mono",monospace;font-size:.68rem;opacity:.75}
+  .dot{width:.5rem;height:.5rem;border-radius:50%;flex:0 0 auto;background:#4ade80}
+  .dot.bad{background:#f87171}
+  .dot.wait{background:#fbbf24}
+
+  .offline{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+           gap:.3rem;color:#8B9BA8;font-family:"IBM Plex Mono",monospace;font-size:.75rem;text-align:center;padding:1rem}
+  .offline b{color:#DC7357;font-weight:600;font-size:.8rem}
+
+  .badge{position:absolute;top:.5rem;right:.5rem;font-family:"IBM Plex Mono",monospace;font-size:.62rem;
+         letter-spacing:.05em;text-transform:uppercase;padding:.12rem .38rem;border-radius:3px;
+         background:rgba(0,0,0,.6);color:#fff}
+  .badge.live{left:.5rem;right:auto;background:rgba(11,110,120,.85)}
+
+  /* Whether this camera is being recorded, which is a different question from whether it is on
+     screen - the wall is its own RTSP session and looks identical with the recorder stopped. */
+  .rec{position:absolute;top:.5rem;right:.5rem;display:flex;align-items:center;gap:.28rem;
+       font-family:"IBM Plex Mono",monospace;font-size:.62rem;letter-spacing:.05em;
+       text-transform:uppercase;padding:.14rem .4rem;border-radius:3px;
+       background:rgba(0,0,0,.62);color:#fff}
+  .rec::before{content:"";width:.42rem;height:.42rem;border-radius:50%;background:currentColor}
+  .rec.on{color:#f87171}
+  .rec.on::before{animation:recpulse 2s ease-in-out infinite}
+  .rec.armed{color:#4ade80}
+  .rec.off{color:#fbbf24}
+
+  /* Armed and unable to notice anything - the same amber as "not recording", because that is
+     what it comes to for this camera, and pointedly not the green of "watching". */
+  .rec.blind{color:#fbbf24}
+
+  @keyframes recpulse{0%,100%{opacity:1}50%{opacity:.25}}
+  @media (prefers-reduced-motion:reduce){.rec.on::before{animation:none}}
+
+  /* The mode marker in the caption: 'video' where the browser can decode the substream,
+     'stills' everywhere else. Worth showing, because the two behave visibly differently. */
+  .mode{font-family:"IBM Plex Mono",monospace;font-size:.62rem;letter-spacing:.05em;
+        text-transform:uppercase;opacity:.75;flex:0 0 auto}
+
+  /* ---- expanded ---- */
+  dialog{border:none;padding:0;background:transparent;max-width:96vw;max-height:96vh}
+  dialog::backdrop{background:rgba(8,12,16,.86)}
+  .expanded{background:var(--tile);border-radius:8px;overflow:hidden;border:1px solid var(--line);
+            display:flex;flex-direction:column}
+  .expanded .pic{position:relative;background:#000;line-height:0}
+  .expanded img,.expanded video{max-width:92vw;max-height:80vh;display:block;object-fit:contain;background:#000}
+  .zoomtag{position:absolute;right:.6rem;top:.6rem;font-family:"IBM Plex Mono",monospace;
+           font-size:.7rem;line-height:1.4;padding:.15rem .45rem;border-radius:4px;
+           background:rgba(0,0,0,.72);color:#fff;pointer-events:none;display:flex;gap:.5rem}
+  .zoomtag b{font-weight:600}
+  .zoomtag em{font-style:normal;color:var(--signal)}
+  .ebar{display:flex;gap:1rem;align-items:center;padding:.7rem .9rem;background:var(--surface);flex-wrap:wrap}
+  .ebar .nm{font-family:Saira,sans-serif;font-weight:600;font-size:1rem}
+  .ebar .meta{font-family:"IBM Plex Mono",monospace;font-size:.72rem;color:var(--muted)}
+  .ebar .spacer{flex:1 1 auto}
+
+  .empty{padding:3rem 1rem;text-align:center;color:var(--muted)}
+  footer{border-top:1px solid var(--line);padding-top:1rem;color:var(--muted);font-size:.78rem;
+         display:flex;flex-direction:column;gap:.3rem}
+</style>
+<script src="/session.js"></script>
+<script src="/zoom.js"></script>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="titles">
+      <h1>Live wall</h1>
+      <p class="status" id="status">connecting…</p>
+    </div>
+
+    <div class="controls">
+      <label>Refresh
+        <select id="rate">
+          <option value="0.1">as fast as each camera allows</option>
+          <option value="500">2 / sec</option>
+          <option value="1000" selected>1 / sec</option>
+          <option value="2000">every 2s</option>
+          <option value="5000">every 5s</option>
+          <option value="0">paused</option>
+        </select>
+      </label>
+      <label>Size
+        <select id="size">
+          <option value="small">Small</option>
+          <option value="" selected>Medium</option>
+          <option value="big">Large</option>
+        </select>
+      </label>
+    </div>
+  </header>
+
+  <div id="wall" class="wall"></div>
+  <div id="empty" class="empty" hidden></div>
+
+  <dialog id="zoom">
+    <div class="expanded">
+      <div class="pic" id="zoomPic">
+        <img id="zoomImg" alt="" hidden>
+        <video id="zoomVideo" muted playsinline hidden></video>
+        <span class="zoomtag" id="zoomTag" hidden></span>
+      </div>
+      <div class="ebar">
+        <span class="nm" id="zoomName"></span>
+        <span class="meta" id="zoomMeta"></span>
+        <span class="spacer"></span>
+        <button class="ghost" type="button" id="zoomMode" hidden></button>
+        <button class="ghost" type="button" id="zoomClose">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <footer>
+    <p><b>Video</b> where the substream is H.264 — the camera's own bytes, remuxed to fragmented MP4
+       and pushed to the browser, which does the decoding. Nothing here transcodes.</p>
+    <p><b>Stills</b> everywhere else: a camera whose substream is H.265 needs hardware decode the
+       machine you are reading this on may not have, and this page finds that out by trying rather
+       than by asking. Those tiles poll the camera's own JPEG encoder instead, which works whatever
+       the codec. Expanding one switches to the main stream.</p>
+    <p><b>Watching</b> means a recorder has that camera open and is watching its substream for
+       motion. <b>REC</b> means motion was found and a clip is being written from the main stream
+       right now — read from the disk, not from the settings. Both are needed, because a camera
+       that writes nothing for hours is behaving perfectly and a camera nobody is watching looks
+       exactly the same on disk. A live picture here is neither: the wall is its own connection to
+       the camera and looks identical with the recorder stopped.</p>
+  </footer>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+let cameras = [], rate = 1000, tiles = new Map(), zoomTimer = null, zoomCam = null, zoomLive = null;
+
+async function boot() {
+  let s;
+  try {
+    s = await (await fetch('/api/settings')).json();
+  } catch {
+    $('#status').textContent = 'Could not reach the Open True View service.';
+    return;
+  }
+
+  if (!s.configured || !s.cameras.length) {
+    $('#wall').hidden = true;
+    $('#empty').hidden = false;
+    // The example used to carry this property's own camera VLAN, which reads as an instruction
+    // rather than as a shape. Angle brackets say "put yours here" in a way an address never can.
+    $('#empty').innerHTML = 'No cameras configured yet. Add one on the settings page, or from the ' +
+                            'console with <code>config add &lt;address&gt;</code> — or sweep a whole ' +
+                            '/24 with <code>config add-subnet &lt;first three octets&gt;</code>. Then reload.';
+    $('#status').textContent = '';
+    return;
+  }
+
+  cameras = s.cameras.filter(c => c.enabled);
+  render();
+  updateStatus();
+  recording();
+  setInterval(recording, 20000);
+}
+
+// ------------------------------------------------------- is any of this being recorded?
+//
+// The question a wall of moving pictures invites somebody to stop asking. This page would look
+// exactly the same with the recorder stopped - the live view is its own RTSP session and owes
+// nothing to the recording path - so "there is a picture" is not evidence that there will be
+// footage tomorrow, and it is the one thing on this page worth being told about without asking.
+//
+// Answered from what is actually on disk rather than from the config, and re-asked every twenty
+// seconds rather than read once at boot, because this is a page people leave open all day and a
+// recorder that stops at four o'clock must not leave a green light burning until midnight.
+
+async function recording() {
+  let state;
+  try {
+    state = await (await fetch('/api/recording')).json();
+  } catch {
+    return;   // the page says nothing rather than guessing; its other calls will report the outage
+  }
+
+  for (const cam of state.cameras) {
+    const el = document.querySelector(`.rec[data-for="${CSS.escape(cam.camera)}"]`);
+    if (!el) continue;
+
+    el.hidden = false;
+
+    // Three states, and the middle one is the one that did not exist while the substream was
+    // being kept. Recording motion-first means a camera that writes nothing for hours is behaving
+    // perfectly - so "nothing is being written" and "nothing is watching" have to look different,
+    // or a quiet night is indistinguishable from a dead recorder.
+    // A fourth, added 2026-08-22: armed with nothing able to notice anything. It reads as
+    // "not detecting" rather than "watching", because for six hours it read as watching and six
+    // cameras recorded nothing behind it.
+    const state = cam.writing ? 'on'
+      : cam.armedNotDetecting ? 'blind'
+      : cam.watching ? 'armed' : 'off';
+
+    el.classList.toggle('on', state === 'on');
+    el.classList.toggle('armed', state === 'armed');
+    el.classList.toggle('blind', state === 'blind');
+    el.classList.toggle('off', state === 'off');
+
+    el.textContent = state === 'on' ? 'rec'
+      : state === 'blind' ? 'not detecting'
+      : state === 'armed' ? 'watching' : 'not recording';
+
+    el.title =
+      state === 'on'   ? 'Recording now — a clip is being written for this camera.' :
+      state === 'blind' ? 'The recorder has this camera open and nothing can notice anything on '
+        + 'it — no event service and no working motion detection. It will never cut a clip. '
+        + 'The health page says why.' :
+      state === 'armed' ? (cam.canTrigger
+        ? 'Watching for motion. Nothing is being written because nothing has moved — recording ' +
+          'starts by itself when it does.'
+        : 'The recorder has this camera open, but nothing can trigger a clip on it. ' +
+          'Check its triggers in Settings.')
+      : 'No recorder is running for this camera, so nothing would be recorded whatever happened.';
+  }
+
+  // Said once rather than fourteen times. A tile-by-tile alarm on every camera at once is how a
+  // page teaches people that red means nothing.
+  // No banner here. Every tile already says "not recording" in its own corner, so a strip across
+  // the top was the same fact a fifteenth time, in the largest possible type, on the one page
+  // whose job is to be looked at rather than read. It stays on the health page, which is where
+  // somebody goes to ask what is wrong.
+  //
+  // The status line keeps a short version, because it is one clause in a line that already
+  // summarises the fleet and it is the difference between a wall of amber corners and knowing
+  // why they are all amber.
+  recorderStopped = state.recorderLooksStopped;
+  updateStatus();
+}
+
+function render() {
+  $('#wall').innerHTML = cameras.map(c => `
+    <button class="tile" data-id="${c.id}" title="${esc(c.name)} — click to expand">
+      <img alt="${esc(c.name)} live view">
+      <video muted playsinline hidden></video>
+      <div class="offline" hidden><b>no picture</b><span>retrying…</span></div>
+      <span class="rec" data-for="${c.id}" hidden></span>
+      <div class="cap">
+        <span class="dot wait"></span>
+        <span class="nm">${esc(c.name)}</span>
+        <span class="mode"></span>
+        <span class="cid">${c.id}</span>
+      </div>
+    </button>`).join('');
+
+  document.querySelectorAll('.tile').forEach(t => {
+    const id = t.dataset.id;
+    const cam = cameras.find(c => c.id === id);
+    const state = {
+      id,
+      el: t,
+      img: t.querySelector('img'),
+      video: t.querySelector('video'),
+      dot: t.querySelector('.dot'),
+      mode: t.querySelector('.mode'),
+      offline: t.querySelector('.offline'),
+      timer: null,
+      ok: false,
+      // Whether the server has a substream to offer and this machine has not already been shown
+      // it cannot decode it. Neither half is proof that it will play - see startLive.
+      canLive: !!cam.live && !noDecode.blocked(id),
+      live: null,
+      showing: 'stills'
+    };
+    tiles.set(id, state);
+
+    t.addEventListener('click', () => openZoom(id));
+
+    // Stills start immediately for *every* camera, including the ones that will get video.
+    // That is deliberate: it means a tile is never blank while a socket is being set up, and
+    // if the video path fails at any point there is already a working picture behind it.
+    poll(id);
+    if (state.canLive) startLive(id);
+  });
+}
+
+// ---------------------------------------------------------------- live video
+//
+// Every camera with a substream is offered as video: the server remuxes the camera's own bytes
+// into fragmented MP4 and pushes them down a WebSocket into MediaSource, with no transcoding
+// anywhere. That includes the ten HEVC cameras, which were refused for two months on a premise
+// that turned out to be about picture size rather than about the codec - this host decodes every
+// HEVC *substream* on the fleet and only fails on 4K. See CLAUDE.md, "the eight HEVC cameras".
+//
+// The one rule that matters here was learned the hard way, and it is why stills run underneath:
+// `canPlayType('...hvc1...')` returned "probably" on the very host that then failed to decode the
+// file. **A capability query is not evidence.** Video is only believed once a frame has actually
+// been decoded and the clock has advanced; anything short of that falls back.
+//
+// Which is also why the decision is now the *viewer's machine* to make and not the server's. A
+// leasing-office desktop with no HEVC decoder will fail where this host succeeds, so the failure
+// is remembered here, per machine, rather than being predicted anywhere.
+
+/// What this machine has been shown it cannot decode. Remembered for a day: a machine does not
+/// grow a decoder between page loads, and re-opening ten doomed RTSP sessions on every refresh is
+/// real load on cameras that are also recording. A day is short enough that a browser update or a
+/// different graphics driver gets re-tested for the price of one failed session.
+const noDecode = {
+  key: 'opentrueview.noDecode',
+  ttl: 86400000,
+
+  all() { try { return JSON.parse(localStorage.getItem(this.key)) ?? {}; } catch { return {}; } },
+  save(m) { try { localStorage.setItem(this.key, JSON.stringify(m)); } catch { /* private mode */ } },
+
+  blocked(id) { const at = this.all()[id]; return !!at && Date.now() - at < this.ttl; },
+  remember(id) { const m = this.all(); m[id] = Date.now(); this.save(m); },
+  forget(id) { const m = this.all(); if (m[id]) { delete m[id]; this.save(m); } }
+};
+
+function startLive(id) {
+  const t = tiles.get(id);
+  if (!t || !t.canLive || t.live) return;
+
+  t.live = attachLive(t.video, id, {
+    onPlaying: () => { noDecode.forget(id); showVideo(t); },
+
+    // Failure here is always a decode question - a dropped session reconnects instead of
+    // reporting - so it is worth remembering. It is recorded against this machine, because that
+    // is what the answer depends on.
+    onFail: why => { noDecode.remember(id); t.canLive = false; t.note = why; showStills(t); }
+  });
+}
+
+function stopLive(t) {
+  if (!t.live) return;
+  t.live.stop();
+  t.live = null;
+  showStills(t);
+}
+
+function showVideo(t) {
+  if (t.showing === 'video') return;
+  t.showing = 'video';
+  clearTimeout(t.timer);              // the stills poll has done its job
+  t.img.hidden = true;
+  t.video.hidden = false;
+  t.video.classList.add('on');
+  t.offline.hidden = true;
+  t.dot.className = 'dot';
+  t.mode.textContent = 'video';
+  t.ok = true;
+  updateStatus();
+}
+
+function showStills(t) {
+  if (t.showing === 'stills') return;
+  t.showing = 'stills';
+  t.video.hidden = true;
+  t.video.classList.remove('on');
+  t.img.hidden = false;
+  t.mode.textContent = '';
+  poll(t.id);
+}
+
+/// Drives one <video> from one camera's live socket. Returns a handle with stop().
+function attachLive(video, id, { onPlaying, onFail }) {
+  const h = { queue: [], ws: null, ms: null, sb: null, backoff: 500, timer: null, stopped: false, playing: false };
+
+  h.stop = () => {
+    h.stopped = true;
+    clearTimeout(h.timer);
+    teardown();
+  };
+
+  if (!window.MediaSource) { onFail?.('this browser has no MediaSource'); return h; }
+
+  connect();
+  return h;
+
+  function connect() {
+    if (h.stopped) return;
+
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}/api/cameras/${encodeURIComponent(id)}/live`);
+    ws.binaryType = 'arraybuffer';
+    h.ws = ws;
+
+    ws.onmessage = ev => {
+      if (typeof ev.data === 'string') return control(JSON.parse(ev.data));
+      h.queue.push(new Uint8Array(ev.data));
+      pump();
+    };
+
+    // A closed socket is the normal end of a camera session - the recorder's own supervisor
+    // treats every failure here as transient, and so does this. The page is the retry.
+    ws.onclose = () => { if (h.ws === ws) again(); };
+    ws.onerror = () => {};
+  }
+
+  function control(msg) {
+    if (msg.type === 'error') {
+      // 'fatal' means the server found something no browser could be handed - a substream that
+      // is neither H.264 nor H.265, or a password it cannot read. Retrying that is just load on
+      // the camera for a picture that cannot appear.
+      if (msg.fatal) { h.stopped = true; onFail?.(msg.message); }
+      h.note = msg.message;
+      return;
+    }
+
+    if (msg.type !== 'ready') return;
+    open(msg);
+  }
+
+  function open(msg) {
+    const type = `video/mp4; codecs="${msg.codec}"`;
+    const ms = new MediaSource();
+    h.ms = ms;
+    video.src = URL.createObjectURL(ms);
+
+    ms.addEventListener('sourceopen', () => {
+      if (h.ms !== ms) return;
+      URL.revokeObjectURL(video.src);
+
+      let sb;
+      try { sb = ms.addSourceBuffer(type); }
+      catch { h.stopped = true; onFail?.(`the browser refused ${msg.codec}`); teardown(); return; }
+
+      // 'segments', not 'sequence': the fragments carry their own decode times and are already
+      // in order, and letting the player re-stamp them is how a stream ends up drifting.
+      sb.mode = 'segments';
+      h.sb = sb;
+      sb.addEventListener('updateend', () => { chase(); pump(); });
+      pump();
+    }, { once: true });
+
+    // The real decode attempt. This, not isTypeSupported, is what decides whether the tile
+    // keeps its video.
+    video.onerror = () => { h.stopped = true; onFail?.('the browser could not decode this stream'); teardown(); };
+    video.ontimeupdate = () => {
+      if (h.playing || !video.currentTime) return;
+      h.playing = true;
+      h.backoff = 500;
+      onPlaying?.();
+    };
+  }
+
+  function pump() {
+    const sb = h.sb;
+    if (!sb || sb.updating || !h.queue.length) return;
+
+    try { sb.appendBuffer(h.queue.shift()); }
+    catch { again(); }
+  }
+
+  /// Stays at the live edge and keeps the buffer bounded.
+  function chase() {
+    const sb = h.sb;
+    if (!sb || sb.updating || !sb.buffered.length) return;
+
+    const start = sb.buffered.start(0);
+    const end = sb.buffered.end(sb.buffered.length - 1);
+
+    // Started, stalled, or came back from a hidden tab holding a stale position. Live view has
+    // no value in the past, so jump rather than play catch-up.
+    if (video.currentTime < start || video.currentTime < end - 3)
+      video.currentTime = Math.max(start, end - 0.4);
+
+    // Twenty seconds is plenty of slack, and without a cap a wall left open all day grows a
+    // buffer per tile until the tab is evicted.
+    if (end - start > 20) { try { sb.remove(start, end - 10); } catch {} }
+
+    if (video.paused) video.play().catch(() => {});
+  }
+
+  function again() {
+    teardown();
+    if (h.stopped || rate === 0 || document.hidden) return;
+
+    h.backoff = Math.min(h.backoff * 2, 15000);
+    clearTimeout(h.timer);
+    h.timer = setTimeout(connect, h.backoff);
+  }
+
+  function teardown() {
+    if (h.ws) { h.ws.onclose = h.ws.onmessage = null; try { h.ws.close(); } catch {} h.ws = null; }
+
+    h.sb = null;
+    h.ms = null;
+    h.queue = [];
+    h.playing = false;
+
+    video.onerror = video.ontimeupdate = null;
+    try { video.pause(); } catch {}
+    video.removeAttribute('src');
+    try { video.load(); } catch {}
+  }
+}
+
+// Chained, and paced by the camera rather than by a fixed rate. Each response carries
+// X-Poll-After, which is twice that camera's own measured service time, so a Reolink answering
+// in 27 ms updates several times a second while a 4K Amcrest taking 638 ms is left alone.
+// Asking every camera for the same rate either throttles the quick ones or floods the slow ones.
+async function poll(id) {
+  const t = tiles.get(id);
+  if (!t) return;
+
+  // A tile showing decoded video has no use for snapshots, and asking for them anyway would
+  // cost the camera a 4K JPEG encode per second for a picture nobody is looking at.
+  if (t.showing === 'video') return;
+
+  try {
+    const res = await fetch(`/api/cameras/${encodeURIComponent(id)}/snapshot?w=480&t=${Date.now()}`);
+    if (!res.ok) throw new Error(res.status);
+
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+
+    // Release the previous frame's object URL or the tab leaks a JPEG per refresh, which at a
+    // few frames a second across fourteen tiles is minutes-to-trouble rather than hours.
+    if (t.url) URL.revokeObjectURL(t.url);
+    t.url = url;
+
+    t.img.src = url;
+    t.img.classList.add('on');
+    t.offline.hidden = true;
+    t.dot.className = 'dot';
+    t.ok = true;
+    t.wait = Number(res.headers.get('X-Poll-After')) || 1000;
+
+    const now = performance.now();
+    if (t.last) t.fps = 1000 / (now - t.last);
+    t.last = now;
+  } catch {
+    t.dot.className = 'dot bad';
+    if (!t.ok) { t.offline.hidden = false; t.img.classList.remove('on'); }
+    t.ok = false;
+    t.fps = 0;
+    t.wait = 3000;   // back off on a camera that is not answering
+  }
+
+  updateStatus();
+  schedule(id);
+}
+
+function schedule(id) {
+  const t = tiles.get(id);
+  if (!t) return;
+
+  clearTimeout(t.timer);
+  if (rate === 0 || t.showing === 'video') return;
+
+  // 'rate' is the operator's ceiling; the camera's own pace is the floor. Whichever is slower.
+  const delay = Math.max(rate, t.wait || 1000);
+  t.timer = setTimeout(() => poll(id), delay);
+}
+
+function updateStatus() {
+  const all = [...tiles.values()];
+  const live = all.filter(t => t.ok);
+  const down = all.length - live.length;
+  const video = all.filter(t => t.showing === 'video').length;
+
+  // Only the polled tiles have a frames/sec figure worth quoting. The video tiles run at the
+  // camera's own frame rate and are not competing for the same budget.
+  const fps = live.filter(t => t.showing !== 'video').reduce((a, t) => a + (t.fps || 0), 0);
+
+  $('#status').innerHTML = `<b>${live.length}</b> live` +
+    (video ? ` · <b>${video}</b> video` : '') +
+    (down ? ` · <i>${down}</i> not answering` : '') +
+    (rate === 0 ? ' · paused' : ` · ${fps.toFixed(1)} snapshots/sec across the wall`);
+}
+
+// ---- expand ----
+
+// Expanding is where the two paths trade places, and neither one wins outright:
+//
+//   video  - the substream, moving, ~640x360. Motion is what you expand for most of the time.
+//   still  - the main stream, 2560x1440 or better, about one frame a second. Detail is what you
+//            expand for when you are trying to read something.
+//
+// So a camera that can do both is opened on video and gets a button to swap. A camera that
+// cannot only ever had the still.
+// Wheel to magnify, drag to pan, double-click to reset.
+//
+// The interesting part is what magnifying *means* here, and it is the two-tier design showing
+// through. The expanded viewer offers live video — which is the substream, 640x360 at best and
+// 320x240 on two cameras — and the main-stream still, which is up to 4096x1944. Magnifying the
+// substream past about 2x reveals nothing: it makes the same pixels bigger, and past 3x the zoom
+// stops smoothing them precisely so that nobody mistakes interpolation for detail.
+//
+// So going past 2x on video pulls the main stream instead, which is the trade the whole two-tier
+// design exists to make. It says why, because a picture that swapped itself silently would look
+// like a glitch.
+let zoomer = null;
+
+function initZoom() {
+  zoomer = new OpenTrueViewZoom($('#zoomPic'), [$('#zoomImg'), $('#zoomVideo')], {
+    onScale: scale => {
+      const tag = $('#zoomTag');
+
+      if (scale <= 1) { tag.hidden = true; return; }
+
+      const onVideo = $('#zoomVideo').hidden === false;
+
+      if (onVideo && scale > 2) {
+        setZoomMode('still', 'pulled the main stream — the substream has no more detail at this size');
+        return;
+      }
+
+      tag.hidden = false;
+      tag.innerHTML = `<b>${scale.toFixed(1)}×</b>` +
+        (onVideo ? '<em>substream</em>' : '<em>main stream</em>');
+    }
+  });
+}
+
+function openZoom(id) {
+  const cam = cameras.find(c => c.id === id);
+  if (!cam) return;
+
+  zoomer?.reset();
+  zoomCam = id;
+  $('#zoomName').textContent = cam.name;
+  $('#zoomMeta').textContent = cam.record
+    ? `${cam.id} · ${cam.host} · main ${cam.record.width}×${cam.record.height} ${cam.record.codec}`
+    : `${cam.id} · ${cam.host}`;
+
+  const t = tiles.get(id);
+  const canVideo = !!(t && t.canLive);
+
+  $('#zoomMode').hidden = !canVideo;
+  $('#zoom').showModal();
+  setZoomMode(canVideo ? 'video' : 'still');
+}
+
+function setZoomMode(mode, why) {
+  const cam = cameras.find(c => c.id === zoomCam);
+  if (!cam) return;
+
+  stopZoomVideo();
+  clearTimeout(zoomTimer);
+
+  // Only when the mode is actually changing under a magnified view - switching back to video by
+  // hand while zoomed in should keep the zoom, not throw it away.
+  const tag = $('#zoomTag');
+  if (why) {
+    tag.hidden = false;
+    tag.innerHTML = `<b>${zoomer ? zoomer.scale.toFixed(1) : '1.0'}×</b><em>${why}</em>`;
+  }
+
+  if (mode === 'video') {
+    $('#zoomMode').textContent = 'Main stream still';
+    $('#zoomMode').dataset.next = 'still';
+    $('#zoomImg').hidden = true;
+    $('#zoomVideo').hidden = false;
+
+    // A second viewer of the same camera, not a second RTSP session: the hub fans one session
+    // out, so expanding a tile costs the camera nothing it was not already paying.
+    zoomLive = attachLive($('#zoomVideo'), zoomCam, {
+      onFail: () => setZoomMode('still')
+    });
+  } else {
+    $('#zoomMode').textContent = 'Live video';
+    $('#zoomMode').dataset.next = 'video';
+    $('#zoomVideo').hidden = true;
+    $('#zoomImg').hidden = false;
+    pollZoom();
+  }
+}
+
+// The still path pulls the main stream, which is the point of expanding: the substream is
+// there to make sixteen tiles affordable, not to be looked at closely.
+function pollZoom() {
+  if (!zoomCam) return;
+
+  const img = new Image();
+  const again = () => {
+    clearTimeout(zoomTimer);
+    if (zoomCam && $('#zoomImg').hidden === false) zoomTimer = setTimeout(pollZoom, Math.max(rate, 1000));
+  };
+
+  img.onload = () => { $('#zoomImg').src = img.src; again(); };
+  img.onerror = again;
+  img.src = `/api/cameras/${encodeURIComponent(zoomCam)}/snapshot?main=true&t=${Date.now()}`;
+}
+
+function stopZoomVideo() {
+  if (!zoomLive) return;
+  zoomLive.stop();
+  zoomLive = null;
+}
+
+function closeZoom() {
+  zoomCam = null;
+  clearTimeout(zoomTimer);
+  stopZoomVideo();
+  $('#zoomImg').removeAttribute('src');
+  $('#zoom').close();
+}
+
+$('#zoomClose').addEventListener('click', closeZoom);
+$('#zoomMode').addEventListener('click', e => setZoomMode(e.target.dataset.next));
+$('#zoom').addEventListener('close', () => {
+  zoomCam = null; clearTimeout(zoomTimer); stopZoomVideo();
+  zoomer?.reset();
+  $('#zoomTag').hidden = true;
+});
+$('#zoom').addEventListener('click', e => { if (e.target.id === 'zoom') closeZoom(); });
+
+// 'Paused' means paused for the cameras too, not just for the screen - the point of the control
+// is to take load off them. So it drops the video sockets as well as the snapshot timers.
+$('#rate').addEventListener('change', e => {
+  rate = Number(e.target.value);
+  updateStatus();
+
+  if (rate > 0) {
+    tiles.forEach((t, id) => { schedule(id); if (t.canLive && !t.live) startLive(id); });
+  } else {
+    tiles.forEach(t => { clearTimeout(t.timer); stopLive(t); });
+  }
+});
+
+$('#size').addEventListener('change', e => {
+  $('#wall').className = 'wall ' + e.target.value;
+});
+
+// Stop polling while the tab is hidden. Fourteen cameras being scraped once a second by a
+// forgotten background tab is real load on the cameras for nobody's benefit.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    tiles.forEach(t => { clearTimeout(t.timer); stopLive(t); });
+  } else if (rate > 0) {
+    tiles.forEach((t, id) => { poll(id); if (t.canLive) startLive(id); });
+  }
+});
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c =>
+    ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]);
+}
+
+initZoom();
+boot();
+</script>
+</body>
+</html>

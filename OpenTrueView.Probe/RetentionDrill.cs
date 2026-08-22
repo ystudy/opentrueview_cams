@@ -1,0 +1,210 @@
+namespace OpenTrueView.Probe;
+
+/// <summary>What one simulated day of the drill looked like after that day's sweep.</summary>
+public sealed record DrillDay(
+    DateTime Date,
+    long BytesHeld,
+    int ClipDays,
+    int ContinuousDays,
+    int OldestAgeDays,
+    int Removed,
+    long FreeBytes,
+    List<string> Notes);
+
+public sealed record DrillResult(
+    string Root,
+    int Cameras,
+    double GbPerDay,
+    double DiskGb,
+    List<DrillDay> Days)
+{
+    /// <summary>The first day the tree stopped growing, or null if it never settled.</summary>
+    public DrillDay? SteadyFrom => Days.FirstOrDefault(d =>
+        Days.Where(o => o.Date >= d.Date).All(o => o.ClipDays == d.ClipDays));
+
+    /// <summary>The day the modelled volume first ran out of room. The site's real question.</summary>
+    public DrillDay? FirstSqueeze =>
+        Days.FirstOrDefault(d => d.Notes.Any(n => n.Contains("free-space floor")));
+
+    public bool SpacePassFired => FirstSqueeze is not null;
+}
+
+/// <summary>
+/// Retention is the one major path in OpenTrueView with no evidence behind it. It has run hundreds
+/// of times against the real fleet and correctly found nothing to do every single time, because
+/// the oldest footage on disk is a day old against a thirty-day policy. "It has never thrown" is
+/// not the same as "it works", and the first time it is wrong will be the first time it matters:
+/// a sweep that deletes a day early destroys evidence, and one that deletes nothing fills the
+/// volume and stops the recorder.
+///
+/// So this builds a tree of backdated day folders shaped like the real fleet and runs the
+/// <i>real</i> sweep across it once per simulated day, advancing the clock. A quarter of a year
+/// of operation in about a second.
+///
+/// <b>Footage is written at one byte per megabyte.</b> Proving a 5.4 TB policy does not fit a
+/// 1.7 TB volume by writing 5.4 TB of zeroes is a test nobody runs twice, and the sweep does not
+/// care how big a file is - it compares folder sizes to each other and to a floor. Both sides of
+/// every comparison are scaled by the same constant, so the ordering and the arithmetic are the
+/// ones the real fleet would produce. The free-space probe scales back up before answering, so
+/// the floor the sweep reads out of the config is the site's genuine <c>minFreeGb</c> in real
+/// gigabytes rather than a model of it.
+/// </summary>
+public static class RetentionDrill
+{
+    /// <summary>One byte on disk stands for one megabyte of footage.</summary>
+    private const long Scale = 1024L * 1024;
+
+    /// <summary>
+    /// What each camera writes per day, from the soak of 2026-08-19/20: 161 GB/day of motion
+    /// clips and 19.3 GB/day of continuous, across fourteen cameras. Measured, not predicted -
+    /// the predicted continuous floor was 1.7x the real figure, and a drill run on an estimate
+    /// would answer the storage question with the estimate's error rather than the fleet's.
+    /// </summary>
+    public const double ClipsGbPerCameraDay = 161.0 / 14;
+
+    public const double ContinuousGbPerCameraDay = 19.3 / 14;
+
+    public static DrillResult Run(
+        OpenTrueViewConfig config,
+        int days,
+        double diskGb,
+        double clipsGbPerCameraDay = ClipsGbPerCameraDay,
+        double continuousGbPerCameraDay = ContinuousGbPerCameraDay,
+        string? root = null,
+        Action<DrillDay>? onDay = null)
+    {
+        root ??= Path.Combine(Path.GetTempPath(), $"opentrueview-drill-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+
+        var cameras = config.Cameras.Count > 0
+            ? config.Cameras.Select(c => c.Id).ToList()
+            : Enumerable.Range(1, 14).Select(i => $"cam-{i:00}").ToList();
+
+        var drillConfig = config with
+        {
+            Storage = config.Storage with { Root = root },
+            Cameras = cameras.Select(id => new CameraConfig { Id = id, Host = "drill" }).ToList()
+        };
+
+        var capacity = Bytes(diskGb);
+        var today = DateTime.Today;
+        var log = new List<DrillDay>();
+
+        // The last day written is today, so the tree ends in the state the real fleet would be
+        // in after this many days of running - which is the state a sweep gets judged on.
+        for (var i = days - 1; i >= 0; i--)
+        {
+            var date = today.AddDays(-i);
+
+            foreach (var camera in cameras)
+                WriteDay(root, camera, date, clipsGbPerCameraDay, continuousGbPerCameraDay);
+
+            var env = new SweepEnvironment(
+                () => date,
+                (_, notionallyFreed) =>
+                    Math.Max(0, capacity - (DirectoryBytes(root) - notionallyFreed)) * Scale);
+
+            var sweep = Retention.Sweep(drillConfig, dryRun: false, env);
+
+            var held = DirectoryBytes(root);
+
+            var day = new DrillDay(
+                Date: date,
+                BytesHeld: held * Scale,
+                ClipDays: CountDays(root, continuousOnly: false),
+                ContinuousDays: CountDays(root, continuousOnly: true),
+                OldestAgeDays: OldestAgeDays(root, date),
+                Removed: sweep.DirectoriesRemoved,
+                FreeBytes: Math.Max(0, capacity - held) * Scale,
+                Notes: sweep.Notes);
+
+            log.Add(day);
+            onDay?.Invoke(day);
+        }
+
+        var perDay = cameras.Count * (clipsGbPerCameraDay + continuousGbPerCameraDay);
+        return new DrillResult(root, cameras.Count, perDay, diskGb, log);
+    }
+
+    // ---------------------------------------------------------------- building the tree
+
+    /// <summary>
+    /// A day folder shaped the way the recorder writes one: several clips with a sidecar and a
+    /// thumbnail beside each, and a continuous subfolder of segments. The shape matters as much
+    /// as the sizes - the sweep measures clip bytes non-recursively so the substream tier is not
+    /// counted twice, and a drill run on empty folders could never catch that being wrong.
+    /// </summary>
+    private static void WriteDay(string root, string camera, DateTime date, double clipsGb, double continuousGb)
+    {
+        var dayDir = Path.Combine(root, camera, date.ToString("yyyy-MM-dd"));
+        var contDir = Path.Combine(dayDir, OpenTrueViewConfig.ContinuousFolder);
+        Directory.CreateDirectory(contDir);
+
+        const int clipCount = 4;
+        var clipBytes = Bytes(clipsGb) / clipCount;
+
+        for (var i = 0; i < clipCount; i++)
+        {
+            var stem = Path.Combine(dayDir, $"{camera}-{date:yyyyMMdd}-{i:000000}");
+            Write(stem + ".mp4", clipBytes);
+
+            // A sidecar is a few hundred bytes and a thumbnail about 9 KB, so at one byte per
+            // megabyte both round to nothing - which is the truth about what they cost. The
+            // whole soak's thumbnails came to 54 KB against 88.6 GB of footage. They are here
+            // for shape, not for weight: written at their real size they would have dominated
+            // the model, and the first run of this drill filled the volume in three days
+            // instead of nine because of exactly that.
+            Write(stem + ".mp4.json", 1);
+            Write(stem + ".mp4.jpg", 1);
+        }
+
+        const int segmentCount = 3;
+        var segmentBytes = Bytes(continuousGb) / segmentCount;
+
+        for (var i = 0; i < segmentCount; i++)
+            Write(Path.Combine(contDir, $"cont-{date:yyyyMMdd}-{i:000000}.mp4"), segmentBytes);
+    }
+
+    private static void Write(string path, long bytes)
+    {
+        // SetLength rather than writing zeroes: the sweep reads lengths, and a sparse file
+        // keeps a quarter-year drill down to a few megabytes and a second of wall clock.
+        using var f = File.Create(path);
+        f.SetLength(Math.Max(1, bytes));
+    }
+
+    private static long Bytes(double gb) => (long)Math.Max(1, gb * 1024);
+
+    // ---------------------------------------------------------------- reading it back
+
+    public static long DirectoryBytes(string dir)
+    {
+        long total = 0;
+
+        foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+            try { total += new FileInfo(file).Length; } catch { }
+
+        return total;
+    }
+
+    private static IEnumerable<(DateTime Date, bool HasContinuous)> DayFolders(string root)
+    {
+        foreach (var cameraDir in Directory.EnumerateDirectories(root))
+            foreach (var dayDir in Directory.EnumerateDirectories(cameraDir))
+                if (DateTime.TryParseExact(Path.GetFileName(dayDir), "yyyy-MM-dd",
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None, out var date))
+                    yield return (date, Directory.Exists(Path.Combine(dayDir, OpenTrueViewConfig.ContinuousFolder)));
+    }
+
+    /// <summary>Distinct dates held, not folders - fourteen cameras share one day.</summary>
+    private static int CountDays(string root, bool continuousOnly) =>
+        DayFolders(root).Where(d => !continuousOnly || d.HasContinuous)
+            .Select(d => d.Date).Distinct().Count();
+
+    private static int OldestAgeDays(string root, DateTime today)
+    {
+        var dates = DayFolders(root).Select(d => d.Date).ToList();
+        return dates.Count == 0 ? 0 : (int)(today - dates.Min()).TotalDays;
+    }
+}

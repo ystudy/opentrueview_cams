@@ -1,0 +1,22 @@
+[Unit]
+Description=OpenTrueView - re-seed the camera clocks daily
+
+[Timer]
+# One OnCalendar line, and only one. systemd *accumulates* them rather than letting a later one
+# replace an earlier one, so an `OnCalendar=daily` left above this would not be overridden - it
+# would be a second trigger at midnight that nobody had asked for.
+#
+# Not midnight, deliberately: that is when every camera's day folder rolls over and when retention
+# sweeps, and a clock command talking to fourteen cameras is avoidable noise in the one minute of
+# the day that already has something happening in it.
+OnCalendar=*-*-* 04:30:00
+
+# A machine that was off at 04:30 should still get its clocks seen to, rather than waiting a day.
+Persistent=yes
+
+# Fourteen cameras answering at once from every NVR on a site is the sort of thing that makes a
+# time server look overloaded. A few minutes of jitter costs nothing here.
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

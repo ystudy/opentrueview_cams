@@ -1,0 +1,1042 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open True View Review</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --ground:#EDF0F3; --surface:#FFFFFF; --surface-2:#F5F7F9;
+    --ink:#101922; --ink-2:#34434F; --muted:#5A6A77;
+    --line:#D3DAE0; --line-soft:#E4E9ED;
+    --signal:#B4720C; --signal-bg:#FBF0DC;
+    --confirmed:#0B6E78; --confirmed-bg:#DDEFF1;
+    --refused:#9E3B26; --refused-bg:#F7E4DF;
+    --tile:#1A2229; --focus:#0B6E78;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground:#0F151A; --surface:#182128; --surface-2:#1E2931;
+      --ink:#E2E9EE; --ink-2:#BAC7D1; --muted:#8B9BA8;
+      --line:#2C3A45; --line-soft:#232F38;
+      --signal:#E5A33C; --signal-bg:#3A2B12;
+      --confirmed:#3FB5C0; --confirmed-bg:#0F3238;
+      --refused:#DC7357; --refused-bg:#3A1F17;
+      --tile:#0A0E12; --focus:#3FB5C0;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground:#0F151A; --surface:#182128; --surface-2:#1E2931;
+    --ink:#E2E9EE; --ink-2:#BAC7D1; --muted:#8B9BA8;
+    --line:#2C3A45; --line-soft:#232F38;
+    --signal:#E5A33C; --signal-bg:#3A2B12;
+    --confirmed:#3FB5C0; --confirmed-bg:#0F3238;
+    --refused:#DC7357; --refused-bg:#3A1F17;
+    --tile:#0A0E12; --focus:#3FB5C0;
+  }
+
+  *{box-sizing:border-box}
+  /* Makes the hidden attribute actually hide. A class here that sets its own display beats the
+     UA stylesheet's [hidden], so an element the script has correctly marked hidden stays on
+     screen - which is how the live wall came to caption fourteen working pictures "no picture"
+     and this page came to caption loaded thumbnails "no preview". Guarding the absence rather
+     than listing the offenders, because the list is what gets forgotten. */
+  [hidden]{display:none !important}
+  body{margin:0;background:var(--ground);color:var(--ink);
+       font-family:"IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;font-size:.95rem;line-height:1.5;
+       -webkit-font-smoothing:antialiased}
+  .wrap{max-width:1600px;margin:0 auto;padding:1.5rem 1.25rem 3rem;display:flex;flex-direction:column;gap:1.1rem}
+  h1{font-family:Saira,sans-serif;font-size:1.7rem;font-weight:700;letter-spacing:-.02em;margin:0;line-height:1.1}
+  p{margin:0}
+  .eyebrow{font-family:"IBM Plex Mono",monospace;font-size:.72rem;letter-spacing:.14em;
+           text-transform:uppercase;color:var(--muted);margin:0}
+  .mono{font-family:"IBM Plex Mono",monospace;font-variant-numeric:tabular-nums}
+  a{color:var(--confirmed)}
+
+  header{display:flex;flex-wrap:wrap;gap:1rem 1.5rem;align-items:flex-end;justify-content:space-between;
+         border-bottom:1px solid var(--line);padding-bottom:1rem}
+  .titles{display:flex;flex-direction:column;gap:.25rem}
+  /* calendar */
+  .calendar{border:1px solid var(--line);border-radius:7px;background:var(--surface);
+            padding:.8rem .9rem;max-width:23rem}
+  .calhead{display:flex;align-items:center;justify-content:space-between;gap:.6rem;margin-bottom:.6rem}
+  .calhead span{font-family:Saira,sans-serif;font-weight:600;font-size:.95rem}
+  .calgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+  .calgrid .dow{font-family:"IBM Plex Mono",monospace;font-size:.62rem;letter-spacing:.06em;
+                text-transform:uppercase;color:var(--muted);text-align:center;padding-bottom:.25rem}
+  .calgrid button{font-family:"IBM Plex Mono",monospace;font-size:.78rem;padding:.35rem 0;
+                  border-radius:4px;border:1px solid transparent;background:transparent;
+                  color:var(--muted);cursor:default;position:relative}
+  /* Days with footage are the ones that read as present; empty days stay visible but plainly
+     inert, because "there is nothing on the 14th" is itself an answer somebody came here for. */
+  .calgrid button.has{color:var(--ink);border-color:var(--line);background:var(--surface-2);cursor:pointer}
+  .calgrid button.has:hover{border-color:var(--confirmed)}
+  .calgrid button.on{background:var(--confirmed);border-color:var(--confirmed);color:#fff}
+  .calgrid button.pad{visibility:hidden}
+  .calgrid button i{position:absolute;left:50%;transform:translateX(-50%);bottom:2px;
+                    width:60%;height:2px;border-radius:1px;background:var(--confirmed)}
+  .calgrid button i.cont{background:var(--muted)}
+  .calgrid button i.clip{background:var(--signal)}
+  .calkey{display:flex;flex-wrap:wrap;gap:.15rem .8rem;margin:.7rem 0 0;font-size:.7rem;color:var(--muted)}
+  .calkey span{display:flex;align-items:center;gap:.3rem}
+  .calkey i.sw{width:.7rem;height:2px;border-radius:1px;display:inline-block}
+  .calkey i.both{background:var(--confirmed)}
+  .calkey i.cont{background:var(--muted)}
+  .calkey i.clip{background:var(--signal)}
+  .calkey i.none{background:var(--line)}
+
+  .controls{display:flex;gap:.9rem;align-items:center;flex-wrap:wrap}
+  .controls label{display:flex;align-items:center;gap:.45rem;font-size:.8rem;color:var(--ink-2)}
+  select,input,button{font:inherit;font-size:.82rem;padding:.4rem .65rem;border-radius:5px;
+        border:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer}
+  button:hover{border-color:var(--confirmed)}
+  button[disabled]{opacity:.4;cursor:default}
+  button.on{background:var(--confirmed);border-color:var(--confirmed);color:#fff}
+  select:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+  .status{font-family:"IBM Plex Mono",monospace;font-size:.75rem;color:var(--muted)}
+  .status b{color:var(--confirmed);font-weight:600}
+
+  .stage{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:1rem;align-items:start}
+  @media (max-width:1000px){ .stage{grid-template-columns:minmax(0,1fr)} }
+
+  .screen{background:var(--surface);border:1px solid var(--line);border-radius:8px;overflow:hidden;
+          display:flex;flex-direction:column}
+  .picture{position:relative;background:#000;min-height:220px}
+  .picture video,.picture img{width:100%;max-height:62vh;display:block;background:#000;object-fit:contain}
+  .picture .stall{position:absolute;left:.6rem;top:.6rem;font-family:"IBM Plex Mono",monospace;
+                  font-size:.7rem;padding:.15rem .4rem;border-radius:4px;background:rgba(0,0,0,.7);color:#fff}
+  /* The zoom readout sits on the picture rather than in the bar, because it is about what is
+     being looked at and disappears the moment it is 1x again. */
+  .zoomtag{position:absolute;right:.6rem;top:.6rem;font-family:"IBM Plex Mono",monospace;
+           font-size:.7rem;padding:.15rem .45rem;border-radius:4px;background:rgba(0,0,0,.72);
+           color:#fff;display:flex;gap:.5rem;align-items:center;pointer-events:none}
+  .zoomtag b{font-weight:600}
+  .zoomtag em{font-style:normal;color:var(--signal)}
+  .warn{padding:.6rem .9rem;background:var(--signal-bg);color:var(--signal);font-size:.8rem}
+  .warn.bad{background:var(--refused-bg);color:var(--refused)}
+
+  .bar{display:flex;gap:.5rem;align-items:center;padding:.6rem .7rem;flex-wrap:wrap;
+       border-top:1px solid var(--line-soft);background:var(--surface-2)}
+  .bar .grp{display:flex;gap:.25rem;align-items:center}
+  .bar button{padding:.35rem .55rem;min-width:2.1rem;text-align:center}
+  .bar .rate{font-family:"IBM Plex Mono",monospace;font-size:.75rem}
+  .bar .spacer{flex:1 1 auto}
+  .readout{font-family:"IBM Plex Mono",monospace;font-variant-numeric:tabular-nums;
+           display:flex;flex-direction:column;line-height:1.25;text-align:right}
+  .readout .big{font-size:1.3rem;font-weight:600;letter-spacing:-.01em}
+  .readout .sub{font-size:.7rem;color:var(--muted)}
+  /* The camera's own clock, when it disagrees with ours. Amber rather than red: a camera an hour
+     out is something to know while reading the overlay, not a fault in the footage. */
+  .readout .camtime.off{color:var(--signal)}
+
+  .scalewrap{padding:.35rem .7rem .7rem;background:var(--surface-2);border-top:1px solid var(--line-soft)}
+  canvas{width:100%;height:64px;display:block;cursor:crosshair;touch-action:none}
+  .legend{display:flex;gap:1rem;flex-wrap:wrap;align-items:center;font-family:"IBM Plex Mono",monospace;
+          font-size:.68rem;color:var(--muted);padding:.15rem .2rem 0}
+  .legend i{display:inline-block;width:.7rem;height:.7rem;border-radius:2px;margin-right:.3rem;
+            vertical-align:-1px}
+  .legend .have{background:var(--confirmed)} .legend .clip{background:var(--signal)}
+  .legend .none{background:var(--line)}
+  .legend button{padding:.1rem .4rem;font-size:.68rem}
+
+  aside{display:flex;flex-direction:column;gap:.6rem}
+  .panel{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:.7rem .8rem;
+         display:flex;flex-direction:column;gap:.45rem}
+  .panel h2{font-family:Saira,sans-serif;font-size:.9rem;font-weight:600;margin:0;color:var(--ink-2)}
+  .pair{display:flex;gap:.35rem}
+  .pair button{flex:1}
+  .events{display:flex;flex-direction:column;gap:.3rem;max-height:38vh;overflow:auto}
+  .event{display:flex;gap:.5rem;align-items:baseline;padding:.3rem .4rem;border-radius:5px;
+         border:1px solid var(--line-soft);background:var(--surface-2);cursor:pointer;
+         font:inherit;color:inherit;text-align:left}
+  .event:hover{border-color:var(--signal)}
+  .event.on{border-color:var(--signal);background:var(--signal-bg)}
+  .event .t{font-family:"IBM Plex Mono",monospace;font-size:.8rem;font-weight:600}
+  .event .d{font-size:.7rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .keys{font-size:.72rem;color:var(--muted);display:grid;grid-template-columns:auto 1fr;gap:.15rem .5rem}
+  .keys kbd{font-family:"IBM Plex Mono",monospace;background:var(--surface-2);border:1px solid var(--line);
+            border-radius:3px;padding:0 .25rem;font-size:.7rem;color:var(--ink-2)}
+
+  footer{border-top:1px solid var(--line);padding-top:1rem;color:var(--muted);font-size:.78rem;
+         display:flex;flex-direction:column;gap:.3rem}
+</style>
+<script src="/session.js"></script>
+<script src="/export.js"></script>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="titles">
+      <h1>Review</h1>
+      <p class="status" id="status">loading…</p>
+    </div>
+
+    <div class="controls">
+      <label>Camera <select id="camera"></select></label>
+      <label>Day <select id="date"></select></label>
+      <button class="ghost" id="calbtn" type="button" aria-expanded="false"
+              title="Pick a day from a calendar">&#128197;</button>
+      <label data-needs="operator">Export
+        <select id="exportSpan">
+          <option value="60">±30s</option>
+          <option value="240" selected>±2m</option>
+          <option value="600">±5m</option>
+          <option value="1800">±15m</option>
+          <option value="3600">±30m</option>
+        </select>
+      </label>
+      <button type="button" id="exportGo" data-needs="operator">Export&hellip;</button>
+    </div>
+  </header>
+
+  <!-- The calendar, which answers the question the dropdown could not: not "which day" but
+       "which days is there anything at all". A month at a time, empty days greyed rather than
+       hidden, so the shape of what is on disk - and the holes in it - is visible. -->
+  <div class="calendar" id="calendar" hidden>
+    <div class="calhead">
+      <button type="button" id="calprev" title="Previous month">&larr;</button>
+      <span id="calmonth"></span>
+      <button type="button" id="calnext" title="Next month">&rarr;</button>
+    </div>
+    <div class="calgrid" id="calgrid"></div>
+    <p class="calkey">
+      <span><i class="sw both"></i> clips and substream</span>
+      <span><i class="sw cont"></i> substream only &mdash; nothing triggered</span>
+      <span><i class="sw clip"></i> clips only &mdash; no safety net that day</span>
+      <span><i class="sw none"></i> nothing recorded</span>
+    </p>
+  </div>
+
+  <div class="stage">
+    <div class="screen">
+      <div class="picture" id="picture">
+        <video id="video" playsinline preload="auto"></video>
+        <img id="frames" alt="" hidden>
+        <span class="stall" id="stall" hidden>buffering…</span>
+        <span class="zoomtag" id="zoomtag" hidden></span>
+      </div>
+
+      <div class="warn" id="warn" hidden></div>
+
+      <div class="bar">
+        <div class="grp">
+          <button type="button" id="back" title="Play backwards (J)">◀◀</button>
+          <button type="button" id="stepBack" title="One frame back (,)">◀|</button>
+          <button type="button" id="play" title="Play / pause (space)">▶</button>
+          <button type="button" id="stepFwd" title="One frame forward (.)">|▶</button>
+          <button type="button" id="fwd" title="Play forwards (L)">▶▶</button>
+        </div>
+
+        <div class="grp" id="rates"></div>
+
+        <div class="spacer"></div>
+
+        <div class="readout">
+          <span class="big" id="clock">--:--:--</span>
+          <span class="sub" id="sub">no footage loaded</span>
+        </div>
+      </div>
+
+      <div class="scalewrap">
+        <canvas id="scale"></canvas>
+        <div class="legend">
+          <span><i class="have"></i>continuous substream</span>
+          <span><i class="clip"></i>motion clip, main stream</span>
+          <span><i class="none"></i>nothing recorded</span>
+          <span class="spacer" style="flex:1 1 auto"></span>
+          <span>scroll to zoom · drag to scrub</span>
+          <button type="button" id="zoomOut">whole day</button>
+        </div>
+      </div>
+    </div>
+
+    <aside>
+      <div class="panel">
+        <h2>Tier</h2>
+        <div class="pair">
+          <button type="button" id="srcCont" class="on">Continuous</button>
+          <button type="button" id="srcClip" disabled>Motion clip</button>
+        </div>
+        <p class="status" id="tierNote">The safety net, recorded whether or not anything triggered.</p>
+      </div>
+
+      <div class="panel">
+        <h2>Decoding</h2>
+        <div class="pair">
+          <button type="button" id="modeVideo" class="on">In the browser</button>
+          <button type="button" id="modeFrames">Rendered here</button>
+        </div>
+        <p class="status" id="modeNote">Playing the recorded file directly.</p>
+      </div>
+
+      <div class="panel">
+        <h2>Motion clips this day</h2>
+        <div class="events" id="events"></div>
+      </div>
+
+      <div class="panel">
+        <h2>Keys</h2>
+        <div class="keys">
+          <kbd>space</kbd><span>play / pause</span>
+          <kbd>J K L</kbd><span>back · stop · forward, again to go faster</span>
+          <kbd>, .</kbd><span>one frame back / forward</span>
+          <kbd>← →</kbd><span>one second, with shift ten</span>
+          <kbd>- =</kbd><span>slower / faster</span>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <footer>
+    <p>The bar is what this camera actually has on disk — a gap in it is time nothing was recorded,
+       not time nothing happened.</p>
+    <p>A camera recording H.265 is one most browsers will not decode, and a 4K one is refused even
+       by browsers that manage the substream. Those switch to frames rendered on the NVR, which
+       scrub and step exactly the same way.</p>
+  </footer>
+</div>
+
+<script src="/zoom.js"></script>
+<script src="/review.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+
+const state = {
+  cameras: [], camera: null, date: null,
+  days: new Map(),            // date -> what that day has, shared by the dropdown and the calendar
+  segments: [], clips: [],
+  substream: null, mainstream: null,
+  source: 'continuous',       // which tier: the substream safety net, or a main-stream clip
+  mode: 'video',              // who decodes: the browser, or FFmpeg on the NVR
+  media: null,                // the file currently loaded
+  origin: 0,                  // wall clock at offset zero of that file
+  pending: null               // an offset asked for before metadata arrived
+};
+
+const v = $('#video');
+
+// The camera's own clock, as an annotation on the moment. The timeline stays on ours - see the
+// note on OTV.CameraTime for why that is a decision rather than a limitation.
+const camTime = new OTV.CameraTime($('#clock').parentElement);
+const img = $('#frames');
+
+// ---------------------------------------------------------------- the two players
+//
+// Both present the same transport surface, so every button, every key and the scale itself work
+// the same whichever is driving. Which one is in use is a property of the footage - not of the
+// page - and the choice is made by trying to decode and watching what happens.
+
+const transport = new OTV.Transport(v, {
+  onTick: () => paint(),
+  onState: () => paint(),
+  onEnd: () => advance(1),
+  onStart: () => advance(-1)
+});
+
+const frames = new OTV.FramePlayer(img, {
+  onTick: () => paint(),
+  onState: () => paint(),
+  supply: (from, direction) => supply(from, direction),
+
+  // Only while playing. Running out of frames is also what happens when someone parks the
+  // playhead at the end of a segment and walks away, and jumping them seven minutes down the
+  // timeline for standing still would be its own kind of lie about what they are looking at.
+  onDry: direction => { if (frames.playing) advance(direction); }
+});
+
+v.addEventListener('ended', () => advance(1));
+
+const player = () => state.mode === 'frames' ? frames : transport;
+
+/// Where the playhead is, in wall clock. Derived from the player rather than tracked separately,
+/// so the clock on screen cannot drift away from the picture under it.
+function position() {
+  if (state.mode === 'frames') return frames.at || null;
+  return state.media ? state.origin + v.currentTime * 1000 : null;
+}
+
+// ---------------------------------------------------------------- the control bar
+
+for (const rate of OTV.RATES) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'rate';
+  b.dataset.rate = rate;
+  b.textContent = rate === 0.125 ? '⅛x' : rate === 0.25 ? '¼x' : rate === 0.5 ? '½x' : `${rate}x`;
+  b.title = `${rate}x`;
+  b.addEventListener('click', () => player().setRate(rate));
+  $('#rates').append(b);
+}
+
+$('#play').addEventListener('click', () => player().toggle());
+$('#fwd').addEventListener('click', () => { player().setDirection(1); player().play(); });
+$('#back').addEventListener('click', () => { player().setDirection(-1); player().play(); });
+$('#stepFwd').addEventListener('click', () => player().stepBy(1));
+$('#stepBack').addEventListener('click', () => player().stepBy(-1));
+
+OTV.bindKeys(player);
+
+const scale = new OTV.Scale($('#scale'), { onSeek: at => seek(at, { pause: true }) });
+$('#zoomOut').addEventListener('click', () => scale.reset());
+
+// ---------------------------------------------------------------- loading
+
+async function loadCameras() {
+  let data;
+  try {
+    const res = await fetch('/api/clips?limit=1');
+    if (!res.ok) throw new Error(res.status);
+    data = await res.json();
+  } catch {
+    $('#status').textContent = 'Could not reach the Open True View service.';
+    return;
+  }
+
+  state.cameras = data.cameras;
+  for (const c of state.cameras) {
+    const o = document.createElement('option');
+    o.value = c.id;
+    o.textContent = `${c.name || c.id} (${c.id})`;
+    $('#camera').append(o);
+  }
+
+  const wanted = new URLSearchParams(location.search).get('camera');
+  if (wanted && state.cameras.some(c => c.id === wanted)) $('#camera').value = wanted;
+
+  await loadDays();
+}
+
+async function loadDays() {
+  state.camera = $('#camera').value;
+  $('#date').innerHTML = '';
+
+  const res = await fetch('/api/footage/days?camera=' + encodeURIComponent(state.camera));
+  const data = res.ok ? await res.json() : { days: [] };
+
+  // Keyed by date so the calendar can ask about any square in O(1), and kept whole rather than
+  // reduced to a list of strings - what a day *has* is the thing the calendar draws.
+  state.days = new Map((data.days || []).map(d => [d.day, d]));
+
+  if (!state.days.size) {
+    $('#status').innerHTML = 'No footage on disk for this camera. Clips and substream segments ' +
+      'are both written by <span class="mono">run</span>.';
+    state.segments = []; state.clips = [];
+    stopPlayers();
+    render();
+    renderCalendar();
+    return;
+  }
+
+  for (const d of state.days.values()) {
+    const o = document.createElement('option');
+    o.value = d.day;
+    o.textContent = new Date(d.day + 'T12:00:00').toLocaleDateString(undefined,
+      { weekday: 'short', day: 'numeric', month: 'short' });
+
+    // Said in the dropdown too, not only in the calendar: somebody who never opens the calendar
+    // should still not be surprised to find a day with clips and no timeline under them.
+    if (d.clipsOnly) o.textContent += ' · clips only';
+    $('#date').append(o);
+  }
+
+  const wanted = new URLSearchParams(location.search).get('date');
+  if (wanted && state.days.has(wanted)) $('#date').value = wanted;
+
+  // Open the calendar on the month being looked at rather than on today - the reviewer has
+  // usually arrived from a clip weeks ago, and a calendar that opens on an empty current month
+  // makes them navigate back to where they already were.
+  calMonth = monthOf($('#date').value);
+  renderCalendar();
+
+  await loadDay();
+}
+
+// ------------------------------------------------------------------ the calendar
+//
+// The dropdown answers "which day"; this answers "which days is there anything at all", which is
+// the question somebody has when they know roughly when something happened and not exactly. Empty
+// days are greyed rather than omitted, because "there is nothing on the 14th" is itself an answer
+// - and on this site it is the answer retention will increasingly be giving.
+
+let calMonth = null;
+
+const monthOf = iso => {
+  const d = iso ? new Date(iso + 'T12:00:00') : new Date();
+  return new Date(d.getFullYear(), d.getMonth(), 1);
+};
+
+const isoOf = d =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+function renderCalendar() {
+  if (!calMonth) calMonth = monthOf(null);
+
+  $('#calmonth').textContent =
+    calMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+
+  // Weekday names from the browser's own locale rather than a hard-coded list, and the week
+  // starting where a plain Date says it does. This page is already careful to take the frame
+  // interval from what the browser presents rather than assuming 25 fps; same rule.
+  const dows = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(2024, 8, 1 + i); // a Sunday
+    dows.push(`<div class="dow">${d.toLocaleDateString(undefined, { weekday: 'narrow' })}</div>`);
+  }
+
+  const first = new Date(calMonth.getFullYear(), calMonth.getMonth(), 1);
+  const last = new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 0);
+
+  const cells = [];
+  for (let i = 0; i < first.getDay(); i++) cells.push('<button class="pad" tabindex="-1"></button>');
+
+  for (let n = 1; n <= last.getDate(); n++) {
+    const iso = isoOf(new Date(calMonth.getFullYear(), calMonth.getMonth(), n));
+    const d = state.days.get(iso);
+
+    const mark = !d ? ''
+      : d.clipsOnly ? '<i class="clip"></i>'
+      : d.continuousOnly ? '<i class="cont"></i>'
+      : '<i></i>';
+
+    const title = !d ? `${iso} — nothing recorded`
+      : `${iso} — ${d.clips} clip(s), ${d.segments} segment(s), ${d.gb} GB` +
+        (d.clipsOnly ? ' — no substream that day' : '');
+
+    cells.push(
+      `<button data-day="${iso}" class="${d ? 'has' : ''}${iso === state.date ? ' on' : ''}"
+               title="${title}" ${d ? '' : 'disabled'}>${n}${mark}</button>`);
+  }
+
+  $('#calgrid').innerHTML = dows.join('') + cells.join('');
+
+  for (const b of $('#calgrid').querySelectorAll('button[data-day]:not([disabled])'))
+    b.addEventListener('click', () => {
+      $('#date').value = b.dataset.day;
+      loadDay().then(renderCalendar);
+    });
+}
+
+function shiftMonth(by) {
+  calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + by, 1);
+  renderCalendar();
+}
+
+async function loadDay() {
+  state.date = $('#date').value;
+  if (!state.date) return;
+
+  const res = await fetch(`/api/continuous?camera=${encodeURIComponent(state.camera)}&date=${state.date}`);
+  if (!res.ok) { $('#status').textContent = 'Could not read that day.'; return; }
+
+  const data = await res.json();
+
+  state.substream = data.substream;
+  state.mainstream = data.mainstream;
+
+  state.segments = data.segments.map(s => ({
+    ...s,
+    from: new Date(s.started).getTime(),
+    to: new Date(s.started).getTime() + s.seconds * 1000
+  })).sort((a, b) => a.from - b.from);
+
+  state.clips = data.clips.map(c => ({
+    ...c,
+    from: new Date(c.started).getTime(),
+    to: new Date(c.started).getTime() + (c.seconds || 0) * 1000
+  })).sort((a, b) => a.from - b.from);
+
+  stopPlayers();
+  state.media = null;
+
+  render();
+
+  // Arrived from somewhere that already knows the moment - the clip archive links here when the
+  // browser cannot decode a clip, and that link is worthless if it does not land on the frame the
+  // person was looking at.
+  const params = new URLSearchParams(location.search);
+  const asked = Number(params.get('at'));
+
+  if (asked > 0) {
+    if (params.get('tier') === 'clip') {
+      const clip = state.clips.find(c => asked >= c.from && asked <= c.to);
+      if (clip) { openClip(clip, asked); return; }
+    }
+    seek(asked, { pause: true });
+    return;
+  }
+
+  // Otherwise open on the first thing worth seeing: the first motion clip of the day if there is
+  // one, otherwise the start of the footage. Opening on midnight of an empty timeline is a page
+  // that looks broken.
+  const openAt = state.clips.length
+    ? state.clips[0].from + (state.clips[0].triggerAt || 0) * 1000
+    : (state.segments[0]?.from ?? null);
+
+  if (openAt !== null) seek(openAt, { pause: true });
+}
+
+function stopPlayers() {
+  transport.pause();
+  frames.stop();
+  v.removeAttribute('src');
+  v.load();
+}
+
+// ---------------------------------------------------------------- rendering
+
+function render() {
+  const day = new Date(state.date + 'T00:00:00').getTime();
+
+  scale.set({
+    start: day,
+    end: day + 86_400_000,
+    spans: state.segments.map(s => ({ from: s.from, to: s.to })),
+    markers: state.clips.map(c => ({ from: c.from, to: c.to }))
+  });
+
+  const covered = state.segments.reduce((a, s) => a + s.seconds, 0);
+  const bytes = state.segments.reduce((a, s) => a + s.bytes, 0);
+
+  $('#status').innerHTML = state.segments.length
+    ? `<b>${OTV.duration(covered)}</b> of continuous footage in ${state.segments.length} segment` +
+      `${state.segments.length === 1 ? '' : 's'} · ${(bytes / 1073741824).toFixed(2)} GB · ` +
+      `${state.clips.length} motion clip${state.clips.length === 1 ? '' : 's'}`
+    : 'Nothing continuous recorded on this day.';
+
+  $('#events').innerHTML = state.clips.length
+    ? state.clips.map((c, i) => `
+        <button class="event" data-i="${i}">
+          <span class="t">${OTV.clock(c.from + (c.triggerAt || 0) * 1000, false)}</span>
+          <span class="d">${OTV.duration(c.seconds)}${c.trigger ? ' · ' + escapeHtml(c.trigger) : ''}</span>
+        </button>`).join('')
+    : '<p class="status">None. The continuous bar is all there is for this day.</p>';
+
+  for (const el of $('#events').querySelectorAll('.event'))
+    el.addEventListener('click', () => {
+      const c = state.clips[Number(el.dataset.i)];
+      openClip(c, c.from + (c.triggerAt || 0) * 1000);
+    });
+}
+
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c =>
+    ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]);
+}
+
+/// Everything that moves with the playhead. Called on every tick, so it stays cheap - the scale
+/// redraws one canvas and the rest is text.
+function paint() {
+  const p = player();
+  const at = position();
+
+  $('#play').textContent = p.playing ? '❚❚' : '▶';
+  $('#back').classList.toggle('on', p.playing && p.direction < 0);
+  $('#fwd').classList.toggle('on', p.playing && p.direction > 0);
+  for (const b of document.querySelectorAll('#rates button'))
+    b.classList.toggle('on', Number(b.dataset.rate) === p.rate);
+
+  $('#stall').hidden = !(state.mode === 'frames' && frames.stalled && frames.playing);
+
+  if (at === null) { scale.position = null; scale.draw(); camTime.clear(); return; }
+
+  scale.position = at;
+  if (p.playing) scale.follow(at);
+  scale.draw();
+
+  $('#clock').textContent = OTV.clock(at);
+  camTime.show(state.camera, at);
+
+  const tier = state.source === 'clip' ? 'motion clip, main stream' : 'continuous substream';
+  const rate = state.mode === 'frames'
+    ? `${frames.fps.toFixed(1)} fps rendered`
+    : (transport.fps ? `${transport.fps.toFixed(1)} fps` : 'measuring…');
+
+  $('#sub').textContent =
+    `${new Date(at).toLocaleDateString()} · ${tier} · ` +
+    `${p.direction < 0 ? '◀' : '▶'} ${p.rate === 1 ? '1x' : p.rate + 'x'} · ${rate}`;
+
+  const inClip = state.clips.find(c => at >= c.from && at <= c.to);
+  $('#srcClip').disabled = !inClip;
+  $('#srcClip').title = inClip
+    ? `Switch to the main-stream clip covering ${OTV.clock(at, false)}`
+    : 'No motion clip covers this moment';
+
+  for (const el of $('#events').querySelectorAll('.event'))
+    el.classList.toggle('on', state.clips[Number(el.dataset.i)] === inClip);
+}
+
+// ---------------------------------------------------------------- footage lookup
+
+function tier() { return state.source === 'clip' ? state.clips : state.segments; }
+
+function profile() {
+  return state.source === 'clip'
+    ? (state.mainstream ?? state.substream)
+    : (state.substream ?? state.mainstream);
+}
+
+/// The rate to ask the renderer for. The camera's own, because asking for more renders duplicate
+/// frames and asking for fewer silently steps past the one someone is looking for.
+function nativeFps() {
+  const fps = profile()?.fps;
+  return fps > 0 ? Math.min(30, fps) : 6;
+}
+
+/// How wide to render. The substream is small enough to send whole; a 4K main stream is not, and
+/// 960 px is the width at which a face is still a face on a review screen.
+function renderWidth() {
+  const w = profile()?.width ?? 640;
+  return Math.min(960, Math.max(320, w));
+}
+
+function mediaAt(at) { return tier().find(m => at >= m.from && at <= m.to); }
+
+// ---------------------------------------------------------------- seeking
+
+/// Puts the playhead at a wall-clock moment, loading whichever file covers it. This is the whole
+/// idea of the page: a time of day is what a reviewer has, and which file it lives in is
+/// Open True View's problem rather than theirs.
+function seek(at, { pause = false } = {}) {
+  let media = mediaAt(at);
+
+  if (!media) {
+    // Nothing here. Say so, and land on the nearest footage rather than leaving a still frame
+    // from somewhere else on screen pretending to be this moment.
+    const list = tier();
+    const next = list.find(m => m.from > at);
+    const prev = [...list].reverse().find(m => m.to < at);
+    media = next ?? prev;
+
+    if (!media) { note('There is no footage of this tier on this day.', true); return; }
+
+    note(`Nothing was recorded at ${OTV.clock(at, false)} — jumped to ${OTV.clock(media.from, false)}.`);
+    at = media === next ? media.from : media.to - 200;
+  }
+
+  if (state.mode === 'frames') {
+    state.media = media;
+    state.origin = media.from;
+    frames.start(at, nativeFps());
+    if (!pause) frames.play();
+    paint();
+    return;
+  }
+
+  load(media, at, pause);
+}
+
+/// Loads a file into the video element if it is not already there, then positions inside it.
+function load(media, at, pause) {
+  const offset = Math.max(0, (at - media.from) / 1000);
+
+  if (state.media !== media) {
+    state.media = media;
+    state.origin = media.from;
+    state.pending = offset;
+
+    $('#warn').hidden = true;
+    v.src = state.source === 'clip'
+      ? `/api/clips/video?id=${encodeURIComponent(media.id)}`
+      : `/api/continuous/video?id=${encodeURIComponent(media.id)}`;
+
+    v.addEventListener('loadedmetadata', () => {
+      if (state.pending !== null) {
+        v.currentTime = Math.min(state.pending, Math.max(0, (v.duration || 0) - 0.05));
+        state.pending = null;
+      }
+      if (!pause) transport.play();
+      paint();
+    }, { once: true });
+
+    return;
+  }
+
+  v.currentTime = Math.min(offset, Math.max(0, (v.duration || 0) - 0.05));
+  if (!pause) transport.play();
+  paint();
+}
+
+/// Crossing out of the file that is loaded: on to the next one forwards, the end of the previous
+/// one backwards. A gap between them is reported rather than skipped silently, because a gap is
+/// the difference between "nothing happened" and "nothing was recorded".
+function advance(direction) {
+  const list = tier();
+  const i = list.indexOf(state.media);
+
+  if (i < 0) { player().pause(); return; }
+
+  const next = list[i + direction];
+
+  if (!next) {
+    player().pause();
+    note(direction > 0
+      ? 'That is the end of the footage for this day.'
+      : 'That is the start of the footage for this day.');
+    return;
+  }
+
+  const gap = direction > 0 ? next.from - state.media.to : state.media.from - next.to;
+
+  const playing = player().playing;
+
+  // Backwards, the next file is entered at its *end* - so the message has to name where the
+  // playhead actually landed rather than where that file begins, or it reports a jump the
+  // reviewer can plainly see they did not make.
+  const at = direction > 0 ? next.from + 50 : next.to - 150;
+
+  if (gap > 2000) note(`${OTV.duration(gap / 1000)} with nothing recorded — skipped to ${OTV.clock(at, false)}.`);
+  else $('#warn').hidden = true;
+
+  if (state.mode === 'frames') {
+    state.media = next;
+    state.origin = next.from;
+    frames.start(at, nativeFps());
+    if (playing) frames.play();
+    paint();
+    return;
+  }
+
+  state.media = null;   // force a reload rather than reusing the element's current source
+  load(next, at, !playing);
+}
+
+function note(text, bad = false) {
+  $('#warn').hidden = false;
+  $('#warn').classList.toggle('bad', bad);
+  $('#warn').textContent = text;
+}
+
+// ---------------------------------------------------------------- rendered frames
+
+/// Fetches a run of frames covering `from` onwards, or ending at `from` when running backwards.
+/// Returns nothing at the end of a file, which is the player's signal to ask the page what comes
+/// next - the player knows about frames and the page knows about footage.
+async function supply(from, direction) {
+  const media = mediaAt(from) ?? state.media;
+  if (!media) return { frames: [] };
+
+  const fps = nativeFps();
+  const length = (media.to - media.from) / 1000;
+
+  let count = Math.max(4, Math.min(24, Math.round(2 * fps)));
+  let t = (from - media.from) / 1000;
+
+  if (direction < 0) {
+    // Backwards, a run *ends* at the playhead. Running out of file behind it has to come back
+    // empty rather than clamping to zero and re-fetching the first run for ever: an empty answer
+    // is what tells the player to ask the page for the previous segment, so clamping here is how
+    // reverse playback silently stops dead at the start of every file.
+    if (t <= 1 / fps) return { frames: [] };
+
+    const window = Math.min(t, count / fps);
+    t -= window;
+    count = Math.max(1, Math.round(window * fps));
+  }
+
+  if (t >= length) return { frames: [] };
+
+  const url = `/api/frames?id=${encodeURIComponent(media.id)}&t=${t.toFixed(3)}` +
+              `&n=${count}&fps=${fps}&w=${renderWidth()}`;
+
+  let res;
+  try { res = await fetch(url); } catch { return { frames: [] }; }
+
+  if (res.status === 204 || !res.ok) return { frames: [] };
+
+  const blobs = OTV.splitJpegs(await res.arrayBuffer());
+
+  return {
+    frames: blobs.map((blob, i) => ({ at: media.from + (t + i / fps) * 1000, blob }))
+  };
+}
+
+// ---------------------------------------------------------------- zooming the picture
+//
+// The wheel over the picture magnifies it; the wheel over the timeline still zooms the timeline.
+// The two are told apart by which element the pointer is over, never by a guess - both handlers
+// are bound to their own element.
+//
+// What a magnified substream is worth is the point. Five cameras here have nothing better than
+// 352x240, so past about 2x there is no detail left to find in the safety net - the detail is in
+// the main-stream clip, if one covers this moment. So the readout says so and offers the switch
+// rather than quietly enlarging blocks and letting somebody conclude the footage is useless.
+
+let zoomer = null;
+
+function initZoom() {
+  zoomer = new OpenTrueViewZoom($('#picture'), [$('#video'), $('#frames')], {
+    onScale: scale => {
+      const tag = $('#zoomtag');
+
+      if (scale <= 1) { tag.hidden = true; return; }
+
+      const thin = state.source === 'continuous' && scale > 2;
+      const haveClip = !$('#srcClip').disabled;
+
+      tag.hidden = false;
+      tag.innerHTML = `<b>${scale.toFixed(1)}×</b>` +
+        (thin ? (haveClip
+          ? '<em>substream — the clip has the detail</em>'
+          : '<em>substream — no clip covers this moment</em>') : '');
+    }
+  });
+}
+
+// ---------------------------------------------------------------- the two tiers, the two decoders
+
+function setSource(source) {
+  if (state.source === source) return;
+
+  const at = position();
+
+  state.source = source;
+  $('#srcCont').classList.toggle('on', source === 'continuous');
+  $('#srcClip').classList.toggle('on', source === 'clip');
+  $('#tierNote').textContent = source === 'clip'
+    ? 'The main stream, full resolution, recorded because something triggered.'
+    : 'The safety net, recorded whether or not anything triggered.';
+
+  stopPlayers();
+  state.media = null;
+
+  // A different tier is a different picture at a different resolution, so a pan that made sense
+  // over the substream points somewhere else over the 4K clip.
+  zoomer?.reset();
+
+  if (at !== null) seek(at, { pause: true });
+}
+
+function setMode(mode, why) {
+  if (state.mode === mode) return;
+
+  const at = position();
+  const playing = player().playing;
+
+  player().pause();
+  state.mode = mode;
+
+  $('#modeVideo').classList.toggle('on', mode === 'video');
+  $('#modeFrames').classList.toggle('on', mode === 'frames');
+  $('#modeNote').textContent = why ?? (mode === 'frames'
+    ? 'FFmpeg on the NVR decodes; the browser only receives JPEG.'
+    : 'Playing the recorded file directly.');
+
+  v.hidden = mode === 'frames';
+  img.hidden = mode !== 'frames';
+
+  if (mode === 'frames') {
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+  } else {
+    frames.stop();
+  }
+
+  state.media = null;
+  if (at !== null) seek(at, { pause: !playing });
+}
+
+$('#srcCont').addEventListener('click', () => setSource('continuous'));
+
+$('#srcClip').addEventListener('click', () => {
+  const at = position();
+  const clip = state.clips.find(c => at >= c.from && at <= c.to);
+  if (clip) openClip(clip, at);
+});
+
+$('#modeVideo').addEventListener('click', () => setMode('video'));
+$('#modeFrames').addEventListener('click', () => setMode('frames'));
+
+function openClip(clip, at) {
+  const wasClip = state.source === 'clip';
+
+  state.source = 'clip';
+  $('#srcCont').classList.remove('on');
+  $('#srcClip').classList.add('on');
+  $('#tierNote').textContent = 'The main stream, full resolution, recorded because something triggered.';
+
+  // The second way into the clip tier, and it does not go through setSource - so the zoom reset
+  // has to be here too. A pan that framed something on a 352x240 substream points somewhere quite
+  // different on the 4K clip that replaces it, and leaving it in place hands the reviewer a
+  // magnified corner of a picture they did not choose.
+  if (!wasClip) zoomer?.reset();
+
+  if (!wasClip) stopPlayers();
+  state.media = null;
+
+  seek(Math.max(clip.from, Math.min(at, clip.to - 200)), { pause: true });
+}
+
+// A real decode attempt with an error handler, never a capability query - the same rule as the
+// live wall and the clip archive, and for the same reason: canPlayType returned "probably" on
+// this very host for a file it then refused. Failing over to rendered frames rather than
+// reporting a dead end is the whole reason the frame server exists.
+v.onerror = () => {
+  if (state.mode === 'frames') return;
+
+  const codec = profile()?.codec ?? 'this footage';
+  setMode('frames', `The browser could not decode ${codec}, so the NVR is rendering the frames.`);
+  note(`This browser cannot decode ${codec} — switched to frames rendered on the NVR. ` +
+       `Scrubbing, slow motion and frame stepping all still work.`);
+};
+
+// ---------------------------------------------------------------- go
+
+$('#camera').addEventListener('change', loadDays);
+$('#date').addEventListener('change', () => loadDay().then(renderCalendar));
+
+$('#calbtn').addEventListener('click', () => {
+  const cal = $('#calendar');
+  cal.hidden = !cal.hidden;
+  $('#calbtn').setAttribute('aria-expanded', String(!cal.hidden));
+  if (!cal.hidden) { calMonth = monthOf($('#date').value); renderCalendar(); }
+});
+
+$('#calprev').addEventListener('click', () => shiftMonth(-1));
+$('#calnext').addEventListener('click', () => shiftMonth(1));
+
+// ---------------------------------------------------------------- export
+//
+// A window around the playhead rather than a whole file, because this is the page where somebody
+// has just found the moment and the moment is rarely where a file happens to begin. It exports
+// whichever tier is on screen: the two are different pictures of the same time - 3840x2160 against
+// 352x240 - and which one is wanted is exactly the choice this page already makes.
+
+$('#exportGo')?.addEventListener('click', () => {
+  const at = position();
+
+  if (at === null) {
+    note('Put the playhead on the moment you want first.', true);
+    return;
+  }
+
+  const half = Number($('#exportSpan').value) * 500;   // the select is a full span in seconds
+  const from = new Date(at - half);
+  const to = new Date(at + half);
+
+  const codec = state.source === 'clip'
+    ? state.mainstream?.codec
+    : state.substream?.codec;
+
+  window.OpenTrueView.exportFootage(
+    {
+      camera: state.camera,
+      from: from.toISOString(),
+      to: to.toISOString(),
+      continuous: state.source !== 'clip'
+    },
+    `${state.camera} · ${from.toLocaleTimeString()} to ${to.toLocaleTimeString()} · ` +
+    (state.source === 'clip' ? 'motion clips, main stream' : 'continuous substream'),
+    codec);
+});
+
+initZoom();
+loadCameras();
+</script>
+</body>
+</html>

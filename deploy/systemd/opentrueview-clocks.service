@@ -1,0 +1,38 @@
+[Unit]
+Description=OpenTrueView - re-seed the camera clocks that drift
+Documentation=file:/opt/opentrueview/CLAUDE.md
+
+[Service]
+Type=oneshot
+User=opentrueview
+Group=opentrueview
+
+Environment=OPENTRUEVIEW_CONFIG=/etc/opentrueview/opentrueview.json
+WorkingDirectory=/var/lib/opentrueview
+EnvironmentFile=-/etc/opentrueview/camera-passwords.env
+
+# Seven of the fourteen cameras here are on hand-set clocks and drift: three whose own NTP client
+# sets the clock seven hours wrong (pinned clockManual) and the four Reolinks, which discard clock
+# writes entirely (pinned clockReadOnly, read and reported, never written). The rest are on NTP.
+#
+# Re-running this re-seeds anything more than five seconds out and does nothing to the cameras
+# that are fine, so it is safe to run daily and pointless to run more often.
+#
+# It exits non-zero rather than silently when the time server is not answering, and it refuses to
+# point cameras at a server that did not answer - a camera cannot tell you its time source is
+# unreachable, it stays wrong and says nothing, which is the state two cameras on this fleet were
+# in for as long as anyone had looked.
+ExecStart=/opt/opentrueview/OpenTrueView.Probe config time all --apply
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+
+# The clock history is written beside the config, and it is the point of running this: it records
+# what each camera's clock read at each moment, so footage can later be placed against the clock
+# that camera had *then* rather than the one it has now.
+ReadWritePaths=/etc/opentrueview
+
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

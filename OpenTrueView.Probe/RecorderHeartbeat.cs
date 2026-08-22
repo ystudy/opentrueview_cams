@@ -1,0 +1,124 @@
+using System.Text.Json;
+
+namespace OpenTrueView.Probe;
+
+/// <summary>What one camera is armed to do, as the running recorder sees it.</summary>
+/// <param name="Watching">
+/// The recorder has this camera open and armed. <b>Armed is not detecting</b> - see
+/// <paramref name="Detecting"/>, which is the distinction six cameras were silently on the wrong
+/// side of for six hours.
+/// </param>
+/// <param name="Detecting">
+/// Something is actually able to raise motion for this camera right now: its event pump is up, or
+/// its pixel differencer is running, or both.
+///
+/// <para><b>Why this is separate from <paramref name="Watching"/>.</b> On 2026-08-22 every pixel
+/// detector on this fleet died on start-up because FFmpeg was not resolvable by the account the
+/// recorder had moved to. Fourteen cameras really were armed - the RTSP sessions were open, the
+/// substreams were being pulled - and six of them had no way left to notice anything. The
+/// heartbeat said <c>watching: 14</c>, the menu-bar light was green, <c>/machine.html</c> agreed,
+/// and the property went unrecorded. The number was correct about what it measured and silent
+/// about the question anybody reads it for, which is this file's oldest and most expensive
+/// shape.</para>
+///
+/// <para>Null means a recorder that did not report it, which is not the same as false. Readers
+/// treat it as "nothing to say" rather than as an alarm: crying wolf at an older recorder is a
+/// worse fault than the silence this replaces.</para>
+/// </param>
+public sealed record HeartbeatCamera(
+    string Camera, bool Clips, bool Watching, bool KeepingSubstream, bool? Detecting = null);
+
+/// <summary>The recorder saying it is alive, and what it is doing.</summary>
+public sealed record Heartbeat
+{
+    public int Pid { get; init; }
+    public DateTimeOffset StartedAt { get; init; }
+    public DateTimeOffset At { get; init; }
+    public List<HeartbeatCamera> Cameras { get; init; } = [];
+
+    public TimeSpan Age(DateTimeOffset now) => now - At;
+}
+
+/// <summary>
+/// A file the recorder touches every few seconds to say it is running.
+///
+/// <para><b>Why this had to exist the moment the safety net was switched off.</b> While the
+/// substream was kept, "is anything being written for this camera" was a perfectly good proxy for
+/// "is the recorder alive" - something was written every second of every day, so silence meant a
+/// fault. Under motion-only recording silence is the normal state: a camera watching an empty
+/// corridor at 3am is supposed to write nothing for hours, and a warning keyed on that would
+/// either fire all night or never fire at all. Both are useless, and the second is the dangerous
+/// one, because a recorder that died at four o'clock would look exactly like a quiet night.</para>
+///
+/// <para>So the recorder says so itself. The footage tree still answers "is this camera writing
+/// right now", which is what the REC light means; this answers "is anything watching", which is
+/// the question that used to come free and no longer does.</para>
+///
+/// <para><b>It is a liveness signal and nothing more.</b> It is not a lock, it does not stop a
+/// second recorder starting, and nothing refuses to run because of it - a heartbeat that could
+/// prevent recording would be a worse fault than the one it reports.</para>
+/// </summary>
+public static class RecorderHeartbeat
+{
+    /// <summary>Written this often, so a reader can tell a stopped recorder from a slow one.</summary>
+    public static readonly TimeSpan Interval = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Older than this and the recorder is treated as gone. Six intervals: a host under load, a
+    /// long GC pause and a slow disk should not between them raise an alarm, and being a minute
+    /// late to report a stop is a far smaller cost than crying wolf at a working site.
+    /// </summary>
+    public static readonly TimeSpan Stale = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Beside the config, like the account store and the event log - and deliberately not under
+    /// the footage root, which is a thing the recorder can be reconfigured to move.
+    /// </summary>
+    public static string ResolvePath() =>
+        Path.Combine(Path.GetDirectoryName(OpenTrueViewConfig.ResolvePath())!, "recorder.json");
+
+    private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+
+    /// <summary>Best effort throughout: a recorder must never stop recording over a status file.</summary>
+    public static void Write(Heartbeat beat)
+    {
+        try
+        {
+            var path = ResolvePath();
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+
+            // Temp plus replace, so a reader never catches a half-written file and concludes the
+            // recorder has stopped.
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(beat, Json));
+
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
+        }
+        catch { }
+    }
+
+    public static Heartbeat? Read()
+    {
+        try
+        {
+            var path = ResolvePath();
+            if (!File.Exists(path)) return null;
+
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            return JsonSerializer.Deserialize<Heartbeat>(stream);
+        }
+        catch
+        {
+            // Unreadable is not the same as absent, but both mean the same thing to a reader:
+            // nothing here proves a recorder is running.
+            return null;
+        }
+    }
+
+    /// <summary>Removed on a clean shutdown, so a stop is noticed immediately rather than in a minute.</summary>
+    public static void Clear()
+    {
+        try { File.Delete(ResolvePath()); } catch { }
+    }
+}

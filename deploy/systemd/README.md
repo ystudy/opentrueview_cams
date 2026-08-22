@@ -1,10 +1,10 @@
-# Running CamWatch on Linux
+# Running OpenTrueView on Linux
 
 Item 7 of the Linux plan in `CLAUDE.md`.
 
-**What has been verified, and what has not.** CamWatch itself now runs on Linux: WSL 2 with Ubuntu
+**What has been verified, and what has not.** OpenTrueView itself now runs on Linux: WSL 2 with Ubuntu
 26.04 was set up on the NVR host on 2026-08-21, mirrored onto the camera VLAN, and there the
-self-test passes 424 of 424, `config check` passes against the fleet, and `CamWatch.Web` serves
+self-test passes 424 of 424, `config check` passes against the fleet, and `OpenTrueView.Web` serves
 from an arbitrary working directory. That first run found three real defects — see "What running
 it found" in CLAUDE.md — so the exercise was worth doing and the same scepticism applies to what
 is left.
@@ -19,17 +19,17 @@ Four units:
 
 | | |
 |---|---|
-| `camwatch-recorder.service` | the recorder: motion clips and the continuous substream tier |
-| `camwatch-web.service` | the wall, the archive and the review timeline, over HTTPS |
-| `camwatch-clocks.service` | re-seeds the camera clocks that drift |
-| `camwatch-clocks.timer` | runs the above daily at 04:30 |
+| `opentrueview-recorder.service` | the recorder: motion clips and the continuous substream tier |
+| `opentrueview-web.service` | the wall, the archive and the review timeline, over HTTPS |
+| `opentrueview-clocks.service` | re-seeds the camera clocks that drift |
+| `opentrueview-clocks.timer` | runs the above daily at 04:30 |
 
 ## The two paths, and why they are two
 
 ```
-/etc/camwatch/          camwatch.json, users.json, web-cert.pfx, events.jsonl,
+/etc/opentrueview/          opentrueview.json, users.json, web-cert.pfx, events.jsonl,
                         clocks.jsonl, decode.json  — everything resolves *beside* the config
-/var/lib/camwatch/      the footage root: several terabytes of video
+/var/lib/opentrueview/      the footage root: several terabytes of video
 ```
 
 They are separate constants in the code and separate `ReadWritePaths` entries in the units,
@@ -37,18 +37,18 @@ because footage does not belong in a configuration directory. `CommonApplication
 Windows answer — is `/usr/share` here, which is root-only, so an install there could not write
 its own camera list.
 
-**In practice the footage root will not be `/var/lib/camwatch/footage`**, because that is on the
+**In practice the footage root will not be `/var/lib/opentrueview/footage`**, because that is on the
 system volume and this project's standing advice is that footage does not go on the OS drive.
 Point it at the recording volume's mount:
 
 ```bash
-sudo -u camwatch /opt/camwatch/CamWatch.Probe config set storage.root /srv/footage
+sudo -u opentrueview /opt/opentrueview/OpenTrueView.Probe config set storage.root /srv/footage
 ```
 
 `config set storage.root` validates by **actually writing a file** rather than by inspecting
 permissions, and reports footage left behind at the old root — which retention would otherwise
 silently stop expiring. If the footage volume is a separate mount, add it to `ReadWritePaths` in
-`camwatch-recorder.service` and `camwatch-web.service`; `ProtectSystem=strict` makes everything
+`opentrueview-recorder.service` and `opentrueview-web.service`; `ProtectSystem=strict` makes everything
 not named there read-only, and a recorder that cannot write is a recorder that reports failures
 all night.
 
@@ -64,32 +64,32 @@ all night.
 # alongside the product. See "Hard constraints" in CLAUDE.md.
 sudo apt install aspnetcore-runtime-10.0 ffmpeg
 
-sudo useradd --system --home /var/lib/camwatch --shell /usr/sbin/nologin camwatch
-sudo install -d -o camwatch -g camwatch -m 0750 /etc/camwatch /var/lib/camwatch
+sudo useradd --system --home /var/lib/opentrueview --shell /usr/sbin/nologin opentrueview
+sudo install -d -o opentrueview -g opentrueview -m 0750 /etc/opentrueview /var/lib/opentrueview
 
 # Published from the repo:
-#   dotnet publish CamWatch.Probe -r linux-x64 --self-contained false
-#   dotnet publish CamWatch.Web   -r linux-x64 --self-contained false
+#   dotnet publish OpenTrueView.Probe -r linux-x64 --self-contained false
+#   dotnet publish OpenTrueView.Web   -r linux-x64 --self-contained false
 #
 # Onto a real Linux filesystem, never left on a mounted Windows drive: DrvFs and similar do not
 # carry Unix permissions, so the 0600 that protects users.json and the certificate's private key
 # would silently mean nothing there.
-sudo install -d /opt/camwatch
-sudo cp -r CamWatch.Probe/bin/Release/net10.0/linux-x64/publish/* /opt/camwatch/
-sudo cp -r CamWatch.Web/bin/Release/net10.0/linux-x64/publish/*   /opt/camwatch/
+sudo install -d /opt/opentrueview
+sudo cp -r OpenTrueView.Probe/bin/Release/net10.0/linux-x64/publish/* /opt/opentrueview/
+sudo cp -r OpenTrueView.Web/bin/Release/net10.0/linux-x64/publish/*   /opt/opentrueview/
 
 # Copied off a Windows filesystem, nothing carries an executable bit.
-sudo chmod +x /opt/camwatch/CamWatch.Probe /opt/camwatch/CamWatch.Web
+sudo chmod +x /opt/opentrueview/OpenTrueView.Probe /opt/opentrueview/OpenTrueView.Web
 
-sudo cp deploy/systemd/camwatch-*.service deploy/systemd/camwatch-*.timer /etc/systemd/system/
+sudo cp deploy/systemd/opentrueview-*.service deploy/systemd/opentrueview-*.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 ```
 
 Then, **before enabling anything**:
 
 ```bash
-sudo -u camwatch CAMWATCH_CONFIG=/etc/camwatch/camwatch.json /opt/camwatch/CamWatch.Probe selftest
-sudo -u camwatch CAMWATCH_CONFIG=/etc/camwatch/camwatch.json /opt/camwatch/CamWatch.Probe config path
+sudo -u opentrueview OPENTRUEVIEW_CONFIG=/etc/opentrueview/opentrueview.json /opt/opentrueview/OpenTrueView.Probe selftest
+sudo -u opentrueview OPENTRUEVIEW_CONFIG=/etc/opentrueview/opentrueview.json /opt/opentrueview/OpenTrueView.Probe config path
 ```
 
 The self-test is first because it is the only step that answers anything without a fleet in front
@@ -101,15 +101,15 @@ trusting any of the units.
 ## Camera passwords: the one thing that is worse here
 
 There is no DPAPI on Linux, so `Secret.Protect` has nothing to encrypt with. Since 2026-08-21 it
-**refuses** rather than quietly writing a plaintext password into `camwatch.json` — a file that
+**refuses** rather than quietly writing a plaintext password into `opentrueview.json` — a file that
 gets copied between machines and pasted into support tickets. The answer is the `env` encoding,
 which stores the *name* of an environment variable:
 
 ```bash
-sudo -u camwatch /opt/camwatch/CamWatch.Probe config passwd cam-22 --env CAM_PASS_HIK
+sudo -u opentrueview /opt/opentrueview/OpenTrueView.Probe config passwd cam-22 --env CAM_PASS_HIK
 ```
 
-and then, in `/etc/camwatch/camera-passwords.env`, which the units pull in through
+and then, in `/etc/opentrueview/camera-passwords.env`, which the units pull in through
 `EnvironmentFile=`:
 
 ```
@@ -117,11 +117,11 @@ CAM_PASS_HIK=the-real-one
 ```
 
 ```bash
-sudo chown camwatch:camwatch /etc/camwatch/camera-passwords.env
-sudo chmod 0600 /etc/camwatch/camera-passwords.env
+sudo chown opentrueview:opentrueview /etc/opentrueview/camera-passwords.env
+sudo chmod 0600 /etc/opentrueview/camera-passwords.env
 ```
 
-That file is the plaintext this arrangement exists to keep out of `camwatch.json`, so its mode is
+That file is the plaintext this arrangement exists to keep out of `opentrueview.json`, so its mode is
 the whole of its protection. A secrets manager that injects the same variables is strictly better
 and needs no change here.
 
@@ -137,12 +137,12 @@ Two things gate it, and both are refusals rather than warnings:
 ```bash
 # 1. An administrator has to exist. Created from the machine itself, which is safe exactly
 #    because anyone standing there can already read the config and run the recorder.
-sudo -u camwatch /opt/camwatch/CamWatch.Probe users add <name> admin
+sudo -u opentrueview /opt/opentrueview/OpenTrueView.Probe users add <name> admin
 
 # 2. Off loopback it will not serve plain HTTP. The unit already says https://, and the
 #    certificate makes itself the first time it starts.
-sudo systemctl enable --now camwatch-web
-sudo -u camwatch /opt/camwatch/CamWatch.Probe cert
+sudo systemctl enable --now opentrueview-web
+sudo -u opentrueview /opt/opentrueview/OpenTrueView.Probe cert
 ```
 
 Read that fingerprint **at the console** and compare it to what the browser shows. Not in the
@@ -157,13 +157,13 @@ sudo ufw allow from 192.168.20.0/24 to any port 5443 proto tcp
 ```
 
 `/machine.html` prints the right line for whichever of ufw, firewalld or nftables is installed,
-and `CamWatch.Probe machine` says the same at the console.
+and `OpenTrueView.Probe machine` says the same at the console.
 
 ## The clock timer
 
 ```bash
-sudo systemctl enable --now camwatch-clocks.timer
-systemctl list-timers camwatch-clocks
+sudo systemctl enable --now opentrueview-clocks.timer
+systemctl list-timers opentrueview-clocks
 ```
 
 It re-seeds anything more than five seconds out and leaves the rest alone, so daily is enough and
@@ -187,8 +187,8 @@ stays wrong and says nothing.
 ## Starting the recorder
 
 ```bash
-sudo systemctl enable --now camwatch-recorder
-journalctl -u camwatch-recorder -f
+sudo systemctl enable --now opentrueview-recorder
+journalctl -u opentrueview-recorder -f
 ```
 
 `Restart=always` is the outer supervisor; the recorder has its own per-camera one inside it, which
@@ -196,15 +196,15 @@ backs off and resets only after a camera has survived two minutes. `TimeoutStopS
 generous on purpose: `SIGTERM` runs the clean-shutdown path that closes every open clip and
 flushes every open segment, and on a fourteen-camera fleet that is up to twenty-eight files.
 
-**Check it afterwards with CamWatch's own `autostart`**, which reads back what systemd thinks
+**Check it afterwards with OpenTrueView's own `autostart`**, which reads back what systemd thinks
 rather than what the copy above was meant to do:
 
 ```bash
-sudo -u camwatch /opt/camwatch/CamWatch.Probe autostart
+sudo -u opentrueview /opt/opentrueview/OpenTrueView.Probe autostart
 ```
 
 It reports and never installs off Windows — loading a unit needs root and a file copied into
-`/etc/systemd/system`, and neither is something CamWatch should do behind somebody's back. It is
+`/etc/systemd/system`, and neither is something OpenTrueView should do behind somebody's back. It is
 also the honest position given the note at the top of this file: these units have never been
 loaded by systemd, so an installer for them written on this project could not have been tried on
 this project. `autostart` will say `enabled` once they have been, and will say so from

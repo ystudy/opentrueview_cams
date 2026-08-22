@@ -4,7 +4,7 @@ obj/
 
 # Stale pre-repository snapshot of the source, superseded by this history.
 # Kept on disk, out of git.
-camwatch-src.zip
+opentrueview-src.zip
 
 # Local editor/agent state
 .vs/
@@ -12,8 +12,8 @@ camwatch-src.zip
 
 # Never commit a fleet config: it holds camera credentials (DPAPI blobs are
 # machine- or user-scoped, so they are useless elsewhere and pointless here),
-# and the real one lives at %ProgramData%\CamWatch\camwatch.json anyway.
-camwatch.json
+# and the real one lives at %ProgramData%\OpenTrueView\opentrueview.json anyway.
+opentrueview.json
 
 # The Browser pane launcher: per-machine, and the scratch entry names a session temp path.
 .claude/launch.json

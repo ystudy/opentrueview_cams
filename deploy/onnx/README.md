@@ -1,11 +1,11 @@
 # The object tier: installing a detector
 
-CamWatch ships **no model and no inference runtime**, on purpose. It records, detects motion and
+OpenTrueView ships **no model and no inference runtime**, on purpose. It records, detects motion and
 cuts clips without one, and nothing about the recorder changes until a detector is configured.
 This directory is what you need if you want one.
 
 **Nothing here is required.** If you are reading it because something told you to install AI to
-make CamWatch work, that is wrong — go back and read `config ai`, which says the same thing.
+make OpenTrueView work, that is wrong — go back and read `config ai`, which says the same thing.
 
 ## What it buys you
 
@@ -41,7 +41,7 @@ need their own post-processing — the protocol is the same, so it is one functi
 
 **Ultralytics YOLO (v5, v8, v11) is AGPL-3.0 and must not be used here.** It is the first thing
 most people find when they search for "YOLO onnx", which is exactly why it is named. AGPL reaches
-software that is sold or offered over a network, and CamWatch is both. A commercial licence from
+software that is sold or offered over a network, and OpenTrueView is both. A commercial licence from
 Ultralytics is the other way, and it is a decision for whoever sells the product rather than for
 whoever installs it.
 
@@ -54,17 +54,17 @@ something fetched from outside" — not the download, the provenance.
 ```
 pip install onnxruntime numpy
 
-config ai --detector C:\CamWatch-AI\venv\Scripts\python.exe ^
-          --args "C:\CamWatch-AI\detect.py --model C:\CamWatch-AI\yolox_nano.onnx --size 640x360" ^
+config ai --detector C:\OpenTrueView-AI\venv\Scripts\python.exe ^
+          --args "C:\OpenTrueView-AI\detect.py --model C:\OpenTrueView-AI\yolox_nano.onnx --size 640x360" ^
           --size 640x360 ^
           --classes person,car,truck,bus,bicycle
 ```
 
 **`--size` is the camera's shape, not the model's input**, and it has to match on both sides —
-CamWatch sends exactly that many bytes per frame and `detect.py` reads exactly that many. Get them
+OpenTrueView sends exactly that many bytes per frame and `detect.py` reads exactly that many. Get them
 different and the two go out of step immediately.
 
-Pointing `--size` at the model's input is the tempting mistake and it is expensive. CamWatch
+Pointing `--size` at the model's input is the tempting mistake and it is expensive. OpenTrueView
 *stretches* to whatever you ask for, so `416x416` squashes a 16:9 camera to 1:1 before anything
 looks at it. Measured against four cameras on this fleet, letterboxing instead raised the best
 score on three of them — **0.121 → 0.241** on one and **0.069 → 0.192** on another — and it helps
@@ -97,7 +97,7 @@ config set cam-26 aiMode gate        only records clips where it saw something w
 
 **Start with `observe`.** It costs nothing but CPU and writes what the detector saw into every
 clip's sidecar, so a week of them tells you whether to believe it. `gate` is the only setting in
-CamWatch that can cause a clip *not* to be recorded, and a classifier you have not watched on
+OpenTrueView that can cause a clip *not* to be recorded, and a classifier you have not watched on
 this camera is a classifier you have no reason to trust on it.
 
 The gate **opens when in doubt**: a detector that has crashed, has not answered yet, or never
@@ -115,7 +115,7 @@ stdout   {"ready":true,"model":"yolox-nano","classes":80,"input":[416,416]}
          {"d":[{"c":"person","p":0.91,"x":0.31,"y":0.22,"w":0.08,"h":0.30}]}
          {"d":[]}
 
-stderr   anything. CamWatch logs it, and shows it first when something goes wrong.
+stderr   anything. OpenTrueView logs it, and shows it first when something goes wrong.
 ```
 
 Three rules:
@@ -127,7 +127,7 @@ Three rules:
    the agreed size rather than letterboxed, which is what makes that work — an axis-aligned
    stretch preserves fractions in each axis. Letterbox internally if you like, as long as what
    comes back is fractions of what you were given.
-3. **Class names are yours.** CamWatch matches the site's list against your strings
+3. **Class names are yours.** OpenTrueView matches the site's list against your strings
    case-insensitively and never translates. `config ai --try` prints your names next to the
    site's list and says so when none of them match — which is the failure where a gate looks
    configured and passes nothing.
@@ -135,7 +135,7 @@ Three rules:
 ## What it costs
 
 The pixel differencer is about 0.8% of one core per camera. Inference is one to two orders of
-magnitude more per frame, which is why CamWatch classifies at 2 fps by default rather than 4, and
+magnitude more per frame, which is why OpenTrueView classifies at 2 fps by default rather than 4, and
 why `--threads` on `detect.py` defaults to 2: the recorder is on this box too, and it is the
 reason the footage exists.
 
@@ -152,7 +152,7 @@ checked by burning them into the frame the model was given rather than by trusti
 Also measured: **15% of one core and 78 MB per camera** at 2 fps, which is about 19× the pixel
 differencer and roughly 2.1 cores across a fourteen-camera fleet. Not free. Switch it on per
 camera and watch `/machine.html` — note the detector is a Python process, so it lands in the
-machine total rather than in the CamWatch column, and the ffmpeg count moves by one per camera.
+machine total rather than in the OpenTrueView column, and the ffmpeg count moves by one per camera.
 
 **What it has not had is a night.** Every figure here comes from single frames pulled by hand and
 one four-minute recording run. Whether 0.40 is the right confidence floor for these scenes, and
