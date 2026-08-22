@@ -71,6 +71,12 @@ public static class ConfigCommands
                                                 --env VAR names an environment variable to read it
                                                 from, which is how to hold a password off Windows
                                                 where there is no DPAPI  [--plaintext to mean it]
+          config passwd <camera|all> --rescope machine|user
+                                                move stored passwords between DPAPI scopes without
+                                                retyping them. Machine scope is what a recorder
+                                                starting at boot needs, because it runs as SYSTEM;
+                                                it also means they open for anything on this host.
+                                                A dry run until  --apply
           config enable|disable <camera>        take a camera in or out of service
           config order <camera> <n>             move a camera in the running order the pages use
           config remove <camera>                forget a camera
@@ -655,6 +661,8 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
     private static int Passwd(string which, string? given, Flags flags)
     {
+        if (flags.Has("rescope")) return Rescope(which, flags);
+
         var config = CamWatchConfig.Load();
         var cam = config.Find(which);
         if (cam is null) return NotFound(config, which);
@@ -694,6 +702,158 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
         Console.WriteLine($"Updated {cam.Id}: password {secret.Describe()}");
         return 0;
+    }
+
+    /// <summary>
+    /// Moves a stored password between DPAPI scopes without anybody typing it again.
+    ///
+    /// <para><b>Why this had to exist.</b> A recorder that starts at boot runs as SYSTEM, before
+    /// anybody logs in, and a <c>dpapi-user</c> secret only opens for the account that wrote it -
+    /// so on a fleet like this one, arming the boot entry means moving fourteen passwords to
+    /// machine scope first. The only way to do that with <c>config passwd --machine</c> is to
+    /// type all fourteen in again, which is both tedious and the wrong shape: it puts a password
+    /// back through a keyboard, a shell history and a person's memory in order to change how it
+    /// is wrapped.</para>
+    ///
+    /// <para><b>The plaintext never leaves this process.</b> It is decrypted under the scope it
+    /// has, re-encrypted under the scope asked for, and written back. It is never prompted for,
+    /// never printed and never passed as an argument - which is more than can be said for typing
+    /// it again.</para>
+    ///
+    /// <para><b>It is a real widening and it is reported as one.</b> A machine-scoped secret opens
+    /// for anything running on this host, not only for the recorder. That is the trade the boot
+    /// entry costs, so this is a dry run until <c>--apply</c> and it says what it is about to do
+    /// per camera - and it goes both ways, because a site that changes its mind should not have to
+    /// find fourteen passwords to change it back.</para>
+    /// </summary>
+    private static int Rescope(string which, Flags flags)
+    {
+        var config = CamWatchConfig.Load();
+
+        var toMachine = flags.Value("rescope") switch
+        {
+            "machine" => true,
+            "user" => false,
+            var other => throw new ArgumentException(
+                $"--rescope takes 'machine' or 'user', not '{other ?? "(nothing)"}'.")
+        };
+
+        if (!OperatingSystem.IsWindows())
+        {
+            Console.Error.WriteLine(
+                "\nDPAPI scopes are a Windows idea. Off Windows a password is held in an\n" +
+                "environment variable - 'config passwd <camera> --env VAR'.\n");
+            return 1;
+        }
+
+        var targets = which is "all"
+            ? config.Cameras.ToList()
+            : config.Find(which) is { } one ? [one] : [];
+
+        if (targets.Count == 0) return NotFound(config, which);
+
+        var want = toMachine ? "dpapi-machine" : "dpapi-user";
+        var apply = flags.Has("apply");
+
+        var changed = 0;
+        var skipped = 0;
+        var failed = 0;
+
+        Console.WriteLine();
+
+        foreach (var cam in targets)
+        {
+            var enc = cam.Password.Enc;
+
+            if (enc == want)
+            {
+                Console.WriteLine($"  {cam.Id,-8} already {want}");
+                skipped++;
+                continue;
+            }
+
+            // env is a deliberate arrangement and plain is either an empty password or somebody
+            // who said they meant it. Neither is a DPAPI blob and neither is this command's to
+            // reinterpret - quietly encrypting a vault-injected variable would break the install
+            // that chose it.
+            if (enc is "env" or "plain")
+            {
+                Console.WriteLine($"  {cam.Id,-8} left alone - {cam.Password.Describe()}");
+                skipped++;
+                continue;
+            }
+
+            // The one thing that must not happen is losing a secret nobody can retype. If it will
+            // not open, nothing is written for that camera and the run carries on.
+            var plain = cam.Password.Reveal(w => Console.Error.WriteLine($"  {cam.Id,-8} {w}"));
+
+            if (plain is null)
+            {
+                Console.WriteLine($"  {cam.Id,-8} NOT CHANGED - could not be read under this account");
+                failed++;
+                continue;
+            }
+
+            var moved = Secret.Protect(plain, toMachine, w => Console.Error.WriteLine($"  {cam.Id,-8} {w}"));
+
+            if (moved is null)
+            {
+                Console.WriteLine($"  {cam.Id,-8} NOT CHANGED - re-encryption refused");
+                failed++;
+                continue;
+            }
+
+            Console.WriteLine($"  {cam.Id,-8} {enc} -> {want}");
+            changed++;
+
+            if (!apply) continue;
+
+            Replace(config, cam with { Password = moved });
+
+            EventLog.Write(EventLog.CameraPasswordSet, Actor.AtTheConsole(), cam.Id,
+                $"re-scoped from {enc} to {want} - the password itself is unchanged");
+        }
+
+        if (apply && changed > 0) config.Save();
+
+        Console.WriteLine();
+        Console.WriteLine($"  {changed} to change, {skipped} already right or not DPAPI, {failed} refused.");
+
+        if (failed > 0)
+            Console.WriteLine(
+                "\n  A password that will not open here cannot be re-wrapped. Re-enter those with\n" +
+                "  'config passwd <camera>' as the account that saved them.");
+
+        if (changed == 0) { Console.WriteLine(); return failed > 0 ? 1 : 0; }
+
+        if (!apply)
+        {
+            Console.WriteLine($"""
+
+                  Nothing written. Add --apply to do it.
+
+                  {(toMachine
+                      ? "Machine scope means these passwords open for anything running on this host,\n" +
+                        "  not only for the recorder. That is what a recorder starting at boot needs,\n" +
+                        "  because it runs as SYSTEM before anybody has logged in."
+                      : "User scope means these passwords open only for the account that writes them\n" +
+                        "  now. A recorder starting at boot runs as SYSTEM and will not be able to\n" +
+                        "  read them - check 'autostart' afterwards.")}
+                """);
+        }
+        else
+        {
+            Console.WriteLine($"""
+
+                  Written. The password values are unchanged - only how they are wrapped.
+
+                  A running recorder already holds what it read at start-up, so nothing needs
+                  restarting for this. {(toMachine ? "'autostart --install' will now accept the boot entry." : "")}
+                """);
+        }
+
+        Console.WriteLine();
+        return failed > 0 ? 1 : 0;
     }
 
     /// <summary>

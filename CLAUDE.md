@@ -93,11 +93,17 @@ The first two look identical on disk and could not be more different.
   `dotnet build` on the solution. **The install is read-only to the account CamWatch runs as**,
   which is the point of it being there; deploying to it needs an elevated console. See "Where it
   is installed".
-- **It comes back after a log on**, since 2026-08-22: `autostart --install --at-logon` is in
-  force, so a scheduled task starts it when `MPMS-CAM\Camera` signs in. **It still does not
-  survive a reboot with nobody logging in** - that wants the boot entry, which refuses until this
-  fleet's fourteen `dpapi-user` camera passwords move to machine scope. That is a decision the
-  site has not made and next-step 8 is now that decision rather than a build.
+- **It comes back after a reboot, with nobody logged in.** As of 2026-08-22 the **boot** entry is
+  installed at the site's instruction: a scheduled task with a start-up trigger, principal
+  `SYSTEM`, running `C:\Program Files\CamWatch\CamWatch.Probe.exe run`. Next-step 8 is closed.
+  **The camera passwords were re-scoped to `dpapi-machine` to make it possible**, which is a real
+  widening - they now open for anything running on this host - and it is the trade the site chose
+  knowingly. `config passwd all --rescope user --apply` reverses it, and would silently break the
+  boot entry, which `autostart` would then say.
+- **The web app does not come back after a reboot.** Only the recorder does. That is the honest
+  state rather than an oversight: nobody asked for the pages to autostart, and the property being
+  recorded is the part that matters at four in the morning. Somebody has to start
+  `C:\Program Files\CamWatch\CamWatch.Web.exe` after a restart, or it wants a second task.
 - **Start it detached or it dies with whatever started it.** Re-confirmed the hard way on
   2026-08-22: a recorder spawned by PowerShell's `Start-Process` shut itself down cleanly when
   that console went. The three ways that survive are the green light in the menu bar,
@@ -151,7 +157,11 @@ the property, one long measurement, and the ONNX tier.
 recorder can now be made to come back after a restart - and on this fleet the tool **refuses to do
 it the obvious way**, for a reason nobody had written down anywhere:
 
-**A start-up scheduled task runs as SYSTEM, and all fourteen of this site's camera passwords are
+*(Written before the site chose. It has since taken the boot entry and the passwords have moved
+to machine scope — see "Ten moved, not fourteen". The reasoning below is why that was a decision
+rather than a default, and it is still the reason the refusal exists for the next site.)*
+
+**A start-up scheduled task runs as SYSTEM, and all fourteen of this site's camera passwords were
 `dpapi-user`.** SYSTEM does not have that key. So the task would be created, would run at every
 boot, and the recorder would skip all fourteen cameras and exit into a scheduled task's standard
 error - **writing no heartbeat, leaving the light in the menu bar exactly as grey as it is
@@ -290,7 +300,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **498 of 498** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **499 of 499** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `camwatch` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `CamWatch.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -387,7 +397,7 @@ correctly on screen.
 | **Is it recording** | **REC / watching / not recording, on the wall and health, from the footage tree and a heartbeat** |
 | **and on every page** | **a green light in the menu bar, amber if the recorder died - and the on/off switch for an admin** |
 | **Starting and stopping it** | **the light in the menu bar, or a panel on `/machine.html`; the stop closes open clips before it goes** |
-| **Bringing it back after a reboot** | **`autostart` and two buttons - built, exercised, and refusing on this fleet until its camera passwords move scope or it runs at log on** |
+| **Bringing it back after a reboot** | **done and in force - a start-up task running as SYSTEM, measured arming all fourteen cameras with nobody logged in** |
 | Pixel motion detection | verified producing real clips on `.20` and `.25` |
 | **Detection zones** | **parts of a picture left alone, drawn on the settings page - `motion --map` says where to put one** |
 | **How fast it looks** | **4 fps, as it always said. It had been 0.64 - see "Detection zones"** |
@@ -415,7 +425,7 @@ correctly on screen.
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **498 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **499 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -505,19 +515,21 @@ backlog and turned out to be the last gate — is done. What remains on the list
 the site owns, a camera setting the site owns, a job for somebody at the property, one long
 measurement, **a port to Linux the site has now asked for**, one large feature, and a wish-list.
 
-**The list did not move for two sessions and then item 8 came off it.** Both of the sessions
-before that were driven entirely by the site looking at the running pages, and everything they
+**The list did not move for two sessions and then item 8 came off it entirely.** Both of the
+sessions before that were driven by the site looking at the running pages, and everything they
 produced came from a question rather than from this list - which was worth saying plainly rather
-than leaving a fresh session to notice. Item 8 was taken deliberately, and it turned into a
-decision the site owns rather than a thing that got installed.
+than leaving a fresh session to notice. **Item 8 is now closed on both halves**: the code, and the
+decision behind it. The recorder starts at boot as SYSTEM and the property is recorded after a
+power cut with nobody logged in, which is what that item existed to achieve.
 
 **So the only large feature still outstanding is item 5, the ONNX tier - and it is the one item
-here that needs something fetched from outside.** Item 3 is a night's measurement and is the most
-valuable thing on the list; everything else belongs to the site or to somebody at the property.
+here that needs something fetched from outside.** Item 3 is a night's measurement and is now the
+most valuable thing on the list by a distance; everything else belongs to the site or to somebody
+at the property.
 
-**What is actually next, in the order that makes sense. Items 1, 2, 6 and now 8 belong to the
-site; item 3 is a measurement; and the only code left open is 5. Items 4, 7 and 9 are done and
-kept struck through so a fresh session does not re-raise them:**
+**What is actually next, in the order that makes sense. Items 1, 2 and 6 belong to the site;
+item 3 is a measurement; and the only code left open is 5. Items 4, 7, 8 and 9 are done and kept
+struck through so a fresh session does not re-raise them:**
 
 1. **Decide the storage policy, and the drill has now priced it in days.** The site writes
    **180-196 GB/day** - `config check` measured 196.4 over 12.1h of recording on 2026-08-21 - and
@@ -684,13 +696,17 @@ kept struck through so a fresh session does not re-raise them:**
    to start it"; it costs moving fourteen secrets to a scope any process on this host can read.
    The second needs nothing and is weaker.
 
-   **Updated 2026-08-22: the at-logon entry is installed and in force**, at the site's
-   instruction, pointing at the install at `C:\Program Files\CamWatch`. It has been run end to end —
-   `schtasks /run` started a recorder that armed all fourteen cameras, which is the fourteen
-   `dpapi-user` passwords opening under that account rather than an argument that they would.
-   **What remains open is only the boot variant**, and it is one decision: fourteen
-   `config passwd <camera> --machine`, or the tick-box marked *service account* on each camera in
-   Settings. Until then a reboot with nobody logging in leaves the property unrecorded by CamWatch.
+   **Closed 2026-08-22. The site took the boot variant.** The passwords were re-scoped with
+   `config passwd all --rescope machine --apply` — ten to `dpapi-machine`, four already empty and
+   therefore `plain` — and an elevated console installed the start-up entry. **Measured, not
+   assumed: the recorder starts as SYSTEM and arms all fourteen cameras**, so the property is
+   recorded after a power cut with nobody logged in. That was the whole point of the item.
+
+   What the site accepted for it: those ten passwords now open for anything running on this host.
+   `config passwd all --rescope user --apply` reverses it and would break the boot entry, which
+   `autostart` would then report.
+
+   **One thing is deliberately not done: the web app does not autostart.** Only the recorder does.
 
 9. ~~**Create the first administrator.**~~ **Done by the site 2026-08-21 at 16:02**, through the
    first-run form. `users` on the live config lists one account, `admin`, an administrator, and
@@ -764,6 +780,8 @@ question is what found both:
 | driving the new panel from a scratch site | it reported the installed entry using the scratch config, because the field answered a question it had not been asked |
 | writing a panel for a second page | four CSS classes that page has never defined - the same fault, caught before it shipped this time |
 | starting the recorder from PowerShell | it shut down **cleanly** when the console closed, so it read as a deliberate stop |
+| re-scoping fourteen passwords | **four of them were DPAPI-encrypting an empty string** - the Reolinks, wrapping nothing |
+| moving the install to Program Files | a scheduled task stores an **absolute path**, so the entry silently named a directory that no longer existed |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -3188,7 +3206,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **498 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **499 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -3207,6 +3225,10 @@ dotnet run -- config reset defaults|storage  put the site defaults or the retent
                                            to the built-in ones  [--apply]
 dotnet run -- config order <cam> <n>       move a camera in the order every page shows
 dotnet run -- config passwd <cam>          re-enter a password  [--machine] [--env VAR]
+dotnet run -- config passwd <cam|all> --rescope machine|user
+                                           move stored passwords between DPAPI scopes without
+                                           retyping them - machine scope is what a recorder
+                                           starting at boot needs  [--apply]
 dotnet run -- config rescan [cam|all]      re-read profiles after changing camera settings
 dotnet run -- config tune <cam|all> --gop auto [--apply]   write fps/GOP/bitrate to the camera
 dotnet run -- config check [cam] [--wire]  validate, then actually connect to every camera
@@ -3250,7 +3272,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    498 checks + pre-roll accuracy table
+dotnet run -- selftest                    499 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -3547,7 +3569,10 @@ argv, which is world-readable in the process list.
   recorder that starts every morning and records nothing. `Blockers` is separated out so the
   self-test can drive both judgements without a Task Scheduler, and takes `atAConsole` so the page
   and the console give the same verdict with different remedies. `AutostartCommand.cs` is the
-  `autostart` verb.
+  `autostart` verb. The remedy it names is `config passwd --rescope`, which moves a stored
+  password between DPAPI scopes **without anybody typing it again** - the plaintext is decrypted
+  and re-encrypted inside one process and is never prompted for, printed or passed as an argument.
+  Dry run until `--apply`, and it goes both ways.
 - `DecodeBench.cs` - which decoder review should use on this host, decided by timing every method
   against this site's own footage rather than by naming one. **It counts the frames each produced**,
   because on this box five of nine methods returned faster than software by returning nothing, and
@@ -3596,7 +3621,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 498 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 499 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -7063,10 +7088,16 @@ password blobs replaced by bytes this account cannot open, run against a scratch
 fourteen `skip cam-NN: password unreadable`, `Nothing left to record.`, **exit 1, and no
 `recorder.json` written**. That is the state above, reproduced.
 
-**The scoping half is DPAPI's documented behaviour and was not measured here**, because measuring
-it means running as SYSTEM and this console is not elevated. It is what `Secret` has always said -
-*"a user-scoped secret read back by a service account looks exactly like this"* - and it is worth
-an elevated console confirming once before the boot variant is trusted on this site.
+~~**The scoping half is DPAPI's documented behaviour and was not measured here**~~ - **it was
+measured on 2026-08-22, and both directions hold.** With the passwords moved to `dpapi-machine`,
+an elevated console installed the boot entry and `schtasks /run` started it: the recorder came up
+as **SYSTEM** and armed **all fourteen cameras**, which is fourteen machine-scoped secrets opening
+under an account that is not the one that wrote them. Against the user-scoped run above - fourteen
+skips and no heartbeat - that is the claim confirmed from both ends rather than argued.
+
+The task's principal reads back `UserId SYSTEM, LogonType ServiceAccount, RunLevel Highest`, and
+the process it starts cannot have its path read from an ordinary token, which is what a
+SYSTEM-owned process looks like from outside.
 
 **A correction that came out of trying to measure it.** The first attempt flipped the scratch
 config's `enc` from `dpapi-user` to `dpapi-machine` and expected decryption to fail. It did not -
@@ -7181,7 +7212,7 @@ On this host, non-elevated, with the site's own recorder left running throughout
 | Refusal: account-bound | all fourteen named, both remedies given, exit 1 |
 | Refusal: config mismatch | both paths printed, exit 1 |
 | The consequence it refuses over | fourteen skips, `Nothing left to record.`, exit 1, no heartbeat |
-| Self-test | **498 checks**, up from 486 |
+| Self-test | **499 checks**, up from 486 |
 
 **Nothing on the live installation changed.** `camwatch.json` was last written at 20:47, before
 this session; no footage was written into `V:`; the recorder ran throughout. Two entries *are* in
@@ -7192,6 +7223,45 @@ happened.
 
 **The running web app predates this**, so the panel is not on the site's own machine page until
 somebody restarts `CamWatch.Web`. The CLI is available now.
+
+### Moving fourteen passwords without typing one
+
+Built 2026-08-22, because arming the boot entry needed it and the only way to do it was wrong.
+
+```
+config passwd <camera|all> --rescope machine|user   [--apply]
+```
+
+**`config passwd --machine` re-encrypts, and it asks for the password to do it.** Fourteen times,
+that is fourteen chances to mistype a credential, and it puts a password back through a keyboard
+and a shell history purely to change *how it is wrapped*. The value is not changing at all.
+
+So `--rescope` decrypts under the scope the secret has and re-encrypts under the scope asked for,
+inside one process. **The plaintext is never prompted for, never printed, never an argument.**
+It is a dry run until `--apply`, because widening fourteen credentials is exactly the sort of
+thing to see listed first, and it goes both ways so a site that changes its mind is not hunting
+for passwords.
+
+Three refusals in it, all in the direction of not losing a secret: a password that **will not
+open** under this account is left exactly as it was and named; `env` is left alone, because a
+vault-injected variable is a deliberate arrangement and not a DPAPI blob to reinterpret; and
+`plain` is left alone for the same reason.
+
+### Ten moved, not fourteen - and that is right
+
+The run reported **10 to `dpapi-machine`** and four to `plain`, which looks like a partial failure
+and is not. `Secret.Protect("")` has always returned `plain`, on every platform, because there is
+nothing in an empty string to protect - and the four Reolinks' password is *genuinely empty*. They
+had been holding a DPAPI blob wrapping nothing.
+
+It does not weaken what this file said yesterday: all fourteen really were `dpapi-user`, and
+SYSTEM really would have failed on all fourteen, because a blob wrapping an empty string is still
+a blob only one account can open. What is new is that four of them were encrypting nothing at all.
+Pinned by the self-test, because *"10 machine, 4 plain"* reads as something having gone wrong
+until somebody knows why.
+
+**The whole edit was 28 lines** against the backup - fourteen `enc` values, nothing else - and the
+config was backed up first as `camwatch.json.backup-20260822-081214`.
 
 ### Where it is installed, and why that mattered on 2026-08-22
 

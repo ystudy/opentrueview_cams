@@ -1104,6 +1104,14 @@ public static class SelfTest
 
         Check("and it is not warned about either", !Warned(w => Secret.Protect("", warn: w), ""));
 
+        // The same is true when machine scope is asked for, which is what 'config passwd
+        // --rescope machine' does to every camera at once. On this fleet four of the fourteen
+        // have an empty password and had been holding a DPAPI blob wrapping nothing, so the
+        // re-scope correctly turned them into plain rather than into a second empty blob. Pinned
+        // because "10 machine, 4 plain" looks like a partial failure until you know why.
+        Check("an empty password stays plain even when a scope is asked for",
+            Secret.Protect("", machineScope: true) is { Enc: "plain", Value: "" });
+
         Environment.SetEnvironmentVariable("CAMWATCH_SELFTEST_SECRET", password);
         Check("an environment reference resolves",
             Secret.FromEnv("CAMWATCH_SELFTEST_SECRET").Reveal() == password);
