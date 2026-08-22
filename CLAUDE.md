@@ -10,6 +10,114 @@ Two deliverables:
 2. **Web viewer** — ASP.NET Core. Live wall of all cameras on substreams, click-to-expand
    to main stream, plus a browsable clip archive.
 
+## STOP — six cameras are not recording right now, and the fix is the first job
+
+**Found 2026-08-22 at about 14:30. Not yet fixed — it needs an elevated console, which is why it
+was handed to a fresh session rather than done on the spot.** Everything else in this file can
+wait until this is done.
+
+### What is wrong
+
+**FFmpeg is not resolvable by the account both live processes run as**, so pixel motion detection
+has not run since this host booted at 09:15, and the six cameras that depend on it have recorded
+nothing for six hours. Nothing anywhere said so.
+
+```
+  not recording          cam-17   cam-20   cam-25   cam-31   cam-32   cam-45
+  recording normally     cam-21   cam-22   cam-23   cam-24   cam-26   cam-27   cam-29   cam-30
+```
+
+Those six are **exactly** the six pinned to `motionMode pixel`, and none of them has another
+trigger: the four Reolinks publish no ONVIF events at all, `cam-45`'s own detector was found
+decorative by the trigger audit, and `cam-17`'s event service has been refusing every subscription
+for weeks. Pixel detection is the only thing that cuts their clips, and pixel detection needs
+FFmpeg.
+
+### Why
+
+`ffmpeg` is launched **by name**, so it is resolved off `PATH`. It was installed by winget into a
+**user profile**:
+
+```
+C:\Users\Camera\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_...\ffmpeg-9.0-full_build\bin
+```
+
+and that directory is on the **user** `PATH` for `Camera` and **not on the machine `PATH` at all**.
+Since the start-up tasks were installed on 2026-08-21, the recorder and the web app both run as
+**SYSTEM**, which does not get a user's `PATH`. So `Process.Start("ffmpeg", ...)` throws, every
+pixel detector dies on start-up, and the recorder's complaint goes to a scheduled task's standard
+error - which is nowhere.
+
+**Evidence, all of it read rather than inferred:** zero `ffmpeg` processes on the host; zero
+thumbnails rendered today, which is the same fault in the web app; the six cameras' newest clips
+all predate the 09:15 boot; and `[Environment]::GetEnvironmentVariable("Path","Machine")` contains
+no FFmpeg entry.
+
+### It came from the boot task, and the verification that missed it is the lesson
+
+The start-up entry was signed off with *"measured, not assumed: the recorder starts as SYSTEM and
+arms all fourteen cameras"*. **Arming is not detecting.** Fourteen cameras really were armed;
+eight of them can trigger without FFmpeg and six cannot, and the check could not tell the
+difference. It is the same shape as everything else in this file - a measurement that was correct
+about what it measured and silent about the question - and it is the *third* time the move to
+SYSTEM has cost something nobody predicted, after the camera passwords and `users.json`.
+
+### The fix, in order
+
+**1. Make FFmpeg resolvable machine-wide.** Needs an elevated console. Copy it out of the user
+profile rather than pointing the machine `PATH` into one - a service that depends on a user's
+`AppData` is a service that breaks when that profile is touched:
+
+```
+    (elevated)
+    robocopy "C:\Users\Camera\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.0-full_build\bin" "C:\Program Files\FFmpeg\bin" /E
+    setx /M PATH "%PATH%;C:\Program Files\FFmpeg\bin"
+```
+
+Check `setx /M` has not truncated or duplicated the machine `PATH` before trusting it - read it
+back with `[Environment]::GetEnvironmentVariable("Path","Machine")`.
+
+**2. Restart both start-up tasks** so they inherit the new environment. Task Scheduler builds a
+fresh environment block per launch, so a reboot is not required:
+
+```
+    schtasks /end /tn "CamWatch recorder"     (or stop it cleanly with a recorder.stop file)
+    schtasks /run /tn "CamWatch recorder"
+    schtasks /end /tn "CamWatch web"
+    schtasks /run /tn "CamWatch web"
+```
+
+Stop the recorder **cleanly** if at all possible - a hard kill leaves open clips without their
+sidecars, which this file has already measured at seven lost index entries.
+
+**3. Verify by the thing that was missed, not by the thing that passed.** Armed is not enough:
+
+```
+    ffmpeg processes running          expect about 6, one per pixel camera
+    clips appearing under V:\CamWatch\cam-25\<today>\ within a few minutes
+    a thumbnail rendering in the archive
+```
+
+### Then fix the weakness, which is a build
+
+**CamWatch depends silently on something it cannot work without.** That is the real defect, and
+the outage is a symptom. At least:
+
+- **`config check` should verify FFmpeg is resolvable** and fail loudly when it is not. It checks
+  every camera on the wire and does not check the one binary the recorder cannot run without.
+- **`run` should refuse, or at minimum shout, when a camera needs pixel detection and FFmpeg
+  cannot be started.** Today it logs one line per camera into a void and carries on looking
+  healthy. The heartbeat says `watching: 14`, which was not true.
+- **`autostart --install` should check it before installing a SYSTEM task**, in exactly the way it
+  already checks that the camera passwords will open for SYSTEM. That check exists and is good; it
+  is one item short.
+- **The heartbeat should distinguish armed from detecting**, since "watching" is what the menu-bar
+  light and `/machine.html` both read.
+
+A configurable FFmpeg path is worth considering too, but the check matters more than the knob: a
+site that has FFmpeg somewhere unusual will find out, and a site whose detectors silently died
+will not.
+
 ## Where things stand — read this first
 
 Last updated **2026-08-21**, after the session below titled "five questions". Everything below
