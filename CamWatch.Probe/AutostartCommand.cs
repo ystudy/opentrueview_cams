@@ -66,7 +66,8 @@ public static class AutostartCommand
         if (report.Command is { Length: > 0 }) Console.WriteLine($"  runs             {report.Command}");
 
         if (report.Installed && report.Manager == "windows-task")
-            Console.WriteLine($"  with the config  {Autostart.ConfigTheEntryWouldUse()}");
+            // The entry's own answer, not this process's - see AutostartReport.Config.
+            Console.WriteLine($"  with the config  {report.Config ?? Autostart.ConfigTheEntryWouldUse()}");
 
         Console.WriteLine();
 

@@ -453,10 +453,12 @@ app.MapGet("/api/autostart", () =>
         notes = report.Notes,
         faults = report.Faults,
 
-        // What an install would land on, so the panel can say it before anybody presses anything -
-        // an entry cannot carry CAMWATCH_CONFIG, so this is not always the config this process is
-        // reading, and that difference is the second thing the install refuses over.
-        config = Autostart.ConfigTheEntryWouldUse(),
+        // For an entry that exists, the config *it* would resolve, worked out from its own
+        // executable. For one that does not, what an install from here would land on - so the
+        // panel can say it before anybody presses anything. An entry cannot carry
+        // CAMWATCH_CONFIG, so neither is always the config this process is reading, and that
+        // difference is the second thing the install refuses over.
+        config = report.Config ?? Autostart.ConfigTheEntryWouldUse(),
         accountBound,
         thisAccount = $"{Environment.UserDomainName}\\{Environment.UserName}"
     });

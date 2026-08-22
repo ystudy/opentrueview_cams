@@ -87,13 +87,20 @@ The first two look identical on disk and could not be more different.
   beyond the boundary fence (17%). Both were measured rather than guessed - see "Detection
   zones". **They have been in force since the recorder restarted at 16:06**, so the evening's
   footage is the first recorded with them and is what next-step 3 should be measured against.
-- **The recorder is RUNNING**, armed on all fourteen cameras, and it has been on and off through
-  the evening. **It is pid 4680, started 20:48 from the site's own interface** rather than from a
-  terminal - which matters, because one started from a terminal dies with that terminal while one
-  spawned from the green light or `/machine.html` is detached and survives. The earlier warning
-  here about a terminal-started recorder no longer applies to this one. It still does not survive
-  a **reboot**, which is next-step 8 and the last thing between this and a system that records the
-  property without somebody remembering to start it.
+- **The recorder is RUNNING**, armed on all fourteen cameras, **and both it and the web app now
+  run from `C:\CamWatch` rather than out of the repository's `bin\Debug`** - moved 2026-08-22 at
+  the site's instruction, because a recorder running out of build output blocks
+  `dotnet build` on the solution. See "Where it is installed".
+- **It comes back after a log on**, since 2026-08-22: `autostart --install --at-logon` is in
+  force, so a scheduled task starts it when `MPMS-CAM\Camera` signs in. **It still does not
+  survive a reboot with nobody logging in** - that wants the boot entry, which refuses until this
+  fleet's fourteen `dpapi-user` camera passwords move to machine scope. That is a decision the
+  site has not made and next-step 8 is now that decision rather than a build.
+- **Start it detached or it dies with whatever started it.** Re-confirmed the hard way on
+  2026-08-22: a recorder spawned by PowerShell's `Start-Process` shut itself down cleanly when
+  that console went. The three ways that survive are the green light in the menu bar,
+  `/machine.html`, and `schtasks /run "CamWatch recorder"` - the last being how the running one
+  was started, which is also the honest end-to-end test of the autostart entry.
 - **The site has an administrator now**, created 2026-08-21 at 16:02 through the first-run form.
   This file said for weeks that no accounts existed and that the first one was the site's to
   choose; it was chosen. `users` lists it.
@@ -281,7 +288,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **496 of 496** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **498 of 498** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `camwatch` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `CamWatch.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -406,7 +413,7 @@ correctly on screen.
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **496 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **498 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -673,9 +680,15 @@ kept struck through so a fresh session does not re-raise them:**
 
    The first is the one that actually answers "records the property without somebody remembering
    to start it"; it costs moving fourteen secrets to a scope any process on this host can read.
-   The second needs nothing and is weaker. **Nothing is installed on this host right now** - the
-   install and removal were exercised and reverted, and the two `autostart-changed` lines in the
-   event log are that.
+   The second needs nothing and is weaker.
+
+   **Updated 2026-08-22: the at-logon entry is installed and in force**, at the site's
+   instruction, pointing at the new install at `C:\CamWatch`. It has been run end to end —
+   `schtasks /run` started a recorder that armed all fourteen cameras, which is the fourteen
+   `dpapi-user` passwords opening under that account rather than an argument that they would.
+   **What remains open is only the boot variant**, and it is one decision: fourteen
+   `config passwd <camera> --machine`, or the tick-box marked *service account* on each camera in
+   Settings. Until then a reboot with nobody logging in leaves the property unrecorded by CamWatch.
 
 9. ~~**Create the first administrator.**~~ **Done by the site 2026-08-21 at 16:02**, through the
    first-run form. `users` on the live config lists one account, `admin`, an administrator, and
@@ -745,6 +758,10 @@ question is what found both:
 | reading back a task that had just been written | the principal returned as a SID while the trigger in the same file kept the name |
 | adding one explanation to the settings page | **the backtick trap again, in the same file, one session later** - no cameras at all |
 | looking at the label the refusal told somebody to find | it named a tick-box the page does not call that |
+| being asked why the solution would not build | **a deployment problem wearing a compiler's clothes** - the live recorder running out of `bin\Debug` |
+| driving the new panel from a scratch site | it reported the installed entry using the scratch config, because the field answered a question it had not been asked |
+| writing a panel for a second page | four CSS classes that page has never defined - the same fault, caught before it shipped this time |
+| starting the recorder from PowerShell | it shut down **cleanly** when the console closed, so it read as a deliberate stop |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -755,11 +772,25 @@ was still the right call.
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
 site gave them. That list is the product; the six items above are the next moves.
 
-**How to run it, and where the evidence is.** `dotnet run --project CamWatch.Web` then
-http://127.0.0.1:5087, which will offer to create the first administrator because none exists yet;
-`dotnet run --project CamWatch.Probe -- run` for the recorder. Add `--urls https://127.0.0.1:5443`
-to serve it over TLS — the certificate makes itself, and `cert` prints the fingerprint to check
-it against.
+**How to run it, and where the evidence is.** For development, `dotnet run --project CamWatch.Web`
+then http://127.0.0.1:5087, and `dotnet run --project CamWatch.Probe -- run` for the recorder. Add
+`--urls https://127.0.0.1:5443` to serve it over TLS — the certificate makes itself, and `cert`
+prints the fingerprint to check it against.
+
+**But this site's own two processes are the published install at `C:\CamWatch`**, since
+2026-08-22, and they should be started from there rather than with `dotnet run` — which rebuilds
+on every invocation and only resolves from the repository root. Deploying a change to them is:
+
+```
+dotnet publish CamWatch.Probe -c Release -o C:\CamWatch
+dotnet publish CamWatch.Web   -c Release -o C:\CamWatch
+```
+
+with **both stopped first** — a running program's DLLs cannot be overwritten, and the publish
+fails with the same MSB3021 an ordinary build used to. Stop the recorder with the panel or a
+`recorder.stop` file, never a kill. Start it again with the light in the menu bar, `/machine.html`,
+or `schtasks /run "CamWatch recorder"`; **starting it from a terminal or from PowerShell's
+`Start-Process` gets a recorder that dies with that console.**
 
 **And on the Linux box, which exists on this host as of 2026-08-21.** `wsl -d Ubuntu` gets a shell
 on `192.168.20.19`; CamWatch is installed at `/opt/camwatch`, its config at `/etc/camwatch`, and it
@@ -1526,6 +1557,7 @@ dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <co
 | What | Where | Notes |
 |---|---|---|
 | Source | `C:\Users\Camera\Desktop\CODE\CamWatch` | `CamWatch.slnx` builds both projects |
+| **Install** | **`C:\CamWatch`** | **the Release publish both live processes run from, since 2026-08-22. Deliberately has no `camwatch.json` in it, so config resolution falls through to the installed path — that is the pin a scheduled task cannot express any other way** |
 | Config | `C:\ProgramData\CamWatch\camwatch.json` | all 14 cameras, written 2026-08-19 |
 | **On Linux** | `/etc/camwatch/` and `/var/lib/camwatch/footage` | the same layout, per platform. **Not** `CommonApplicationData`, which is the root-only `/usr/share` there. The binaries live at `/opt/camwatch` in this host's WSL |
 | Accounts | `C:\ProgramData\CamWatch\users.json` | beside whichever config is in force; `users --path` prints it. **None created yet on this site** |
@@ -3152,7 +3184,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **496 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **498 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -3214,7 +3246,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    496 checks + pre-roll accuracy table
+dotnet run -- selftest                    498 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -3560,7 +3592,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 496 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 498 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -7145,7 +7177,7 @@ On this host, non-elevated, with the site's own recorder left running throughout
 | Refusal: account-bound | all fourteen named, both remedies given, exit 1 |
 | Refusal: config mismatch | both paths printed, exit 1 |
 | The consequence it refuses over | fourteen skips, `Nothing left to record.`, exit 1, no heartbeat |
-| Self-test | **496 checks**, up from 486 |
+| Self-test | **498 checks**, up from 486 |
 
 **Nothing on the live installation changed.** `camwatch.json` was last written at 20:47, before
 this session; no footage was written into `V:`; the recorder ran throughout. Two entries *are* in
@@ -7156,6 +7188,85 @@ happened.
 
 **The running web app predates this**, so the panel is not on the site's own machine page until
 somebody restarts `CamWatch.Web`. The CLI is available now.
+
+### Where it is installed, and why that mattered on 2026-08-22
+
+**Both live processes ran out of `CamWatch.Web\bin\Debug\net10.0\`** — the recorder started from
+the site's own interface, so it inherited that path. Two consequences, and the second is the one
+that got this moved:
+
+- The autostart panel flagged it as a note: an entry pointing into build output is one that a
+  clean or a rebuild moves the ground under.
+- **`dotnet build` on the solution failed**, because the running recorder holds `CamWatch.Probe.dll`
+  open in the web app's output directory. Not a compile error — MSB3021, a file copy. Both
+  projects built individually the whole time, which is what made it look like a code problem when
+  it was a deployment one.
+
+So both are published Release to **`C:\CamWatch`** and started from there, and the solution builds.
+`C:\Program Files\CamWatch` would be the conventional home and needs an elevated console to
+create; `C:\CamWatch` does not, at the cost that anything running as this account can replace the
+binaries. Worth revisiting if this is ever more than a single-purpose NVR.
+
+**Updating the install still needs the processes stopped**, which is not a defect and is worth
+saying plainly because it looks like the same failure: you cannot overwrite a running program.
+`dotnet publish -o C:\CamWatch` fails with the identical MSB3021 while the recorder is up. The
+difference is that this is now a deploy step somebody chooses, rather than an ordinary build being
+blocked by an unrelated process.
+
+**And a recorder started from a console dies with it.** CLAUDE.md has said this since the panel
+was built and it was re-confirmed by walking into it: one spawned with PowerShell's
+`Start-Process` armed all fourteen cameras, wrote its heartbeat, and then **shut down cleanly** a
+minute later when that console closed — cleanly, so the heartbeat was removed and it read exactly
+like a deliberate stop. `schtasks /run "CamWatch recorder"` is the detached way from a shell, and
+it is also the honest end-to-end test of the entry: the recorder it starts is the one a log on
+would start, and it decrypted all fourteen `dpapi-user` passwords, which is the at-logon
+arrangement working against the real fleet rather than against an argument.
+
+### The controls moved to the settings page
+
+Asked for the same day: *at login by default but in settings page there should be the option for
+running as a service.* Both halves done.
+
+**The choice lives on `/settings.html` now** — a card with three buttons, *When I log on*, *As a
+service, at boot*, and *Not at all*. That is the right home and the machine page was the wrong
+one: how the recorder starts is a **standing decision about how the site is run**, like retention
+and the footage root, not a reading of what the host is doing this second. The machine page keeps
+a one-line readout and a link, because "would this come back" is a fact about the host and belongs
+on the page somebody already goes to for those.
+
+**"As a service" is what it is called and not quite what it is**, so the explanation says so: it
+is a scheduled task with a start-up trigger, **not an entry in `services.msc`**, and somebody
+looking for it there will not find it. That is the kind of near-miss this file keeps recording,
+so it is written down next to the word rather than left to be discovered.
+
+Two things fell out of building it, both the same shape as the label fault above:
+
+- **The refusal named buttons that no longer exist.** It said *press "Start it when I log on"*,
+  which was the machine page's label. Fixed to the settings page's own wording. That is now three
+  times in two days that a message has pointed at a control by a name the page does not use, which
+  is worth a rule: **quote the label, and go and read it.**
+- **The panel used `.note`, `.alarm`, `.lead` and `.kv` on a page that defines none of them.**
+  Exactly the fault this file already records three times over — a class that means "styled like
+  the rest of the site" and silently means nothing on the page that never said what it is. Caught
+  before it shipped this time, by looking for the definitions rather than assuming; the panel uses
+  the settings page's own `msg()` helper instead.
+
+### A field that was right about the wrong question
+
+`ConfigTheEntryWouldUse()` answers *"what config would an entry installed from here resolve"*, and
+it was being displayed beside *"runs as"* and *"runs"*, which describe **an entry that already
+exists**. Those are different questions with the same answer on any ordinary install — and
+different answers the moment the process reading the report lives somewhere else.
+
+Found by driving the panel from a scratch site: it reported the installed entry using the scratch
+config, when the entry points at `C:\CamWatch` and would resolve `C:\ProgramData`. Now
+`AutostartReport.Config` is derived from **the entry's own executable** via `Autostart.ConfigFor`,
+and two self-test checks pin it.
+
+It is the smallest possible instance of the thing this file is mostly about: *a number that is
+correct, and is read as the answer to a question it was not asked* — and it was invisible on every
+install where it did not matter, which is to say invisible everywhere except while somebody was
+looking at it hardest.
 
 ### And the backtick trap caught me, in the same file, one session later
 

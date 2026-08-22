@@ -4338,6 +4338,17 @@ public static class SelfTest
             Autostart.Blockers([], atLogon: true,
                 @"C:\ProgramData\CamWatch\..\CamWatch\camwatch.json", live).Count == 0);
 
+        // An entry's config comes from the entry's own executable, not from wherever the process
+        // reading it happens to live. Those agree on a normal install, which is what makes the
+        // disagreement worth pinning: it showed up only when a scratch site read back an entry
+        // pointing somewhere else, and it claimed the entry used the scratch config.
+        Check("an entry's config is resolved from its own executable, not the reader's",
+            Autostart.ConfigFor(@"C:\CamWatch\CamWatch.Probe.exe") == CamWatchConfig.InstalledPath,
+            Autostart.ConfigFor(@"C:\CamWatch\CamWatch.Probe.exe"));
+
+        Check("and an entry with no executable falls back to the installed path",
+            Autostart.ConfigFor(null) == CamWatchConfig.InstalledPath);
+
         Check("a build output directory is recognised as one",
             Autostart.LooksLikeBuildOutput(@"C:\src\CamWatch\CamWatch.Probe\bin\Debug\net10.0\CamWatch.Probe.exe")
             && Autostart.LooksLikeBuildOutput("/home/x/CamWatch.Probe/bin/Release/net10.0/CamWatch.Probe"));

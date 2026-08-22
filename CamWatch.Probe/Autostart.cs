@@ -25,6 +25,18 @@ public sealed record AutostartReport
     /// <summary>What it would run - the whole command line, so a stale one is visible.</summary>
     public string? Command { get; init; }
 
+    /// <summary>
+    /// The config <b>this entry</b> would resolve when it runs, worked out from its own
+    /// executable rather than from wherever the process reading it happens to live.
+    ///
+    /// <para>Those are different answers and the difference is invisible on a normal install,
+    /// which is what makes it worth being careful about: a report driven from a scratch site
+    /// showed the entry using the scratch config, when the entry points at another directory
+    /// entirely and would resolve the installed path. A field that is right except when somebody
+    /// is testing is a field that is wrong exactly when it is being looked at hardest.</para>
+    /// </summary>
+    public string? Config { get; init; }
+
     /// <summary>True about the entry, worth saying, and not a fault.</summary>
     public List<string> Notes { get; init; } = [];
 
@@ -161,11 +173,11 @@ public static class Autostart
                     // The control is named as the Settings page names it. A remedy that sends
                     // somebody looking for a tick-box called something else is the same fault as
                     // a command they cannot run.
-                    : "Either re-enter each of those passwords on the Settings page with " +
-                      "\"service account\" ticked - which is a real trade rather than a " +
-                      "formality, because a machine-scoped secret opens for anything running " +
-                      "here. Or press \"Start it when I log on\" instead, which keeps the " +
-                      "narrower scope and costs a logon."));
+                    : "Either re-enter each of those passwords above with \"service account\" " +
+                      "ticked - which is a real trade rather than a formality, because a " +
+                      "machine-scoped secret opens for anything running here. Or choose " +
+                      "\"When I log on\" instead, which keeps the narrower scope and costs a " +
+                      "logon."));
 
         // Second, because it aims a correct install at the wrong property.
         if (!PathsEqual(configInForce, configTheEntryWouldUse))
@@ -222,13 +234,21 @@ public static class Autostart
     /// Scheduler can express "pinned", and it is worth being explicit that it is a consequence of
     /// the working directory rather than a fourth resolution rule.</para>
     /// </summary>
-    public static string ConfigTheEntryWouldUse()
-    {
-        if (RecorderControl.ExecutablePath() is { } exe)
-        {
-            var beside = Path.Combine(Path.GetDirectoryName(exe)!, "camwatch.json");
+    public static string ConfigTheEntryWouldUse() =>
+        ConfigFor(RecorderControl.ExecutablePath());
 
-            // Rule two. Reporting the installed path here regardless would be describing the
+    /// <summary>
+    /// The config an entry running <paramref name="exe"/> would resolve, by running the same
+    /// three rules that <see cref="CamWatchConfig.ResolvePath"/> does - minus the environment
+    /// variable, which an entry cannot carry.
+    /// </summary>
+    public static string ConfigFor(string? exe)
+    {
+        if (exe is { Length: > 0 })
+        {
+            var beside = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(exe))!, "camwatch.json");
+
+            // Rule two. Returning the installed path regardless would be describing the
             // resolution order rather than running it.
             if (File.Exists(beside)) return beside;
         }
@@ -282,7 +302,10 @@ public static class Autostart
                 Trigger = boot is not null ? "at start-up"
                         : logon is not null ? $"when {user} logs on"
                         : null,
-                Command = command is null ? null : $"{command} {arguments}".TrimEnd()
+                Command = command is null ? null : $"{command} {arguments}".TrimEnd(),
+
+                // From the entry's own executable, not from this process's. See the field.
+                Config = ConfigFor(command)
             };
 
             if (!enabled)

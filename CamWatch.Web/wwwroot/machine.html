@@ -159,22 +159,16 @@
       question it answers is the second half of "is anything recording" - a green light says the
       property is being recorded now, and this says whether it still would be tomorrow.
     -->
-    <h3 style="margin:.2rem 0 .4rem" data-info="A recorder is a process somebody starts. Unless
-      something on this host is set up to start it, a power cut at four in the morning stops the
-      property being recorded and nothing says so until somebody looks.
-
-      Starting it is all this does. It does not watch it: a recorder that dies mid-morning is what
-      the amber light in the menu bar is for.">After a reboot</h3>
+    <h3 style="margin:.2rem 0 .4rem">After a reboot</h3>
 
     <p class="lead" id="autostate">checking&hellip;</p>
     <div id="autodetail"></div>
 
-    <div class="row" style="gap:.6rem;flex-wrap:wrap;align-items:center">
-      <button class="save" type="button" id="autoboot" hidden>Start it at boot</button>
-      <button class="ghost" type="button" id="autologon" hidden>Start it when I log on</button>
-      <button class="ghost" type="button" id="autooff" hidden>Stop it coming back</button>
-      <span class="hint" id="automsg"></span>
-    </div>
+    <p class="hint">
+      A readout only. <b>How</b> the recorder starts is a standing decision about how this site is
+      run rather than a reading of what the host is doing, so it is set on the
+      <a href="/settings.html#autostart">settings page</a> beside retention and the footage root.
+    </p>
   </section>
 
   <div class="tiles" id="tiles"></div>
@@ -664,11 +658,11 @@ $('#recstop').addEventListener('click', e => recorderAction('/api/recorder/stop'
 
 // ------------------------------------------------------------------ after a reboot
 //
-// Two buttons rather than one, and neither is recommended over the other by the page. The
-// difference between them is the account the recorder ends up running as, and on a fleet whose
-// camera passwords are bound to one account that decides whether it records anything at all -
-// which is a decision about how this site holds its credentials, not a preference. What the page
-// can do is put the cost of each on the screen, which is what the account-bound line is.
+// A readout, and deliberately not a control. Choosing between "when I log on" and "as a service"
+// is choosing which account the recorder runs as, and on a fleet whose camera passwords are bound
+// to one account that decides whether it records anything - a standing decision about how the
+// site is run, which is what the settings page is for. This page answers "what is true of this
+// host right now", and whether the recorder would come back is exactly that.
 
 async function loadAutostart() {
   let a;
@@ -694,79 +688,21 @@ async function loadAutostart() {
     if (a.runsAs) rows.push(`<div class="kv"><b>runs as</b> ${esc(a.runsAs)}</div>`);
     if (a.command) rows.push(`<div class="kv"><b>runs</b> ${esc(a.command)}</div>`);
     rows.push(`<div class="kv"><b>with</b> ${esc(a.config ?? '')}</div>`);
-  } else if (a.manager === 'windows-task') {
-    // Said before anything is pressed rather than in the refusal afterwards. A message that only
-    // appears once somebody has tried is a message that reads as the page being awkward.
-    rows.push(bound.length
-      ? `<div class="note">Starting it <b>at boot</b> means running as SYSTEM, and
-         <b>${bound.length} camera(s)</b> here hold a password that only opens for
-         ${esc(a.thisAccount)} — the account that saved it. The recorder would come up, skip all
-         of them and exit, leaving the light exactly as grey as it is now. Either re-save those
-         passwords for the whole machine (the tick on each camera's password field in Settings),
-         or start it at log on instead, which keeps the narrower scope and costs a logon.</div>`
-      : `<div class="note">Starting it <b>at boot</b> needs an administrator console and does not
-         need anybody to log in. Starting it <b>at log on</b> runs it as ${esc(a.thisAccount)}
-         when that account signs in.</div>`);
-  } else if (a.manager === 'systemd') {
-    rows.push(`<div class="note">This host is run by systemd, and loading a unit needs root — so
-       it is done at a shell rather than from here. <code>deploy/systemd/README.md</code> is the
-       install; this panel reads back what systemd thinks afterwards.</div>`);
   }
 
+  // Only the faults, and only here. The choice between the two arrangements - and the reason a
+  // fleet with account-bound passwords cannot have the boot one - is on the settings page beside
+  // the buttons that act on it. Repeating it here would be two copies of an explanation, and the
+  // one next to the control is the one that matters.
   for (const note of a.notes ?? []) rows.push(`<div class="note">${esc(note)}</div>`);
   for (const fault of a.faults ?? []) rows.push(`<div class="note alarm">${esc(fault)}</div>`);
 
+  if (bound.length && a.manager === 'windows-task')
+    rows.push(`<div class="note">${bound.length} camera password(s) here open only for
+       ${esc(a.thisAccount)}, which is what decides between the two ways of arranging this.</div>`);
+
   $('#autodetail').innerHTML = rows.join('');
-
-  const windows = a.manager === 'windows-task';
-  $('#autoboot').hidden = !windows || a.armed;
-  $('#autologon').hidden = !windows || a.armed;
-  $('#autooff').hidden = !windows || !a.installed;
 }
-
-async function autostartAction(method, body, button) {
-  button.disabled = true;
-  $('#automsg').textContent = 'working…';
-
-  try {
-    const res = await fetch('/api/autostart', {
-      method,
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
-      body: body ? JSON.stringify(body) : undefined
-    });
-    const data = await res.json().catch(() => ({}));
-
-    // On success the first line is a whole sentence and says what happened. On a refusal it is
-    // not: the refusals are paragraphs, and the first line of one is half a sentence that reads
-    // as the page having broken. So the status line says only that it did not happen, and the
-    // reason goes below it in full.
-    $('#automsg').textContent = res.ok
-      ? (data.message ?? 'done').split('\n')[0]
-      : 'Not installed — see below.';
-
-    // The whole refusal, not only its first line: the useful half of it is the list of cameras
-    // and the command that fixes them, and truncating that to fit a status line would leave
-    // somebody told no with no way to find out why.
-    //
-    // And nothing is re-read afterwards when it was refused, because re-reading would redraw
-    // this panel over the refusal a moment after it appeared. Nothing changed, so there is
-    // nothing to re-read; the state on screen is still true.
-    if (res.ok) setTimeout(loadAutostart, 800);
-    else if (data.errors)
-      $('#autodetail').innerHTML =
-        data.errors.map(e => `<div class="note alarm" style="white-space:pre-wrap">${esc(e)}</div>`).join('');
-  } catch {
-    $('#automsg').textContent = 'That did not work.';
-  } finally {
-    button.disabled = false;
-  }
-}
-
-$('#autoboot').addEventListener('click', e =>
-  autostartAction('POST', { atLogon: false }, e.target));
-$('#autologon').addEventListener('click', e =>
-  autostartAction('POST', { atLogon: true }, e.target));
-$('#autooff').addEventListener('click', e => autostartAction('DELETE', null, e.target));
 
 loadRecorder();
 loadAutostart();
