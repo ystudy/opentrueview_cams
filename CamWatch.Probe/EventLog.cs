@@ -127,6 +127,16 @@ public static class EventLog
     public const string CameraTuned = "camera-tuned";
     public const string CamerasReordered = "cameras-reordered";
 
+    /// <summary>
+    /// The object detector was pointed somewhere else, or switched off.
+    ///
+    /// <para>Worth a line for the same reason the storage root is: it changes what the site does
+    /// with what it sees, and on <c>gate</c> it changes what gets recorded at all. A year from
+    /// now, "why is there no footage of the fourteenth" and "somebody changed the classifier on
+    /// the twelfth" are the same question, and nothing else on the site would connect them.</para>
+    /// </summary>
+    public const string AiChanged = "ai-changed";
+
     public const string WebStarted = "web-started";
     public const string CertificateReplaced = "certificate-replaced";
 

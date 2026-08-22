@@ -917,6 +917,13 @@ app.MapGet("/api/settings", (HttpContext http) =>
             motionWatched = c.Tuning?.MotionIgnore is { Length: > 0 } z2
                 ? Mask.Build(z2, 160, 90).WatchedFraction
                 : 1.0,
+
+            // Resolved, so it says off on a site with no detector however the camera is set - and
+            // separately what the camera has pinned, so the page can show a mode that is stored
+            // and not in force rather than quietly agreeing with itself.
+            aiMode = config.AiModeFor(c),
+            aiModeSet = c.Tuning?.AiMode,
+            aiConfigured = config.Ai is { Configured: true },
             c.TriggerTopics,
             c.ObjectClasses,
             tuning = c.Tuning,
@@ -953,6 +960,150 @@ app.MapGet("/api/cameras/{id}/zoneframe", async (
 /// rather than the footage, and because it is only ever used to choose a storage root.
 app.MapGet("/api/volumes", () => Results.Ok(StorageTarget.Volumes()))
    .RequireAuthorization(CamWatch.Web.Auth.Admin);
+
+/// The object tier: what is configured, which cameras use it, and what may legally be installed.
+///
+/// The model list is here rather than in the page because it is a licence rule, and a licence
+/// rule written down twice is one that will eventually disagree with itself - the same argument
+/// that put every built-in default in RecordingDefaults. `config ai --models` reads the same table.
+app.MapGet("/api/ai", () =>
+{
+    if (!CamWatchConfig.Exists()) return Results.NotFound();
+
+    var config = CamWatchConfig.Load();
+    var ai = config.Ai;
+
+    return Results.Ok(new
+    {
+        configured = ai is { Configured: true },
+        command = ai?.Command,
+        arguments = ai?.Arguments,
+        classes = ai?.Classes ?? [],
+        confidence = ai?.Confidence ?? new AiOptions().Confidence,
+        width = ai?.Width ?? new AiOptions().Width,
+        height = ai?.Height ?? new AiOptions().Height,
+        fps = ai?.Fps ?? new AiOptions().Fps,
+        windowSeconds = ai?.WindowSeconds ?? new AiOptions().WindowSeconds,
+
+        problems = config.AiProblems(),
+
+        modes = CamWatchConfig.AiMode.All,
+        cameras = config.Cameras.Select(c => new { id = c.Id, name = c.Name, mode = config.AiModeFor(c) }),
+
+        summary = AiModels.Summary,
+        licence = AiModels.LicenceRule,
+        runtime = new { name = AiModels.RuntimeName, licence = AiModels.RuntimeLicence, url = AiModels.RuntimeUrl },
+        models = AiModels.All.Select(m => new { m.Name, m.Licence, m.Url, m.What, m.Permitted })
+    });
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
+
+app.MapPost("/api/ai", (AiUpdate update, HttpContext http) =>
+{
+    var config = CamWatchConfig.Load();
+    var before = config.Ai;
+
+    // An empty command is how the page says "switch it off", and it clears the block rather than
+    // storing a blank one. Per-camera modes are deliberately left alone: with no detector every
+    // camera resolves to off anyway, and a site putting one back should not have to set them all
+    // again.
+    var ai = string.IsNullOrWhiteSpace(update.Command)
+        ? null
+        : new AiOptions
+        {
+            Command = update.Command!.Trim(),
+            Arguments = string.IsNullOrWhiteSpace(update.Arguments) ? null : update.Arguments,
+            Classes = update.Classes?.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).ToArray() ?? [],
+            Confidence = update.Confidence ?? new AiOptions().Confidence,
+            Width = update.Width ?? new AiOptions().Width,
+            Height = update.Height ?? new AiOptions().Height,
+            Fps = update.Fps ?? new AiOptions().Fps,
+            WindowSeconds = update.WindowSeconds ?? new AiOptions().WindowSeconds
+        };
+
+    var updated = config with { Ai = ai };
+
+    // AiProblems rather than Validate, and refused here rather than merely reported: refusing a
+    // save is free, and this is the moment somebody is looking at the field they got wrong.
+    // Validate stays clear of all of it, because run exits 2 on anything Validate returns and an
+    // optional classifier must never be the reason this site stops recording.
+    var problems = updated.AiProblems();
+    if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+
+    updated.Save();
+
+    EventLog.Write(EventLog.AiChanged, CamWatch.Web.Auth.ActorOf(http), ai?.Command,
+        ai is null
+            ? $"switched off; was {before?.Command ?? "(none)"}"
+            : $"was {before?.Command ?? "(none)"}; looking for " +
+              (ai.Classes.Length == 0 ? "anything it reports" : string.Join(", ", ai.Classes)));
+
+    return Results.Ok(new { saved = true, configured = ai is not null });
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
+
+/// Pulls one live frame from a camera and puts it through the configured detector, returning the
+/// picture and the boxes together.
+///
+/// This is the install check, and it is a real attempt rather than an inspection of a path - the
+/// same rule StorageTarget follows by writing a file to validate a footage root. A model that
+/// loads and recognises nothing is the quiet failure of this whole tier, and a picture with no
+/// boxes on it is the only thing that catches it.
+///
+/// The picture comes back as a data URI in the same response as the boxes on purpose: they have
+/// to be the same frame. Fetching them separately would eventually draw one frame's boxes over
+/// another frame's picture, which is a lie of exactly the kind this tier exists to avoid.
+app.MapPost("/api/ai/try/{id}", async (string id, CancellationToken ct) =>
+{
+    var config = CamWatchConfig.Load();
+
+    if (config.Ai is not { Configured: true } ai)
+        return Results.BadRequest(new { errors = new[] { "No detector is configured." } });
+
+    var cam = config.Find(id);
+    if (cam is null) return Results.NotFound();
+
+    var grabbed = await SubstreamFrame.GrabAsync(cam, _ => { }, ct);
+
+    if (grabbed is not { } frame)
+        return Results.Ok(new { got = false, failure = $"Could not get a picture from {cam.Display}." });
+
+    var jpeg = await SubstreamFrame.RenderAsync(
+        frame.AnnexB, frame.Hevc, CamWatch.Web.ZoneFrame.Width, CamWatch.Web.ZoneFrame.Height, ct);
+
+    if (jpeg is null)
+        return Results.Ok(new { got = false, failure = $"Could not decode {cam.Display}'s frame." });
+
+    var temp = Path.Combine(Path.GetTempPath(), $"camwatch-ai-{cam.Id}-{Environment.ProcessId}.jpg");
+
+    try
+    {
+        await File.WriteAllBytesAsync(temp, jpeg, ct);
+
+        var result = await ObjectDetector.TryAsync(ai, temp, ct);
+
+        return Results.Ok(new
+        {
+            got = true,
+            picture = "data:image/jpeg;base64," + Convert.ToBase64String(jpeg),
+            ready = result.Ready?.Describe(),
+            result.Failure,
+            said = result.Said,
+            ms = Math.Round(result.Milliseconds),
+
+            // Every detection, with whether this site's own filter would keep it - so the panel
+            // can draw the ones that count differently from the ones that do not, which is what
+            // makes a class-name mismatch visible instead of merely disappointing.
+            detections = result.Detections.Select(d => new
+            {
+                d.Class, d.Confidence, d.X, d.Y, d.W, d.H,
+                counts = d.Confidence >= ai.Confidence && ai.Wanted(d.Class)
+            })
+        });
+    }
+    finally
+    {
+        try { File.Delete(temp); } catch { }
+    }
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
 /// How this app is reachable, and what it would take to change that.
 ///
@@ -1165,6 +1316,20 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
         zone = regions.Count == 0 ? null : regions.ToArray();
     }
 
+    // Refused here rather than left to AiProblems. A mode nothing recognises resolves to off, so
+    // a stored typo reads on the page as filtering and does nothing - and refusing a save costs
+    // nothing, while refusing to start the recorder over it would be the failure this whole tier
+    // is shaped to avoid.
+    if (!string.IsNullOrWhiteSpace(update.AiMode) && !CamWatchConfig.AiMode.Known(update.AiMode))
+        return Results.BadRequest(new
+        {
+            errors = new[]
+            {
+                $"'{update.AiMode}' is not an object detector mode. It is one of " +
+                $"{string.Join(", ", CamWatchConfig.AiMode.All)}."
+            }
+        });
+
     var tuning = (cam.Tuning ?? new RecordingOverrides()) with
     {
         PreRollSeconds = update.PreRollSeconds,
@@ -1185,7 +1350,14 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
         MotionThreshold = update.MotionThreshold,
 
         // Null in the request means the page did not send a zone at all, so keep the stored one.
-        MotionIgnore = update.MotionIgnore is null ? cam.Tuning?.MotionIgnore : zone
+        MotionIgnore = update.MotionIgnore is null ? cam.Tuning?.MotionIgnore : zone,
+
+        // Stored only when it is something other than off, so a fleet that never uses the object
+        // tier keeps a config with no trace of it in - and off written down is off inherited.
+        AiMode = string.IsNullOrWhiteSpace(update.AiMode)
+                 || update.AiMode.Equals(CamWatchConfig.AiMode.Off, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : update.AiMode.ToLowerInvariant()
     };
 
     var updated = cam with
@@ -1646,6 +1818,10 @@ record CameraUpdate(
     // zone alone; empty clears it.
     string? MotionIgnore,
 
+    // off, observe or gate, and null or empty is off. The one setting on this record that can
+    // stop a clip being recorded, which is why it has no site default to inherit from.
+    string? AiMode,
+
     // Both live on the camera rather than in its tuning, because they describe what this camera
     // says rather than how we record it. Empty means "use the built-in classification", which is
     // right almost everywhere - see EventTopics.
@@ -1661,6 +1837,14 @@ record CameraAdd(string Host, string? Username, string? Password, string? Name, 
 
 /// The fleet in the order it should be shown. A partial list is a prefix - see the endpoint.
 record CameraOrder(string[]? Ids);
+
+/// <summary>
+/// Where the outside classifier is and what to ask it. An empty <paramref name="Command"/> means
+/// switch the whole tier off, which is what a site with no detector always is.
+/// </summary>
+record AiUpdate(
+    string? Command, string? Arguments, string[]? Classes,
+    double? Confidence, int? Width, int? Height, int? Fps, double? WindowSeconds);
 
 record EncoderUpdate(
     bool Substream, int? Fps, int? Gop, bool GopAuto, int? Bitrate, bool Apply, bool Verify);

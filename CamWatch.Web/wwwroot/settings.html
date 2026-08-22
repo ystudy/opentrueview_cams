@@ -191,6 +191,24 @@
   .zone-list{display:flex;flex-direction:column;gap:.2rem;font-family:"IBM Plex Mono",monospace;
              font-size:.7rem;color:var(--ink-2)}
 
+  /* What the object detector found, drawn over the frame it was given. Same geometry rules as
+     the zone editor above and for the same reason: the boxes are fractions of the frame the
+     detector was handed, so the picture has to fill this box exactly. object-fit:contain would
+     letterbox it and put every box a few percent out - invisible, and wrong. */
+  .aiframe{position:relative;max-width:32rem;aspect-ratio:16/9;border:1px solid var(--line);
+           border-radius:6px;overflow:hidden;background:var(--surface-2)}
+  .aiframe img{width:100%;height:100%;object-fit:fill;display:block}
+
+  /* Two states, because "the model saw it" and "this site counts it" are different facts and the
+     gap between them is the whole of a class-name mismatch. Dashed and muted is seen-and-ignored;
+     solid green is what would actually keep a clip. */
+  .aibox{position:absolute;border:1.5px dashed var(--muted);border-radius:2px;pointer-events:none}
+  .aibox.counts{border:2px solid var(--live);border-style:solid}
+  .aibox span{position:absolute;left:-2px;top:-1.05rem;font-family:"IBM Plex Mono",monospace;
+              font-size:.62rem;line-height:1;padding:.15rem .3rem;white-space:nowrap;
+              background:var(--muted);color:#fff;border-radius:3px 3px 0 0}
+  .aibox.counts span{background:var(--live)}
+
   /* The log, over the page. Wide because its rows are four columns of mostly-monospace and
      squeezing them into a settings column would wrap every one of them. */
   #logdlg{border:1px solid var(--line);border-radius:10px;padding:0;background:var(--surface);
@@ -515,6 +533,31 @@ Worth knowing: &quot;as a service&quot; is a scheduled task with a start-up trig
       </div>
 
       <div class="panel" id="autopanel"></div>
+    </section>
+
+    <!--
+      The object detector. CamWatch ships no model and no inference runtime, deliberately, so the
+      hard part here is not the form - it is knowing what to fetch and whether the thing you
+      fetched is doing anything. Hence the links, and hence Try it, which puts a real frame from a
+      real camera through it and draws what came back.
+    -->
+    <section>
+      <div class="sec-head">
+        <p class="eyebrow">Recognising things</p>
+        <h2 data-info-title="The object detector" data-info="Motion detection answers &quot;something moved&quot;. It cannot tell a person from a palm tree in the wind, from a car on the road beyond the fence, or from a car-park light on a timer. An object detector answers what moved.
+
+CamWatch ships no model and no inference runtime, on purpose. It works without one and nothing about the recorder changes until one is set up. What you install is a small object-detection model and something to run it, both of them yours rather than ours.
+
+It runs on this machine. No account, no API key, no internet, and no footage leaves the property.
+
+Licence, which is the part that matters: use an Apache-2.0 or MIT model. Ultralytics YOLO (v5, v8 and v11) is AGPL-3.0 and must not be used here, and it is the first thing most people find when they search. Check the weights as well as the code - a permissively licensed project can publish checkpoints trained on data with terms of its own.">Recognising what moved</h2>
+        <p class="hint">
+          Optional, and off until somebody sets it up. Nothing on this site behaves differently
+          while it is unset.
+        </p>
+      </div>
+
+      <div class="panel" id="aipanel"></div>
     </section>
 
     <section>
@@ -885,7 +928,30 @@ function renderCameras() {
           <label><span class="lab">Pixel threshold (% of frame)</span>
             <input type="number" step="0.05" min="0.01" max="50" data-f="motionThreshold"
                    value="${c.motionThreshold != null ? (c.motionThreshold * 100).toFixed(2) : ''}" placeholder="inherit (0.25)"></label>
+
+          <!-- No backticks in this data-info. See the note on the password field below: the
+               camera cards are built inside a template literal and one backtick ends it. -->
+          <label data-info-title="What the object detector does here"
+                 data-info="Off unless you say otherwise, per camera, with no site-wide default &mdash; because gate is the only setting in CamWatch that can stop a clip being recorded.
+
+Observe: the detector runs and changes no decision. What it saw is written into every clip beside the trigger, so a week of them tells you whether to believe it. It costs CPU and nothing else.
+
+Gate: a clip is only cut when the detector recognised something you asked for. Start on observe. A classifier you have not watched on this camera is a classifier you have no reason to trust on it, and nothing about this camera will look different when it is wrong.
+
+Either way the gate opens when in doubt. A detector that has crashed, has not answered yet, or was never set up suppresses nothing &mdash; a dead helper process must not quietly become a camera that stopped recording."><span class="lab">Object detector</span>
+            <select data-f="aiMode" ${c.aiConfigured ? '' : 'disabled'}>
+              <option value="off" ${c.aiModeSet ? '' : 'selected'}>${c.aiConfigured ? 'off' : 'off — no detector is set up'}</option>
+              <option value="observe" ${c.aiModeSet === 'observe' ? 'selected' : ''}>observe — watch, and change nothing</option>
+              <option value="gate" ${c.aiModeSet === 'gate' ? 'selected' : ''}>gate — only record what it recognises</option>
+            </select>
+          </label>
         </div>
+
+        ${c.aiModeSet && !c.aiConfigured
+          ? msg('warn', `<span>This camera is set to <b>${esc(c.aiModeSet)}</b> and no detector is
+              set up, so it is off. That is harmless &mdash; setting one up switches it back on
+              without touching this again.</span>`)
+          : ''}
 
         <p class="eyebrow" style="margin:.6rem 0 0"
            data-info-title="Ignoring part of the picture"
@@ -1536,6 +1602,12 @@ async function saveCamera(d) {
     // means "leave it alone", which is not what an empty canvas means.
     motionIgnore: f('motionIgnore').value,
 
+    // This body is an explicit list rather than a sweep of [data-f], so a control added to the
+    // card and not added here renders, styles, wires up and is silently never sent. That is what
+    // happened to this one first time round, and it is the same shape as every other fault in
+    // this file: it looked configured and did nothing.
+    aiMode: f('aiMode').value,
+
     // Comma-separated because a topic override is a list of fragments to match, and an empty
     // field means "use the built-in classification" rather than "trigger on nothing".
     triggerTopics: list(f('triggerTopics')),
@@ -2135,6 +2207,242 @@ $('#autopanel').addEventListener('click', e => {
 });
 
 loadAutostart();
+
+// ---------------------------------------------------------------- the object detector
+
+let ai = null;
+
+async function loadAi() {
+  try {
+    ai = await (await fetch('/api/ai')).json();
+  } catch {
+    $('#aipanel').innerHTML = msg('err', '<span>Could not reach the CamWatch service.</span>');
+    return;
+  }
+
+  const permitted = (ai.models ?? []).filter(m => m.permitted);
+  const banned = (ai.models ?? []).filter(m => !m.permitted);
+  const using = (ai.cameras ?? []).filter(c => c.mode !== 'off');
+
+  const links = m => `<li><a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">${esc(m.name)}</a>
+      <span class="hint">${esc(m.licence)}</span><br><span class="hint">${esc(m.what)}</span></li>`;
+
+  $('#aipanel').innerHTML = `
+    ${ai.configured
+      ? msg('ok', `<span><b>Set up.</b> ${using.length
+          ? `${using.length} camera(s) are using it: ` + using.map(c => esc(c.name || c.id)).join(', ') + '.'
+          : 'No camera is using it yet &mdash; switch one on from its card above.'}</span>`)
+      : msg('warn', '<span><b>Not set up</b>, which is a perfectly ordinary state. ' +
+                    'CamWatch records, detects motion and cuts clips without one.</span>')}
+
+    ${(ai.problems ?? []).map(p => msg('warn', `<span>${esc(p)}</span>`)).join('')}
+
+    <p class="inherit" style="margin:.4rem 0 0">${esc(ai.summary)}</p>
+
+    <details style="margin:.6rem 0">
+      <summary class="eyebrow" style="cursor:pointer">What to install</summary>
+      <p class="hint" style="margin:.5rem 0">
+        A runtime &mdash;
+        <a href="${esc(ai.runtime.url)}" target="_blank" rel="noopener noreferrer">${esc(ai.runtime.name)}</a>
+        <span class="hint">(${esc(ai.runtime.licence)})</span> &mdash; and one of these models:
+      </p>
+      <ul class="hint" style="margin:.3rem 0 .6rem 1rem">${permitted.map(links).join('')}</ul>
+      ${banned.map(m => msg('err', `<span><b>Not allowed here:</b>
+        <a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">${esc(m.name)}</a>
+        &mdash; ${esc(m.licence)}. ${esc(m.what)}</span>`)).join('')}
+      <p class="hint" style="margin:.4rem 0 0">${esc(ai.licence)}</p>
+      <p class="hint" style="margin:.4rem 0 0">
+        Release file names change between versions, so they are deliberately not listed &mdash; a
+        wrong filename beside a download link is worse than none. The worked example is in
+        <b>deploy/onnx/README.md</b>, which also carries a reference script.
+      </p>
+    </details>
+
+    <div class="grid">
+      <label><span class="lab">Command</span>
+        <input id="aicmd" value="${esc(ai.command ?? '')}" placeholder="python"></label>
+      <label><span class="lab">Confidence</span>
+        <input id="aiconf" type="number" step="0.05" min="0" max="1" value="${ai.confidence}"></label>
+    </div>
+
+    <label style="display:block;margin-top:.5rem"><span class="lab">Arguments</span>
+      <input id="aiargs" value="${esc(ai.arguments ?? '')}"
+             placeholder="C:\\CamWatch-AI\\detect.py --model C:\\CamWatch-AI\\yolox_nano.onnx --size 416x416"></label>
+
+    <p class="hint" style="margin:.3rem 0 0">The command and its arguments are kept apart so a path
+       with spaces in it does not depend on getting quoting right here.</p>
+
+    <div class="grid" style="margin-top:.5rem">
+      <label><span class="lab">Look for</span>
+        <input id="aiclasses" value="${esc((ai.classes ?? []).join(', '))}" placeholder="anything it reports"></label>
+      <label><span class="lab">Frame size</span>
+        <input id="aisize" value="${ai.width}x${ai.height}"></label>
+      <label><span class="lab">Frames a second</span>
+        <input id="aifps" type="number" min="1" max="30" value="${ai.fps}"></label>
+    </div>
+
+    <p class="hint" style="margin:.3rem 0 0">The frame size has to match what the detector expects,
+       and the names are the model's own spelling &mdash; asking for <b>people</b> from a model that
+       says <b>person</b> is a filter that quietly matches nothing. Try it below and the names it
+       uses are on screen.</p>
+
+    <div class="row" style="margin-top:.7rem">
+      <button class="save" id="aisave">Save</button>
+      ${ai.configured ? '<button class="ghost" id="aioff">Switch it off</button>' : ''}
+      <span class="hint" id="aisaved">&nbsp;</span>
+    </div>
+
+    ${ai.configured ? `
+      <hr style="margin:1rem 0;border:0;border-top:1px solid var(--line)">
+      <p class="eyebrow" style="margin:0">Does it work?</p>
+      <p class="inherit" style="margin:.2rem 0 .5rem">Puts a live frame from one camera through it
+         and draws what came back. A model that loads and recognises nothing looks exactly like a
+         model that is working until you look at a picture.</p>
+      <div class="row">
+        <select id="aicam">${(ai.cameras ?? []).map(c =>
+          `<option value="${esc(c.id)}">${esc(c.name || c.id)}</option>`).join('')}</select>
+        <button class="ghost" id="aitry">Try it</button>
+        <span class="hint" id="aitrystate">&nbsp;</span>
+      </div>
+      <div id="airesult" style="margin-top:.7rem"></div>` : ''}
+  `;
+
+  window.CamWatch?.explain?.($('#aipanel'));
+}
+
+function aiForm() {
+  const size = ($('#aisize').value || '').split(/[x,]/i);
+
+  return {
+    command: $('#aicmd').value.trim(),
+    arguments: $('#aiargs').value.trim(),
+    classes: $('#aiclasses').value.split(',').map(s => s.trim()).filter(Boolean),
+    confidence: Number($('#aiconf').value),
+    width: Number(size[0]) || null,
+    height: Number(size[1]) || null,
+    fps: Number($('#aifps').value) || null,
+    windowSeconds: ai?.windowSeconds ?? null
+  };
+}
+
+async function saveAi(body) {
+  const note = $('#aisaved');
+  note.textContent = 'Saving…';
+
+  const r = await fetch('/api/ai', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+
+  const out = await r.json().catch(() => ({}));
+
+  if (!r.ok) {
+    note.innerHTML = '';
+    $('#aipanel').insertAdjacentHTML('afterbegin',
+      (out.errors ?? ['Could not save that.']).map(e => msg('err', `<span>${esc(e)}</span>`)).join(''));
+    return;
+  }
+
+  note.textContent = 'Saved.';
+
+  // The camera cards carry the per-camera mode and the select is disabled while nothing is set
+  // up, so both have to be redrawn - otherwise switching a detector on leaves fourteen cards
+  // still saying there is none, and the page reads as not having taken the change.
+  await loadAi();
+  await boot();
+}
+
+$('#aipanel').addEventListener('click', async e => {
+  const id = e.target?.id;
+
+  if (id === 'aisave') return saveAi(aiForm());
+
+  if (id === 'aioff') {
+    if (!confirm('Switch the object detector off? Every camera goes back to recording all its ' +
+                 'motion. Which cameras were using it is remembered, so putting one back does ' +
+                 'not mean setting them all again.')) return;
+
+    return saveAi({ command: '' });
+  }
+
+  if (id !== 'aitry') return;
+
+  const camera = $('#aicam').value;
+  const state = $('#aitrystate');
+
+  e.target.disabled = true;
+  state.textContent = 'Pulling a frame…';
+  $('#airesult').innerHTML = '';
+
+  try {
+    const r = await fetch('/api/ai/try/' + encodeURIComponent(camera), { method: 'POST' });
+    const out = await r.json().catch(() => ({}));
+
+    state.textContent = '';
+
+    if (!r.ok) {
+      $('#airesult').innerHTML = (out.errors ?? ['Could not try it.'])
+        .map(x => msg('err', `<span>${esc(x)}</span>`)).join('');
+      return;
+    }
+
+    drawTry(out);
+  } catch {
+    state.textContent = '';
+    $('#airesult').innerHTML = msg('err', '<span>Could not reach the CamWatch service.</span>');
+  } finally {
+    e.target.disabled = false;
+  }
+});
+
+function drawTry(out) {
+  if (!out.got) {
+    $('#airesult').innerHTML = msg('err', `<span>${esc(out.failure)}</span>`);
+    return;
+  }
+
+  // Everything the detector said on stderr, first. When one of these fails it usually says why in
+  // one line - a missing package, a model file it could not open - and that line is worth more to
+  // somebody stuck than the fact that no boxes arrived.
+  const said = (out.said ?? []).map(s => msg('warn', `<span>${esc(s)}</span>`)).join('');
+
+  if (out.failure) {
+    $('#airesult').innerHTML = said + msg('err', `<span>${esc(out.failure)}</span>`);
+    return;
+  }
+
+  const found = out.detections ?? [];
+  const counted = found.filter(d => d.counts);
+
+  const boxes = found.map(d => `
+    <div class="aibox${d.counts ? ' counts' : ''}"
+         style="left:${(d.x * 100).toFixed(2)}%;top:${(d.y * 100).toFixed(2)}%;
+                width:${(d.w * 100).toFixed(2)}%;height:${(d.h * 100).toFixed(2)}%">
+      <span>${esc(d.class)} ${d.confidence.toFixed(2)}</span>
+    </div>`).join('');
+
+  const asked = ai.classes ?? [];
+  const namesSeen = found.map(d => String(d.class).toLowerCase());
+  const noneMatched = asked.length > 0 && found.length > 0 &&
+                      !asked.some(a => namesSeen.includes(a.toLowerCase()));
+
+  $('#airesult').innerHTML = said + `
+    <div class="aiframe"><img src="${out.picture}" alt="a frame from this camera">${boxes}</div>
+    <p class="hint" style="margin:.4rem 0 0">
+      ${esc(out.ready ?? 'it never said what it is')} &mdash; answered in ${out.ms} ms.
+      ${found.length === 0
+        ? 'It recognised nothing in this frame. That is the right answer for an empty scene and a ' +
+          'suspicious one if there is a person or a car in the picture above.'
+        : `${counted.length} of ${found.length} would count as a subject here.`}
+    </p>
+    ${noneMatched ? msg('warn', `<span>None of the classes you asked for
+      (<b>${esc(asked.join(', '))}</b>) appear above. If this model spells them differently, a
+      <b>gate</b> built on that list would record nothing at all. The names on the boxes are the
+      model's own.</span>`) : ''}`;
+}
+
+loadAi();
 
 boot();
 </script>
