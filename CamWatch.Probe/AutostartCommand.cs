@@ -15,27 +15,54 @@ public static class AutostartCommand
     public static void Usage()
     {
         Console.WriteLine("""
-          autostart                            does the recorder come back after a reboot?
-          autostart --install [--at-logon]     make it  (--at-logon runs as this account instead
+          autostart                            does this site come back after a reboot? Both the
+                                               recorder and the web app, unless --web names one
+          autostart [--web] --install [--at-logon]
+                                               make it  (--at-logon runs as this account instead
                                                of SYSTEM, which is what a fleet with user-scoped
-                                               camera passwords needs)
-          autostart --remove                   stop it coming back
+                                               camera passwords needs, and what a web app whose
+                                               secrets SYSTEM cannot read needs)
+          autostart [--web] --remove           stop it coming back
         """);
     }
 
     public static int Run(string[] args)
     {
-        if (args.Contains("--remove") || args.Contains("--uninstall")) return Remove();
-        if (args.Contains("--install")) return Install(args.Contains("--at-logon"));
+        // Which of the two entries. Defaults to the recorder, because that is what somebody
+        // asking about autostart on an NVR means - the pages are for a person and a person can
+        // start them, the recording is the part that has to happen at four in the morning.
+        var role = args.Contains("--web") ? Autostart.Role.Web : Autostart.Role.Recorder;
 
-        return Show();
+        if (args.Contains("--grant-system")) return GrantSystem();
+        if (args.Contains("--remove") || args.Contains("--uninstall")) return Remove(role);
+        if (args.Contains("--install")) return Install(args.Contains("--at-logon"), role);
+
+        return Show(role, alsoShowTheOther: !args.Contains("--web"));
     }
 
     // ------------------------------------------------------------------ show
 
-    private static int Show()
+    private static int Show(Autostart.Role role, bool alsoShowTheOther)
     {
-        var report = Autostart.Report();
+        var code = ShowOne(role);
+
+        // Both, unless one was asked for by name. "Does this site come back on its own" is a
+        // question about the site rather than about one entry, and answering it with half the
+        // answer is how somebody ends up with a recorder that returns and no pages to see it on.
+        if (alsoShowTheOther && Autostart.Manager() == "windows-task")
+        {
+            Console.WriteLine("  " + new string('-', 74) + "\n");
+            ShowOne(Autostart.Role.Web);
+        }
+
+        return code;
+    }
+
+    private static int ShowOne(Autostart.Role role)
+    {
+        var report = Autostart.Report(role);
+
+        Console.WriteLine($"  {role.TaskName.ToUpperInvariant()}  -  {role.What}");
 
         Console.WriteLine();
 
@@ -56,9 +83,11 @@ public static class AutostartCommand
 
         Console.WriteLine(report.Armed
             ? $"  after a reboot   YES - {report.Trigger}"
-            : report.Installed
-                ? "  after a reboot   NO - there is an entry and it will not run"
-                : "  after a reboot   NO - nothing brings the recorder back");
+            : report.Unreadable
+                ? "  after a reboot   CANNOT TELL - the entry is there and unreadable from here"
+                : report.Installed
+                    ? "  after a reboot   NO - there is an entry and it will not run"
+                    : $"  after a reboot   NO - nothing starts {(role == Autostart.Role.Web ? "the web app" : "the recorder")}");
 
         Console.WriteLine($"  managed by       {manager}");
 
@@ -76,17 +105,22 @@ public static class AutostartCommand
 
         if (report.Armed && report.Faults.Count == 0)
         {
-            Console.WriteLine("""
-              Worth knowing what this does and does not cover. It starts the recorder; it does not
-              watch it. A recorder that dies mid-morning is what the amber light in the menu bar is
-              for - a heartbeat that is present and stale, which means it did not stop, it died.
-            """);
+            if (role == Autostart.Role.Recorder)
+                Console.WriteLine("""
+                  Worth knowing what this does and does not cover. It starts the recorder; it does not
+                  watch it. A recorder that dies mid-morning is what the amber light in the menu bar is
+                  for - a heartbeat that is present and stale, which means it did not stop, it died.
+                """);
 
-            Console.WriteLine($"\n  Remove it with:  {Executable.Probe} autostart --remove\n");
+            var flag = role == Autostart.Role.Web ? " --web" : "";
+            Console.WriteLine($"\n  Remove it with:  {Executable.Probe} autostart{flag} --remove\n");
             return 0;
         }
 
-        if (!report.Installed) Offer();
+        // Not offered when the entry cannot be read: there may well be one already, and inviting
+        // somebody to install a second over the top of something they cannot see is how a working
+        // arrangement gets replaced by a guess.
+        if (!report.Installed && !report.Unreadable) Offer(role);
 
         return 0;
     }
@@ -101,11 +135,52 @@ public static class AutostartCommand
     /// credentials. That is the site's, the same way a detection zone and a motion threshold are.
     /// What this can do is put the cost of each on the screen.</para>
     /// </summary>
-    private static void Offer()
+    private static void Offer(Autostart.Role role)
     {
         if (Autostart.Manager() == "systemd")
         {
-            Console.WriteLine(Block(Autostart.Install(atLogon: false).Message) + "\n");
+            Console.WriteLine(Block(Autostart.Install(atLogon: false, role).Message) + "\n");
+            return;
+        }
+
+        var me = $"{Environment.UserDomainName}\\{Environment.UserName}";
+
+        if (role == Autostart.Role.Web)
+        {
+            var unreadable = Autostart.WebSecretsSystemCannotRead();
+
+            Console.WriteLine("  Two ways to install it, and they differ in the account it ends up running as:\n");
+            Console.WriteLine("                          at start-up                  at log on");
+            Console.WriteLine("    comes back            immediately, no logon        when somebody signs in");
+            Console.WriteLine($"    runs as               SYSTEM                       {me}");
+            Console.WriteLine(unreadable.Count > 0
+                ? $"    its own secrets       {unreadable.Count} UNREADABLE".PadRight(50) + "fine"
+                : "    its own secrets       readable".PadRight(50) + "fine");
+            Console.WriteLine("    needs                 an administrator prompt      nothing");
+
+            if (unreadable.Count > 0)
+            {
+                Console.WriteLine();
+                Console.WriteLine(Para(
+                    $"SYSTEM cannot read {string.Join(" or ", unreadable)}, which are hardened to their " +
+                    "owner plus Administrators. A start-up entry would bind its port, find no accounts " +
+                    "it could read, and offer to create a first administrator on a site that already " +
+                    "has one. Anything that rewrites those files re-hardens them and adds SYSTEM."));
+            }
+
+            Console.WriteLine();
+            Console.WriteLine(Para(
+                "Worth a thought either way: this is an HTTP server, and at start-up it runs as SYSTEM. " +
+                "It is bound to loopback, so nothing off this machine can reach it - but if the wall is " +
+                "ever put on the property network, the account it runs as is worth revisiting at the " +
+                "same time."));
+
+            Console.WriteLine($"""
+
+                      {Executable.Probe} autostart --web --install               at start-up
+                      {Executable.Probe} autostart --web --install --at-logon    at log on
+
+                """);
             return;
         }
 
@@ -114,7 +189,6 @@ public static class AutostartCommand
             : [];
 
         var total = CamWatchConfig.Exists() ? CamWatchConfig.Load().Cameras.Count(c => c.Enabled) : 0;
-        var me = $"{Environment.UserDomainName}\\{Environment.UserName}";
 
         Console.WriteLine("  Two ways to install it, and they differ in the account the recorder ends up");
         Console.WriteLine("  running as - which on this fleet is the whole question:\n");
@@ -161,11 +235,11 @@ public static class AutostartCommand
 
     // ------------------------------------------------------------------ install and remove
 
-    private static int Install(bool atLogon)
+    private static int Install(bool atLogon, Autostart.Role role)
     {
         if (!CamWatchConfig.Exists())
         {
-            Console.Error.WriteLine("\nThere is no config, so there is no fleet to arm. Run 'config init' first.\n");
+            Console.Error.WriteLine("\nThere is no config, so there is no site to arm. Run 'config init' first.\n");
             return 1;
         }
 
@@ -173,7 +247,10 @@ public static class AutostartCommand
             Autostart.AccountBoundCameras(CamWatchConfig.Load()),
             atLogon,
             CamWatchConfig.ResolvePath(),
-            Autostart.ConfigTheEntryWouldUse());
+            Autostart.ConfigTheEntryWouldUse(),
+            atAConsole: true,
+            role,
+            Autostart.WebSecretsSystemCannotRead());
 
         if (blockers.Count > 0)
         {
@@ -182,28 +259,65 @@ public static class AutostartCommand
             return 1;
         }
 
-        var (installed, message) = Autostart.Install(atLogon);
+        var (installed, message) = Autostart.Install(atLogon, role);
 
         Console.WriteLine();
-        Console.WriteLine(installed ? Indent(message) : Indent(message));
+        Console.WriteLine(Indent(message));
         Console.WriteLine();
 
         if (installed)
-            EventLog.Write(EventLog.AutostartChanged, Actor.AtTheConsole(), null,
-                $"the recorder will start {(atLogon ? "at log on" : "at start-up")}");
+            EventLog.Write(EventLog.AutostartChanged, Actor.AtTheConsole(), role.Key,
+                $"{role.Key} will start {(atLogon ? "at log on" : "at start-up")}");
 
         return installed ? 0 : 1;
     }
 
-    private static int Remove()
+    /// <summary>
+    /// Lets a SYSTEM-run web app read its own account store and certificate.
+    ///
+    /// <para>Its own command rather than a step inside <c>--install</c>, because it changes who
+    /// can read a file full of password verifiers and that should be something somebody typed.</para>
+    /// </summary>
+    private static int GrantSystem()
     {
-        var (removed, message) = Autostart.Remove();
+        var done = Autostart.GrantSystem();
+
+        Console.WriteLine();
+
+        if (done.Count == 0)
+        {
+            Console.WriteLine(Para(
+                "Nothing to do - SYSTEM can already read the account store and the certificate, " +
+                "or neither exists yet."));
+            Console.WriteLine();
+            return 0;
+        }
+
+        foreach (var path in done) Console.WriteLine($"  re-hardened  {path}");
+
+        Console.WriteLine();
+        Console.WriteLine(Para(
+            "SYSTEM is now on those files, which is what a web app started before anybody logs in " +
+            "needs. It grants nothing SYSTEM could not already take - it holds SeBackupPrivilege " +
+            "and can take ownership of anything here - and what the ACL keeps out is other " +
+            "ordinary accounts, which is unchanged."));
+        Console.WriteLine();
+
+        EventLog.Write(EventLog.AutostartChanged, Actor.AtTheConsole(), "grant-system",
+            $"SYSTEM granted read on {string.Join(", ", done.Select(Path.GetFileName))}");
+
+        return 0;
+    }
+
+    private static int Remove(Autostart.Role role)
+    {
+        var (removed, message) = Autostart.Remove(role);
 
         Console.WriteLine($"\n{Indent(message)}\n");
 
         if (removed)
-            EventLog.Write(EventLog.AutostartChanged, Actor.AtTheConsole(), null,
-                "the recorder will no longer start by itself");
+            EventLog.Write(EventLog.AutostartChanged, Actor.AtTheConsole(), role.Key,
+                $"{role.Key} will no longer start by itself");
 
         return removed ? 0 : 1;
     }

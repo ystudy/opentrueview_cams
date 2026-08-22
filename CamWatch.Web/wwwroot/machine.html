@@ -673,33 +673,43 @@ async function loadAutostart() {
     return;
   }
 
-  const bound = a.accountBound ?? [];
+  const entries = a.entries ?? [];
+  const recorder = entries.find(e => e.role === 'recorder');
+  const armed = entries.filter(e => e.armed).length;
 
-  $('#autostate').innerHTML = a.armed
-    ? `<b class="ok">Yes</b> — the recorder starts ${esc(a.trigger ?? 'by itself')}.`
-    : a.installed
-      ? '<b class="bad">No.</b> There is an entry and it will not run.'
+  // The recorder leads, because it is the one that matters when nobody is here. The web app is
+  // said second and plainly, since a site whose recording returns and whose pages do not is a
+  // site somebody will otherwise discover the hard way.
+  $('#autostate').innerHTML = recorder?.armed
+    ? `<b class="ok">Yes</b> — the recorder starts ${esc(recorder.trigger ?? 'by itself')}.`
+    : recorder?.installed
+      ? '<b class="bad">No.</b> There is an entry for the recorder and it will not run.'
       : '<b class="bad">No.</b> Nothing brings the recorder back — after a power cut it stays ' +
         'stopped until somebody starts it.';
 
   const rows = [];
 
-  if (a.installed) {
-    if (a.runsAs) rows.push(`<div class="kv"><b>runs as</b> ${esc(a.runsAs)}</div>`);
-    if (a.command) rows.push(`<div class="kv"><b>runs</b> ${esc(a.command)}</div>`);
-    rows.push(`<div class="kv"><b>with</b> ${esc(a.config ?? '')}</div>`);
+  for (const e of entries) {
+    const label = e.role === 'web' ? 'web app' : 'recorder';
+
+    rows.push(`<div class="kv"><b>${label}</b> ${
+      e.armed ? esc(e.trigger ?? 'starts by itself') + (e.runsAs ? `, as ${esc(e.runsAs)}` : '')
+              : 'does not start by itself'}</div>`);
+
+    if (e.command) rows.push(`<div class="kv"><b>&nbsp;&nbsp;runs</b> ${esc(e.command)}</div>`);
   }
 
-  // Only the faults, and only here. The choice between the two arrangements - and the reason a
-  // fleet with account-bound passwords cannot have the boot one - is on the settings page beside
-  // the buttons that act on it. Repeating it here would be two copies of an explanation, and the
-  // one next to the control is the one that matters.
-  for (const note of a.notes ?? []) rows.push(`<div class="note">${esc(note)}</div>`);
-  for (const fault of a.faults ?? []) rows.push(`<div class="note alarm">${esc(fault)}</div>`);
+  // Only the faults, and only here. The choice between the arrangements - and the reason a fleet
+  // with account-bound passwords cannot have the boot one - is on the settings page beside the
+  // buttons that act on it. Repeating it would be two copies of an explanation, and the one next
+  // to the control is the one that matters.
+  for (const e of entries) {
+    for (const note of e.notes ?? []) rows.push(`<div class="note">${esc(note)}</div>`);
+    for (const fault of e.faults ?? []) rows.push(`<div class="note alarm">${esc(fault)}</div>`);
+  }
 
-  if (bound.length && a.manager === 'windows-task')
-    rows.push(`<div class="note">${bound.length} camera password(s) here open only for
-       ${esc(a.thisAccount)}, which is what decides between the two ways of arranging this.</div>`);
+  if (entries.length && armed < entries.length)
+    rows.push(`<div class="note">${armed} of ${entries.length} come back by themselves.</div>`);
 
   $('#autodetail').innerHTML = rows.join('');
 }

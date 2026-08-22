@@ -100,10 +100,16 @@ The first two look identical on disk and could not be more different.
   widening - they now open for anything running on this host - and it is the trade the site chose
   knowingly. `config passwd all --rescope user --apply` reverses it, and would silently break the
   boot entry, which `autostart` would then say.
-- **The web app does not come back after a reboot.** Only the recorder does. That is the honest
-  state rather than an oversight: nobody asked for the pages to autostart, and the property being
-  recorded is the part that matters at four in the morning. Somebody has to start
-  `C:\Program Files\CamWatch\CamWatch.Web.exe` after a restart, or it wants a second task.
+- **The web app comes back too**, as of 2026-08-22 - a second start-up task, also SYSTEM. It
+  needed `users.json` and `web-cert.pfx` re-hardened to include SYSTEM first, because they were
+  owner-plus-Administrators and **SYSTEM is neither**; without that the app starts, finds no
+  accounts it can read, and offers to create a first administrator on a site that already has
+  one. `autostart --grant-system` is that, and it is a separate command rather than a step inside
+  the install.
+- **`autostart` cannot read the web entry from an ordinary console**, and says so rather than
+  guessing. A task created from an elevated prompt gets a descriptor a standard token cannot
+  query, so `schtasks /query` answers *Access is denied* - which is **not** the same as absent.
+  Run `autostart` elevated to see both. See "Denied is not absent".
 - **Start it detached or it dies with whatever started it.** Re-confirmed the hard way on
   2026-08-22: a recorder spawned by PowerShell's `Start-Process` shut itself down cleanly when
   that console went. The three ways that survive are the green light in the menu bar,
@@ -300,7 +306,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **499 of 499** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **508 of 508** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `camwatch` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `CamWatch.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -397,7 +403,7 @@ correctly on screen.
 | **Is it recording** | **REC / watching / not recording, on the wall and health, from the footage tree and a heartbeat** |
 | **and on every page** | **a green light in the menu bar, amber if the recorder died - and the on/off switch for an admin** |
 | **Starting and stopping it** | **the light in the menu bar, or a panel on `/machine.html`; the stop closes open clips before it goes** |
-| **Bringing it back after a reboot** | **done and in force - a start-up task running as SYSTEM, measured arming all fourteen cameras with nobody logged in** |
+| **Bringing it back after a reboot** | **done and in force, both processes - start-up tasks running as SYSTEM, measured arming all fourteen cameras and serving the pages with nobody logged in** |
 | Pixel motion detection | verified producing real clips on `.20` and `.25` |
 | **Detection zones** | **parts of a picture left alone, drawn on the settings page - `motion --map` says where to put one** |
 | **How fast it looks** | **4 fps, as it always said. It had been 0.64 - see "Detection zones"** |
@@ -425,7 +431,7 @@ correctly on screen.
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **499 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **508 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -706,7 +712,11 @@ struck through so a fresh session does not re-raise them:**
    `config passwd all --rescope user --apply` reverses it and would break the boot entry, which
    `autostart` would then report.
 
-   **One thing is deliberately not done: the web app does not autostart.** Only the recorder does.
+   **And the web app was armed the same way**, at the site's request: a second start-up task, also
+   SYSTEM, after `autostart --grant-system` let SYSTEM read the account store and the certificate.
+   Both are verified running as SYSTEM with nobody logged in - the recorder arming fourteen
+   cameras, the web app serving and reporting `setupAvailable: false`, which is the proof it read
+   the accounts rather than concluding there were none.
 
 9. ~~**Create the first administrator.**~~ **Done by the site 2026-08-21 at 16:02**, through the
    first-run form. `users` on the live config lists one account, `admin`, an administrator, and
@@ -781,6 +791,11 @@ question is what found both:
 | writing a panel for a second page | four CSS classes that page has never defined - the same fault, caught before it shipped this time |
 | starting the recorder from PowerShell | it shut down **cleanly** when the console closed, so it read as a deliberate stop |
 | re-scoping fourteen passwords | **four of them were DPAPI-encrypting an empty string** - the Reolinks, wrapping nothing |
+| asking what the web app reads before arming it | `users.json` and the private key hardened to owner **plus Administrators, which SYSTEM is not** |
+| reading an install that had worked | **a task query refused for permission, reported as a task that was not there** |
+| a message explaining an error it had not read | *"you need an elevated console"* about a log-on entry, which needs none |
+| checking the build with a grep for `error` | **five warnings**, on a project whose bar is none |
+| using `Get-Process().Path` as an ownership test | it is not one - `GetOwner` returning access-denied is |
 | moving the install to Program Files | a scheduled task stores an **absolute path**, so the entry silently named a directory that no longer existed |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
@@ -3206,7 +3221,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **499 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **508 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -3262,17 +3277,22 @@ What was done to this site
 dotnet run -- log [--days n]               sign-ins, holds, exports, and every change  [--who] [--did]
 dotnet run -- machine [--watch]              what this host is doing, and what CamWatch costs it
 dotnet run -- machine --decode [--measure]   which decoder review uses here, and why
-dotnet run -- autostart                      does the recorder come back after a reboot?
-dotnet run -- autostart --install [--at-logon]   make it. Refuses when the entry would run as an
-                                             account this fleet's camera passwords will not open
-                                             for, which is the whole difficulty  [--remove]
+dotnet run -- autostart                      does this site come back after a reboot? Both the
+                                             recorder and the web app  [--web for one of them]
+dotnet run -- autostart [--web] --install [--at-logon]
+                                             make it. Refuses when the entry would run as an
+                                             account that cannot read what it needs - the camera
+                                             passwords for the recorder, the account store for
+                                             the web app  [--remove]
+dotnet run -- autostart --grant-system       let SYSTEM read users.json and web-cert.pfx, which a
+                                             web app started before anybody logs in needs
 
 Inspecting one camera (no config needed)
 dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked across VLANs)
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    499 checks + pre-roll accuracy table
+dotnet run -- selftest                    508 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -3621,7 +3641,7 @@ argv, which is world-readable in the process list.
   continuous-only day list that made a day with clips and no substream invisible in the review
   page's picker - footage that exists and cannot be found, which is the one thing that page is for.
   The old method was deleted rather than left beside it.
-- `SelfTest.cs` — 499 checks; should still become a real test project. Now covers the event
+- `SelfTest.cs` — 508 checks; should still become a real test project. Now covers the event
   classifier both ways, config round-tripping, override precedence, DPAPI round-trip,
   retention's blast radius and its space pass in all four of its judgements, the trigger audit's
   verdicts in both directions, the archive listing with and without an index entry, the
@@ -7212,7 +7232,7 @@ On this host, non-elevated, with the site's own recorder left running throughout
 | Refusal: account-bound | all fourteen named, both remedies given, exit 1 |
 | Refusal: config mismatch | both paths printed, exit 1 |
 | The consequence it refuses over | fourteen skips, `Nothing left to record.`, exit 1, no heartbeat |
-| Self-test | **499 checks**, up from 486 |
+| Self-test | **508 checks**, up from 486 |
 
 **Nothing on the live installation changed.** `camwatch.json` was last written at 20:47, before
 this session; no footage was written into `V:`; the recorder ran throughout. Two entries *are* in
@@ -7223,6 +7243,72 @@ happened.
 
 **The running web app predates this**, so the panel is not on the site's own machine page until
 somebody restarts `CamWatch.Web`. The CLI is available now.
+
+### Arming the web app, and three ways it looked like it had failed
+
+Done 2026-08-22, asked for straight after the recorder. `autostart` now takes `--web` and reports
+both entries; they are **separate tasks on purpose**, because folding them into one switch would
+mean a site that wanted the recording guarantee had to accept an HTTP server starting with it.
+
+**The check that mattered was made before installing anything, and it was not the obvious one.**
+The recorder reads camera passwords; the web app does not. What it reads is `users.json` and
+`web-cert.pfx`, and `SecureFile.Harden` took those down to **owner plus Administrators** - and
+**SYSTEM is neither of those**. So a start-up entry would have started, bound its port, found no
+accounts it could read, and offered to create a first administrator on a site that already has
+one. Nothing about that looks broken, which is the whole reason it is a refusal.
+
+`SecureFile.Harden` now grants SYSTEM as well, and **that is not a weakening**: SYSTEM holds
+`SeBackupPrivilege` and can take ownership of anything on this host, so the ACL never excluded it
+- what it keeps out is other ordinary accounts, unchanged. Worth noting `ReadableByOthers` has
+always counted **three** rules as normal, naming exactly *owner, Administrators and SYSTEM*. The
+reader had been describing an intent the writer never implemented. It is `autostart --grant-system`
+rather than a silent step inside the install, because widening who can read a file of password
+verifiers should be something somebody typed.
+
+### Denied is not absent
+
+**The install worked and this tool said it had not.** Three separate things hid a correct
+deployment, and every one of them is a shape this file already warns about:
+
+| | |
+|---|---|
+| The success message | hardcoded to *"The recorder starts…"* whichever entry it installed - true about the wrong thing |
+| `schtasks /query` | answers **Access is denied** for a task created from an elevated console, and the code read that as *not installed* - so `autostart` reported **after a reboot: NO** about an entry that was armed and running |
+| `schtasks /run` | prints `SUCCESS: Attempted to run…` **without checking the task exists**, so it confirmed nothing |
+
+The middle one is the real defect and it is the mirror of the rule `HostFirewall` follows: that
+one refuses to claim a port is open, and this one claimed a task was absent because it was not
+allowed to look. `AutostartReport.Unreadable` is a third state now - *"CANNOT TELL - the entry is
+there and unreadable from here"* - the install buttons are hidden in that state so nobody installs
+a second entry over one they cannot see, and `Remove` no longer refuses on it, since the delete
+may well work where the query did not. `Autostart.Denied` is pinned three ways, including that a
+zero exit code is never a denial whatever the text says.
+
+**The asymmetry is what made it baffling.** `CamWatch recorder` reads back perfectly and
+`CamWatch web` does not, from the same console - because the recorder entry was first created
+*without* elevation and later overwritten with `/f`, and an overwrite keeps the original security
+descriptor. Two identical-looking entries, one readable and one not.
+
+**It also cost a wrong diagnosis out loud**, which is worth recording: the access-denied branch
+swallowed what `schtasks` had actually said and asserted *"creating one needs an elevated
+console"*. That is true of a start-up entry and false of a log-on one, so it sent the search off
+towards privilege when the answer was in the message it had thrown away. It prints what the tool
+said now, under both headings. **A message that explains an error it has not read will eventually
+explain the wrong error.**
+
+### Two things about verifying this, both mine
+
+**The zero-warning bar was broken and reported as clean.** `SecureFile.ReadableBySystem` produced
+five CA1416 warnings - the analyser cannot follow an `OperatingSystem.IsWindows()` guard into a
+LINQ lambda - and it went unnoticed because the build was being checked with a grep for `error`.
+The publish output in a hand-run console is what surfaced it. The Windows half is its own
+`[SupportedOSPlatform]` method now, and the check is for warnings as well as errors.
+
+**And `Get-Process().Path` is not an ownership test.** Reading it fails for a SYSTEM-owned process
+*sometimes*, which made it look briefly as though the two services were running as the wrong
+account. `Win32_Process.GetOwner` returning **ReturnValue 2** is the reliable signal, and it
+confirms both are SYSTEM. A check that is usually right is worse than no check when the question
+is which account something runs as.
 
 ### Moving fourteen passwords without typing one
 

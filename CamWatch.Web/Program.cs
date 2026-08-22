@@ -436,30 +436,48 @@ app.MapPost("/api/recorder/stop", (HttpContext http) =>
 /// See `Autostart.AccountBoundCameras`.
 app.MapGet("/api/autostart", () =>
 {
-    var report = Autostart.Report();
-
     var accountBound = CamWatchConfig.Exists()
         ? Autostart.AccountBoundCameras(CamWatchConfig.Load())
         : [];
 
+    // Both entries, always. "Does this site come back on its own" is a question about the site,
+    // and answering it about the recorder alone is how somebody ends up with recording that
+    // returns after a power cut and no pages to see it on.
+    var entries = Autostart.Role.All.Select(role =>
+    {
+        var report = Autostart.Report(role);
+
+        return new
+        {
+            role = role.Key,
+            what = role.What,
+            installed = report.Installed,
+            unreadable = report.Unreadable,
+            armed = report.Armed,
+            runsAs = report.RunsAs,
+            trigger = report.Trigger,
+            command = report.Command,
+            notes = report.Notes,
+            faults = report.Faults,
+
+            // For an entry that exists, the config *it* would resolve, worked out from its own
+            // executable. For one that does not, what an install from here would land on - so the
+            // panel can say it before anybody presses anything. An entry cannot carry
+            // CAMWATCH_CONFIG, so neither is always the config this process is reading, and that
+            // difference is the second thing the install refuses over.
+            config = report.Config ?? Autostart.ConfigTheEntryWouldUse()
+        };
+    }).ToList();
+
     return Results.Ok(new
     {
-        manager = report.Manager,
-        installed = report.Installed,
-        armed = report.Armed,
-        runsAs = report.RunsAs,
-        trigger = report.Trigger,
-        command = report.Command,
-        notes = report.Notes,
-        faults = report.Faults,
-
-        // For an entry that exists, the config *it* would resolve, worked out from its own
-        // executable. For one that does not, what an install from here would land on - so the
-        // panel can say it before anybody presses anything. An entry cannot carry
-        // CAMWATCH_CONFIG, so neither is always the config this process is reading, and that
-        // difference is the second thing the install refuses over.
-        config = report.Config ?? Autostart.ConfigTheEntryWouldUse(),
+        manager = Autostart.Manager(),
+        entries,
         accountBound,
+
+        // Named rather than counted, because the remedy differs per file - and because this is
+        // what decides whether the web app can have a start-up entry at all.
+        webSecretsUnreadable = Autostart.WebSecretsSystemCannotRead(),
         thisAccount = $"{Environment.UserDomainName}\\{Environment.UserName}"
     });
 }).RequireAuthorization(CamWatch.Web.Auth.Admin);
@@ -467,13 +485,14 @@ app.MapGet("/api/autostart", () =>
 app.MapPost("/api/autostart", (HttpContext http, AutostartRequest? body) =>
 {
     if (!CamWatchConfig.Exists())
-        return Results.BadRequest(new { errors = new[] { "There is no config, so there is no fleet to arm." } });
+        return Results.BadRequest(new { errors = new[] { "There is no config, so there is no site to arm." } });
 
     var atLogon = body?.AtLogon ?? false;
+    var role = RoleOf(body?.Role);
 
-    // The same two judgements the command line makes, from the same method. A second copy here
-    // would be a second opinion about whether an install is honest, and the one in the page is
-    // the one people would believe.
+    // The same judgements the command line makes, from the same method. A second copy here would
+    // be a second opinion about whether an install is honest, and the one in the page is the one
+    // people would believe.
     var blockers = Autostart.Blockers(
         Autostart.AccountBoundCameras(CamWatchConfig.Load()),
         atLogon,
@@ -483,33 +502,60 @@ app.MapPost("/api/autostart", (HttpContext http, AutostartRequest? body) =>
         // Same judgement, different remedy: nobody reading this in a browser has a console in
         // front of them, and a refusal whose only way out is a command they cannot run is a
         // refusal with no way out.
-        atAConsole: false);
+        atAConsole: false,
+        role,
+        Autostart.WebSecretsSystemCannotRead());
 
     if (blockers.Count > 0) return Results.BadRequest(new { errors = blockers });
 
-    var (installed, message) = Autostart.Install(atLogon);
+    var (installed, message) = Autostart.Install(atLogon, role);
 
     if (installed)
-        EventLog.Write(EventLog.AutostartChanged, CamWatch.Web.Auth.ActorOf(http), null,
-            $"the recorder will start {(atLogon ? "at log on" : "at start-up")}");
+        EventLog.Write(EventLog.AutostartChanged, CamWatch.Web.Auth.ActorOf(http), role.Key,
+            $"{role.Key} will start {(atLogon ? "at log on" : "at start-up")}");
 
     return installed
         ? Results.Ok(new { message })
         : Results.BadRequest(new { errors = new[] { message } });
 }).RequireAuthorization(CamWatch.Web.Auth.Admin);
 
-app.MapDelete("/api/autostart", (HttpContext http) =>
+app.MapDelete("/api/autostart", (HttpContext http, string? role) =>
 {
-    var (removed, message) = Autostart.Remove();
+    var which = RoleOf(role);
+    var (removed, message) = Autostart.Remove(which);
 
     if (removed)
-        EventLog.Write(EventLog.AutostartChanged, CamWatch.Web.Auth.ActorOf(http), null,
-            "the recorder will no longer start by itself");
+        EventLog.Write(EventLog.AutostartChanged, CamWatch.Web.Auth.ActorOf(http), which.Key,
+            $"{which.Key} will no longer start by itself");
 
     return removed
         ? Results.Ok(new { message })
         : Results.BadRequest(new { errors = new[] { message } });
 }).RequireAuthorization(CamWatch.Web.Auth.Admin);
+
+/// Letting a SYSTEM-run web app read its own account store and certificate. Its own endpoint
+/// rather than a step inside the install, because it changes who can read a file full of password
+/// verifiers - and that should be something somebody chose, not small print.
+app.MapPost("/api/autostart/grant-system", (HttpContext http) =>
+{
+    var done = Autostart.GrantSystem();
+
+    if (done.Count > 0)
+        EventLog.Write(EventLog.AutostartChanged, CamWatch.Web.Auth.ActorOf(http), "grant-system",
+            $"SYSTEM granted read on {string.Join(", ", done.Select(Path.GetFileName))}");
+
+    return Results.Ok(new
+    {
+        message = done.Count == 0
+            ? "Nothing to do — SYSTEM could already read them."
+            : $"SYSTEM can now read {string.Join(" and ", done.Select(Path.GetFileName))}."
+    });
+}).RequireAuthorization(CamWatch.Web.Auth.Admin);
+
+static Autostart.Role RoleOf(string? key) =>
+    string.Equals(key, "web", StringComparison.OrdinalIgnoreCase)
+        ? Autostart.Role.Web
+        : Autostart.Role.Recorder;
 
 app.MapGet("/api/clips", (string? camera, string? from, string? to,
                           string? fromTime, string? toTime, int limit = 200) =>
@@ -1624,4 +1670,4 @@ record EncoderUpdate(
 /// that is the one somebody asking for autostart means - a log-on entry is the compromise a
 /// fleet reaches for when its camera passwords are bound to an account, not the plain answer.
 /// </summary>
-record AutostartRequest(bool AtLogon);
+record AutostartRequest(bool AtLogon, string? Role);

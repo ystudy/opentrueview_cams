@@ -13,6 +13,23 @@ public sealed record AutostartReport
     /// <summary>There is an entry.</summary>
     public bool Installed { get; init; }
 
+    /// <summary>
+    /// There is something here and this account cannot read it, which is <b>not</b> the same as
+    /// there being nothing.
+    ///
+    /// <para>A task created from an elevated console with a SYSTEM principal gets a security
+    /// descriptor an ordinary token cannot query, so <c>schtasks /query</c> answers
+    /// <i>Access is denied</i> - and the first version of this read that as "not installed" and
+    /// cheerfully reported <b>after a reboot: NO</b> about an entry that was armed and working.
+    /// A refusal is not an absence. The same rule <see cref="HostFirewall"/> follows about never
+    /// claiming a port is open, in the other direction.</para>
+    ///
+    /// <para>It bites unevenly, which is what makes it confusing: an entry first created without
+    /// elevation and later overwritten with <c>/f</c> keeps its original, readable descriptor, so
+    /// one of two identical-looking entries can be readable and the other not.</para>
+    /// </summary>
+    public bool Unreadable { get; init; }
+
     /// <summary>There is an entry <b>and</b> it is switched on. A disabled task is not autostart.</summary>
     public bool Armed { get; init; }
 
@@ -76,6 +93,39 @@ public static class Autostart
 
     public const string UnitName = "camwatch-recorder.service";
 
+    /// <summary>
+    /// The two things that can be arranged to start by themselves.
+    ///
+    /// <para>Two entries rather than one, and separate on purpose: they answer different
+    /// questions and a site may reasonably want one without the other. The recorder is what makes
+    /// the property recorded at four in the morning; the web app is for a person, and a person
+    /// can start it. Folding them into one switch would mean a site that wanted the recording
+    /// guarantee had to accept an HTTP server starting with it.</para>
+    /// </summary>
+    public sealed record Role(string Key, string TaskName, string UnitName, string Exe, string Arguments, string What)
+    {
+        public static readonly Role Recorder = new(
+            "recorder", "CamWatch recorder", "camwatch-recorder.service",
+            "CamWatch.Probe", "run",
+            "watches every camera for motion and writes the clips");
+
+        public static readonly Role Web = new(
+            "web", "CamWatch web", "camwatch-web.service",
+            "CamWatch.Web", "",
+            "serves the wall, the archive and the settings pages");
+
+        public static readonly Role[] All = [Recorder, Web];
+
+        /// <summary>The executable, beside whatever is asking - the layout every install uses.</summary>
+        public string? Path()
+        {
+            var name = OperatingSystem.IsWindows() ? $"{Exe}.exe" : Exe;
+            var candidate = System.IO.Path.Combine(AppContext.BaseDirectory, name);
+
+            return File.Exists(candidate) ? candidate : null;
+        }
+    }
+
     // ------------------------------------------------------------------ which manager
 
     /// <summary>
@@ -123,6 +173,54 @@ public static class Autostart
     /// so counting it here would be an objection to an install on the grounds of a camera nobody
     /// is using.</para>
     /// </summary>
+    /// <summary>
+    /// The web app's secrets that a service running as SYSTEM could not read.
+    ///
+    /// <para>Named by file rather than counted, because the remedy differs: the account store is
+    /// rewritten by anything that changes an account, and the certificate by <c>cert --new</c> -
+    /// which also changes its fingerprint, so it is worth knowing which one is in the way.</para>
+    ///
+    /// <para>A file that does not exist is not a problem. There is nothing to read.</para>
+    /// </summary>
+    /// <summary>
+    /// Re-applies the hardened ACL to the web app's two secrets, which as of 2026-08-22 includes
+    /// SYSTEM - so a service started before anybody logs in can read them.
+    ///
+    /// <para><b>Explicit, never a side effect of installing.</b> Widening an ACL on an account
+    /// store is the sort of thing that should appear in a command somebody typed, not in the
+    /// small print of something else. It is logged for the same reason.</para>
+    ///
+    /// <para>It grants nothing SYSTEM could not already take. SYSTEM holds SeBackupPrivilege and
+    /// can take ownership of any file on the machine; what this ACL keeps out is other ordinary
+    /// accounts, and that does not change. Returns the files it rewrote.</para>
+    /// </summary>
+    public static List<string> GrantSystem()
+    {
+        var done = new List<string>();
+
+        foreach (var path in new[] { Users.ResolvePath(), WebCertificate.ResolvePath() })
+        {
+            if (!File.Exists(path)) continue;
+            if (SecureFile.ReadableBySystem(path) == true) continue;
+
+            if (SecureFile.Harden(path)) done.Add(path);
+        }
+
+        return done;
+    }
+
+    public static List<string> WebSecretsSystemCannotRead()
+    {
+        var beside = Path.GetDirectoryName(CamWatchConfig.ResolvePath())!;
+
+        return new[] { Users.ResolvePath(), WebCertificate.ResolvePath() }
+            .Where(p => SecureFile.ReadableBySystem(p) == false)
+            .Select(p => p.StartsWith(beside, StringComparison.OrdinalIgnoreCase)
+                ? Path.GetFileName(p)
+                : p)
+            .ToList();
+    }
+
     public static List<string> AccountBoundCameras(CamWatchConfig config) =>
         config.Cameras
             .Where(c => c.Enabled && c.Password.Enc == "dpapi-user")
@@ -152,12 +250,35 @@ public static class Autostart
         bool atLogon,
         string configInForce,
         string configTheEntryWouldUse,
-        bool atAConsole = true)
+        bool atAConsole = true,
+        Role? role = null,
+        IReadOnlyList<string>? unreadableBySystem = null)
     {
         var blockers = new List<string>();
 
+        // The web app's version of the same question. It does not read camera passwords, so the
+        // check above says nothing about it - what it reads is the account store and the
+        // certificate's private key, and those are hardened to their owner plus Administrators.
+        // SYSTEM is neither, so a start-up entry would come up unable to read its own accounts and
+        // conclude the site has none: it would offer to create a first administrator on a site
+        // that already has one. Nothing about that looks broken, which is why it is a refusal.
+        if (!atLogon && role == Role.Web && unreadableBySystem is { Count: > 0 })
+            blockers.Add(
+                "A start-up entry runs as SYSTEM, and these are protected in a way SYSTEM cannot " +
+                "read:\n\n" +
+                string.Join("\n", unreadableBySystem.Select(f => "    " + f)) + "\n\n" +
+                "The web app would start, bind its port, find no accounts it could read, and offer " +
+                "to create a first administrator on a site that already has one.\n\n" +
+                (atAConsole
+                    ? "Let SYSTEM read them, which is not a weakening - SYSTEM can read any file " +
+                      "on this machine anyway:\n\n" +
+                      "    autostart --grant-system\n\n" +
+                      "  Or install it to run at log on instead, which needs none of that."
+                    : "Choose \"When I log on\" instead, or have somebody re-harden those files at " +
+                      "the console."));
+
         // First, because it is the one that produces a working-looking install of nothing.
-        if (!atLogon && accountBound.Count > 0)
+        if (!atLogon && (role ?? Role.Recorder) == Role.Recorder && accountBound.Count > 0)
             blockers.Add(
                 $"{accountBound.Count} camera(s) hold a password that only opens for the account " +
                 "that saved it, and a start-up entry runs as SYSTEM before anybody logs in:\n\n" +
@@ -258,18 +379,34 @@ public static class Autostart
 
     // ------------------------------------------------------------------ reading what is there
 
-    public static AutostartReport Report() => Manager() switch
+    public static AutostartReport Report(Role? role = null) => Manager() switch
     {
-        "windows-task" => WindowsReport(),
-        "systemd" => SystemdReport(),
+        "windows-task" => WindowsReport(role ?? Role.Recorder),
+        "systemd" => SystemdReport(role ?? Role.Recorder),
         _ => new AutostartReport { Manager = "none" }
     };
 
     private const string TaskNs = "http://schemas.microsoft.com/windows/2004/02/mit/task";
 
-    private static AutostartReport WindowsReport()
+    private static AutostartReport WindowsReport(Role role)
     {
-        var xml = Run("schtasks", $"/query /tn \"{TaskName}\" /xml ONE");
+        var xml = Run("schtasks", $"/query /tn \"{role.TaskName}\" /xml ONE", out var queryCode);
+
+        // Denied is not absent. See AutostartReport.Unreadable - reading these the same way is
+        // how this reported "nothing brings it back" about an entry that was armed and running.
+        if (Denied(xml, queryCode))
+            return new AutostartReport
+            {
+                Manager = "windows-task",
+                Unreadable = true,
+                Faults =
+                {
+                    $"There is an entry called '{role.TaskName}' and this account cannot read it, so " +
+                    "whether it is armed cannot be said from here. That is what a task created from an " +
+                    "elevated console looks like to an ordinary one. Run this from an administrator " +
+                    "prompt to see it, or look in Task Scheduler."
+                }
+            };
 
         if (xml is null || !xml.Contains("<Task", StringComparison.Ordinal))
             return new AutostartReport { Manager = "windows-task", Installed = false };
@@ -363,7 +500,7 @@ public static class Autostart
                 Installed = true,
                 Faults =
                 {
-                    $"There is a task called '{TaskName}' and its definition could not be read " +
+                    $"There is a task called '{role.TaskName}' and its definition could not be read " +
                     $"({ex.Message}). Look at it in Task Scheduler."
                 }
             };
@@ -385,6 +522,20 @@ public static class Autostart
     /// as itself - a deleted account is a real state and one worth seeing rather than hiding
     /// behind a failed lookup.</para>
     /// </summary>
+    /// <summary>
+    /// Whether a <c>schtasks</c> run failed because this account may not look, as opposed to
+    /// because there is nothing there.
+    ///
+    /// <para>Separated out so it can be pinned: the two failures look alike and are a world apart
+    /// in meaning. A missing task says <i>The system cannot find the file specified</i>; one this
+    /// token may not read says <i>Access is denied</i> - and reading the second as the first is
+    /// how a boot entry that was armed and running got reported as absent.</para>
+    ///
+    /// <para>A zero exit code is never a denial, whatever the text happens to contain.</para>
+    /// </summary>
+    public static bool Denied(string? output, int code) =>
+        code != 0 && (output ?? "").Contains("Access is denied", StringComparison.OrdinalIgnoreCase);
+
     private static string? Describe(string? user) => user switch
     {
         null or "" => null,
@@ -428,12 +579,12 @@ public static class Autostart
         }
     }
 
-    private static AutostartReport SystemdReport()
+    private static AutostartReport SystemdReport(Role role)
     {
         // is-enabled exits non-zero for "disabled" and for "not found" alike, so the text decides
         // rather than the exit code - the same reading HostFirewall makes of firewall-cmd.
-        var state = Run("systemctl", $"is-enabled {UnitName}")?.Trim();
-        var active = Run("systemctl", $"is-active {UnitName}")?.Trim();
+        var state = Run("systemctl", $"is-enabled {role.UnitName}")?.Trim();
+        var active = Run("systemctl", $"is-active {role.UnitName}")?.Trim();
 
         var known = state is { Length: > 0 }
                     && !state.Contains("No such file", StringComparison.OrdinalIgnoreCase);
@@ -446,13 +597,13 @@ public static class Autostart
             Installed = known,
             Armed = armed,
             Trigger = armed ? "at start-up" : null,
-            Command = $"{UnitName} - {state ?? "not installed"}, currently {active ?? "unknown"}"
+            Command = $"{role.UnitName} - {state ?? "not installed"}, currently {active ?? "unknown"}"
         };
 
         if (known && !armed)
             report.Faults.Add(
                 $"The unit is installed and says '{state}', so it will not start after a reboot:\n" +
-                $"      sudo systemctl enable --now {UnitName}");
+                $"      sudo systemctl enable --now {role.UnitName}");
 
         return report;
     }
@@ -466,10 +617,12 @@ public static class Autostart
     /// is the install guide's own three commands, so there is one account of how a unit gets
     /// loaded and it is the one that has been reviewed.</para>
     /// </summary>
-    public static (bool Installed, string Message) Install(bool atLogon) =>
-        OperatingSystem.IsWindows() ? InstallWindows(atLogon) : (false, SystemdInstructions());
+    public static (bool Installed, string Message) Install(bool atLogon, Role? role = null) =>
+        OperatingSystem.IsWindows()
+            ? InstallWindows(atLogon, role ?? Role.Recorder)
+            : (false, SystemdInstructions(role ?? Role.Recorder));
 
-    private static string SystemdInstructions() =>
+    private static string SystemdInstructions(Role role) =>
         $"""
         Installing a unit needs root and a file copied into /etc/systemd/system, and neither is
         something CamWatch should do behind somebody's back. It has also never been exercised:
@@ -480,18 +633,18 @@ public static class Autostart
         The units are written and reviewed. deploy/systemd/README.md is the install, and the part
         that arms the recorder is three commands:
 
-            sudo cp deploy/systemd/{UnitName} /etc/systemd/system/
+            sudo cp deploy/systemd/{role.UnitName} /etc/systemd/system/
             sudo systemctl daemon-reload
-            sudo systemctl enable --now {UnitName}
+            sudo systemctl enable --now {role.UnitName}
 
         Then run 'autostart' again, which reads what systemd thinks rather than what the copy was
         meant to do.
         """;
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static (bool, string) InstallWindows(bool atLogon)
+    private static (bool, string) InstallWindows(bool atLogon, Role role)
     {
-        if (RecorderControl.ExecutablePath() is not { } exe)
+        if (role.Path() is not { } exe)
             return (false,
                 """
                 The recorder executable is not beside this one, so there is nothing to point an entry at.
@@ -509,33 +662,52 @@ public static class Autostart
         {
             // UTF-16, which is what schtasks writes itself and what it expects back. A UTF-8 file
             // is refused with a parse error that names a line number rather than an encoding.
-            File.WriteAllText(temp, TaskXml(exe, account, atLogon), new UnicodeEncoding(false, true));
+            File.WriteAllText(temp, TaskXml(role, exe, account, atLogon), new UnicodeEncoding(false, true));
 
-            var output = Run("schtasks", $"/create /tn \"{TaskName}\" /xml \"{temp}\" /f", out var code);
+            var output = Run("schtasks", $"/create /tn \"{role.TaskName}\" /xml \"{temp}\" /f", out var code);
 
             if (code != 0)
             {
                 var said = (output ?? "").Trim();
 
+                // What it said, always - including under the access-denied heading. The first
+                // version swallowed it there and asserted the cause instead, and the assertion
+                // was wrong: a log-on entry needs no elevation, so "you need an administrator
+                // prompt" sent somebody to fetch one for a failure that had nothing to do with
+                // privilege. A message that explains an error it has not read is a message that
+                // will eventually explain the wrong error.
                 if (said.Contains("Access is denied", StringComparison.OrdinalIgnoreCase))
                     return (false,
-                        """
-                        Access denied. An entry that runs at start-up runs as SYSTEM, and creating one needs
-                        an elevated console.
+                        $"Task Scheduler refused it:\n\n    {said}\n\n" +
+                        (atLogon
+                            ? "  A log-on entry does not normally need elevation, so this is worth reading\n" +
+                              "  rather than assuming: something other than privilege is in the way."
+                            : "  An entry that runs at start-up runs as SYSTEM, and creating one usually\n" +
+                              "  needs an elevated console. Run this again from an administrator prompt,\n" +
+                              "  or install one that runs at log on instead:\n\n" +
+                              "      autostart --install --at-logon"));
 
-                          Run this again from an administrator prompt - or install one that runs when this
-                          account logs on, which does not need elevation:
-
-                              autostart --install --at-logon
-                        """);
-
-                return (false, $"Task Scheduler refused it:\n\n  {said}");
+                return (false, $"Task Scheduler refused it:\n\n    {said}");
             }
 
             // Read back rather than trust the exit code - the rule this project applies to every
             // setting it writes to a camera, and Task Scheduler is no more honest than an encoder:
             // it will accept a principal and substitute another.
-            var back = WindowsReport();
+            var back = WindowsReport(role);
+
+            // Created, and this account cannot read it back - which is the ordinary outcome of
+            // installing a SYSTEM entry from an elevated console. Saying so is better than either
+            // of the lies available: "it does not read back as autostart" (it does, to somebody
+            // who can read it) or a confident success nothing checked.
+            if (back.Unreadable)
+                return (true,
+                    $"""
+                    Installed. {role.What}, {(atLogon ? "when that account logs on" : "at start-up")}.
+
+                    Task Scheduler will not let this account read the entry back, which is normal for
+                    one created from an elevated console - so this is the exit code's word rather
+                    than a readback. Check it in Task Scheduler, or run 'autostart' elevated.
+                    """);
 
             if (!back.Armed)
                 return (false,
@@ -544,11 +716,11 @@ public static class Autostart
 
             return (true,
                 $"""
-                Installed. The recorder starts {back.Trigger}, as {back.RunsAs}.
+                Installed. {char.ToUpperInvariant(role.What[0]) + role.What[1..]} - starting {back.Trigger}, as {back.RunsAs}.
                 It will use {ConfigTheEntryWouldUse()}.
 
-                Nothing has been started by this - it takes effect at the next restart. Start one
-                now from the light in the menu bar, or from the machine page.
+                Nothing has been started by this - it takes effect at the next restart. Start it now
+                from the light in the menu bar, or from the machine page.
                 """);
         }
         catch (Exception ex)
@@ -590,7 +762,7 @@ public static class Autostart
     /// means fourteen failures in the log of every boot, and a log with routine failures in it is
     /// a log nobody reads.</para>
     /// </summary>
-    private static string TaskXml(string exe, string account, bool atLogon)
+    private static string TaskXml(Role role, string exe, string account, bool atLogon)
     {
         var dir = Path.GetDirectoryName(exe)!;
 
@@ -618,8 +790,8 @@ public static class Autostart
         <?xml version="1.0" encoding="UTF-16"?>
         <Task version="1.2" xmlns="{TaskNs}">
           <RegistrationInfo>
-            <Description>Watches every configured camera for motion and writes the clips. Created by CamWatch's own 'autostart' command.</Description>
-            <URI>\{TaskName}</URI>
+            <Description>CamWatch: {role.What}. Created by CamWatch's own 'autostart' command.</Description>
+            <URI>\{role.TaskName}</URI>
           </RegistrationInfo>
           <Triggers>
         {trigger}
@@ -656,7 +828,7 @@ public static class Autostart
           <Actions Context="Author">
             <Exec>
               <Command>{Esc(exe)}</Command>
-              <Arguments>run</Arguments>
+              <Arguments>{Esc(role.Arguments)}</Arguments>
               <WorkingDirectory>{Esc(dir)}</WorkingDirectory>
             </Exec>
           </Actions>
@@ -669,23 +841,30 @@ public static class Autostart
 
     // ------------------------------------------------------------------ removing
 
-    public static (bool Removed, string Message) Remove()
+    public static (bool Removed, string Message) Remove(Role? roleOrNull = null)
     {
+        var role = roleOrNull ?? Role.Recorder;
+
         if (!OperatingSystem.IsWindows())
             return (false,
                 $"""
                 Off Windows this is systemd's to do, and it needs root:
 
-                    sudo systemctl disable --now {UnitName}
+                    sudo systemctl disable --now {role.UnitName}
 
                   The disable is what stops it coming back after a reboot. The --now also stops the
                   one that is running, which closes any open clip before it goes.
                 """);
 
-        if (!WindowsReport().Installed)
-            return (false, $"There is no '{TaskName}' entry to remove.");
+        var seen = WindowsReport(role);
 
-        var output = Run("schtasks", $"/delete /tn \"{TaskName}\" /f", out var code);
+        // Unreadable is not absent, so it is not a reason to refuse - the delete may well work
+        // where the query did not, and refusing here would leave somebody unable to remove an
+        // entry this tool had just installed.
+        if (!seen.Installed && !seen.Unreadable)
+            return (false, $"There is no '{role.TaskName}' entry to remove.");
+
+        var output = Run("schtasks", $"/delete /tn \"{role.TaskName}\" /f", out var code);
 
         if (code != 0)
             return (false,

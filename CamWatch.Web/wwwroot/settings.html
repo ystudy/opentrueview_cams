@@ -495,8 +495,10 @@ The numbers come from the recorder itself rather than from a copy kept by this p
     -->
     <section>
       <div class="sec-head">
-        <p class="eyebrow">The recorder</p>
-        <h2 data-info-title="How the recorder starts" data-info="The recorder is a process. Unless something on this host starts it, a power cut at four in the morning stops the property being recorded and nothing says so until somebody looks.
+        <p class="eyebrow">Starting up</p>
+        <h2 data-info-title="How CamWatch starts" data-info="These are processes. Unless something on this host starts them, a power cut at four in the morning stops the property being recorded and nothing says so until somebody looks.
+
+They are arranged separately on purpose. The recorder is what makes the property recorded when nobody is there; the web app is for a person, and a person can start it. A site that wants the recording guarantee should not have to accept an HTTP server starting with it.
 
 There are two ways to arrange it and they differ in the account it ends up running as, which on this site decides whether it records anything at all.
 
@@ -504,25 +506,15 @@ When you log on: it runs as your own account, so every camera password opens nor
 
 As a service: it runs at start-up as SYSTEM, with nobody logged in. That is the one that survives a power cut. But SYSTEM cannot open a camera password saved for one account, so every camera whose password is not saved for the whole machine would be silently skipped - which is why this refuses rather than installing something that would record nothing.
 
-Worth knowing: &quot;as a service&quot; is a scheduled task with a start-up trigger, not an entry in services.msc. Looking for it there will not find it.">How the recorder starts</h2>
+Worth knowing: &quot;as a service&quot; is a scheduled task with a start-up trigger, not an entry in services.msc. Looking for it there will not find it.">How CamWatch starts</h2>
         <p class="hint">
-          Whether it comes back by itself after this machine restarts. Starting it is all this
-          does &mdash; it does not watch it; that is the light in the menu bar, which turns amber
-          for a recorder that died rather than stopped.
+          Whether each of them comes back by itself after this machine restarts. Starting is all
+          this does &mdash; it does not watch anything; that is the light in the menu bar, which
+          turns amber for a recorder that died rather than stopped.
         </p>
       </div>
 
-      <div class="panel">
-        <div class="msgs" id="autostate"></div>
-        <div class="msgs" id="autodetail" style="margin-top:.45rem"></div>
-
-        <div class="row" style="margin-top:.7rem">
-          <button class="ghost" type="button" id="autologon" hidden>When I log on</button>
-          <button class="ghost" type="button" id="autoboot" hidden>As a service, at boot</button>
-          <button class="ghost" type="button" id="autooff" hidden>Not at all</button>
-          <span class="hint" id="automsg"></span>
-        </div>
-      </div>
+      <div class="panel" id="autopanel"></div>
     </section>
 
     <section>
@@ -2013,98 +2005,134 @@ $('#logdays').addEventListener('change', loadLog);
 $('#logreload').addEventListener('click', loadLog);
 $('#logfilter').addEventListener('input', renderLog);
 
-// ------------------------------------------------------------------ how the recorder starts
+// ------------------------------------------------------------------ how CamWatch starts
 //
-// Three buttons rather than a toggle, because there are three states and the middle one is not a
-// degree of the others: "when I log on" and "as a service" differ in which account the recorder
-// runs as, and on this fleet that decides whether it records anything. Neither is recommended
-// here - what the panel does is put the cost of each on screen before anybody presses one.
+// Two entries, rendered from one description. Three buttons each rather than a toggle, because
+// there are three states and the middle one is not a degree of the others: "when I log on" and
+// "as a service" differ in which account the process runs as, and that decides whether it can
+// read what it needs - camera passwords for the recorder, the account store for the web app.
+// Neither is recommended here; what the panel does is put the cost of each on screen first.
+
+const AUTO_TITLES = {
+  recorder: 'The recorder',
+  web: 'The web app'
+};
 
 async function loadAutostart() {
   let a;
   try {
     a = await (await fetch('/api/autostart')).json();
   } catch {
-    $('#autostate').textContent = 'Could not reach the CamWatch service.';
+    $('#autopanel').innerHTML = msg('err', '<span>Could not reach the CamWatch service.</span>');
     return;
   }
 
-  const bound = a.accountBound ?? [];
   const windows = a.manager === 'windows-task';
+  const bound = a.accountBound ?? [];
+  const unreadable = a.webSecretsUnreadable ?? [];
 
-  $('#autostate').innerHTML = a.armed
-    ? msg('ok', `<span><b>Yes</b> — the recorder starts ${esc(a.trigger ?? 'by itself')}.` +
-                (a.runsAs ? ` It runs as ${esc(a.runsAs)}, from <code>${esc(a.command ?? '')}</code>.` : '') +
-                '</span>')
-    : a.installed
-      ? msg('warn', '<span><b>No.</b> There is an entry and it will not run.</span>')
-      : msg('warn', '<span><b>No.</b> Nothing brings the recorder back — after a power cut it ' +
-                    'stays stopped until somebody starts it.</span>');
+  $('#autopanel').innerHTML = (a.entries ?? []).map(e => {
+    const atLogon = e.armed && (e.trigger ?? '').includes('logs on');
+    const atBoot = e.armed && !atLogon;
 
-  const rows = [];
+    const state = e.armed
+      ? msg('ok', `<span><b>Yes</b> — starts ${esc(e.trigger ?? 'by itself')}` +
+                  (e.runsAs ? `, as ${esc(e.runsAs)}` : '') + '.</span>')
+      : e.unreadable
+        ? msg('warn', '<span><b>Cannot tell.</b> There is an entry and this service cannot read ' +
+                      'it, which is what one created from an elevated console looks like.</span>')
+        : e.installed
+          ? msg('warn', '<span><b>No.</b> There is an entry and it will not run.</span>')
+          : msg('warn', '<span><b>No.</b> Nothing starts it after a restart.</span>');
 
-  // Said before anything is pressed rather than only in the refusal afterwards. A message that
-  // appears only once somebody has tried reads as the page being awkward about it.
-  if (windows && bound.length)
-    rows.push(msg('warn', `<span><b>As a service</b> would run as SYSTEM, and
-      <b>${bound.length} camera(s)</b> here hold a password that only opens for
-      ${esc(a.thisAccount)} — the account that saved it. Those cameras would be skipped and the
-      recorder would exit, leaving the light exactly as grey as a recorder nobody started. Tick
-      <b>service account</b> when re-entering each of those passwords above to change that.</span>`));
+    const rows = [];
 
-  if (a.manager === 'systemd')
-    rows.push(msg('warn', `<span>This host is run by systemd, and loading a unit needs root — so it
-      is done at a shell rather than from here. <code>deploy/systemd/README.md</code> is the
-      install; this panel reads back what systemd thinks afterwards.</span>`));
+    // Said before anything is pressed rather than only in the refusal afterwards. A message that
+    // appears only once somebody has tried reads as the page being awkward about it.
+    if (windows && !atBoot && e.role === 'recorder' && bound.length)
+      rows.push(msg('warn', `<span><b>As a service</b> would run as SYSTEM, and
+        <b>${bound.length} camera(s)</b> hold a password that only opens for
+        ${esc(a.thisAccount)}. Those cameras would be skipped and the recorder would exit. Tick
+        <b>service account</b> when re-entering each of those passwords above to change that.</span>`));
 
-  for (const note of a.notes ?? []) rows.push(msg('warn', `<span>${esc(note)}</span>`));
-  for (const fault of a.faults ?? []) rows.push(msg('err', `<span>${esc(fault)}</span>`));
+    if (windows && !atBoot && e.role === 'web' && unreadable.length)
+      rows.push(msg('warn', `<span><b>As a service</b> would run as SYSTEM, which cannot read
+        ${unreadable.map(esc).join(' or ')}. It would start, find no accounts it could read, and
+        offer to create a first administrator on a site that already has one.
+        <button class="ghost" type="button" data-grant style="margin-left:.4rem">Let SYSTEM
+        read them</button></span>`));
 
-  $('#autodetail').innerHTML = rows.join('');
+    for (const note of e.notes ?? []) rows.push(msg('warn', `<span>${esc(note)}</span>`));
+    for (const fault of e.faults ?? []) rows.push(msg('err', `<span>${esc(fault)}</span>`));
 
-  // The button for the arrangement already in force is hidden rather than disabled: it is not a
-  // control that would fail, it is one there is no reason to press.
-  const atLogon = a.armed && (a.trigger ?? '').includes('logs on');
-  const atBoot  = a.armed && !atLogon;
-
-  $('#autologon').hidden = !windows || atLogon;
-  $('#autoboot').hidden  = !windows || atBoot;
-  $('#autooff').hidden   = !windows || !a.installed;
+    return `
+      <div data-auto="${esc(e.role)}" style="padding:.2rem 0 .9rem">
+        <p class="eyebrow" style="margin-bottom:.35rem">${esc(AUTO_TITLES[e.role] ?? e.role)}</p>
+        <div class="msgs">${state}</div>
+        <div class="msgs" style="margin-top:.45rem">${rows.join('')}</div>
+        <div class="row" style="margin-top:.6rem">
+          <button class="ghost" type="button" data-act="logon" ${!windows || atLogon || e.unreadable ? 'hidden' : ''}>When I log on</button>
+          <button class="ghost" type="button" data-act="boot" ${!windows || atBoot || e.unreadable ? 'hidden' : ''}>As a service, at boot</button>
+          <button class="ghost" type="button" data-act="off" ${!windows || !(e.installed || e.unreadable) ? 'hidden' : ''}>Not at all</button>
+          <span class="hint" data-automsg></span>
+        </div>
+      </div>`;
+  }).join('<hr style="border:0;border-top:1px solid var(--line-soft);margin:.2rem 0 .9rem">');
 }
 
-async function autostartAction(method, body, button) {
+async function autostartAction(role, act, button) {
+  const box = button.closest('[data-auto]');
+  const note = box.querySelector('[data-automsg]');
+
   button.disabled = true;
-  $('#automsg').textContent = 'working…';
+  note.textContent = 'working…';
+
+  const request = act === 'off'
+    ? { url: `/api/autostart?role=${encodeURIComponent(role)}`, init: { method: 'DELETE' } }
+    : act === 'grant'
+      ? { url: '/api/autostart/grant-system', init: { method: 'POST' } }
+      : {
+          url: '/api/autostart',
+          init: {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ atLogon: act === 'logon', role })
+          }
+        };
 
   try {
-    const res = await fetch('/api/autostart', {
-      method,
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
-      body: body ? JSON.stringify(body) : undefined
-    });
+    const res = await fetch(request.url, request.init);
     const data = await res.json().catch(() => ({}));
 
     // On success the first line is a whole sentence. On a refusal it is not - the refusals are
     // paragraphs, and half a sentence in a status line reads as the page having broken. So the
     // status line says only that it did not happen and the reason goes below it in full.
-    $('#automsg').textContent = res.ok
+    note.textContent = res.ok
       ? (data.message ?? 'done').split('\n')[0]
       : 'Not changed — see below.';
 
     if (res.ok) setTimeout(loadAutostart, 800);
     else if (data.errors)
-      $('#autodetail').innerHTML = data.errors
+      box.querySelectorAll('.msgs')[1].innerHTML = data.errors
         .map(e => msg('err', `<span style="white-space:pre-wrap">${esc(e)}</span>`)).join('');
   } catch {
-    $('#automsg').textContent = 'That did not work.';
+    note.textContent = 'That did not work.';
   } finally {
     button.disabled = false;
   }
 }
 
-$('#autologon').addEventListener('click', e => autostartAction('POST', { atLogon: true }, e.target));
-$('#autoboot').addEventListener('click', e => autostartAction('POST', { atLogon: false }, e.target));
-$('#autooff').addEventListener('click', e => autostartAction('DELETE', null, e.target));
+// Delegated, because the panel redraws itself and listeners bound to the old buttons would go
+// with it - the same reason the camera cards do it this way.
+$('#autopanel').addEventListener('click', e => {
+  const button = e.target.closest('button');
+  if (!button) return;
+
+  const role = button.closest('[data-auto]')?.dataset.auto;
+  if (!role) return;
+
+  autostartAction(role, button.hasAttribute('data-grant') ? 'grant' : button.dataset.act, button);
+});
 
 loadAutostart();
 

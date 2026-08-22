@@ -4357,6 +4357,51 @@ public static class SelfTest
         Check("and an entry with no executable falls back to the installed path",
             Autostart.ConfigFor(null) == CamWatchConfig.InstalledPath);
 
+        // The web app's version of the account question. It reads no camera passwords, so the
+        // check above says nothing about it - what it reads is the account store and the
+        // certificate's private key, and until 2026-08-22 those were hardened to owner plus
+        // Administrators, which SYSTEM is not a member of.
+        Check("a start-up entry for the web app is refused when SYSTEM cannot read its secrets",
+            Autostart.Blockers([], atLogon: false, live, live,
+                atAConsole: true, Autostart.Role.Web, ["users.json"]).Count == 1);
+
+        Check("and it names the files rather than counting them",
+            Autostart.Blockers([], atLogon: false, live, live,
+                atAConsole: true, Autostart.Role.Web, ["users.json"])[0].Contains("users.json"));
+
+        Check("at log on it is not a problem, because it runs as the account that owns them",
+            Autostart.Blockers([], atLogon: false, live, live,
+                atAConsole: true, Autostart.Role.Web, []).Count == 0
+            && Autostart.Blockers([], atLogon: true, live, live,
+                atAConsole: true, Autostart.Role.Web, ["users.json"]).Count == 0);
+
+        // The two checks are per role and must not leak into each other: a fleet with
+        // account-bound camera passwords says nothing about whether the web app can start, and
+        // unreadable secrets say nothing about the recorder.
+        Check("the camera-password check does not fire for the web app",
+            Autostart.Blockers(fleet, atLogon: false, live, live,
+                atAConsole: true, Autostart.Role.Web, []).Count == 0);
+
+        Check("and the secrets check does not fire for the recorder",
+            Autostart.Blockers([], atLogon: false, live, live,
+                atAConsole: true, Autostart.Role.Recorder, ["users.json"]).Count == 0);
+
+        Check("the two entries are different tasks, so one does not overwrite the other",
+            Autostart.Role.Recorder.TaskName != Autostart.Role.Web.TaskName
+            && Autostart.Role.Recorder.Exe != Autostart.Role.Web.Exe);
+
+        // Denied is not absent. Reading the one as the other reported a boot entry that was armed
+        // and running as "nothing brings the recorder back", which is the worst direction for
+        // this particular answer to be wrong in.
+        Check("a task this account may not read is not reported as a task that is not there",
+            Autostart.Denied("ERROR: Access is denied.", 1));
+
+        Check("and a task that is genuinely absent is not read as a denial",
+            !Autostart.Denied("ERROR: The system cannot find the file specified.", 1));
+
+        Check("a successful run is never a denial, whatever it printed",
+            !Autostart.Denied("Access is denied", 0));
+
         Check("a build output directory is recognised as one",
             Autostart.LooksLikeBuildOutput(@"C:\src\CamWatch\CamWatch.Probe\bin\Debug\net10.0\CamWatch.Probe.exe")
             && Autostart.LooksLikeBuildOutput("/home/x/CamWatch.Probe/bin/Release/net10.0/CamWatch.Probe"));

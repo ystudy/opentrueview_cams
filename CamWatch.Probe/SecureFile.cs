@@ -89,6 +89,59 @@ public static class SecureFile
         }
     }
 
+    /// <summary>
+    /// Whether a service running as SYSTEM could read this file. Null when the question cannot be
+    /// answered here - off Windows, or where the ACL will not parse.
+    ///
+    /// <para>Asked before an entry that runs as SYSTEM is installed, because the failure it
+    /// prevents is a quiet one: a web app that starts, binds its port, cannot read
+    /// <c>users.json</c>, and therefore believes the site has no accounts - so it offers to create
+    /// a first administrator on a site that already has one. Nothing about that looks broken.</para>
+    ///
+    /// <para>Inheritance counts as yes. A file still inheriting from <c>ProgramData</c> is one
+    /// SYSTEM can read through that inheritance, and answering "no" there would refuse an install
+    /// that would have worked.</para>
+    /// </summary>
+    public static bool? ReadableBySystem(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+
+            return OperatingSystem.IsWindows() ? SystemCanRead(path) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The Windows half, in its own method rather than behind an inline guard.
+    ///
+    /// <para>The analyser cannot follow an <c>OperatingSystem.IsWindows()</c> check into a LINQ
+    /// lambda, so the obvious shape produces five CA1416 warnings - and this project's standing
+    /// bar is that a build has none, because a build with warnings is a build where the next
+    /// warning goes unread.</para>
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private static bool SystemCanRead(string path)
+    {
+        var security = new FileInfo(path).GetAccessControl();
+
+        // Still inheriting from ProgramData means SYSTEM has it through that inheritance, and
+        // answering "no" here would refuse an install that would have worked.
+        if (!security.AreAccessRulesProtected) return true;
+
+        var system = new SecurityIdentifier("S-1-5-18");
+
+        return security.GetAccessRules(true, true, typeof(SecurityIdentifier))
+            .Cast<FileSystemAccessRule>()
+            .Any(r => r.AccessControlType == AccessControlType.Allow
+                      && r.IdentityReference.Equals(system)
+                      && (r.FileSystemRights & FileSystemRights.Read) != 0);
+    }
+
     [SupportedOSPlatform("windows")]
     private static void HardenWindows(string path)
     {
@@ -99,7 +152,21 @@ public static class SecureFile
         foreach (var identity in new[]
                  {
                      WindowsIdentity.GetCurrent().User?.Value,
-                     "S-1-5-32-544" // BUILTIN\Administrators
+                     "S-1-5-32-544", // BUILTIN\Administrators
+
+                     // SYSTEM, added 2026-08-22 when the web app was given a start-up entry. It
+                     // runs as SYSTEM there, and SYSTEM is not a member of Administrators - so
+                     // without this the app comes up unable to read its own account store and
+                     // offers to create a first administrator on a site that already has one.
+                     //
+                     // It is not a weakening. SYSTEM holds SeBackupPrivilege and SeTakeOwnership
+                     // on this machine, so it could always read these files; the ACL was never
+                     // excluding it, only making it take an extra step. What this ACL keeps out
+                     // is other ordinary accounts, and that is unchanged.
+                     //
+                     // ReadableByOthers has always counted three rules as normal for exactly this
+                     // set. It was the writer that only ever granted two.
+                     "S-1-5-18"
                  })
         {
             if (identity is null) continue;
