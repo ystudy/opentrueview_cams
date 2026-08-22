@@ -12,8 +12,8 @@ Two deliverables:
 
 ## Where things stand — read this first
 
-Last updated **2026-08-21**. Everything below this section is the accumulated detail; this is the
-state of play.
+Last updated **2026-08-21**, after the session below titled "five questions". Everything below
+this section is the accumulated detail; this is the state of play.
 
 ### The recording model changed on 2026-08-21, and everything below predates it
 
@@ -69,6 +69,10 @@ The first two look identical on disk and could not be more different.
   changed - both values were `off` - but a future site-wide change to the safety net now reaches
   all fourteen instead of four. `motionMode pixel`, the two detection zones, `cam-32`'s pre-roll
   and every `recordAudio false` were left exactly as they were. See "Somewhere to get back to".
+  **And it is in force rather than merely saved**: the site restarted the recorder itself at
+  20:48, twelve minutes after the edit, so the running process has read it. **The recorder is
+  pid 4680 as of the end of that session**, started from the site's own interface rather than
+  from a terminal, which means it survives the window it was started from.
 - **Two detection zones are live, applied 2026-08-21 at the site's instruction** and backed up
   first as `camwatch.json.backup-20260821-151356`. `cam-25` ignores the palm in its bottom-right
   corner (14% of the frame); `cam-20` ignores the band across the top that is the public road
@@ -76,9 +80,12 @@ The first two look identical on disk and could not be more different.
   zones". **They have been in force since the recorder restarted at 16:06**, so the evening's
   footage is the first recorded with them and is what next-step 3 should be measured against.
 - **The recorder is RUNNING**, armed on all fourteen cameras, and it has been on and off through
-  the evening. **It was last started from a terminal, which means it dies with that terminal** -
-  a recorder started from the green light or `/machine.html` is spawned detached and survives.
-  Worth restarting it from the light if it is not running when you arrive.
+  the evening. **It is pid 4680, started 20:48 from the site's own interface** rather than from a
+  terminal - which matters, because one started from a terminal dies with that terminal while one
+  spawned from the green light or `/machine.html` is detached and survives. The earlier warning
+  here about a terminal-started recorder no longer applies to this one. It still does not survive
+  a **reboot**, which is next-step 8 and the last thing between this and a system that records the
+  property without somebody remembering to start it.
 - **The site has an administrator now**, created 2026-08-21 at 16:02 through the first-run form.
   This file said for weeks that no accounts existed and that the first one was the site's to
   choose; it was chosen. `users` lists it.
@@ -104,12 +111,59 @@ The first two look identical on disk and could not be more different.
   same rule as the two sessions before it, and worth keeping: that archive is real footage of a
   real property.
 
-**Twenty-eight commits this session. The backlog is empty of code.** Audio was the last item on
+**Twenty-eight commits that session. The backlog is empty of code.** Audio was the last item on
 it; **detection zones came after it, from a question rather than the list**, and they are the
 first thing here that acts on *where* something changed rather than how much. The last four
 commits are chrome rather than recorder - the site started using the pages in earnest and said
 what was wrong with them. What remains below is a decision the site owns, a job for somebody at
 the property, one long measurement, and the ONNX tier.
+
+### The session after that: five questions, and every one of them found something
+
+**Six commits, all of them from the site asking about the running system rather than from the
+backlog.** Nothing here was a feature somebody planned. Read it as evidence for a habit: the
+questions a person asks after *looking* at a page find faults that reading the code does not.
+
+| The question | What it found |
+|---|---|
+| "why are there two *What has been done to this site* cards?" | the log dialog **was never hidden** - `#logdlg` set `display` on the element itself, which beats the browser's `dialog:not([open])`, so the whole card sat at the foot of the page |
+| "if this is installed on a different computer does the CPU text change?" | the numbers always did; **two sentences beside them did not**, one quoting this host's affinity mask as a hex literal |
+| the same sweep, widened | this property's **camera counts, subnet and Blue Iris** written into pages that ship - all of it a confident falsehood on the next install |
+| the same sweep again, counting bytes | **nine characters of the perl encoding bug still live on the wall page**, two days after this file recorded the repair as finished |
+| "should settings like this have a return back to default?" | **the built-in settings were written down four times and two of them disagreed** |
+| "does the Record button change colour?" | `machine.html` uses `class="save"` and `class="ghost"` and **defines neither** - three buttons had been rendering as raw browser defaults |
+
+**The defaults one is the one to read.** A new config was seeded with a 30 second post-roll while
+the fallback for an absent field said 10 - the same setting with two answers, differing by 20
+seconds of 4K on the end of every clip, on the lever the soak measured at about a seventh of the
+clip tier. Neither copy was wrong *where it was read*, which is why nothing caught it for months
+and why reading the code would not have either. It surfaced only because a "back to defaults"
+button is a question with exactly one answer. `RecordingDefaults` is now the only place those
+numbers exist, and **the self-test asks both tables at once** - re-introducing the drift on
+purpose makes it fail. The rule worth carrying: *a default written down twice is a default that
+will eventually disagree with itself, invisibly, because each copy is right where it is read.*
+
+**What was built from it:** `config reset <camera|defaults|storage>` and three buttons - *Back to
+built-in* on the site defaults and the retention policy, *Back to site defaults (N overrides)* on
+every camera card. They fill the form and leave Save to write it, so the cost is on screen first;
+a camera's reset **empties** its overrides rather than typing the site's numbers in, because those
+are different futures; and retention says what it would delete in days of footage, since lowering
+a clock is not a policy that starts today - the next sweep deletes what is already older. Four
+things deliberately have no reset at all, each for a different reason: audio, detection zones,
+trigger topics and the footage root. See "Somewhere to get back to".
+
+**And it changed the live config, once.** The tri-state select built for it revealed that **ten of
+fourteen cameras had the substream setting *pinned*** by a tick-box that could not say "inherit" -
+identical in effect to the site default, and a silent block on ever changing it fleet-wide. Cleared
+at the site's instruction with ten targeted `config set <cam> continuous -`, **not** `config reset`,
+which would have taken `motionMode pixel` off the five cameras that depend on it. Ten removed lines
+in the diff and nothing added; `config list` byte-identical either side; the recorder left running,
+because the effective value did not move and restarting an NVR for a no-op is the more expensive
+mistake.
+
+**Nothing else on the live installation was touched**, and no footage was written into `V:` by any
+of it - every page was driven against a scratch config with a throwaway administrator, the same
+rule as the three sessions before.
 
 ### And the second half of the day was the site using it
 
@@ -295,6 +349,7 @@ correctly on screen.
 | **Legal hold** | **`hold <clip>` - retention will not delete it, by age or under space pressure** |
 | **Export** | **`export` and an Export button: one MP4 with its provenance written into it, and it refuses to close a gap up quietly** |
 | Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls, trigger topics - and the **measured** GB/day beside the predicted one |
+| **Getting back to the defaults** | **`config reset` and a button on each panel - one table of built-in settings, and retention says what putting it back would delete** |
 | **Soaked** | **12 hours, whole fleet, 2026-08-19/20: clean shutdown, nothing leaked, 1,523 clips and 2,004 segments, 88.6 GB** |
 | **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass** |
 | **Who can sign in** | **viewer / operator / admin — cookie authentication, no new dependency, `users` on the CLI and an accounts panel on the settings page** |
@@ -328,19 +383,23 @@ would drift, and the one in the UI would be the one people believed.
   oldest is one day old against a 30-day policy.
 - **`cam-25` is 24.6% of that**, on half the clips of the cameras below it — see next-step 2. It
   is the largest single lever on this site's storage and it is our own detector, not the camera's.
-- **Still true on 2026-08-21, and now it is the thing standing between the site and its own
-  interface**: the pages were driven all day through a scratch config with a scratch account
-  store, and the config moved to the real installation without the accounts. So the live web app
-  offers the first-run form and nothing else. One command or one form fixes it, and it is the
-  site's decision rather than one to make on its behalf.
-- **No accounts exist yet**, so `C:\ProgramData\CamWatch\users.json` does not exist and the web
-  app runs open on loopback — which is the deliberate first-run state. It will refuse to start
-  anywhere but loopback until somebody runs `users add <name> admin`. Nothing was created here on
-  purpose: the first administrator's name and password are the site's to choose.
+- ~~**No accounts exist yet.**~~ **One does, created by the site 2026-08-21 at 16:02** through the
+  first-run form: `admin`, an administrator, in `C:\ProgramData\CamWatch\users.json`. The two
+  bullets that stood here for weeks - that the account store did not exist, and that this was the
+  one thing standing between the site and its own interface - are both closed. The web app will
+  now start off loopback if somebody asks it to.
+- **That account has been in real use all day, and `users` says it has never been used.** The
+  event log is the truth: `admin` started and stopped the recorder six times between 16:06 and
+  20:48. `users` prints *never used* because **`LastSignIn` is only written by the sign-in path**,
+  and the first-run setup form signs its new administrator in directly - so an account created
+  that way and kept alive by a sliding eight-hour cookie never touches the code that records it.
+  A one-line fix in `Sessions.cs`, and worth doing: it is the same shape as everything else in
+  this file, a column that is correct about what it measures ("last used the sign-in form") and
+  wrong about the question anybody reads it for ("has this account ever been used"). **Read the
+  event log, not that column**, until it is fixed.
 - **`C:\ProgramData\CamWatch\web-cert.pfx` exists** — made 2026-08-20 while verifying HTTPS, and
-  the right artefact to have. `cert` prints its fingerprint. **`events.jsonl` holds exactly one
-  entry**, a `web-started` on loopback from that same verification; the log is otherwise empty
-  because nothing has yet been done to this site through an account.
+  the right artefact to have. `cert` prints its fingerprint. **`events.jsonl` holds a handful of
+  entries** — the `web-started` from that verification, and the account creation.
 - **`clocks.jsonl` and `decode.json` were both created 2026-08-21**, and both are measurements of
   this host rather than settings anybody chose. The first holds one reading per camera and grows
   as the health page is used; the second says `software` and is what review decodes with. Neither
@@ -392,9 +451,16 @@ backlog and turned out to be the last gate — is done. What remains on the list
 the site owns, a camera setting the site owns, a job for somebody at the property, one long
 measurement, **a port to Linux the site has now asked for**, one large feature, and a wish-list.
 
+**The list has not moved in two sessions, and that is worth saying plainly rather than leaving a
+fresh session to notice.** Both of the last two sessions were driven entirely by the site looking
+at the running pages, and everything they produced came from a question rather than from this
+list. The list is still right; it is simply not what has been getting done, because what the site
+asks about after using the thing keeps turning out to be worth more. **Only items 3, 5 and 8 are
+code, and item 3 is the one that needs nothing but a night.**
+
 **What is actually next, in the order that makes sense. Items 1, 2 and 6 belong to the site;
-item 3 is a measurement; 4, 5 and 7 are code, and item 4 — Linux — is the one the site has just
-asked for:**
+item 3 is a measurement; and the only code left open is 5 and 8. Items 4, 7 and 9 are done and
+kept struck through so a fresh session does not re-raise them:**
 
 1. **Decide the storage policy, and the drill has now priced it in days.** The site writes
    **180-196 GB/day** - `config check` measured 196.4 over 12.1h of recording on 2026-08-21 - and
@@ -546,9 +612,10 @@ asked for:**
    under "Paths". **This is the last thing between the current state and a system that records
    the property without somebody remembering to start it.**
 
-9. **Create the first administrator**, whenever the site wants the pages. `users add <name> admin`,
-   or the form the web app already offers on loopback. Nothing can be done through the interface
-   until it exists, which is deliberate.
+9. ~~**Create the first administrator.**~~ **Done by the site 2026-08-21 at 16:02**, through the
+   first-run form. `users` on the live config lists one account, `admin`, an administrator, and
+   as of 2026-08-21 it shows **never signed in** - the pages have been driven from the console
+   and from scratch configs since. Worth knowing rather than assuming the account is in use.
 
 **Closed on 2026-08-20, and each has its own section below.** Listed so a fresh session does not
 re-raise them: retention proven to delete (`retention --drill`, which found a dry run that
@@ -3213,6 +3280,12 @@ argv, which is world-readable in the process list.
   **The camera list's order is the display order**, on every surface — `Reorder` and `MoveCamera`
   move entries rather than numbering them, and nothing anywhere may re-sort it. See "Sort the
   cameras on the wall" in the backlog.
+  **`RecordingDefaults` is the only place the built-in settings are written down**, and
+  `StorageOptions` names its three the same way. They were written twice until 2026-08-21 and had
+  drifted apart on post-roll — 30 as the seed for a new config against 10 as the fallback for an
+  absent field — with nothing able to see it, because each copy was right where it was read. The
+  self-test asks both at once now. **Do not add a second copy of any of these numbers**, in this
+  file or in a page; `/api/settings` reports them so the browser has no reason to hold one.
 - `Secret.cs` — camera passwords, encrypted with **DPAPI reached by P/Invoke** rather than
   the `System.Security.Cryptography.ProtectedData` package, to hold the zero-NuGet line. It
   is about forty lines. Three encodings: `dpapi-user` (default), `dpapi-machine` (for a
@@ -3232,7 +3305,10 @@ argv, which is world-readable in the process list.
   important one: it validates the file and then *connects*, comparing the SDP codec against
   what is stored, because Media1 has no legal `H265` value and firmware therefore reports an
   HEVC encoder as H264. It also sizes the fleet's continuous-recording ceiling against actual
-  free space.
+  free space. `reset` is the way back — one key at a time has always been `set <cam> <key> -`,
+  and the whole block is `config reset <camera>`, which **empties** the overrides rather than
+  copying the site's current numbers into them. It keeps the camera's audio setting and its
+  detection zone, because neither is a departure from a site default. Dry run until `--apply`.
 - `EventTopics.cs` — decides whether an ONVIF notification is worth recording. See the
   status-topic finding below; this is not fussiness, it is the difference between a working
   recorder and one that records continuously forever.
