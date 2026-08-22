@@ -70,9 +70,9 @@ The first two look identical on disk and could not be more different.
   all fourteen instead of four. `motionMode pixel`, the two detection zones, `cam-32`'s pre-roll
   and every `recordAudio false` were left exactly as they were. See "Somewhere to get back to".
   **And it is in force rather than merely saved**: the site restarted the recorder itself at
-  20:48, twelve minutes after the edit, so the running process has read it. **The recorder is
-  pid 4680 as of the end of that session**, started from the site's own interface rather than
-  from a terminal, which means it survives the window it was started from.
+  20:48, twelve minutes after the edit, so the running process has read it. *(That recorder was
+  pid 4680; it has been replaced several times since, and as of 2026-08-22 the running one is
+  started by a scheduled task at boot rather than by anybody.)*
   **It has since held under the site's own use, which is the real verification**: naming the
   remaining nine cameras saved nine cards through the settings page, and not one of them re-pinned
   `continuous`. The old tick-box would have pinned every one. Their browser had picked up the new
@@ -93,9 +93,11 @@ The first two look identical on disk and could not be more different.
   `dotnet build` on the solution. **The install is read-only to the account CamWatch runs as**,
   which is the point of it being there; deploying to it needs an elevated console. See "Where it
   is installed".
-- **It comes back after a reboot, with nobody logged in.** As of 2026-08-22 the **boot** entry is
-  installed at the site's instruction: a scheduled task with a start-up trigger, principal
-  `SYSTEM`, running `C:\Program Files\CamWatch\CamWatch.Probe.exe run`. Next-step 8 is closed.
+- **It comes back after a reboot, with nobody logged in - and this host was rebooted on
+  2026-08-22 to prove it.** The **boot** entry is installed at the site's instruction: a scheduled
+  task with a start-up trigger, principal `SYSTEM`, running
+  `C:\Program Files\CamWatch\CamWatch.Probe.exe run`. Next-step 8 is closed, on measurement rather
+  than on argument - see "The reboot".
   **The camera passwords were re-scoped to `dpapi-machine` to make it possible**, which is a real
   widening - they now open for anything running on this host - and it is the trade the site chose
   knowingly. `config passwd all --rescope user --apply` reverses it, and would silently break the
@@ -156,6 +158,34 @@ first thing here that acts on *where* something changed rather than how much. Th
 commits are chrome rather than recorder - the site started using the pages in earnest and said
 what was wrong with them. What remains below is a decision the site owns, a job for somebody at
 the property, one long measurement, and the ONNX tier.
+
+### And the session after that closed item 8 for real: this site now survives a power cut
+
+**Five commits, and the last of them is a reboot rather than a feature.** The recorder and the web
+app both start at boot as SYSTEM, and that was verified by restarting the machine and watching
+them come back 80 seconds before anybody logged in. Read "Coming back after a reboot" for the
+whole arc; the four things a fresh session most needs are:
+
+- **The install is `C:\Program Files\CamWatch`**, not the repository's `bin\Debug`. That move was
+  forced by a build failure that was never a compile error - the running recorder held
+  `CamWatch.Probe.dll` open in the output directory MSBuild was writing to. **Deploying now needs
+  an elevated console and both processes stopped**, and the second of those is not a bug: you
+  cannot overwrite a running program.
+- **The camera passwords are `dpapi-machine` now** - ten of them; the four Reolinks came out
+  `plain` because their password is genuinely empty and had been wrapped in a DPAPI blob around
+  nothing. That is the trade the boot entry cost, and `config passwd all --rescope user --apply`
+  reverses it without anybody retyping a password.
+- **`autostart` reports `CANNOT TELL` for the web entry from an ordinary console.** That is
+  correct, not broken: a task created elevated has a descriptor a standard token cannot query.
+  Run it elevated. **Do not read a refused query as an absent task** - doing so once reported a
+  working boot entry as *"after a reboot: NO"*.
+- **Start a recorder detached or it dies with the console.** PowerShell's `Start-Process` gives
+  one that shuts down *cleanly* when that window goes, so it reads as a deliberate stop.
+
+Three of my own instruments were wrong this session and each is written up where it bit: a build
+checked with a grep for `error` hid five warnings on a project whose bar is zero;
+`Get-Process().Path` is not an ownership test; and a message that explained an error it had not
+read explained the wrong one.
 
 ### And the session after that took item 8 off the list, and found why it could not just be done
 
@@ -481,10 +511,11 @@ would drift, and the one in the UI would be the one people believed.
   day. Everything else this day verified ran against a scratch copy. **Nothing on 2026-08-21
   touched it either**: every Linux verification ran against a scratch copy inside WSL, and the
   Windows comparison recording wrote to a scratch root. `V:\CamWatch` is untouched by all of it.
-- **This host was rebooted on 2026-08-21**, for the first time in this project's history, to bring
-  up `VirtualMachinePlatform` for WSL. **Blue Iris restarted itself** — its service is `Automatic`
-  — but that is the first interruption the live NVR has had, and worth a glance at its console.
-  Nothing of CamWatch's was running at the time.
+- **This host has been rebooted twice**: 2026-08-21 to bring up `VirtualMachinePlatform` for WSL,
+  and **2026-08-22 to prove the start-up entries fire** - see "The reboot". **Blue Iris restarts
+  itself** both times, its service being `Automatic`, and it is down for the boot window along
+  with everything else. Nothing of CamWatch's was running for the first one; for the second, both
+  processes came back by themselves 80 seconds before anybody logged in.
 - **Post-roll is 10s as of 2026-08-20**, down from 30, which puts the shortest possible clip at
   40s (pre 10 + post 10 + merge 20). That is the first of several levers against the measured
   189 GB/day; the next run's `measured` panel will say what it bought.
@@ -7211,10 +7242,11 @@ left behind after an install moved looks like, and Task Scheduler calls it healt
 it runs.
 
 There is a sixth that is a note rather than a fault: **the entry points into a build output
-directory.** On this site that is not hypothetical - the live recorder is
-`CamWatch.Web\bin\Debug\net10.0\CamWatch.Probe.exe`, pid 4680, started from the site's own
-interface. It is a note and not a refusal because refusing would refuse the install this site
-actually has. The coupling runs both ways and bit this session: **`dotnet build` on the solution
+directory.** When this was written that was not hypothetical - the live recorder was
+`CamWatch.Web\bin\Debug\net10.0\CamWatch.Probe.exe`, started from the site's own interface, and
+it is why the install moved to Program Files later the same day. It is a note and not a refusal
+because refusing would have refused the install this site actually had at the time. The coupling
+runs both ways and bit this session: **`dotnet build` on the solution
 fails while the recorder is running**, because the running recorder holds `CamWatch.Probe.dll`
 open in the web app's output directory. Building `CamWatch.Probe` alone works, and
 `dotnet build CamWatch.Web -o <scratch>` is how the web app was built and driven without stopping
@@ -7295,6 +7327,42 @@ console"*. That is true of a start-up entry and false of a log-on one, so it sen
 towards privilege when the answer was in the message it had thrown away. It prints what the tool
 said now, under both headings. **A message that explains an error it has not read will eventually
 explain the wrong error.**
+
+### The reboot
+
+Done 2026-08-22 at the site's instruction, and it is the only thing that could close this. Every
+check before it tested the *action* - `schtasks /run` starts the same process the trigger would.
+None of them tested the **trigger**, and none could say whether SYSTEM reads a machine-scoped
+DPAPI secret before any user profile is loaded.
+
+```
+  boot                                        09:14:40
+  recorder and web app started                09:15:23   43s after boot
+  explorer.exe - the interactive session      09:16:43   123s after boot
+```
+
+**Both services were running eighty seconds before a desktop existed.** That is the whole claim,
+and the ordering is what proves it: nothing about a logon had happened yet. Both processes refuse
+an owner query, which is what SYSTEM ownership looks like from a standard token.
+
+They came back working rather than merely running:
+
+| | |
+|---|---|
+| Cameras armed | **14 of 14** - fourteen machine-scoped secrets opening for SYSTEM pre-logon |
+| The web app | serving, and `setupAvailable: false` - it read `users.json` rather than concluding there were none |
+| Recording | clips at 09:18:00, 09:18:03, 09:19:42 |
+| The 30s trigger delay | enough for the camera VLAN; no camera was skipped for being unreachable |
+
+**The recorder was stopped gracefully before the reboot rather than left to the shutdown.** This
+file already records what a hard kill costs - seven clips with no index entry - and a reboot is a
+hard kill with a longer fuse. Checked afterwards: of the forty newest clips every one has its
+sidecar except the one that was open at the time, which is the documented state and not a
+casualty.
+
+**Blue Iris went down with it**, so for the boot window the property was recorded by nothing at
+all. That gap is unavoidable - a boot trigger can only be tested by booting - and it is worth
+knowing before anybody does this again casually.
 
 ### Two things about verifying this, both mine
 
