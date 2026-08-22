@@ -157,7 +157,51 @@ it; **detection zones came after it, from a question rather than the list**, and
 first thing here that acts on *where* something changed rather than how much. The last four
 commits are chrome rather than recorder - the site started using the pages in earnest and said
 what was wrong with them. What remains below is a decision the site owns, a job for somebody at
-the property, one long measurement, and the ONNX tier.
+the property, one long measurement, and the object tier - which was built on 2026-08-22 and now
+wants a model rather than code.
+
+### And the session after that built the last item on the list: CamWatch can use AI, and ships none
+
+**Five commits, 2026-08-22, and the next-step list now holds nothing that is code.** Item 5 - the
+ONNX tier, outstanding since the fleet survey - is built. Read "The object tier: CamWatch ships no
+AI, and can use one" for the whole of it; the four things a fresh session most needs are:
+
+- **Neither the model nor the inference runtime ships**, and that is the site's own instruction
+  rather than an omission: *separate from CamWatch, optional, not bundled*. The detector is a
+  **subprocess with a line protocol**, exactly the arrangement FFmpeg has, which is also what keeps
+  the zero-NuGet line - `Microsoft.ML.OnnxRuntime` would have been the first dependency and a
+  hundred megabytes of inference binaries in every install that never uses one.
+- **Three modes per camera, off by default.** `observe` runs the detector and changes no decision,
+  writing what it saw into every clip's sidecar; `gate` lets motion cut a clip only when it
+  recognised something wanted. Observe-before-gate is `TriggerAudit`'s rule one layer up, and
+  nothing is ever promoted automatically - the audit promotes because the failure it corrects is
+  *recording nothing*, and a gate fails the other way.
+- **The gate opens when in doubt, and this is measured rather than argued.** A detector that has
+  crashed, has not answered yet, or was never set up suppresses nothing. Verified by pointing a
+  gated camera at a detector that could not start: it recorded, said why at the moment, and said
+  it again in the summary.
+- **What is left is not code**: a model, which is the site's to fetch; what it costs on this
+  fleet, which belongs with next-step 3's overnight run; and whether a gate is worth having here,
+  which is what `observe` exists to answer over a week rather than an afternoon.
+  `deploy/onnx/detect.py` is the reference detector and has been **reviewed and never run** -
+  there is no Python on this host, the same caveat `deploy/systemd/` carries.
+
+**540 self-test checks**, up from 508, including the one property a parser test cannot reach:
+**N frames in is N answers out over a real pipe**, driven against `config ai --stub`, a detector
+that detects nothing. There is no Python here and deliberately never has to be, so the honest way
+to test the protocol end to end is to be the other end.
+
+**Nothing on the live installation was touched.** `camwatch.json` is untouched since 08:12, no
+clip in `V:` carries a subject field, and the site's own recorder ran all fourteen cameras
+throughout - the same rule as the four sessions before it.
+
+Three faults of my own, each written up where it bit: a failure path that snapshotted the
+detector's stderr **before** draining it, throwing away the one line that says why it died; a
+select on the camera card that rendered, styled and wired itself and was **silently never sent**,
+because that POST body is an explicit list rather than a sweep; and a handshake reading
+"1 classes". The second is the shape this file keeps recording, and it was found the same way as
+all of them - by saving a card and reading the config back, rather than by watching a page that
+reported success either way.
 
 ### And the session after that closed item 8 for real: this site now survives a power cut
 
@@ -336,7 +380,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **508 of 508** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **540 of 540** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `camwatch` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `CamWatch.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -357,8 +401,9 @@ recording run covered the four cameras whose password is *empty*; the other ten 
 this VM cannot read by design, so exercising them means the `env` encoding end to end. Both belong
 with next-step 3's overnight run rather than being done twice.
 
-**The other code items are recording audio and the ONNX tier.** Everything else on the list belongs
-to the site or is a measurement.
+**The other code items were recording audio and the ONNX tier, and both are now built** - audio on
+2026-08-21, the object tier on 2026-08-22. Everything else on the list belongs to the site or is a
+measurement.
 
 **2026-08-21 found three fleet facts nothing had reported before**, all from `triggers` and
 `config check` rather than from new hardware:
@@ -409,11 +454,14 @@ findings rather than features: read them in order and the soak tells its own sto
 twenty-six after it are the day that followed.
 
 **Two projects, under git on `master`, local only with no remote.** `CamWatch.Probe` is the
-recorder and its CLI (60 files, ~21,900 lines). `CamWatch.Web` is nine files, eight pages and four
-shared scripts (~9,500 lines). Plus [`deploy/systemd/`](deploy/systemd/README.md), which is four
-unit files and an install guide. **Zero NuGet dependencies**, and worth keeping that way — the
-authentication, export, HTTPS and the whole Linux port all held that line, using
-`Rfc2898DeriveBytes`, ASP.NET's own cookie scheme, `CertificateRequest`,
+recorder and its CLI (**72 files, ~29,500 lines** — counted 2026-08-22; the "60 files, ~21,900"
+that stood here was two sessions stale). `CamWatch.Web` is **11 files, eight pages and four shared
+scripts, ~12,200 lines**. Plus [`deploy/systemd/`](deploy/systemd/README.md), four unit files and
+an install guide, and [`deploy/onnx/`](deploy/onnx/README.md), a reference detector and its guide —
+**neither of which has ever been executed here**, for the same reason in both cases.
+**Zero NuGet dependencies**, and worth keeping that way — the
+authentication, export, HTTPS, the whole Linux port and now the object tier all held that line,
+using `Rfc2898DeriveBytes`, ASP.NET's own cookie scheme, `CertificateRequest`,
 `X509SubjectAlternativeNameExtension`, `File.SetUnixFileMode`, DPAPI by P/Invoke and FFmpeg as a
 subprocess.
 
@@ -436,6 +484,7 @@ correctly on screen.
 | **Bringing it back after a reboot** | **done and in force, both processes - start-up tasks running as SYSTEM, measured arming all fourteen cameras and serving the pages with nobody logged in** |
 | Pixel motion detection | verified producing real clips on `.20` and `.25` |
 | **Detection zones** | **parts of a picture left alone, drawn on the settings page - `motion --map` says where to put one** |
+| **Recognising what moved** | **an object detector as a subprocess, per camera, off by default - CamWatch ships no model and no runtime, and `config ai --try` puts a real frame through whichever one the site installed** |
 | **How fast it looks** | **4 fps, as it always said. It had been 0.64 - see "Detection zones"** |
 | Trigger audit | `auto` measures whether a camera's own detector works instead of assuming it |
 | Two-clock retention | clips 30 days, continuous 14 days, verified |
@@ -461,7 +510,7 @@ correctly on screen.
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **508 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **540 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -559,10 +608,11 @@ than leaving a fresh session to notice. **Item 8 is now closed on both halves**:
 decision behind it. The recorder starts at boot as SYSTEM and the property is recorded after a
 power cut with nobody logged in, which is what that item existed to achieve.
 
-**So the only large feature still outstanding is item 5, the ONNX tier - and it is the one item
-here that needs something fetched from outside.** Item 3 is a night's measurement and is now the
-most valuable thing on the list by a distance; everything else belongs to the site or to somebody
-at the property.
+**Item 5, the ONNX tier, was the only large feature outstanding and it was built on
+2026-08-22 - so the backlog and the next-step list now hold nothing at all that is code.** What is
+left of it is a model, which is the site's to fetch, and a measurement. Item 3 is a night's
+measurement and is now the most valuable thing on the list by a distance; everything else belongs
+to the site or to somebody at the property.
 
 **What is actually next, in the order that makes sense. Items 1, 2 and 6 belong to the site;
 item 3 is a measurement; and the only code left open is 5. Items 4, 7, 8 and 9 are done and kept
@@ -695,14 +745,23 @@ struck through so a fresh session does not re-raise them:**
    classification would rest on six. It is also the only item here that needs something fetched
    from outside — a model file — which is worth agreeing before starting rather than during.
 
-   **Designed and being built 2026-08-22 — see "The object tier: CamWatch ships no AI, and can
-   use one".** The thing that needed agreeing was agreed and it settled the whole shape: the
-   site's instruction was *separate from CamWatch, optional, not bundled*, so **neither the model
-   nor the runtime ships**. The detector is a subprocess with a line protocol, the way FFmpeg is
-   a subprocess, which also keeps the zero-NuGet line — `Microsoft.ML.OnnxRuntime` would have
-   been the first dependency and a hundred megabytes of inference binaries in every install that
-   never uses one. What CamWatch ships is the protocol, a reference script, and a settings panel
-   whose job is to make a non-bundled model something a site can actually get working.
+   **~~Designed and being built 2026-08-22~~ Built 2026-08-22, and the backlog now holds nothing
+   that is code — see "The object tier: CamWatch ships no AI, and can use one".** The thing that
+   needed agreeing was agreed and it settled the whole shape: the site's instruction was
+   *separate from CamWatch, optional, not bundled*, so **neither the model nor the runtime
+   ships**. The detector is a subprocess with a line protocol, the way FFmpeg is a subprocess,
+   which also keeps the zero-NuGet line — `Microsoft.ML.OnnxRuntime` would have been the first
+   dependency and a hundred megabytes of inference binaries in every install that never uses one.
+   What CamWatch ships is the protocol, a reference script, and a settings panel whose job is to
+   make a non-bundled model something a site can actually get working.
+
+   **What is left is not code**, and it is three things: **a model**, which is the site's to
+   choose and which nobody has yet run through this; **what it costs on this fleet**, which
+   belongs with next-step 3's overnight run rather than being estimated twice; and **whether a
+   gate is worth having here at all**, which is what `observe` exists to answer and which takes a
+   week of sidecars rather than an afternoon. `deploy/onnx/detect.py` is the reference detector
+   and it has been **reviewed and never run** — there is no Python on this host, the same honest
+   caveat `deploy/systemd/` carries.
 
 6. **Put the wall on the property network, when the site wants it.** Nothing technical is in the
    way any more. Two commands, and both belong to whoever runs the site:
@@ -837,6 +896,10 @@ question is what found both:
 | checking the build with a grep for `error` | **five warnings**, on a project whose bar is none |
 | using `Get-Process().Path` as an ownership test | it is not one - `GetOwner` returning access-denied is |
 | moving the install to Program Files | a scheduled task stores an **absolute path**, so the entry silently named a directory that no longer existed |
+| saving a camera card and reading the config back | **a control that rendered, styled and wired itself and was never sent** - the POST body is an explicit list, not a sweep |
+| pointing a gated camera at a detector that could not start | nothing, and that is the finding: it recorded anyway, said why, and said it again in the summary |
+| letting a detector die on purpose | **its last words were thrown away** - stderr snapshotted before it was drained, losing the one line that says why |
+| measuring a drawn box against the wrong rectangle | **not a bug** - `getBoundingClientRect` reports the border box and an absolute child is placed against the padding box |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -1478,7 +1541,7 @@ not optional. Same reasoning that got QuestPDF removed from InvenCloud.
 | Rule | Why |
 |---|---|
 | No vendor SDKs (Hikvision, Dahua, Uniview) | Binary blobs with EULAs. The cameras speak RTSP + ONVIF; that is enough. |
-| **Ultralytics YOLO (v5/v8/v11) is banned** | AGPL-3.0. Use YOLOX / NanoDet / MobileNet-SSD (Apache 2.0) under ONNX Runtime (MIT). |
+| **Ultralytics YOLO (v5/v8/v11) is banned** | AGPL-3.0. Use YOLOX / NanoDet / MobileNet-SSD (Apache 2.0) under ONNX Runtime (MIT). **Since 2026-08-22 CamWatch ships neither a model nor a runtime** — the site installs one and CamWatch runs it as a subprocess, so this rule is enforced by naming it in `config ai --models` and on the settings panel rather than by a build. Note that **model weights carry their own licence, separate from the code that runs them.** |
 | FFmpeg only as a subprocess, never linked | LGPL when stock, **GPL** if built `--enable-gpl`. A separate process is mere aggregation. The build installed on the NVR host (Gyan 9.0 full) **is** `--enable-gpl --enable-version3`, though not `--enable-nonfree`, so it is redistributable but carries GPL obligations if ever shipped alongside the product. If CamWatch is to bundle FFmpeg rather than expect it present, prefer an LGPL build. |
 | Never transcode, only remux | Keeps CPU near zero and stays clear of codec-patent licensing — the browser does the decoding. |
 | **Support H.264 and H.265 equally** | Decided 2026-08-18. The installed fleet is genuinely mixed and reconfiguring it away is not on the table. Because we only ever remux, CamWatch implements neither an encoder nor a decoder — the camera encodes, the browser decodes. See the codec section below for what this costs. |
@@ -1648,6 +1711,7 @@ dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <co
 | Motion clips | `{root}\{camera id}\{yyyy-MM-dd}\*.mp4` | kept `storage.retentionDays` (30) |
 | Continuous | `{root}\{camera id}\{yyyy-MM-dd}\continuous\cont-*.mp4` | kept `storage.continuousRetentionDays` (14) |
 | FFmpeg | `%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\ffmpeg-9.0-full_build\bin` | on PATH; validation only, never linked |
+| **The object detector** | wherever the site put it — `config ai` prints it | **not part of the install.** CamWatch ships no model and no inference runtime; it runs whatever command the site configured, as a subprocess. **None is installed on this host**, so the tier is off and nothing depends on it |
 
 **Config resolution order**, highest first — worth knowing because it is easy to edit one file
 and run against another:
@@ -2741,12 +2805,14 @@ moved* is what a differencer knows, and **was it a person** is what anybody actu
 
 ```
 config ai                                  what is configured, and whether it answers
+config ai --models                         what may legally be installed, and the one thing not to
 config ai --detector <cmd> [--args <s>]    the command that classifies frames
-config ai --classes person,car             what counts as a subject
+                                           [--classes person,car] [--size 416x416] [--fps 2]
+config ai --check                          start it and see whether it answers at all
 config ai --try <camera>                   run it against a live frame and show what it found
 config ai --off                            forget all of it
 
-config set <camera> aiMode off|observe|gate
+config set <camera> aiMode <off, observe or gate>
 ```
 
 Nothing above is set on a fresh install, nothing about the recorder changes while it is unset,
@@ -2924,6 +2990,112 @@ That is the standing rule of this project applied to one more thing: **decide it
 never by inspecting a name.** A model file that loads and detects nothing is the quiet failure
 here, and a picture with no boxes on it is the only thing that catches it.
 
+
+### Built the same day, and verified against the live fleet
+
+Everything above was designed and then built, in five commits. **The code is done; what is not
+installed is a model**, which is the site's to choose and is the whole point of the shape.
+
+| | |
+|---|---|
+| `ObjectDetector` | the subprocess plumbing, `PixelMotionDetector`'s shape one process further out |
+| `DetectorProtocol` | the wire format, pure and pinned by the self-test |
+| `SubjectWindow` | the gate's judgement, clock-injected like `TriggerAudit` |
+| `AiModels` | what may legally be installed, shared by the CLI and the panel |
+| `AiCommands` | `config ai`, and the stub that stands in for a model |
+| `SubstreamFrame` | the frame grab, extracted out of the web app so both surfaces measure on one picture |
+
+**540 self-test checks**, up from 508.
+
+**What it was verified against.** There is no model on this host and no Python to run one, so the
+stub is what stood in: `config ai --stub` is a detector that detects nothing, or one thing on
+demand, and it is a test harness rather than a feature - deliberately absent from the usage text,
+because somebody finding it in the help would reasonably conclude CamWatch came with a detector.
+
+| Checked | Result |
+|---|---|
+| the protocol over a real pipe | **5 frames in, 5 answers out**, in the self-test, with no Python involved |
+| `config ai --try cam-26` | pulled a real substream keyframe off the live fleet, decoded it, put it through a detector and parsed the answer |
+| **observe**, on cam-25, 120s | 201 frames classified, 2 clips, and **both sidecars carry `"subject":"person 0.90"`** beside the trigger |
+| **gate**, same camera, 90s | **86 triggers, 0 clips** - said once every ten seconds as it happened and again in the summary |
+| **a detector that cannot start**, still on gate | **one clip of 60.8s recorded anyway**, with the reason said at the moment and the summary reading *"the detector never answered, so every trigger was recorded"* |
+| the panel, in a browser | a live 640x360 frame from cam-26 with one box on it, measured at **exactly 25/25/50x50 per cent** against the picture |
+
+**The third row is the one that matters** and it is now measured rather than argued. A dead helper
+process does not become a site that silently stopped recording.
+
+### It caught the failure the design predicted, in both places
+
+A site asking for `people` from a model that says `person` is a gate that looks configured and
+records nothing. `config ai --try` says so:
+
+```
+      person         0.90   at 0.25,0.25 0.50x0.50   not a class this site asked for
+
+  ! Not one of the classes this site asked for (people, pedestrian)
+    appears above. If this model spells them differently, a gate built on that
+    list would record nothing at all. The names above are the model's own.
+```
+
+and so does the panel, which additionally draws that box **dashed and muted** rather than solid
+green - the two states exist precisely because *what the model saw* and *what this site counts*
+are different facts, and the gap between them is the whole of this failure.
+
+### Four decisions that are only visible in the code
+
+**The gate is in `ClipRecorder`, not on the pixel path**, so it is consulted for every trigger
+whichever source noticed it. A camera-side detector firing on a palm in the wind is exactly what
+this is for, and gating only our own triggers would have left half this fleet ungated for a reason
+nobody could later reconstruct.
+
+**`OnvifTriggered` is raised *before* the gate.** That signal is what `TriggerAudit` counts to
+decide whether a camera's own detector works at all, and that question is about the camera rather
+than about what we did with what it said. Gating it would have the audit condemn a working
+detector on a quiet night - the exact mistake it exists to stop somebody making by hand.
+
+**Nothing about this tier can reach `Validate`.** `run` exits 2 on anything `Validate` returns, so
+an optional classifier that could stop the property being recorded would be the failure it exists
+to prevent, built into the front door. `AiProblems` is a separate list, said by `config ai`, by
+`config check` and by the panel - at the moment somebody is looking at the thing it refers to. A
+camera left on `gate` after the detector was removed resolves to **off**, because both obvious
+answers are unsafe: still gating stops it recording, and "gating is working" is a lie.
+
+**The object detector is not restarted when it dies.** The gate opens when the classifier cannot
+be asked, so a dead detector costs precision and never footage - and restarting a helper that is
+failing for a permanent reason, every few seconds, all night, would fill the log of a site that is
+recording perfectly well. It comes back when the substream recorder does.
+
+### Three faults found by running it, and one that was not a fault
+
+- **`TryAsync` threw away the detector's last words.** It snapshotted stderr *before* draining it,
+  so a dying detector's one useful line - the missing Python package, the model file it could not
+  open - was lost in exactly the case where it is the most valuable thing on the screen. Drained
+  first now.
+- **The camera card's select was never sent.** That POST body is an explicit list of fields rather
+  than a sweep of `[data-f]`, so the control rendered, styled itself, wired up to the inherit-state
+  renderer and silently did nothing. **The same shape as every other fault in this file**, and
+  found the same way - by saving a card and reading the config back, rather than by watching a
+  page that reported success either way.
+- **A handshake reading "1 classes".**
+
+**And one that looked like a fault and was not**, worth recording because chasing it was still
+right: the boxes measured 25.1% against the frame's bounding rect rather than 25.0%. That is the
+1px border - an absolutely positioned child is placed against the *padding* box while
+`getBoundingClientRect` reports the *border* box - and measuring against the image instead gives
+exactly 25. The zone editor next door has the same structure for the same reason, and this is the
+mirror of the drag bug already written up there. Nothing was changed.
+
+### What is left, and it is not code
+
+- **A model.** Nobody has run a real one through this. `deploy/onnx/detect.py` is written for
+  YOLOX, is about two hundred lines, and **has been reviewed and never run** - there is no Python
+  on this host, which is the same honest caveat `deploy/systemd/` carries and for the same reason.
+  `config ai --check` against a real model is the first time any of it executes.
+- **What it costs on this fleet.** The estimate is 10-50 ms per frame per camera on CPU against
+  the differencer's 0.8% of a core, and an estimate is not a measurement. It belongs with
+  next-step 3's overnight run, and `machine` is where it will show.
+- **Whether a gate is worth having here at all.** That is what `observe` is for, and answering it
+  takes a week of sidecars rather than an afternoon.
 ## Somewhere to get back to
 
 Built 2026-08-21, asked for by the site after it started using the settings page: *should settings
@@ -3454,7 +3626,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **508 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **540 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -3482,6 +3654,18 @@ dotnet run -- config tune <cam|all> --gop auto [--apply]   write fps/GOP/bitrate
 dotnet run -- config check [cam] [--wire]  validate, then actually connect to every camera
 dotnet run -- config time [cam|all] [--apply]  read every camera's clock; point them at NTP
 dotnet run -- config time <cam> --history      every reading ever taken of it  [--at <moment>]
+dotnet run -- config ai                    is an object classifier set up, and does it work.
+                                           CamWatch ships no model and no inference runtime;
+                                           this is how a site points at one it installed
+dotnet run -- config ai --models           what may legally be installed, and the one thing not to
+dotnet run -- config ai --detector <cmd> [--args "..."] [--classes person,car] [--size 416x416]
+dotnet run -- config ai --check            start it and see whether it answers at all
+dotnet run -- config ai --try <cam>        put a real frame from a real camera through it and
+                                           print what came back. The install check
+dotnet run -- config set <cam> aiMode <off, observe or gate>
+                                           what it does on that camera. Off unless set, per
+                                           camera, and no site default - gate is the only
+                                           setting in CamWatch that can stop a clip being recorded
 
 Recording
 dotnet run -- run [cam...] [--for secs]    record the fleet: motion clips, and the substream
@@ -3525,7 +3709,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    508 checks + pre-roll accuracy table
+dotnet run -- selftest                    540 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -3738,6 +3922,28 @@ argv, which is world-readable in the process list.
   replays the frames it saw through the **real** `FrameDifferencer` to say what ignoring it would
   buy. Declines to suggest anything when the change is spread evenly, because a zone is a promise
   to stop looking somewhere. Opt-in: the recorder has no use for a heatmap.
+- `ObjectDetector.cs` - the object tier: an outside classifier run as a **subprocess**, told what
+  is in each frame. `PixelMotionDetector`'s shape one process further out, deliberately, because
+  that arrangement has twelve hours of soak behind it. Also `DetectorProtocol`, which is the wire
+  format as a pure function of a string - the piece most likely to be subtly wrong, and a parser
+  that can only be exercised by starting a Python process is a parser nobody exercises. And
+  `SubjectWindow`, which is the gate's whole judgement, clock-injected like `TriggerAudit`, and
+  **opens on doubt**: a classifier that has crashed, has not answered yet, or was never set up
+  suppresses nothing. That is the property the tier rests on rather than a nicety.
+- `AiModels.cs` - what may legally be installed and the one thing that may not, shared by
+  `config ai --models` and the settings panel. A table rather than a paragraph because a licence
+  rule written down twice is one that will eventually disagree with itself. Deliberately carries
+  no release file names: assets get renamed between versions, and a confidently wrong filename
+  beside a download link is worse than none.
+- `AiCommands.cs` - the `config ai` verb, most of which is not configuration. It explains, it
+  lists what to fetch, and `--try` puts a real picture from a real camera through the detector -
+  the same rule `StorageTarget` follows by writing a file to validate a footage root. `--stub` is
+  a detector that detects nothing, for exercising the protocol without a model; it is a test
+  harness rather than a feature and is deliberately absent from the usage text.
+- `SubstreamFrame.cs` - one picture from a camera's substream in the geometry the detectors work
+  in. Extracted out of the web app's `ZoneFrame` when `config ai --try` became a second caller,
+  and the thing that would have drifted between two copies is **which coordinate space a
+  measurement was made in** - which is invisible by construction when it goes wrong.
 - `TriggerAudit.cs` — decides at runtime whether a camera's own detector actually works, using
   pixel detection as the instrument, and promotes the observer to a trigger when the camera is
   shown to be silent. Pure and clock-injected, so the self-test can drive nine hours through it
@@ -4234,7 +4440,9 @@ detection (`.26` adds people-counting); four Hikvision-family units advertise on
 geometric rules, whose `ObjectId` is a tracking handle rather than a class; and the four
 Reolinks publish **no smart topics at all**. So the ONVIF pre-filter survives only as a
 per-camera optimisation. **A uniform person/vehicle gate across this fleet requires the
-ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence constraints).
+ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per the licence constraints) —
+**which exists as of 2026-08-22, and wants a model installed rather than code written.** See
+"The object tier".
 
 ### The GOP fix, applied 2026-08-19 — and what it exposed
 
@@ -4750,10 +4958,11 @@ the trigger audit caught advertising motion it never reports.
     the audit, not the only way to get clips. See "Trigger source selection" for the rules, the
     measured cost and the live verification.
 
-    **Still outstanding: the ONNX tier** (YOLOX / NanoDet / MobileNet-SSD under ONNX Runtime, per
-    the licence constraints) to turn "something moved" into "a person moved". The pixel detector
-    is the seam it plugs into, and the audit is the second seam: the same "witness, then decide"
-    shape works for a classifier that says the moving thing was a cat.
+    ~~**Still outstanding: the ONNX tier**~~ **Built 2026-08-22 - see "The object tier".** Both
+    predictions here were right: `PixelMotionDetector` is the seam it plugs into, and the audit is
+    the second seam - `observe` before `gate` is exactly "witness, then decide", with the one
+    difference that nothing is ever promoted automatically, because the audit promotes towards
+    recording more and a gate fails the other way.
 
 ## The soak test
 
