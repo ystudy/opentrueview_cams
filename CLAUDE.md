@@ -88,9 +88,11 @@ The first two look identical on disk and could not be more different.
   zones". **They have been in force since the recorder restarted at 16:06**, so the evening's
   footage is the first recorded with them and is what next-step 3 should be measured against.
 - **The recorder is RUNNING**, armed on all fourteen cameras, **and both it and the web app now
-  run from `C:\CamWatch` rather than out of the repository's `bin\Debug`** - moved 2026-08-22 at
-  the site's instruction, because a recorder running out of build output blocks
-  `dotnet build` on the solution. See "Where it is installed".
+  run from `C:\Program Files\CamWatch` rather than out of the repository's `bin\Debug`** - moved
+  2026-08-22 at the site's instruction, because a recorder running out of build output blocks
+  `dotnet build` on the solution. **The install is read-only to the account CamWatch runs as**,
+  which is the point of it being there; deploying to it needs an elevated console. See "Where it
+  is installed".
 - **It comes back after a log on**, since 2026-08-22: `autostart --install --at-logon` is in
   force, so a scheduled task starts it when `MPMS-CAM\Camera` signs in. **It still does not
   survive a reboot with nobody logging in** - that wants the boot entry, which refuses until this
@@ -683,7 +685,7 @@ kept struck through so a fresh session does not re-raise them:**
    The second needs nothing and is weaker.
 
    **Updated 2026-08-22: the at-logon entry is installed and in force**, at the site's
-   instruction, pointing at the new install at `C:\CamWatch`. It has been run end to end —
+   instruction, pointing at the install at `C:\Program Files\CamWatch`. It has been run end to end —
    `schtasks /run` started a recorder that armed all fourteen cameras, which is the fourteen
    `dpapi-user` passwords opening under that account rather than an argument that they would.
    **What remains open is only the boot variant**, and it is one decision: fourteen
@@ -777,13 +779,15 @@ then http://127.0.0.1:5087, and `dotnet run --project CamWatch.Probe -- run` for
 `--urls https://127.0.0.1:5443` to serve it over TLS — the certificate makes itself, and `cert`
 prints the fingerprint to check it against.
 
-**But this site's own two processes are the published install at `C:\CamWatch`**, since
-2026-08-22, and they should be started from there rather than with `dotnet run` — which rebuilds
-on every invocation and only resolves from the repository root. Deploying a change to them is:
+**But this site's own two processes are the published install at `C:\Program Files\CamWatch`**,
+since 2026-08-22, and they should be started from there rather than with `dotnet run` — which
+rebuilds on every invocation and only resolves from the repository root. Deploying a change to
+them needs **an elevated console**, which is the price of the install being somewhere this
+account cannot write:
 
 ```
-dotnet publish CamWatch.Probe -c Release -o C:\CamWatch
-dotnet publish CamWatch.Web   -c Release -o C:\CamWatch
+dotnet publish CamWatch.Probe -c Release -o "C:\Program Files\CamWatch"
+dotnet publish CamWatch.Web   -c Release -o "C:\Program Files\CamWatch"
 ```
 
 with **both stopped first** — a running program's DLLs cannot be overwritten, and the publish
@@ -1557,7 +1561,7 @@ dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <co
 | What | Where | Notes |
 |---|---|---|
 | Source | `C:\Users\Camera\Desktop\CODE\CamWatch` | `CamWatch.slnx` builds both projects |
-| **Install** | **`C:\CamWatch`** | **the Release publish both live processes run from, since 2026-08-22. Deliberately has no `camwatch.json` in it, so config resolution falls through to the installed path — that is the pin a scheduled task cannot express any other way** |
+| **Install** | **`C:\Program Files\CamWatch`** | **the Release publish both live processes run from, since 2026-08-22. Read-only to the account they run as, so deploying needs an elevated console. Deliberately has no `camwatch.json` in it, so config resolution falls through to the installed path — that is the pin a scheduled task cannot express any other way** |
 | Config | `C:\ProgramData\CamWatch\camwatch.json` | all 14 cameras, written 2026-08-19 |
 | **On Linux** | `/etc/camwatch/` and `/var/lib/camwatch/footage` | the same layout, per platform. **Not** `CommonApplicationData`, which is the root-only `/usr/share` there. The binaries live at `/opt/camwatch` in this host's WSL |
 | Accounts | `C:\ProgramData\CamWatch\users.json` | beside whichever config is in force; `users --path` prints it. **None created yet on this site** |
@@ -7202,16 +7206,45 @@ that got this moved:
   projects built individually the whole time, which is what made it look like a code problem when
   it was a deployment one.
 
-So both are published Release to **`C:\CamWatch`** and started from there, and the solution builds.
-`C:\Program Files\CamWatch` would be the conventional home and needs an elevated console to
-create; `C:\CamWatch` does not, at the cost that anything running as this account can replace the
-binaries. Worth revisiting if this is ever more than a single-purpose NVR.
+So both are published Release to **`C:\Program Files\CamWatch`** and started from there, and the
+solution builds.
 
-**Updating the install still needs the processes stopped**, which is not a defect and is worth
-saying plainly because it looks like the same failure: you cannot overwrite a running program.
-`dotnet publish -o C:\CamWatch` fails with the identical MSB3021 while the recorder is up. The
-difference is that this is now a deploy step somebody chooses, rather than an ordinary build being
-blocked by an unrelated process.
+**It went there in two steps and the intermediate one is worth knowing about**, because a fresh
+session will find `C:\CamWatch` in the git history and not on disk. The move was made first to
+`C:\CamWatch`, which needs no elevation — and that is exactly what was wrong with it: an install
+directory this account can write to is one that anything running as this account can replace the
+recorder binary in. The site asked for the protected location the same day, so an elevated
+console created `C:\Program Files\CamWatch`, the verified bits were **copied** rather than
+re-published into it, and `C:\CamWatch` was deleted.
+
+Copied rather than re-published on purpose: the bits at that point were the ones already running
+and already checked, and re-publishing inside an elevated shell would have introduced a fresh
+build nobody had looked at into the one step that could not easily be undone. The elevated console
+did the privileged part and nothing else — the processes are started unprivileged, because a
+recorder has no business holding administrator rights.
+
+**Two costs, both worth stating plainly:**
+
+- **Every deploy now needs an elevated console.** `dotnet publish -o "C:\Program Files\CamWatch"`
+  from an ordinary prompt fails on permissions.
+- **Updating still needs the processes stopped**, which is not a defect however identical it looks
+  to the bug this whole move fixed: you cannot overwrite a running program. The difference is that
+  it is now a deploy step somebody chooses, rather than an ordinary build blocked by an unrelated
+  process.
+
+**Nothing in the install is written to at runtime**, which is what makes a read-only install safe
+here and what made the move a straight copy rather than a permissions exercise: the config,
+accounts, certificate, event log, clock history and decode verdict all resolve *beside*
+`camwatch.json` in `ProgramData`, and the footage is on `V:`. That invariant has been load-bearing
+three times now — it is what lets `CAMWATCH_CONFIG` aim a whole scratch site, what let the Linux
+port keep `/etc` and `/var/lib` apart, and what lets this directory be one nobody can write to.
+
+**And the autostart entry had to be re-pointed**, because a scheduled task stores an absolute path
+and the old one named `C:\CamWatch\CamWatch.Probe.exe`. One `autostart --install --at-logon` run
+*from the new location* does it, since the entry is built from the executable beside whatever
+installs it. Left alone it would have been the fault the report already checks for — *"it would
+run X, and there is nothing there"* — which Task Scheduler calls a healthy task until the morning
+it runs.
 
 **And a recorder started from a console dies with it.** CLAUDE.md has said this since the panel
 was built and it was re-confirmed by walking into it: one spawned with PowerShell's
