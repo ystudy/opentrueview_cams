@@ -595,6 +595,9 @@ question is what found both:
 | being asked why a CPU figure disagreed with Task Manager | a percentage printed for years without saying what it was a percentage of |
 | being told the labelled version was still alarming | that explaining a misleading headline does not stop it being the headline |
 | re-running the map four hours later | **it offered a zone over the car park, because a passing car outranks a becalmed palm** |
+| the site asking why one card appeared twice | **a dialog setting its own `display`, so the closed log sat at the foot of the settings page** |
+| the site asking whether the CPU text changes per machine | this property's core count, thread count, subnet, camera counts and **Blue Iris** written into pages that ship |
+| the same sweep, counting bytes rather than reading | **nine characters of the perl encoding bug still live on the wall page**, two days after the repair was recorded as done |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -6688,6 +6691,28 @@ last good commit** rather than by looking at it: 7 middle dots and 3 multiplicat
 the file before it broke, plus the one em dash the edit meant to add.
 
 Use the raw bytes - `\xe2\x80\x94` - in a byte-mode perl substitution, or pass `-CSD`. Not `\x{}`.
+
+### And the repair was incomplete, which nobody noticed for two days
+
+Found 2026-08-21 while answering an unrelated question about the machine page. **Nine more
+double-encoded characters were still live in `index.html`** - seven em dashes and two ellipses -
+so the first line of the wall's own footer had been reading `H.264 â€" the camera's own bytes`
+to anybody who scrolled down.
+
+The count above is why. It verified **middle dots and multiplication signs**, because those are
+the characters that had visibly broken, and the em dashes in the same file went round the same
+encoding loop unexamined. *A check aimed at the symptom that was noticed passes while the rest
+of the damage sits beside it.* The honest check is the one that asks for **zero** of the damaged
+byte sequence in the whole repository, not the right number of the characters somebody spotted:
+
+```
+grep -rcP '\xc3\xa2\xc2\x80|\xc3\x82\xc2' --include=*.html --include=*.js --include=*.cs .
+```
+
+Two hits today: this file, in the paragraph above describing the bug, and nothing else. The
+repair was verified the same way as the first one and by arithmetic as well - 1 good em dash plus
+7 damaged is the 8 there are now, 0 plus 2 is 2, and the file lost exactly 27 bytes, which is
+nine characters at three bytes saved each.
 
 ## Operational cautions
 
