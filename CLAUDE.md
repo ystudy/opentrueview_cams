@@ -485,7 +485,7 @@ correctly on screen.
 | **Bringing it back after a reboot** | **done and in force, both processes - start-up tasks running as SYSTEM, measured arming all fourteen cameras and serving the pages with nobody logged in** |
 | Pixel motion detection | verified producing real clips on `.20` and `.25` |
 | **Detection zones** | **parts of a picture left alone, drawn on the settings page - `motion --map` says where to put one** |
-| **Recognising what moved** | **an object detector as a subprocess, per camera, off by default - CamWatch ships no model and no runtime, and `config ai --try` puts a real frame through whichever one the site installed** |
+| **Recognising what moved** | **an object detector as a subprocess, per camera, off by default - CamWatch ships no model and no runtime. `detect <camera>` watches it live with the scores it is filtering out, and every clip records what it saw** |
 | **How fast it looks** | **4 fps, as it always said. It had been 0.64 - see "Detection zones"** |
 | Trigger audit | `auto` measures whether a camera's own detector works instead of assuming it |
 | Two-clock retention | clips 30 days, continuous 14 days, verified |
@@ -904,6 +904,7 @@ question is what found both:
 | running a real model against real cameras | **the frames were the wrong shape** - stretching 16:9 to a square model input cost up to 2.8x of a detection on the marginal scenes |
 | a detector reporting 0.0s of CPU while plainly working | **a venv `python.exe` is a shim** that re-execs the base interpreter, so a filter on its path measures a process that does nothing |
 | an import that failed on a host nobody had tried | **onnxruntime 1.29 wants a newer VC++ runtime than this 2020-vintage host has** - pin an older wheel before touching the machine |
+| the site asking how to see it observing | **the tier was writing what it saw into every sidecar and surfacing it nowhere** - not the API, not the archive, not review |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -3270,6 +3271,87 @@ What is still open is unchanged in kind and much sharper in detail: **a night**.
 comes from single frames pulled by hand and one four-minute run. Whether 0.40 is the right floor
 on this fleet, how often yolox_nano misses a person at the distances these cameras see, and what
 2.1 cores does to a host that is also writing 196 GB/day are all next-step 3's business.
+
+### Seeing it work, which turned out to be mostly missing
+
+Asked for straight after the model went in: *is there a way to see that it is observing? To see
+percentage of this is a human, this is a car?* The honest answer was **mostly no**, and the gap
+was in an odd place - the tier was already writing what it saw into **every clip's sidecar** and
+that field was surfaced **nowhere at all**. Not in the clips API, not on the archive, not on the
+review page. Recorded and invisible.
+
+Two things, answering different halves of it.
+
+```
+detect <camera> [secs]        what it is seeing right now, and what it is filtering out
+```
+
+**The live meter, and the direct analogue of `motion <camera>`** - there for the same reason,
+which is that sensitivity cannot honestly be chosen at a desk and neither can trust. `--try`
+answers *does this work* about one frame; this answers *what does it see out there, and how sure
+is it*:
+
+```
+  FRONT ENTRY (cam-26)   45s, 2 fps, 640x360
+  looking for person, car, truck, bus, bicycle, motorcycle at 40% or better
+  this camera is set to off, so nothing here is affecting what gets recorded
+
+  13:56:29  * car 65%  (person 33%)
+  13:56:29  * car 71%  (truck 28%)
+  13:56:30  * car 72%  (truck 27%)  (airplane 26%)
+
+  93 frame(s) classified, 100% with something this site counts as a subject
+
+  what it saw        frames  of the time     best   counts here
+  car                    93         100%      70%   yes
+  truck                  18          19%      36%   no - never reached the 40% floor
+  airplane               13          14%      34%   no - not a class this site asked for
+  person                 10          11%      57%   yes
+  umbrella                4           4%      31%   no - not a class this site asked for
+```
+
+**Everything it saw is shown, including what is filtered out, in brackets** - and that is the
+feature rather than a detail. A meter that showed only what passed would be useless for the one
+decision it exists to inform, because **a confidence floor cannot be chosen from the scores that
+already clear it.** The table above is what says whether 40% is right on this camera: `person`
+reached 57%, `truck` never got past 36% on what is plainly the same car, and `airplane` and
+`umbrella` are the model being wrong at exactly the level the floor is there to discard.
+
+**It reads the substream directly rather than going through the recorder**, so it works on a
+camera whose `aiMode` is off - which is the normal case, because the reason to watch is to decide
+whether to switch it on.
+
+### And the subject is on the archive card now
+
+Over the thumbnail rather than down in the fact line, because **it is the only thing on a card
+that says what the clip is _of_** - and scanning a page of forty for "the one with a person in
+it" is the entire reason `observe` writes it down. Also on the clip player, worded as *"saw car
+69% at the trigger"*: one reading of one moment rather than a claim about the whole clip, which
+is what it actually is.
+
+### One spelling of a percentage
+
+`Detection.ToString` is the single place, used by the meter, by the gate's reason and by the
+string written into every sidecar, so the three cannot drift - the same argument that put every
+built-in default in `RecordingDefaults`. Written out by hand rather than with `:P0`, which under
+`InvariantGlobalization` renders **"91 %"** with a space: fine in a console column and wrong in a
+badge on a thumbnail.
+
+Cosmetic footnote: sidecars written before this say `car 0.69` and ones after say `car 69%`. No
+clip on the live site carries either, because no camera is switched on.
+
+### Two instruments of mine were wrong, and neither was the code
+
+- **A build reported 10 warnings** on a project whose bar is zero. Every one was a *file-copy
+  retry* against a DLL the scratch web app was holding open - MSB3021, the same lock this file
+  records forcing the move to Program Files. Checked rather than assumed, because it also records
+  a session where a grep for `error` hid five real warnings.
+- **A sign-in returned `nosuchuser` for an account that demonstrably existed**, in a store the same
+  app was writing its event log to. That was my test harness posting `username` where the endpoint
+  takes `name`. What settled it before anything got "fixed" was `/api/session`, which **names the
+  file it read** - so the store could be eliminated as a suspect in one call. That field exists
+  because this file already recorded how easily `CAMWATCH_CONFIG` aims the web app somewhere
+  unexpected; it earned its place today.
 ## Somewhere to get back to
 
 Built 2026-08-21, asked for by the site after it started using the settings page: *should settings
@@ -3834,6 +3916,8 @@ dotnet run -- config ai                    is an object classifier set up, and d
 dotnet run -- config ai --models           what may legally be installed, and the one thing not to
 dotnet run -- config ai --detector <cmd> [--args "..."] [--classes person,car] [--size 416x416]
 dotnet run -- config ai --check            start it and see whether it answers at all
+dotnet run -- detect <cam> [secs]          watch what the object detector sees, live, with the
+                                           scores it is filtering out as well as the ones it keeps
 dotnet run -- config ai --try <cam>        put a real frame from a real camera through it and
                                            print what came back. The install check
 dotnet run -- config set <cam> aiMode <off, observe or gate>
