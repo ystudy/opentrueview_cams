@@ -238,12 +238,29 @@ The first two look identical on disk and could not be more different.
   is correct rather than a repeat of the same fault: audio inherits from nothing by design, so an
   explicit false is the only thing it can mean, and it is the one setting where "somebody decided"
   is worth recording in the file.
-- **Two detection zones are live, applied 2026-08-21 at the site's instruction** and backed up
-  first as `camwatch.json.backup-20260821-151356`. `cam-25` ignores the palm in its bottom-right
-  corner (14% of the frame); `cam-20` ignores the band across the top that is the public road
-  beyond the boundary fence (17%). Both were measured rather than guessed - see "Detection
-  zones". **They have been in force since the recorder restarted at 16:06**, so the evening's
-  footage is the first recorded with them and is what next-step 3 should be measured against.
+- **Two detection zones are live, and as of 2026-08-22 they are on `cam-25` and `cam-45`** - read
+  off the live config rather than from this file, which had said `cam-25` and `cam-20` since they
+  were applied on 2026-08-21:
+
+  ```
+  cam-25   0.563,0.556,0.313,0.444   the bottom-right, 14 % - the palm.  watching 86 %
+  cam-45   0.672,0.089,0.076,0.861   a strip down the right, 7 %.        watching 94 %
+  ```
+
+  `cam-25`'s is unchanged and is the one measured on 2026-08-21 (backed up then as
+  `camwatch.json.backup-20260821-151356`) - see "Detection zones". **The other two moved without
+  being written down**: `cam-20`'s band across the public road is **gone**, and `cam-45` has one
+  that no session recorded. Neither was touched by this session; they are the site's own edits
+  through the settings page, which is exactly what that page is for.
+
+  **`cam-45`'s is almost certainly why it stopped recording its main stream continuously** - this
+  file records it at 7.5 clips an hour of near-threshold nothing, and next-step 2 lists it as
+  wanting work. Measured 2026-08-22 at 15:31, its detector alive and FFmpeg working: **93 frames,
+  0.00 % throughout**. That item is closed by the zone rather than by a threshold. **`cam-20`
+  losing its zone means its background traffic is back**, and next-step 2 is live again for it.
+
+  The lesson is the ordinary one for this file: *a fleet fact written down once is a fleet fact
+  that drifts.* `config show <cam>` is the authority, not this paragraph.
 - **The recorder is RUNNING**, armed on all fourteen cameras, **and both it and the web app now
   run from `C:\Program Files\CamWatch` rather than out of the repository's `bin\Debug`** - moved
   2026-08-22 at the site's instruction, because a recorder running out of build output blocks
