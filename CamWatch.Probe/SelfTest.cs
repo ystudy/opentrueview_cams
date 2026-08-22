@@ -176,6 +176,7 @@ public static class SelfTest
         SeeingNothingAndSayingNothingAreOppositeVerdicts();
         WithNoDetectorConfiguredEveryCameraIsOff();
         NothingAboutTheObjectTierCanStopTheRecorderStarting();
+        NFramesInIsNAnswersOutOverARealPipe();
 
         Console.WriteLine("\n== Clip archive ==\n");
 
@@ -4696,6 +4697,72 @@ public static class SelfTest
 
         Check("and every one of its problems is still reported",
             broken.AiProblems().Count >= 4, $"{broken.AiProblems().Count} reported");
+    }
+
+    /// <summary>
+    /// The one property of this protocol that a parser test cannot reach: send a detector N
+    /// frames over a real pipe and get N answers back, in order.
+    ///
+    /// <para>Nothing on the wire carries a frame number, so that count is the only thing keeping
+    /// the two sides in step. There is no Python on this host and deliberately never has to be,
+    /// so the honest way to exercise it end to end is to be the other end - <c>config ai --stub</c>
+    /// is a detector that detects nothing, and this drives it the way the recorder would.</para>
+    /// </summary>
+    private static void NFramesInIsNAnswersOutOverARealPipe()
+    {
+        const int w = 32, h = 32, frames = 5;
+
+        var exe = Environment.ProcessPath;
+
+        if (exe is null || !File.Exists(exe))
+        {
+            Check("N frames in is N answers out", false, "could not find this executable to re-run");
+            return;
+        }
+
+        using var stub = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe)
+        {
+            Arguments = $"config ai --stub --size {w}x{h} --say person",
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        });
+
+        if (stub is null) { Check("N frames in is N answers out", false, "the stub did not start"); return; }
+
+        try
+        {
+            var hello = DetectorProtocol.Parse(stub.StandardOutput.ReadLine() ?? "");
+
+            Check("a detector's first line over a real pipe is its handshake",
+                hello.Kind == AnswerKind.Ready, hello.Ready?.Describe() ?? hello.Complaint);
+
+            var frame = new byte[w * h * 3];
+            var answers = 0;
+            var detections = 0;
+
+            for (var i = 0; i < frames; i++)
+            {
+                stub.StandardInput.BaseStream.Write(frame);
+                stub.StandardInput.BaseStream.Flush();
+
+                var answer = DetectorProtocol.Parse(stub.StandardOutput.ReadLine() ?? "");
+                if (answer.Kind != AnswerKind.Detections) break;
+
+                answers++;
+                detections += answer.Detections.Count;
+            }
+
+            Check($"{frames} frames in, {answers} answers out",
+                answers == frames, $"{detections} detections across them");
+        }
+        finally
+        {
+            try { stub.StandardInput.Close(); } catch { }
+            try { if (!stub.WaitForExit(2000)) stub.Kill(entireProcessTree: true); } catch { }
+        }
     }
 
     private static void Check(string label, bool ok, string? detail = null)

@@ -37,6 +37,7 @@ public static class ConfigCommands
             "tune" => await TuneAsync(Opt(rest, 2) ?? "all", flags, ct),
             "check" => await CheckAsync(Opt(rest, 2), flags, ct),
             "time" => await TimeAsync(Opt(rest, 2) ?? "all", flags, ct),
+            "ai" => await AiCommands.RunAsync(args, ct),
             var other => Unknown(other)
         };
     }
@@ -48,7 +49,9 @@ public static class ConfigCommands
         return 2;
     }
 
-    public static void Usage() => Console.WriteLine("""
+    public static void Usage()
+    {
+        Console.WriteLine("""
           config init [--local]                 create a config file
           config path                           print which config file is in use
           config add <host> [user] [pass]       probe a camera and add it  [--name "Front gate"] [--id x] [--machine]
@@ -95,6 +98,9 @@ public static class ConfigCommands
                                                 what places footage against the camera's own time
                                                 [--days n] [--at "yyyy-MM-dd HH:mm:ss"]
         """);
+
+        AiCommands.Usage();
+    }
 
     // ------------------------------------------------------------------ init / path
 
@@ -897,6 +903,11 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                                                   consent, so it is a decision per camera
                                   objectClasses   e.g. Human,Vehicle   ('any' to clear)
                                   triggerTopics   e.g. CrossLineDetection   ('auto' to clear)
+                                  aiMode          off | observe | gate. What the outside
+                                                  classifier does here. Off unless set, per
+                                                  camera, and no site default - 'gate' is the
+                                                  only setting that can stop a clip being
+                                                  recorded. See 'config ai'
 
                     A value of '-' returns a camera setting to the site default.
                     Camera frame rate, GOP and bitrate are not set here - they live on the
@@ -1086,6 +1097,49 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                 config.Save();
                 NoteIfRecording();
                 return 0;
+            }
+
+            case "aimode":
+            {
+                if (clear || value.Equals("off", StringComparison.OrdinalIgnoreCase))
+                {
+                    updated = cam with { Tuning = tuning with { AiMode = null } };
+                    break;
+                }
+
+                var mode = value.ToLowerInvariant();
+
+                // Refused here rather than in Validate. Refusing an edit is free; refusing to
+                // start the recorder over an optional tier is the failure this tier exists to
+                // avoid, so a typo has to be caught at the moment it is typed or not at all.
+                if (!CamWatchConfig.AiMode.Known(mode))
+                {
+                    Console.Error.WriteLine(
+                        $"'{value}' is not a mode. It is one of {string.Join(", ", CamWatchConfig.AiMode.All)}:\n" +
+                        "  observe   the detector runs and changes no decision. What it saw is written\n" +
+                        "            into each clip's sidecar\n" +
+                        "  gate      motion only cuts a clip when the detector saw something wanted");
+                    return 2;
+                }
+
+                updated = cam with { Tuning = tuning with { AiMode = mode } };
+
+                if (config.Ai is not { Configured: true })
+                    Console.WriteLine(
+                        "  ! No detector is configured, so this does nothing yet. CamWatch ships no model and\n" +
+                        $"    no inference runtime - see 'config ai' for what to install and how to point at it.");
+
+                // gate is the only setting in CamWatch that can cause a clip not to be recorded,
+                // so arriving at it without having watched the detector on this camera is worth
+                // saying out loud once. Not refused: it is a legitimate thing to mean.
+                else if (mode == CamWatchConfig.AiMode.Gate)
+                    Console.WriteLine(
+                        $"  ! {cam.Id} will now record only what the detector recognises. Nothing else about\n" +
+                        "    this camera will look different, including when the detector is wrong.\n" +
+                        $"    'observe' first is the cheaper way round - it writes what it saw into every\n" +
+                        "    clip's sidecar and changes no decision, so a week of them says whether to trust it.");
+
+                break;
             }
 
             case "clockmanual":

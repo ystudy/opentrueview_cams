@@ -132,7 +132,7 @@ public sealed record DetectorReady(string? Model, int? Classes, int? Width, int?
     {
         var parts = new List<string>();
         if (!string.IsNullOrWhiteSpace(Model)) parts.Add(Model!);
-        if (Classes is { } n) parts.Add($"{n} classes");
+        if (Classes is { } n) parts.Add(n == 1 ? "1 class" : $"{n} classes");
         if (Width is { } w && Height is { } h) parts.Add($"{w}x{h}");
 
         return parts.Count > 0 ? string.Join(", ", parts) : "ready, but it did not say what it is";
@@ -408,6 +408,170 @@ public sealed class ObjectDetector : IDisposable
             FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true
         });
+    }
+
+    /// <summary>What one picture, put through the configured detector, turned out to be.</summary>
+    public sealed record TryResult(
+        bool Started,
+        DetectorReady? Ready,
+        IReadOnlyList<Detection> Detections,
+        double Milliseconds,
+        string? Failure,
+        IReadOnlyList<string> Said);
+
+    /// <summary>
+    /// Runs the configured detector against exactly one picture and reports what came back.
+    ///
+    /// <para>This is the install check, and it is a <b>real attempt</b> rather than an inspection
+    /// of a path or a file extension - the same rule <c>StorageTarget</c> follows when it
+    /// validates a footage root by actually writing a file, and the same rule that settled the
+    /// codec, the picture size, the keyframe interval and whether a browser can decode HEVC. A
+    /// model file that exists, loads, and detects nothing is the quiet failure of this whole tier,
+    /// and only asking it about a real picture catches that.</para>
+    ///
+    /// <para>Everything it heard on stderr comes back too. When a detector fails it usually says
+    /// why in one line - a missing Python package, a model file it could not open - and that line
+    /// is far more use to whoever is stuck than the fact that no boxes arrived.</para>
+    /// </summary>
+    public static async Task<TryResult> TryAsync(AiOptions options, string imagePath, CancellationToken ct)
+    {
+        var said = new List<string>();
+
+        if (!options.Configured)
+            return new(false, null, [], 0, "no detector is configured", said);
+
+        if (!File.Exists(imagePath))
+            return new(false, null, [], 0, $"no such picture: {imagePath}", said);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+
+        // One frame, stretched to the model's input, exactly as the live path would hand it over.
+        var psi = new ProcessStartInfo("ffmpeg",
+            $"-hide_banner -loglevel error -i \"{imagePath}\" -frames:v 1 " +
+            $"-vf scale={options.Width}:{options.Height},format=rgb24 -f rawvideo pipe:1")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+
+        byte[] frame;
+
+        using (var ffmpeg = Process.Start(psi))
+        {
+            if (ffmpeg is null) return new(false, null, [], 0, "ffmpeg did not start", said);
+
+            var buffer = new MemoryStream();
+            var copy = ffmpeg.StandardOutput.BaseStream.CopyToAsync(buffer, timeout.Token);
+            var errors = await ffmpeg.StandardError.ReadToEndAsync(timeout.Token);
+            await copy;
+
+            frame = buffer.ToArray();
+
+            var expected = options.Width * options.Height * 3;
+
+            if (frame.Length < expected)
+                return new(false, null, [], 0,
+                    $"could not decode {imagePath} to a {options.Width}x{options.Height} frame" +
+                    (errors.Length > 0 ? $": {errors.Trim()}" : ""), said);
+
+            if (frame.Length > expected) frame = frame[..expected];
+        }
+
+        var runner = new ProcessStartInfo(options.Command!)
+        {
+            Arguments = options.Arguments ?? "",
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+
+        Process? detector;
+
+        try
+        {
+            detector = Process.Start(runner);
+        }
+        catch (Exception ex)
+        {
+            // The single likeliest thing to be wrong is the path, and it was typed into a settings
+            // field rather than a shell that would have complained.
+            return new(false, null, [], 0, $"could not start '{options.Command}': {ex.Message}", said);
+        }
+
+        if (detector is null)
+            return new(false, null, [], 0, $"'{options.Command}' did not start", said);
+
+        using (detector)
+        {
+            var listen = Task.Run(async () =>
+            {
+                try
+                {
+                    while (await detector.StandardError.ReadLineAsync(timeout.Token) is { } line)
+                        if (line.Trim().Length > 0) lock (said) said.Add(line.Trim());
+                }
+                catch { }
+            }, CancellationToken.None);
+
+            var clock = Stopwatch.StartNew();
+            DetectorReady? ready = null;
+
+            IReadOnlyList<Detection> found = [];
+            string? failure;
+
+            try
+            {
+                await detector.StandardInput.BaseStream.WriteAsync(frame, timeout.Token);
+                await detector.StandardInput.BaseStream.FlushAsync(timeout.Token);
+
+                failure = "the detector ended without answering";
+
+                while (await detector.StandardOutput.ReadLineAsync(timeout.Token) is { } line)
+                {
+                    var answer = DetectorProtocol.Parse(line);
+
+                    if (answer.Kind == AnswerKind.Ready) { ready = answer.Ready; continue; }
+
+                    if (answer.Kind == AnswerKind.Unrecognised)
+                    {
+                        lock (said) said.Add($"on stdout, which is for answers: {answer.Complaint}");
+                        continue;
+                    }
+
+                    found = answer.Detections;
+                    failure = null;
+                    break;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                failure = "the detector was given a frame and did not answer within 60s";
+            }
+            catch (IOException ex)
+            {
+                failure = $"the detector stopped before answering: {ex.Message}";
+            }
+
+            clock.Stop();
+
+            // Drained *before* the lines are read off, not in a finally after the result was
+            // built. A detector that dies says why on its way out - a missing Python package, a
+            // model file it could not open - and that line arrives in the moment after the pipe
+            // breaks. Snapshotting first threw away the single most useful thing on the screen,
+            // in exactly the case where somebody most needs it.
+            try { if (!detector.HasExited) detector.Kill(entireProcessTree: true); } catch { }
+            await Task.WhenAny(listen, Task.Delay(1500, CancellationToken.None));
+
+            List<string> heard;
+            lock (said) heard = [.. said];
+
+            return new TryResult(true, ready, found, clock.Elapsed.TotalMilliseconds, failure, heard);
+        }
     }
 
     private bool _started;

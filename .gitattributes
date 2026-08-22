@@ -7,6 +7,10 @@
 #
 # Pinned to LF in the working copy as well as in the repository, so what is on disk here is what
 # systemd would read.
+#
+# deploy/onnx/detect.py has the same problem from a different direction: a shebang line ending in
+# \r makes the kernel look for an interpreter called "python3\r", and the error names a program
+# that reads correctly on screen. Same rule, same reason, already covered by deploy/**.
 *.service text eol=lf
 *.timer   text eol=lf
 deploy/** text eol=lf
