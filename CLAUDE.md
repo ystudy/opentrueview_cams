@@ -63,6 +63,12 @@ The first two look identical on disk and could not be more different.
   there 2026-08-21 from the scratch copy everything had been verified against. Backed up first as
   `camwatch.json.backup-20260821-110325`. It carries `cam-17` renamed to **OFFICE 1**, the
   substream not kept anywhere, and `cam-17` pinned to `motionMode pixel`.
+- **The substream setting is now inherited on every camera**, cleared 2026-08-21 at the site's
+  instruction and backed up first as `camwatch.json.backup-20260821-203609`. Ten cameras had it
+  *pinned* to false by a tick-box that could not express "inherit"; nothing about what is recorded
+  changed - both values were `off` - but a future site-wide change to the safety net now reaches
+  all fourteen instead of four. `motionMode pixel`, the two detection zones, `cam-32`'s pre-roll
+  and every `recordAudio false` were left exactly as they were. See "Somewhere to get back to".
 - **Two detection zones are live, applied 2026-08-21 at the site's instruction** and backed up
   first as `camwatch.json.backup-20260821-151356`. `cam-25` ignores the palm in its bottom-right
   corner (14% of the frame); `cam-20` ignores the band across the top that is the public road
@@ -599,7 +605,7 @@ question is what found both:
 | the site asking whether the CPU text changes per machine | this property's core count, thread count, subnet, camera counts and **Blue Iris** written into pages that ship |
 | the same sweep, counting bytes rather than reading | **nine characters of the perl encoding bug still live on the wall page**, two days after the repair was recorded as done |
 | the site asking for a way back to the defaults | **the built-in settings written down twice, disagreeing on post-roll - 30 against 10** |
-| listing which cameras had overrides | eleven of fourteen with the safety net **pinned** by a tick-box that could not say "inherit" |
+| listing which cameras had overrides | **ten of fourteen** with the safety net **pinned** by a tick-box that could not say "inherit" |
 | looking at the recorder buttons | `class="save"` and `class="ghost"` on a page that defines neither, so three buttons were raw browser defaults |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
@@ -2566,19 +2572,43 @@ Each for its own reason, and the reasons are not the same one:
 | **Trigger topics, object classes** | what a camera says about itself, discovered rather than chosen - `cam-27`'s topic is not a departure from a site default |
 | **The footage root** | there is no built-in answer to where a site's video lives. The value a reset would "restore" is a first-run placeholder on `C:`, so it would undo the most consequential storage decision this site has made |
 
-### The tick-box that could not say "inherit", and the eleven cameras living with it
+### The tick-box that could not say "inherit", and the ten cameras that were living with it
 
 `Continuous` is `bool?` everywhere behind the page - null means "follow the site" - and the page
 sent `.checked`, which has two states. So **saving any camera pinned it either way**, and a later
 change to the site default silently stopped reaching that camera.
 
-Listing what each card had pinned found it: **eleven of fourteen cameras have the safety net
-pinned to false**, against a site default that is also false. Identical today. The day somebody
-turns the safety net back on site-wide, it reaches **three cameras** and nothing says so.
+Listing what each card had pinned found it: **ten of fourteen cameras had the safety net pinned
+to false**, against a site default that is also false. Identical in effect. The day somebody
+turned the safety net back on site-wide, it would have reached four cameras and nothing would
+have said so.
 
 It is a three-state select now, reading `inherit (no)` so the resolved value is on screen next to
-the choice. The eleven are still pinned on the live config - `config reset <camera>` is how they
-would be cleared, and it is a decision rather than a tidy-up, so it is left to the site.
+the choice.
+
+**Cleared on the live config 2026-08-21 at the site's instruction**, backed up first as
+`camwatch.json.backup-20260821-203609`. Ten `config set <cam> continuous -`, one per camera, and
+**not `config reset`** - that would have taken `motionMode pixel` off `cam-17`, `cam-20`, `cam-25`,
+`cam-31` and `cam-32` as well, which is the pin those five depend on to detect anything at all.
+The diff against the backup is **ten removed lines, all of them `"continuous": false,`, and
+nothing added**; `config list` prints byte-identical output either side, because the value being
+cleared and the value being inherited were both `off`.
+
+**The recorder was deliberately not restarted.** `config set` warns that a running recorder is
+still using the settings it started with, and that warning is right in general and does not apply
+here: the effective value did not move, so the running process already agrees with the file. On an
+NVR, restarting for a no-op is the more expensive mistake - it closes and reopens fourteen RTSP
+sessions and interrupts recording to change nothing. Worth knowing the note cannot tell the two
+cases apart, because it compares nothing: it fires on any recording setting, which is the safe
+direction for it to err in.
+
+### The count in this file was wrong first time, and the file is the reason
+
+It said eleven. It is ten. The miscount came from reading the settings page's own card list, where
+the number was right, and then writing it down beside a `grep` of the config that had also matched
+`defaults.continuous` - the site default, which is not a camera. Corrected here rather than
+quietly, because a fleet count in this file is the sort of thing a later session will act on
+without re-deriving.
 
 ### The recorder buttons were never styled
 
