@@ -334,10 +334,16 @@
   ///   green   a recorder is running - cameras are armed, clips are cut when something moves
   ///   grey    nothing is watching. Not an error: a site may have chosen this
   ///   amber   there was a recorder and its heartbeat has gone stale, so it did not stop, it died
+  ///   amber   or: a recorder is running and some of its cameras cannot notice anything
   ///
   /// No red. Red on a bar like this should mean something is wrong, and choosing not to record is
   /// not wrong - a colour that shouts at a deliberate state is a colour people learn to ignore.
-  /// Amber is kept for the one state nobody chose.
+  /// Amber is kept for the states nobody chose.
+  ///
+  /// The fourth line was added on 2026-08-22, because this light was green for six hours while
+  /// six cameras recorded nothing. Every pixel detector on the fleet had failed to start, and
+  /// "running" was perfectly true - the recorder was up, the cameras were armed, the substreams
+  /// were being pulled. Armed is not detecting, and this was the thing reporting otherwise.
   let recTimer = null;
 
   async function recorderLight() {
@@ -353,21 +359,40 @@
 
     chip.hidden = false;
 
-    const state = info.running ? 'on' : info.stale ? 'stale' : 'off';
-    const label = info.running ? 'Recording' : info.stale ? 'Recorder lost' : 'Not recording';
+    // A running recorder with cameras that cannot notice anything is amber rather than green.
+    // It is a state nobody chose and nothing else on the page can show, which is exactly what
+    // amber is for here - and it is strictly worse than a stopped recorder, because a stopped
+    // one at least looks stopped.
+    const blind = info.running && info.notDetecting > 0;
+
+    const state = blind ? 'stale' : info.running ? 'on' : info.stale ? 'stale' : 'off';
+
+    const label = blind
+      ? `Not detecting (${info.notDetecting})`
+      : info.running ? 'Recording' : info.stale ? 'Recorder lost' : 'Not recording';
 
     chip.dataset.state = state;
+
+    // Whether a recorder is up is now a different question from what colour the light is: a
+    // running-but-blind recorder is amber. The toggle has to ask the first one, or pressing it
+    // would try to start a second recorder over a live one.
+    chip.dataset.running = info.running ? '1' : '0';
+
     chip.querySelector('.cw-rec-text').textContent = label;
 
     const may = !!(window.CamWatch.session.can && window.CamWatch.session.can.administer);
     chip.dataset.can = may ? '1' : '0';
 
-    chip.title = (info.running
-        ? `A recorder has been running since ${new Date(info.since).toLocaleString()}.`
-        : info.stale
-          ? 'A recorder was running and stopped reporting. It did not shut down cleanly - '
-            + 'check the machine page.'
-          : 'Nothing is watching the cameras. No clips are being recorded.')
+    chip.title = (blind
+        ? `A recorder is running, and ${info.notDetecting} camera(s) it has armed cannot notice `
+          + 'anything - no event service and no working motion detection. Those cameras will never '
+          + 'cut a clip. The health page names them.'
+        : info.running
+          ? `A recorder has been running since ${new Date(info.since).toLocaleString()}.`
+          : info.stale
+            ? 'A recorder was running and stopped reporting. It did not shut down cleanly - '
+              + 'check the machine page.'
+            : 'Nothing is watching the cameras. No clips are being recorded.')
       + (may ? '' : ' Only an administrator can change this.');
   }
 
@@ -375,7 +400,7 @@
     const chip = document.querySelector('.cw-rec');
     if (!chip || chip.dataset.can !== '1' || chip.dataset.busy === '1') return;
 
-    const running = chip.dataset.state === 'on';
+    const running = chip.dataset.running === '1';
 
     // Stopping is the consequential direction and gets the confirmation. Starting one is
     // recoverable in a click; stopping one means the property is not being recorded, and that

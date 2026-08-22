@@ -126,6 +126,18 @@ public sealed class PixelMotionDetector : IDisposable
 
     private Process? _ffmpeg;
     private readonly FrameDifferencer _differ;
+    private volatile bool _running;
+
+    /// <summary>
+    /// FFmpeg started and this detector is actually looking at frames.
+    ///
+    /// <para>Read from the heartbeat loop, which is a different thread, hence the volatile field
+    /// behind it. It is set only once <see cref="Process.Start(ProcessStartInfo)"/> has returned a
+    /// process, and cleared when the read loop leaves - so the window in which it claims something
+    /// untrue is the width of a start-up throw, which is exactly the failure it exists to
+    /// report.</para>
+    /// </summary>
+    public bool Running => _running;
 
     public event Action<PixelMotion>? Motion;
     public event Action<string>? Log;
@@ -274,12 +286,16 @@ public sealed class PixelMotionDetector : IDisposable
         var feeder = live ? FeedAsync(ct) : Task.CompletedTask;
         var stderr = DrainErrorsAsync(ct);
 
+        _running = true;
+
         try
         {
             await ReadFramesAsync(_ffmpeg.StandardOutput.BaseStream, ct);
         }
         finally
         {
+            _running = false;
+
             if (live) try { _ffmpeg.StandardInput.Close(); } catch { }
             try { if (!_ffmpeg.HasExited) _ffmpeg.Kill(entireProcessTree: true); } catch { }
 

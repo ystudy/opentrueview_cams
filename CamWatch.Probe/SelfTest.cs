@@ -159,6 +159,7 @@ public static class SelfTest
         Console.WriteLine("\n== Coming back after a reboot ==\n");
 
         AutostartRefusesAnInstallThatWouldRecordNothing();
+        FfmpegIsCheckedRatherThanAssumed();
 
         Console.WriteLine("\n== The object tier ==\n");
 
@@ -1327,6 +1328,47 @@ public static class SelfTest
 
             Check("and how long it has been up is reported",
                 quiet.RecorderUptime is { TotalMinutes: > 4 and < 6 });
+
+            // ---- armed is not detecting ------------------------------------------------------
+            //
+            // The state six cameras were in for six hours on 2026-08-22, behind a green light:
+            // open, armed, streaming, and with nothing able to notice anything. Watching stays
+            // true, because it is true and it is what it always meant; what changes is that the
+            // difference is now sayable at all.
+            var blind = beating with
+            {
+                Cameras =
+                [
+                    new HeartbeatCamera("cam-20", Clips: true, Watching: true, KeepingSubstream: false,
+                                        Detecting: false),
+                    new HeartbeatCamera("cam-25", Clips: true, Watching: true, KeepingSubstream: false,
+                                        Detecting: true)
+                ]
+            };
+
+            var partly = RecordingState.Read(config, now, () => blind);
+
+            Check("a camera that is armed and cannot detect anything is still reported as watching",
+                partly.Cameras.Single(c => c.Camera == "cam-20").Watching,
+                "the recorder does have it open - saying otherwise would be a second wrong answer");
+
+            Check("but it is separately reported as armed and not detecting",
+                partly.Cameras.Single(c => c.Camera == "cam-20").ArmedNotDetecting
+                && !partly.Cameras.Single(c => c.Camera == "cam-25").ArmedNotDetecting);
+
+            Check("and it is named once at fleet level rather than left to be spotted",
+                partly.ArmedNotDetecting.Count == 1 && partly.ArmedNotDetecting[0] == "cam-20");
+
+            // Not saying is not the same as saying no. A heartbeat written by a recorder from
+            // before this field existed must not raise an alarm on a site that is recording
+            // perfectly well - the same direction the stop-warning errs in.
+            Check("a recorder that does not report detection at all raises no alarm",
+                RecordingState.Read(config, now, () => beating).ArmedNotDetecting.Count == 0,
+                "an older recorder is silent about this, which is not a report of failure");
+
+            // A stopped recorder cannot be armed-and-blind: there is nothing armed.
+            Check("a site with no recorder reports nothing armed and not detecting",
+                cold.ArmedNotDetecting.Count == 0);
 
             // A heartbeat nobody has touched for a while is a recorder that died.
             var staleBeat = beating with { At = now - RecorderHeartbeat.Stale - TimeSpan.FromSeconds(5) };
@@ -4321,6 +4363,113 @@ public static class SelfTest
     /// refused is a recorder that comes up every morning and records nothing while every visible
     /// signal - the light, the page, the task's own history - looks exactly as it did before.</para>
     /// </summary>
+    /// <summary>
+    /// The dependency CamWatch cannot work without, and the several ways of being wrong about it.
+    ///
+    /// <para>Every check here exists because of one outage. On 2026-08-22 six cameras recorded
+    /// nothing for six hours: FFmpeg was on one account's user <c>PATH</c> and the recorder had
+    /// moved to a start-up task running as SYSTEM, so every pixel detector threw on start-up and
+    /// nothing anywhere said so. The heartbeat reported all fourteen cameras as watching.</para>
+    ///
+    /// <para>The sharpest check is the second group: <b>the naive version of this check would have
+    /// passed</b>, on that host, on that morning, every time it was run - because whoever runs a
+    /// check runs it at a console as the account whose <c>PATH</c> has FFmpeg on it. A test that
+    /// only asserted "the probe finds ffmpeg" would be re-creating the blind spot.</para>
+    /// </summary>
+    private static void FfmpegIsCheckedRatherThanAssumed()
+    {
+        // Measured, not assumed - and this run is proof the mechanism works at all, because the
+        // recorder starts it exactly this way.
+        var probe = Ffmpeg.Probe();
+
+        Check("ffmpeg is resolvable from the self-test, and says which build",
+            probe.Resolvable && probe.Version is { Length: > 0 });
+
+        Check("a probe that resolved reports no failure, and one that failed reports why",
+            probe.Resolvable ? probe.Failure is null : probe.Failure is { Length: > 0 });
+
+        // The version line is parsed rather than printed whole, and the shape it is parsed out of
+        // is a real one from this host.
+        Check("the build is taken out of ffmpeg's own version line",
+            Ffmpeg.Shorten("ffmpeg version 9.0-full_build-www.gyan.dev Copyright (c) 2000-2026")
+                == "9.0-full_build-www.gyan.dev");
+
+        Check("a version line in an unexpected shape is passed through rather than mangled",
+            Ffmpeg.Shorten("something else entirely") == "something else entirely"
+            && Ffmpeg.Shorten(null) is null && Ffmpeg.Shorten("") is null);
+
+        // PATH parsing has to survive what real PATHs contain: quoted entries, trailing
+        // separators and blank segments. Getting this wrong makes the search silently short.
+        var split = Ffmpeg.Split($"a{Path.PathSeparator}\"b\"{Path.PathSeparator}{Path.PathSeparator} c ").ToList();
+
+        Check("quoted, blank and padded PATH entries are all read as directories",
+            split.Count == 3 && split[0] == "a" && split[1] == "b" && split[2] == "c");
+
+        // ---- the distinction the whole class exists for --------------------------------------
+        //
+        // "Can I start it" and "can the account that records the property start it" are different
+        // questions. OnlyForMe is the state that reads as healthy and is not - and it is only ever
+        // true when the first answer is yes and the second is a definite no.
+        Check("resolvable here and not for a service is the state that reads as working",
+            new FfmpegProbe { Resolvable = true, ForAService = false }.OnlyForMe);
+
+        Check("resolvable for both is not that state",
+            !new FfmpegProbe { Resolvable = true, ForAService = true }.OnlyForMe);
+
+        Check("not resolvable at all is a plain failure rather than the misleading one",
+            !new FfmpegProbe { Resolvable = false, ForAService = false }.OnlyForMe);
+
+        // Unknown is not false. Off Windows there is no user/machine split to answer, and an
+        // unreadable machine PATH settles nothing - neither may be reported as a fault.
+        Check("a service question that cannot be answered is not reported as a failure",
+            !new FfmpegProbe { Resolvable = true, ForAService = null }.OnlyForMe);
+
+        // ---- the consequence, which is the half nobody can work out by looking ----------------
+        //
+        // A camera with a working event service loses its second opinion and keeps cutting clips.
+        // One with pixel detection as its only trigger stops entirely. Only the second kind is an
+        // outage, and folding them together would either understate a blackout or cry wolf.
+        var fleet = new CamWatchConfig();
+
+        fleet.Cameras.Add(new CameraConfig
+        {
+            Id = "cam-pixel", Host = "10.0.0.1", Enabled = true,
+            Tuning = new RecordingOverrides { MotionMode = "pixel" }
+        });
+
+        fleet.Cameras.Add(new CameraConfig
+        {
+            Id = "cam-onvif", Host = "10.0.0.2", Enabled = true, EventsUrl = "http://10.0.0.2/e",
+            Tuning = new RecordingOverrides { MotionMode = "onvif" }
+        });
+
+        fleet.Cameras.Add(new CameraConfig
+        {
+            Id = "cam-off", Host = "10.0.0.3", Enabled = true,
+            Tuning = new RecordingOverrides { MotionMode = "off" }
+        });
+
+        fleet.Cameras.Add(new CameraConfig
+        {
+            Id = "cam-disabled", Host = "10.0.0.4", Enabled = false,
+            Tuning = new RecordingOverrides { MotionMode = "pixel" }
+        });
+
+        var dark = Ffmpeg.CamerasThatWouldRecordNothing(fleet);
+
+        Check("only the cameras with no trigger but pixel detection would record nothing",
+            dark.Count == 1 && dark[0] == "cam-pixel");
+
+        Check("a disabled camera is not counted among them",
+            !dark.Contains("cam-disabled"));
+
+        Check("the consequence is named camera by camera rather than counted",
+            Ffmpeg.Consequences(fleet).Any(l => l.Contains("cam-pixel")));
+
+        Check("a fleet that needs no pixel detection has no consequence to report",
+            Ffmpeg.Consequences(new CamWatchConfig()).Count == 0);
+    }
+
     private static void AutostartRefusesAnInstallThatWouldRecordNothing()
     {
         const string live = @"C:\ProgramData\CamWatch\camwatch.json";
@@ -4356,6 +4505,56 @@ public static class SelfTest
         // re-runs should meet the password one rather than a fresh surprise.
         Check("two problems are reported as two, not the first one found",
             Autostart.Blockers(fleet, atLogon: false, scratch, live).Count == 2);
+
+        // ---- FFmpeg, the third thing the move to SYSTEM cost ---------------------------------
+        //
+        // Shaped exactly like the password refusal above, because it is the same failure: the task
+        // is created, it runs every boot, the recorder arms every camera, and the ones that need
+        // pixel detection quietly never cut a clip.
+        string[] pixelOnly = ["cam-25", "cam-45"];
+
+        Check("a start-up entry is refused when a service could not start FFmpeg",
+            Autostart.Blockers([], atLogon: false, live, live,
+                ffmpegForAService: false, pixelOnlyCameras: pixelOnly).Count == 1);
+
+        Check("and that refusal names the cameras that would go dark",
+            Autostart.Blockers([], atLogon: false, live, live,
+                ffmpegForAService: false, pixelOnlyCameras: pixelOnly)[0].Contains("cam-25, cam-45"));
+
+        // At log on it runs as the account this was measured against, so there is nothing to say.
+        Check("the same host installs at log on, where the account's own PATH is what runs",
+            Autostart.Blockers([], atLogon: true, live, live,
+                ffmpegForAService: false, pixelOnlyCameras: pixelOnly).Count == 0);
+
+        // A fleet with no pixel-only camera loses thumbnails and keeps its footage. Refusing to
+        // install over that is the crying-wolf direction, and this project has decided that
+        // question the same way about a down ONVIF service.
+        Check("a fleet with nothing depending on pixel detection is not refused over FFmpeg",
+            Autostart.Blockers([], atLogon: false, live, live,
+                ffmpegForAService: false, pixelOnlyCameras: []).Count == 0);
+
+        // Unsure is not a reason to refuse - the same rule the stop-warning follows about an
+        // unreadable heartbeat, and the one HostFirewall follows about an open port.
+        Check("a machine PATH that could not be read settles nothing and does not refuse",
+            Autostart.Blockers([], atLogon: false, live, live,
+                ffmpegForAService: null, pixelOnlyCameras: pixelOnly).Count == 0);
+
+        Check("FFmpeg being where a service can find it is not a refusal",
+            Autostart.Blockers([], atLogon: false, live, live,
+                ffmpegForAService: true, pixelOnlyCameras: pixelOnly).Count == 0);
+
+        // It is a fault about the recorder's footage. The web app loses thumbnails, which is worth
+        // saying in the text and is not worth refusing a web entry over.
+        Check("the FFmpeg refusal is the recorder's, not the web app's",
+            Autostart.Blockers([], atLogon: false, live, live, atAConsole: true,
+                role: Autostart.Role.Web, unreadableBySystem: [],
+                ffmpegForAService: false, pixelOnlyCameras: pixelOnly).Count == 0);
+
+        // Both at once is two refusals, for the same reason the password and config ones are:
+        // somebody who fixes one should meet the other rather than a fresh surprise.
+        Check("a fleet with both problems is refused twice over",
+            Autostart.Blockers(fleet, atLogon: false, live, live,
+                ffmpegForAService: false, pixelOnlyCameras: pixelOnly).Count == 2);
 
         // The same path spelled differently is the same path. On Windows that includes case,
         // which is how a config named on the command line and one resolved from ProgramData

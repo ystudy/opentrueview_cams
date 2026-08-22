@@ -252,9 +252,48 @@ public static class Autostart
         string configTheEntryWouldUse,
         bool atAConsole = true,
         Role? role = null,
-        IReadOnlyList<string>? unreadableBySystem = null)
+        IReadOnlyList<string>? unreadableBySystem = null,
+        bool? ffmpegForAService = null,
+        IReadOnlyList<string>? pixelOnlyCameras = null)
     {
         var blockers = new List<string>();
+
+        // The third thing the move to SYSTEM cost, after the camera passwords and users.json -
+        // and the only one that was found by the property going unrecorded rather than by asking
+        // in advance. This check is that question asked in advance.
+        //
+        // Deliberately shaped exactly like the password one above, because the failure is the same
+        // failure: the task gets created, it runs at every boot, the recorder starts and arms
+        // every camera, and the ones that depend on pixel detection quietly never cut a clip. An
+        // install that is indistinguishable from a working one is why this is a refusal and not a
+        // note.
+        //
+        // Only for a start-up entry: at log on it runs as the account whose PATH this was checked
+        // against, so there is nothing to warn about. Only when it would actually bite: a fleet
+        // with no pixel-only camera loses thumbnails and keeps its footage, and refusing to
+        // install over that would be crying wolf. And never on a null, which means the machine
+        // PATH could not be read - unsure is not a reason to refuse.
+        if (!atLogon
+            && (role ?? Role.Recorder) == Role.Recorder
+            && ffmpegForAService == false
+            && pixelOnlyCameras is { Count: > 0 })
+            blockers.Add(
+                "FFmpeg is not where an account other than yours would find it, and a start-up " +
+                "entry runs as SYSTEM, which gets none of your environment:\n\n" +
+                $"{Listed(pixelOnlyCameras)}\n\n" +
+                "Those cameras have pixel detection as their only trigger, so every one of their " +
+                "detectors would fail to start and they would cut no clips at all - while the " +
+                "recorder went on reporting them as armed. The web app loses its thumbnails and " +
+                "review frames the same way.\n\n" +
+                (atAConsole
+                    ? "Put FFmpeg somewhere every account can reach - copy it out of any user " +
+                      "profile rather than pointing the machine PATH into one, because a service " +
+                      "that depends on a user's AppData breaks when that profile is touched. Then " +
+                      "check it with:\n\n" +
+                      "    config check\n\n" +
+                      "or install it to run at log on instead, which uses your own PATH."
+                    : "Have somebody at the console put FFmpeg on the machine PATH, or choose " +
+                      "\"When I log on\" instead, which uses that account's own PATH."));
 
         // The web app's version of the same question. It does not read camera passwords, so the
         // check above says nothing about it - what it reads is the account store and the

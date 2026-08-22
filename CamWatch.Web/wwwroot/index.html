@@ -110,6 +110,10 @@
   .rec.armed{color:#4ade80}
   .rec.off{color:#fbbf24}
 
+  /* Armed and unable to notice anything - the same amber as "not recording", because that is
+     what it comes to for this camera, and pointedly not the green of "watching". */
+  .rec.blind{color:#fbbf24}
+
   @keyframes recpulse{0%,100%{opacity:1}50%{opacity:.25}}
   @media (prefers-reduced-motion:reduce){.rec.on::before{animation:none}}
 
@@ -269,16 +273,27 @@ async function recording() {
     // being kept. Recording motion-first means a camera that writes nothing for hours is behaving
     // perfectly - so "nothing is being written" and "nothing is watching" have to look different,
     // or a quiet night is indistinguishable from a dead recorder.
-    const state = cam.writing ? 'on' : cam.watching ? 'armed' : 'off';
+    // A fourth, added 2026-08-22: armed with nothing able to notice anything. It reads as
+    // "not detecting" rather than "watching", because for six hours it read as watching and six
+    // cameras recorded nothing behind it.
+    const state = cam.writing ? 'on'
+      : cam.armedNotDetecting ? 'blind'
+      : cam.watching ? 'armed' : 'off';
 
     el.classList.toggle('on', state === 'on');
     el.classList.toggle('armed', state === 'armed');
+    el.classList.toggle('blind', state === 'blind');
     el.classList.toggle('off', state === 'off');
 
-    el.textContent = state === 'on' ? 'rec' : state === 'armed' ? 'watching' : 'not recording';
+    el.textContent = state === 'on' ? 'rec'
+      : state === 'blind' ? 'not detecting'
+      : state === 'armed' ? 'watching' : 'not recording';
 
     el.title =
       state === 'on'   ? 'Recording now — a clip is being written for this camera.' :
+      state === 'blind' ? 'The recorder has this camera open and nothing can notice anything on '
+        + 'it — no event service and no working motion detection. It will never cut a clip. '
+        + 'The health page says why.' :
       state === 'armed' ? (cam.canTrigger
         ? 'Watching for motion. Nothing is being written because nothing has moved — recording ' +
           'starts by itself when it does.'

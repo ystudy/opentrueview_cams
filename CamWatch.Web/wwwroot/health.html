@@ -101,6 +101,11 @@
   .rec.on::before{animation:recpulse 2s ease-in-out infinite}
   .rec.armed{color:var(--confirmed)}
   .rec.off{color:var(--signal)}
+
+  /* Armed and unable to notice anything. The same colour as "not recording", because that is
+     what it amounts to for this camera - and deliberately not the green of "watching", which is
+     what it looked like for six hours on 2026-08-22. */
+  .rec.blind{color:var(--signal)}
   @keyframes recpulse{0%,100%{opacity:1}50%{opacity:.25}}
   @media (prefers-reduced-motion:reduce){.rec.on::before{animation:none}}
 
@@ -150,6 +155,16 @@
     <b>No recorder is running.</b> Nothing is watching these cameras for motion, so nothing would
     be recorded whatever happened. Every check below can still pass: they measure the cameras,
     not whether anything is watching them. Start it on the NVR with <code>run</code>.
+  </p>
+
+  <p class="recwarn" id="blindwarn" hidden>
+    <b>A recorder is running and these cameras cannot notice anything:</b> <span class="who"></span>.
+    They are armed — open, streaming, and counted as watching — and nothing is able to trigger a
+    clip on them, so they will record nothing however much happens in front of them. The usual
+    cause is that pixel motion detection could not start because FFmpeg is not resolvable by the
+    account the recorder runs as. Run <code>config check</code> on the NVR, which says so in one
+    line. Every check below can still pass: they measure the cameras, not whether anything is
+    watching them.
   </p>
 
   <div class="cams" id="cams"></div>
@@ -240,16 +255,26 @@ async function recording() {
 
     // See the wall: three states, because under motion-triggered recording a camera writing
     // nothing is the normal case and must not look like a camera nobody is watching.
-    const state = cam.writing ? 'on' : cam.watching ? 'armed' : 'off';
+    // Four states. "Blind" is armed with nothing able to notice anything, and it sits between
+    // watching and not recording because that is exactly where it belongs: the camera is open
+    // and it will never cut a clip.
+    const state = cam.writing ? 'on'
+      : cam.armedNotDetecting ? 'blind'
+      : cam.watching ? 'armed' : 'off';
 
     el.classList.toggle('on', state === 'on');
     el.classList.toggle('armed', state === 'armed');
+    el.classList.toggle('blind', state === 'blind');
     el.classList.toggle('off', state === 'off');
 
-    el.textContent = state === 'on' ? 'rec' : state === 'armed' ? 'watching' : 'not recording';
+    el.textContent = state === 'on' ? 'rec'
+      : state === 'blind' ? 'not detecting'
+      : state === 'armed' ? 'watching' : 'not recording';
 
     el.title =
       state === 'on'   ? 'Recording now — a clip is being written for this camera.' :
+      state === 'blind' ? 'A recorder has this camera open and nothing can notice anything on it '
+        + '— no event service and no working motion detection. It will never cut a clip.' :
       state === 'armed' ? (cam.canTrigger
         ? 'Watching for motion. Nothing is being written because nothing has moved.'
         : 'Open, but nothing can trigger a clip on it — check its triggers in Settings.')
@@ -257,6 +282,16 @@ async function recording() {
   }
 
   $('#recwarn').hidden = !state.recorderLooksStopped;
+
+  // Said once, at the top, and named. A fleet-level fact about the recorder rather than about any
+  // one camera - the same argument the line above makes for not repeating "not recording" on
+  // fourteen tiles.
+  const blind = state.armedNotDetecting || [];
+  const blindWarn = $('#blindwarn');
+
+  blindWarn.hidden = blind.length === 0;
+  if (blind.length > 0)
+    blindWarn.querySelector('.who').textContent = blind.join(', ');
 
   // Re-asked rather than read once, because this is a page somebody leaves open while working
   // through a fleet - and a recorder that stops while they do must not go unnoticed behind a

@@ -3,7 +3,30 @@ using System.Text.Json;
 namespace CamWatch.Probe;
 
 /// <summary>What one camera is armed to do, as the running recorder sees it.</summary>
-public sealed record HeartbeatCamera(string Camera, bool Clips, bool Watching, bool KeepingSubstream);
+/// <param name="Watching">
+/// The recorder has this camera open and armed. <b>Armed is not detecting</b> - see
+/// <paramref name="Detecting"/>, which is the distinction six cameras were silently on the wrong
+/// side of for six hours.
+/// </param>
+/// <param name="Detecting">
+/// Something is actually able to raise motion for this camera right now: its event pump is up, or
+/// its pixel differencer is running, or both.
+///
+/// <para><b>Why this is separate from <paramref name="Watching"/>.</b> On 2026-08-22 every pixel
+/// detector on this fleet died on start-up because FFmpeg was not resolvable by the account the
+/// recorder had moved to. Fourteen cameras really were armed - the RTSP sessions were open, the
+/// substreams were being pulled - and six of them had no way left to notice anything. The
+/// heartbeat said <c>watching: 14</c>, the menu-bar light was green, <c>/machine.html</c> agreed,
+/// and the property went unrecorded. The number was correct about what it measured and silent
+/// about the question anybody reads it for, which is this file's oldest and most expensive
+/// shape.</para>
+///
+/// <para>Null means a recorder that did not report it, which is not the same as false. Readers
+/// treat it as "nothing to say" rather than as an alarm: crying wolf at an older recorder is a
+/// worse fault than the silence this replaces.</para>
+/// </param>
+public sealed record HeartbeatCamera(
+    string Camera, bool Clips, bool Watching, bool KeepingSubstream, bool? Detecting = null);
 
 /// <summary>The recorder saying it is alive, and what it is doing.</summary>
 public sealed record Heartbeat

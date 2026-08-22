@@ -22,6 +22,22 @@ public sealed record CameraRecording
     /// </summary>
     public bool Watching { get; init; }
 
+    /// <summary>
+    /// Armed, and nothing is actually able to notice anything: no event pump and no working
+    /// differencer. The camera is open, the stream is being pulled, and a clip can never be cut.
+    ///
+    /// <para>This exists because on 2026-08-22 six cameras sat in exactly this state for six
+    /// hours behind a green light. <see cref="Watching"/> answers "has a recorder got this camera
+    /// open", which is what it always meant and is still worth knowing; it was being read as
+    /// "is this camera covered", which is a different question. See
+    /// <see cref="HeartbeatCamera.Detecting"/>.</para>
+    ///
+    /// <para>False for a recorder too old to report it. Not saying is not the same as saying no,
+    /// and a page that raised an alarm over a missing field would be crying wolf at a site that
+    /// is recording perfectly well.</para>
+    /// </summary>
+    public bool ArmedNotDetecting { get; init; }
+
     /// <summary>Whether a clip can be triggered for this camera at all.</summary>
     public bool CanTrigger { get; init; }
 
@@ -52,6 +68,15 @@ public sealed record FleetRecording
     /// run of refused sign-ins rather than leaving it to be spotted.</para>
     /// </summary>
     public bool RecorderLooksStopped { get; init; }
+
+    /// <summary>
+    /// Cameras a recorder has open and cannot notice anything on. Named rather than counted,
+    /// because the list is the work - see <see cref="CameraRecording.ArmedNotDetecting"/>.
+    ///
+    /// <para>Worse than <see cref="RecorderLooksStopped"/> in one specific way: a stopped recorder
+    /// is at least visible as a grey light, and this looks exactly like a working site.</para>
+    /// </summary>
+    public IReadOnlyList<string> ArmedNotDetecting { get; init; } = [];
 }
 
 /// <summary>
@@ -140,6 +165,7 @@ public static class RecordingState
                 LastContinuousWrite = continuous,
                 Writing = clipOpen || segmentWriting,
                 Watching = armed is not null,
+                ArmedNotDetecting = armed is not null && armed.Detecting == false,
                 CanTrigger = armed?.Clips ?? false,
                 QuietFor = quiet
             });
@@ -159,7 +185,12 @@ public static class RecordingState
             // of a quiet night, so a warning built on it would fire on every well-behaved site
             // and stay quiet on the one where the recorder died at four in the morning. Exactly
             // the wrong way round, and the reason the recorder now says so itself.
-            RecorderLooksStopped = beat is null && config.Cameras.Any(c => c.Enabled)
+            RecorderLooksStopped = beat is null && config.Cameras.Any(c => c.Enabled),
+
+            // Said once at fleet level, like the line above and for the same reason: this is a
+            // fact about the recorder rather than about any one camera, and six tiles each
+            // independently reporting it is how a page teaches people to ignore it.
+            ArmedNotDetecting = cameras.Where(c => c.ArmedNotDetecting).Select(c => c.Camera).ToList()
         };
     }
 

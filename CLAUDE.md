@@ -10,113 +10,162 @@ Two deliverables:
 2. **Web viewer** — ASP.NET Core. Live wall of all cameras on substreams, click-to-expand
    to main stream, plus a browsable clip archive.
 
-## STOP — six cameras are not recording right now, and the fix is the first job
+## The six-camera outage of 2026-08-22, fixed the same day — and what it cost to make it sayable
 
-**Found 2026-08-22 at about 14:30. Not yet fixed — it needs an elevated console, which is why it
-was handed to a fresh session rather than done on the spot.** Everything else in this file can
-wait until this is done.
+**Found at about 14:30, fixed at 15:02, and the durable half built after it. Nothing here is
+outstanding.** Kept at the top rather than filed below because it is the sharpest example in this
+document of the shape everything else in it keeps taking, and because the *check* it produced is
+the thing a fresh session most needs to know exists.
 
-### What is wrong
+### What was wrong
 
-**FFmpeg is not resolvable by the account both live processes run as**, so pixel motion detection
-has not run since this host booted at 09:15, and the six cameras that depend on it have recorded
-nothing for six hours. Nothing anywhere said so.
+**FFmpeg was not resolvable by the account both live processes run as**, so pixel motion detection
+had not run since this host booted at 09:15, and the six cameras that depend on it recorded nothing
+for six hours. Nothing anywhere said so.
 
 ```
   not recording          cam-17   cam-20   cam-25   cam-31   cam-32   cam-45
   recording normally     cam-21   cam-22   cam-23   cam-24   cam-26   cam-27   cam-29   cam-30
 ```
 
-Those six are **exactly** the six pinned to `motionMode pixel`, and none of them has another
-trigger: the four Reolinks publish no ONVIF events at all, `cam-45`'s own detector was found
-decorative by the trigger audit, and `cam-17`'s event service has been refusing every subscription
-for weeks. Pixel detection is the only thing that cuts their clips, and pixel detection needs
-FFmpeg.
+Those six are **exactly** the six pinned to `motionMode pixel` with no other trigger: the four
+Reolinks publish no ONVIF events at all, `cam-45`'s own detector was found decorative by the
+trigger audit, and `cam-17`'s event service has been refusing every subscription for weeks.
 
-### Why
+**Why.** `ffmpeg` is launched **by name**, so it resolves off `PATH`. It had been installed by
+winget into a **user profile**, and that directory was on the **user** `PATH` for `Camera` and not
+on the machine `PATH` at all. Since the start-up tasks went in on 2026-08-21 both processes run as
+**SYSTEM**, which gets no user's `PATH`. So `Process.Start("ffmpeg", ...)` threw, every pixel
+detector died on start-up, and the recorder's complaint went to a scheduled task's standard error,
+which is nowhere.
 
-`ffmpeg` is launched **by name**, so it is resolved off `PATH`. It was installed by winget into a
-**user profile**:
+**It came from the boot task, and the verification that missed it is the lesson.** That entry was
+signed off with *"measured, not assumed: the recorder starts as SYSTEM and arms all fourteen
+cameras"*. **Arming is not detecting.** Fourteen cameras really were armed; eight could trigger
+without FFmpeg and six could not, and the check could not tell the difference. It was the *third*
+time the move to SYSTEM cost something nobody predicted, after the camera passwords and
+`users.json`.
 
-```
-C:\Users\Camera\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_...\ffmpeg-9.0-full_build\bin
-```
+### What was done, and one deviation from the fix as written
 
-and that directory is on the **user** `PATH` for `Camera` and **not on the machine `PATH` at all**.
-Since the start-up tasks were installed on 2026-08-21, the recorder and the web app both run as
-**SYSTEM**, which does not get a user's `PATH`. So `Process.Start("ffmpeg", ...)` throws, every
-pixel detector dies on start-up, and the recorder's complaint goes to a scheduled task's standard
-error - which is nowhere.
+Verified before touching anything: no FFmpeg entry on the machine `PATH`, zero `ffmpeg` processes,
+all six cameras' newest clips predating the 09:15 boot while `cam-21` and `cam-26` had clips from
+minutes earlier, and a heartbeat claiming `Watching: true` for all fourteen.
 
-**Evidence, all of it read rather than inferred:** zero `ffmpeg` processes on the host; zero
-thumbnails rendered today, which is the same fault in the web app; the six cameras' newest clips
-all predate the 09:15 boot; and `[Environment]::GetEnvironmentVariable("Path","Machine")` contains
-no FFmpeg entry.
+FFmpeg was copied to `C:\Program Files\FFmpeg\bin` from an elevated console, the recorder was
+stopped **cleanly** with a `recorder.stop` file, and both tasks were restarted. **The recorder
+stopped in 3 seconds and no clip lost its sidecar.**
 
-### It came from the boot task, and the verification that missed it is the lesson
-
-The start-up entry was signed off with *"measured, not assumed: the recorder starts as SYSTEM and
-arms all fourteen cameras"*. **Arming is not detecting.** Fourteen cameras really were armed;
-eight of them can trigger without FFmpeg and six cannot, and the check could not tell the
-difference. It is the same shape as everything else in this file - a measurement that was correct
-about what it measured and silent about the question - and it is the *third* time the move to
-SYSTEM has cost something nobody predicted, after the camera passwords and `users.json`.
-
-### The fix, in order
-
-**1. Make FFmpeg resolvable machine-wide.** Needs an elevated console. Copy it out of the user
-profile rather than pointing the machine `PATH` into one - a service that depends on a user's
-`AppData` is a service that breaks when that profile is touched:
+**The `setx /M PATH "%PATH%;..."` this section used to recommend was not used, and should not be.**
+The machine `PATH` here is `REG_EXPAND_SZ` and five of its seven entries are `%SystemRoot%` forms.
+`setx /M` would have done two kinds of silent damage: `%PATH%` in an elevated `cmd` expands to the
+**merged machine+user** value, so the user's entries would have been copied permanently into the
+machine `PATH` — the exact coupling the fix exists to remove — and the result is written expanded,
+flattening every `%SystemRoot%` to a literal path. It also truncates at 1024 characters. Write the
+registry value directly instead, preserving the type:
 
 ```
     (elevated)
-    robocopy "C:\Users\Camera\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.0-full_build\bin" "C:\Program Files\FFmpeg\bin" /E
-    setx /M PATH "%PATH%;C:\Program Files\FFmpeg\bin"
+    robocopy "<winget>\ffmpeg-9.0-full_build\bin" "C:\Program Files\FFmpeg\bin" /E
+
+    $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+    $raw = (Get-Item $k).GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
+    Set-ItemProperty $k Path "$raw;C:\Program Files\FFmpeg\bin" -Type ExpandString
 ```
 
-Check `setx /M` has not truncated or duplicated the machine `PATH` before trusting it - read it
-back with `[Environment]::GetEnvironmentVariable("Path","Machine")`.
+then read it back and check nothing was lost, duplicated, or expanded.
 
-**2. Restart both start-up tasks** so they inherit the new environment. Task Scheduler builds a
-fresh environment block per launch, so a reboot is not required:
+**Verified by the thing that was missed, not by the thing that passed.** Fourteen `ffmpeg`
+processes came up — the documented start-up burst before the audit stands the observers down —
+and **`cam-25` cut a clip 55 seconds after the restart**, its first since 08:16.
+
+### Then the real defect, which was that CamWatch depended silently on something it cannot run without
+
+`Ffmpeg.cs` is the answer, and **the subtlety in it is the whole point rather than a detail.**
+
+**A check that simply started FFmpeg would have passed on this host, every time, all morning.**
+Whoever runs a check runs it at a console, as the account whose `PATH` has FFmpeg on it. *"Can I
+start it"* and *"can the account that actually records the property start it"* are different
+questions with different answers, and only the second one matters. So `FfmpegProbe` reports both,
+and `OnlyForMe` is the state that reads as healthy and is not.
+
+`Resolvable` is decided **by attempting**, never by searching `PATH` — the same rule
+`StorageTarget` follows by writing a file and `config ai --check` by starting the detector. A
+hand-rolled `PATH` search would be a second implementation of the operating system's own search
+order, which also takes in the application directory and every extension in `PATHEXT`, and the day
+the two disagreed the wrong one would be printing the reassuring answer. The search that *is* there
+only ever says **where**.
+
+`ForAService` is `null` off Windows rather than guessed: a systemd unit is handed whatever `PATH`
+its unit gives it, and answering that from inside a process the unit did not start would be
+confident nonsense. **Null is never treated as a fault by any caller** — unsure is not a reason to
+refuse, the same rule the stop-warning follows about an unreadable heartbeat.
+
+Four surfaces, and each asks the question that is actually about **it**:
+
+| | asks | because |
+|---|---|---|
+| `run` | can **I** start it | it *is* the process that starts the detectors, so there is no inference in it at all |
+| `config check` | both, and escalates only if an entry runs as another account | a developer on `dotnet run` is not broken, and a check that failed on every dev box is one people learn to skip |
+| `autostart --install` | can a **service** start it | the entry will be SYSTEM, and this is the check that would have prevented the whole thing |
+| the heartbeat | is it **actually detecting** | see below |
+
+**`config check` also names both copies when they differ**, which they do on this host now: this
+console resolves the user-profile FFmpeg and a service resolves the `Program Files` one. Two
+binaries, two true answers, and printing only the first next to a verdict about the recorder would
+be the wrong number in the right place — which is most of this document.
+
+### Armed is not detecting, and now the heartbeat says which
+
+`HeartbeatCamera.Detecting` is the new field, and `Watching` is deliberately **unchanged**: it
+always meant "a recorder has this camera open", it was true all morning, and making it lie the
+other way would just be a second wrong answer. What was missing was the ability to say the
+difference at all.
 
 ```
-    schtasks /end /tn "CamWatch recorder"     (or stop it cleanly with a recorder.stop file)
-    schtasks /run /tn "CamWatch recorder"
-    schtasks /end /tn "CamWatch web"
-    schtasks /run /tn "CamWatch web"
+  cam-25   Clips: true   Watching: true   Detecting: false     <- pixel only, FFmpeg dead
+  cam-26   Clips: true   Watching: true   Detecting: true      <- its own detector works
 ```
 
-Stop the recorder **cleanly** if at all possible - a hard kill leaves open clips without their
-sidecars, which this file has already measured at seven lost index entries.
+Measured, by running the real recorder with FFmpeg off the `PATH` against a scratch config. It
+carries through to `RecordingState.ArmedNotDetecting`, to `/api/recording` and `/api/recorder`, to
+a fourth **"not detecting"** state on the wall and the health page, and to the menu-bar light,
+which now goes **amber** for a running recorder with blind cameras. Amber rather than green because
+that light was green for six hours this morning; amber rather than red because red on that bar
+still means something nobody chose, and this is worse than a stopped recorder precisely because a
+stopped one at least looks stopped.
 
-**3. Verify by the thing that was missed, not by the thing that passed.** Armed is not enough:
+**`Detecting` is `bool?` and null means a recorder that did not report it.** Not saying is not the
+same as saying no, and raising an alarm at an older recorder on a site that is recording perfectly
+well is the crying-wolf direction.
 
-```
-    ffmpeg processes running          expect about 6, one per pixel camera
-    clips appearing under V:\CamWatch\cam-25\<today>\ within a few minutes
-    a thumbnail rendering in the archive
-```
+### Two faults of my own, both caught by looking rather than by reading
 
-### Then fix the weakness, which is a build
+- **Making the light amber broke the start/stop toggle.** It decided which action to send with
+  `chip.dataset.state === 'on'`, so a running-but-blind recorder would have read as stopped and
+  offered to start a **second recorder over a live one** — two RTSP sessions per camera per tier,
+  two sets of clips in one directory, two heartbeats overwriting each other. What colour the light
+  is and whether a recorder is up became different questions the moment there were four states, so
+  `data-running` is now its own attribute. Found by asking what else read that value.
+- **The first `config check` output named the wrong FFmpeg** — the user-profile copy, beside a
+  verdict about what a service would do. Correct, and about the other binary. Hence `ServicePath`.
 
-**CamWatch depends silently on something it cannot work without.** That is the real defect, and
-the outage is a symptom. At least:
+### The verification
 
-- **`config check` should verify FFmpeg is resolvable** and fail loudly when it is not. It checks
-  every camera on the wire and does not check the one binary the recorder cannot run without.
-- **`run` should refuse, or at minimum shout, when a camera needs pixel detection and FFmpeg
-  cannot be started.** Today it logs one line per camera into a void and carries on looking
-  healthy. The heartbeat says `watching: 14`, which was not true.
-- **`autostart --install` should check it before installing a SYSTEM task**, in exactly the way it
-  already checks that the camera passwords will open for SYSTEM. That check exists and is good; it
-  is one item short.
-- **The heartbeat should distinguish armed from detecting**, since "watching" is what the menu-bar
-  light and `/machine.html` both read.
+**566 self-test checks, up from 540**, and the sharpest of them is deliberately not "the probe
+finds ffmpeg": it is that resolvable-here-and-not-for-a-service is its own state, that a fleet with
+no pixel-only camera is *not* refused an install over it, and that a machine `PATH` which cannot be
+read settles nothing. A test that only asserted the happy path would have re-created the blind spot.
 
-A configurable FFmpeg path is worth considering too, but the check matters more than the knob: a
-site that has FFmpeg somewhere unusual will find out, and a site whose detectors silently died
-will not.
+**Nothing on the live installation was changed except the machine `PATH` and the two restarts.**
+`camwatch.json` is untouched, every verification ran against a scratch config with its own footage
+root, and the only footage this session wrote is one `cam-26` clip in the scratchpad.
+
+**What is not yet done: the running processes are still the old build.** The fix to the outage was
+environmental and needed no new code, so `C:\Program Files\CamWatch` still holds the binaries from
+before this work — which means the live heartbeat does not yet carry `Detecting`, and the pages
+correctly show nothing new. Deploying needs an elevated console with both processes stopped, per
+"Where it is installed".
 
 ## Where things stand — read this first
 
@@ -489,7 +538,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **540 of 540** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **566 of 566** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `camwatch` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `CamWatch.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -587,8 +636,8 @@ correctly on screen.
 | Motion clips off the main stream | pre-roll / post-roll / merge, verified reaching ~11s before the trigger |
 | Substream | **watched for motion and not kept** — segments still work, and are off by default |
 | **Audio on the clips** | **pcm_mulaw, pcm_alaw and aac all verified against real cameras — off on every camera until opted in** |
-| **Is it recording** | **REC / watching / not recording, on the wall and health, from the footage tree and a heartbeat** |
-| **and on every page** | **a green light in the menu bar, amber if the recorder died - and the on/off switch for an admin** |
+| **Is it recording** | **REC / watching / NOT DETECTING / not recording, on the wall and health, from the footage tree and a heartbeat** |
+| **and on every page** | **a green light in the menu bar, amber if the recorder died or has cameras that cannot detect - and the on/off switch for an admin** |
 | **Starting and stopping it** | **the light in the menu bar, or a panel on `/machine.html`; the stop closes open clips before it goes** |
 | **Bringing it back after a reboot** | **done and in force, both processes - start-up tasks running as SYSTEM, measured arming all fourteen cameras and serving the pages with nobody logged in** |
 | Pixel motion detection | verified producing real clips on `.20` and `.25` |
@@ -619,7 +668,7 @@ correctly on screen.
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **540 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **566 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -1013,6 +1062,11 @@ question is what found both:
 | a detector reporting 0.0s of CPU while plainly working | **a venv `python.exe` is a shim** that re-execs the base interpreter, so a filter on its path measures a process that does nothing |
 | an import that failed on a host nobody had tried | **onnxruntime 1.29 wants a newer VC++ runtime than this 2020-vintage host has** - pin an older wheel before touching the machine |
 | the site asking how to see it observing | **the tier was writing what it saw into every sidecar and surfacing it nowhere** - not the API, not the archive, not review |
+| six cameras having recorded nothing since breakfast | **FFmpeg unreachable by the account both services run as** - and a heartbeat reporting all fourteen as watching, because arming is not detecting |
+| asking who the FFmpeg check is really about | **the obvious check would have passed all morning** - it runs at a console, as the one account whose PATH has it |
+| reading the machine PATH before writing it | `setx /M PATH "%PATH%;..."` would merge the **user** PATH into it and flatten every `%SystemRoot%` |
+| making the recorder light amber | it decided start-from-stop off the **colour**, so a blind-but-running recorder would have offered to start a second one |
+| printing where FFmpeg is next to a verdict about the recorder | **two copies, and it named the one the recorder never runs** |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -1823,7 +1877,7 @@ dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\CamWatch.Probe -- <co
 | Footage root | `V:\CamWatch` | `storage.root`; change on the settings page or with `config set storage.root <path>` |
 | Motion clips | `{root}\{camera id}\{yyyy-MM-dd}\*.mp4` | kept `storage.retentionDays` (30) |
 | Continuous | `{root}\{camera id}\{yyyy-MM-dd}\continuous\cont-*.mp4` | kept `storage.continuousRetentionDays` (14) |
-| FFmpeg | `%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\ffmpeg-9.0-full_build\bin` | on PATH; validation only, never linked |
+| **FFmpeg** | **`C:\Program Files\FFmpeg\bin`, on the machine `PATH`** | **Put there 2026-08-22, and it is what the two services resolve.** A second copy remains at `%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\ffmpeg-9.0-full_build\bin`, on the **user** `PATH` only, and that is what a console resolves - `config check` names both when they differ. Never linked; a subprocess only. **Do not point the machine `PATH` into a user profile**: a service that depends on somebody's `AppData` breaks when that profile is touched, which is precisely what cost six cameras six hours |
 | **The object detector** | **`C:\CamWatch-AI`** on this host — `config ai` prints it | **not part of the install**, and outside the repository on purpose. CamWatch ships no model and no runtime; it runs whatever command the site configured, as a subprocess. Here that is a venv on Python 3.12.10 with **onnxruntime 1.19.2** (1.29 and 1.22 both fail on this host's 2020-vintage VC++ runtime) and `yolox_nano.onnx`. **Configured on the live config, with no camera switched on** |
 
 **Config resolution order**, highest first — worth knowing because it is easy to edit one file
@@ -3990,7 +4044,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`CamWatch.Probe` — builds clean, **540 self-test checks pass**, and has now run twelve hours
+`CamWatch.Probe` — builds clean, **566 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -4015,7 +4069,8 @@ dotnet run -- config passwd <cam|all> --rescope machine|user
                                            starting at boot needs  [--apply]
 dotnet run -- config rescan [cam|all]      re-read profiles after changing camera settings
 dotnet run -- config tune <cam|all> --gop auto [--apply]   write fps/GOP/bitrate to the camera
-dotnet run -- config check [cam] [--wire]  validate, then actually connect to every camera
+dotnet run -- config check [cam] [--wire]  validate, check FFmpeg is startable by the
+                                           account that records, then connect to every camera
 dotnet run -- config time [cam|all] [--apply]  read every camera's clock; point them at NTP
 dotnet run -- config time <cam> --history      every reading ever taken of it  [--at <moment>]
 dotnet run -- config ai                    is an object classifier set up, and does it work.
@@ -4075,7 +4130,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    540 checks + pre-roll accuracy table
+dotnet run -- selftest                    566 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -4288,6 +4343,14 @@ argv, which is world-readable in the process list.
   replays the frames it saw through the **real** `FrameDifferencer` to say what ignoring it would
   buy. Declines to suggest anything when the change is spread evenly, because a zone is a promise
   to stop looking somewhere. Opt-in: the recorder has no use for a heatmap.
+- `Ffmpeg.cs` - the one binary CamWatch cannot work without, and the check that says whether it is
+  there. **It answers two questions, not one**: whether the caller can start it, and whether the
+  account that actually records the property can - which are different, and only the second one
+  matters. `OnlyForMe` is the state that reads as healthy and is not, and it is what six cameras
+  were in for six hours on 2026-08-22. `Resolvable` is decided by **starting** it, because a
+  hand-rolled `PATH` search is a second implementation of the operating system's own search order.
+  `ForAService` is null off Windows and null when the machine `PATH` cannot be read, and **no
+  caller treats null as a fault** - unsure is not a reason to refuse. See the section at the top.
 - `ObjectDetector.cs` - the object tier: an outside classifier run as a **subprocess**, told what
   is in each frame. `PixelMotionDetector`'s shape one process further out, deliberately, because
   that arrangement has twelve hours of soak behind it. Also `DetectorProtocol`, which is the wire

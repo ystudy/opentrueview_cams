@@ -41,7 +41,39 @@ public static class RunCommand
     private sealed record Plan(
         CameraConfig Cam, string Pass, bool Clips, bool Substream, bool KeepSubstream,
         bool OnvifMotion, bool PixelMotion, MotionBus Bus, TriggerAudit? Audit,
-        string AiMode = CamWatchConfig.AiMode.Off, SubjectWindow? Subjects = null);
+        string AiMode = CamWatchConfig.AiMode.Off, SubjectWindow? Subjects = null)
+    {
+        /// <summary>What is actually running for this camera, as against what it is armed to do.</summary>
+        public Live Live { get; } = new();
+    }
+
+    /// <summary>
+    /// The difference between armed and detecting, per camera, updated by the supervisors as they
+    /// come and go.
+    ///
+    /// <para>Mutable and shared on purpose: the two tiers restart independently and the heartbeat
+    /// runs on a third task, so this is the seam where the three meet - the same role
+    /// <see cref="MotionBus"/> plays for motion itself. Both fields are volatile because all three
+    /// threads touch them.</para>
+    /// </summary>
+    private sealed class Live
+    {
+        /// <summary>The clip recorder is up, so this camera's ONVIF event pump exists.</summary>
+        public volatile bool Clips;
+
+        /// <summary>The differencer currently running here, or null between restarts.</summary>
+        public volatile PixelMotionDetector? Pixel;
+
+        /// <summary>
+        /// Something can raise motion for this camera right now.
+        ///
+        /// <para>A camera the audit has stood down is still detecting: the observer stops precisely
+        /// because the camera's own detector was shown to work, so the ONVIF half is carrying it.
+        /// Only a camera with no live source at all is false here.</para>
+        /// </summary>
+        public bool Detecting(Plan plan) =>
+            (plan.OnvifMotion && Clips) || (plan.PixelMotion && Pixel is { Running: true });
+    }
 
     /// <summary>
     /// Carries motion from whatever noticed it to whatever should record it.
@@ -91,6 +123,7 @@ public static class RunCommand
         }
 
         PrintPlan(config, plans, seconds);
+        WarnAboutFfmpeg(plans);
 
         using var life = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (seconds is { } s) life.CancelAfter(TimeSpan.FromSeconds(s));
@@ -430,6 +463,18 @@ public static class RunCommand
             Console.WriteLine($"  If one of those really is its detector: " +
                               $"config set {plan.Cam.Id} triggerTopics <fragment>");
         }
+
+        // Said again at the end for the same reason the gate says its own reason twice: a run is
+        // long, and nobody should have to scroll back six hours to find out why a camera was
+        // silent. Without this the summary below reads like a quiet night.
+        if (plans.Any(p => p.PixelMotion) && !Ffmpeg.Probe().Resolvable)
+        {
+            var dark = plans.Where(p => p.PixelMotion && !p.OnvifMotion).Select(p => p.Cam.Id).ToList();
+
+            Console.WriteLine("\n  !! FFmpeg was never startable, so no pixel detection ran for any of this.");
+            if (dark.Count > 0)
+                Console.WriteLine($"     {string.Join(", ", dark)} had no other trigger and recorded nothing.");
+        }
     }
 
     // ------------------------------------------------------------------ supervision
@@ -479,10 +524,13 @@ public static class RunCommand
 
             try
             {
+                plan.Live.Clips = true;
                 await recorder.RunAsync(TimeSpan.MaxValue, ct);
             }
             finally
             {
+                plan.Live.Clips = false;
+
                 if (plan.PixelMotion) plan.Bus.Motion -= OnBusMotion;
 
                 if (plan.Audit is not null)
@@ -550,6 +598,7 @@ public static class RunCommand
                 };
 
                 recorder.FrameReceived += detector.Push;
+                plan.Live.Pixel = detector;
                 analysis = RunDetectorAsync(detector, log, observing.Token);
                 watch = StopObservingWhenSettledAsync(plan, recorder, detector, observing, ct);
             }
@@ -585,6 +634,8 @@ public static class RunCommand
 
                 if (detector is not null)
                 {
+                    plan.Live.Pixel = null;
+
                     tally.MotionFrames += detector.MotionFrames;
                     tally.MotionSuppressed += detector.SuppressedFrames;
                     tally.MotionAnalysed += detector.FramesAnalysed;
@@ -686,10 +737,6 @@ public static class RunCommand
         var started = DateTimeOffset.Now;
         var pid = Environment.ProcessId;
 
-        var cameras = plans
-            .Select(p => new HeartbeatCamera(p.Cam.Id, p.Clips, p.Substream, p.KeepSubstream))
-            .ToList();
-
         // A stop left behind by a previous run must not shut this one down the instant it comes
         // up, which would be indistinguishable from a recorder that refuses to start.
         RecorderControl.ClearStop();
@@ -698,12 +745,18 @@ public static class RunCommand
         {
             while (!ct.IsCancellationRequested)
             {
+                // Rebuilt every beat rather than once at the top, because the half of it worth
+                // having changes: a detector that dies at four in the morning has to show up here,
+                // and a list built at start-up would go on describing the plan for ever.
                 RecorderHeartbeat.Write(new Heartbeat
                 {
                     Pid = pid,
                     StartedAt = started,
                     At = DateTimeOffset.Now,
-                    Cameras = cameras
+                    Cameras = plans
+                        .Select(p => new HeartbeatCamera(
+                            p.Cam.Id, p.Clips, p.Substream, p.KeepSubstream, p.Live.Detecting(p)))
+                        .ToList()
                 });
 
                 // Checked every second rather than once per heartbeat: a stop asked for from a
@@ -734,6 +787,59 @@ public static class RunCommand
         {
             RecorderHeartbeat.Clear();
         }
+    }
+
+    /// <summary>
+    /// Says, once and loudly, that pixel detection cannot start - before any of it does.
+    ///
+    /// <para><b>Why this is here rather than in <see cref="CamWatchConfig.Validate"/>.</b> Anything
+    /// Validate returns exits 2, and a recorder that refused to start over a missing helper would
+    /// stop the eight cameras that do not need it from recording either - turning a partial outage
+    /// into a total one. The same reasoning keeps the object tier out of Validate. So this runs,
+    /// and shouts.</para>
+    ///
+    /// <para><b>And it asks the question that is really about this process.</b> Unlike
+    /// <c>config check</c>, which has to reason about an account it is not, <c>run</c> <i>is</i>
+    /// the process that will start the detectors - so its own ability to start FFmpeg is the whole
+    /// answer, with no inference in it. On 2026-08-22 this would have printed at 09:15 instead of
+    /// six cameras going quiet until somebody happened to look.</para>
+    /// </summary>
+    private static void WarnAboutFfmpeg(List<Plan> plans)
+    {
+        if (!plans.Any(p => p.PixelMotion)) return;
+
+        var probe = Ffmpeg.Probe();
+        if (probe.Resolvable) return;
+
+        // Cameras this run is actually driving, not the whole config - 'run cam-22' should not be
+        // told about eleven cameras it was not asked to record.
+        var dark = plans.Where(p => p.PixelMotion && !p.OnvifMotion).Select(p => p.Cam.Id).ToList();
+        var blinded = plans.Where(p => p.PixelMotion && p.OnvifMotion).Select(p => p.Cam.Id).ToList();
+
+        Console.Error.WriteLine();
+        Console.Error.WriteLine("  !! FFmpeg could not be started, so there will be NO pixel motion detection.");
+        Console.Error.WriteLine($"     {probe.Failure}");
+        Console.Error.WriteLine($"     {Ffmpeg.WhatItIsFor}");
+
+        if (probe.Path is { } near)
+            Console.Error.WriteLine($"     There is a copy at {near} which this account cannot start.");
+
+        if (dark.Count > 0)
+        {
+            Console.Error.WriteLine();
+            Console.Error.WriteLine($"     {dark.Count} camera(s) have no other trigger and will record NOTHING:");
+            Console.Error.WriteLine($"       {string.Join(", ", dark)}");
+        }
+
+        if (blinded.Count > 0)
+            Console.Error.WriteLine($"     {blinded.Count} camera(s) keep their own detector and lose the " +
+                                    $"second opinion the audit needs: {string.Join(", ", blinded)}");
+
+        Console.Error.WriteLine();
+        Console.Error.WriteLine("     Recording continues for everything that does not need it. The heartbeat");
+        Console.Error.WriteLine("     reports those cameras as armed and NOT detecting, so the light and");
+        Console.Error.WriteLine("     /machine.html will say so rather than showing green.");
+        Console.Error.WriteLine();
     }
 
     private static async Task RunDetectorAsync(PixelMotionDetector detector, Action<string> log, CancellationToken ct)

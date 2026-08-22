@@ -243,14 +243,18 @@ public static class AutostartCommand
             return 1;
         }
 
+        var config = CamWatchConfig.Load();
+
         var blockers = Autostart.Blockers(
-            Autostart.AccountBoundCameras(CamWatchConfig.Load()),
+            Autostart.AccountBoundCameras(config),
             atLogon,
             CamWatchConfig.ResolvePath(),
             Autostart.ConfigTheEntryWouldUse(),
             atAConsole: true,
             role,
-            Autostart.WebSecretsSystemCannotRead());
+            Autostart.WebSecretsSystemCannotRead(),
+            Ffmpeg.Probe().ForAService,
+            Ffmpeg.CamerasThatWouldRecordNothing(config));
 
         if (blockers.Count > 0)
         {

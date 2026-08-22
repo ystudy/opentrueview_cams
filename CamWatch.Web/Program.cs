@@ -358,11 +358,15 @@ app.MapGet("/api/recording", () =>
         recorderLooksStopped = state.RecorderLooksStopped,
         recorderRunning = state.RecorderRunning,
         recorderUptimeSeconds = state.RecorderUptime?.TotalSeconds,
+
+        // Armed is not detecting. Fleet-level, because it is one fact about the recorder.
+        armedNotDetecting = state.ArmedNotDetecting,
         cameras = state.Cameras.Select(c => new
         {
             c.Camera,
             c.Writing,
             c.Watching,
+            c.ArmedNotDetecting,
             c.CanTrigger,
             c.ContinuousConfigured,
             quietFor = c.QuietFor
@@ -396,7 +400,18 @@ app.MapGet("/api/recorder", () =>
         // down - it died, and nobody has noticed.
         stale = beat is not null && !running,
         since = beat?.StartedAt,
-        cameras = beat?.Cameras.Count ?? 0
+        cameras = beat?.Cameras.Count ?? 0,
+
+        // Armed is not detecting, and this light is the thing that said otherwise for six hours.
+        // Counted here rather than named because the bar has room for a light and a number; the
+        // names are one click away on the health page, which is where the remedy is anyway.
+        //
+        // Only from a live heartbeat: a stale one describes a recorder that is already gone, and
+        // reporting its last known detection state would be answering a question about a process
+        // that no longer exists.
+        notDetecting = running
+            ? beat!.Cameras.Count(c => c.Detecting == false)
+            : 0
     });
 }).RequireAuthorization(CamWatch.Web.Auth.Viewer);
 
@@ -493,8 +508,10 @@ app.MapPost("/api/autostart", (HttpContext http, AutostartRequest? body) =>
     // The same judgements the command line makes, from the same method. A second copy here would
     // be a second opinion about whether an install is honest, and the one in the page is the one
     // people would believe.
+    var armConfig = CamWatchConfig.Load();
+
     var blockers = Autostart.Blockers(
-        Autostart.AccountBoundCameras(CamWatchConfig.Load()),
+        Autostart.AccountBoundCameras(armConfig),
         atLogon,
         CamWatchConfig.ResolvePath(),
         Autostart.ConfigTheEntryWouldUse(),
@@ -504,7 +521,9 @@ app.MapPost("/api/autostart", (HttpContext http, AutostartRequest? body) =>
         // refusal with no way out.
         atAConsole: false,
         role,
-        Autostart.WebSecretsSystemCannotRead());
+        Autostart.WebSecretsSystemCannotRead(),
+        Ffmpeg.Probe().ForAService,
+        Ffmpeg.CamerasThatWouldRecordNothing(armConfig));
 
     if (blockers.Count > 0) return Results.BadRequest(new { errors = blockers });
 

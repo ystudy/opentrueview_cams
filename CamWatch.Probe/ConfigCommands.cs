@@ -1712,6 +1712,8 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         Console.WriteLine($"Storage root: {config.Storage.Root}");
         ReportFreeSpace(config);
 
+        var ffmpegOk = ReportFfmpeg(config);
+
         var targets = which is null
             ? config.Cameras.Where(c => c.Enabled).ToList()
             : config.Find(which) is { } one ? [one] : [];
@@ -1754,7 +1756,96 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         }
 
         Console.WriteLine($"== {healthy}/{targets.Count} camera(s) reachable and consistent ==");
-        return healthy == targets.Count && problems.Count == 0 ? 0 : 1;
+        return healthy == targets.Count && problems.Count == 0 && ffmpegOk ? 0 : 1;
+    }
+
+    /// <summary>
+    /// The one binary the recorder cannot work without - checked here because until 2026-08-22
+    /// this command connected to every camera on the wire and never asked whether FFmpeg existed.
+    /// It did not, for six hours, and six cameras recorded nothing.
+    ///
+    /// <para><b>It asks about two accounts, and that is the entire point.</b> Whoever runs this
+    /// runs it at a console. On the host where that outage happened, FFmpeg was on that account's
+    /// user <c>PATH</c> and on no other, so a check that asked only "can I start it" would have
+    /// answered <i>yes</i> every time while the site was dead. See <see cref="Ffmpeg"/>.</para>
+    ///
+    /// <para><b>Only-here is a failure when something really does run as a service, and a note
+    /// otherwise.</b> A developer running <c>dotnet run</c> against a repository is not broken,
+    /// and a check that failed on every such box is a check people learn to skip - which is the
+    /// same argument this project already makes for not marking a down ONVIF service red. So the
+    /// severity comes from <see cref="Autostart"/>: if there is an armed entry running as an
+    /// account that gets none of this user's environment, the site is broken right now and this
+    /// says so. An entry that cannot be read from here settles nothing and does not escalate,
+    /// the same way an unreadable heartbeat counts as "no recorder running".</para>
+    /// </summary>
+    private static bool ReportFfmpeg(CamWatchConfig config)
+    {
+        var probe = Ffmpeg.Probe();
+
+        var entries = new[] { Autostart.Role.Recorder, Autostart.Role.Web }
+            .Select(Autostart.Report)
+            .Where(r => r.Installed && r.Armed && r.RunsAs is { Length: > 0 })
+            .ToList();
+
+        var asService = entries
+            .Where(r => !string.Equals(r.RunsAs, Environment.UserName, StringComparison.OrdinalIgnoreCase)
+                        && !(r.RunsAs ?? "").EndsWith("\\" + Environment.UserName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var consequences = Ffmpeg.Consequences(config);
+
+        if (!probe.Resolvable)
+        {
+            Console.WriteLine($"\nFFmpeg: FAIL  could not be started - {probe.Failure}");
+            Console.WriteLine($"              {Ffmpeg.WhatItIsFor}");
+            if (probe.Path is { } near)
+                Console.WriteLine($"              There is a copy at {near} that would not start.");
+            foreach (var line in consequences) Console.WriteLine($"              {line}");
+            return false;
+        }
+
+        var where = probe.Path is { } p ? $"  {p}" : "";
+        var build = probe.Version is { } v ? $"  {v}" : "";
+
+        if (!probe.OnlyForMe)
+        {
+            Console.WriteLine($"\nFFmpeg: ok  {where}{build}");
+
+            if (probe.ForAService == true)
+                Console.WriteLine($"              on {probe.ServiceLooksIn}, so a service finds it too");
+
+            // Two installs, and the recorder runs the other one. Worth saying plainly: the line
+            // above names the copy *this console* would start, and a verdict about the recorder
+            // sitting next to a binary the recorder never runs is the wrong number in the right
+            // place - which is the shape of most of the faults in this project's history.
+            if (probe.DifferentCopies)
+                Console.WriteLine($"              a service would run a different copy: {probe.ServicePath}");
+
+            return true;
+        }
+
+        // Resolvable here and nowhere a service would look. This is the shape of the outage.
+        var mark = asService.Count > 0 ? "FAIL" : ".   ";
+        Console.WriteLine($"\nFFmpeg: {mark}{where}{build}");
+        Console.WriteLine("              you can start it and a service cannot: it is not on " +
+                          $"{probe.ServiceLooksIn}.");
+
+        foreach (var r in asService)
+            Console.WriteLine($"              '{r.Command}' starts {r.Trigger} as {r.RunsAs}, " +
+                              "which gets none of your environment.");
+
+        if (asService.Count > 0)
+            foreach (var line in consequences) Console.WriteLine($"              {line}");
+        else
+            Console.WriteLine("              Nothing here is installed to run as another account, so " +
+                              "this is not biting yet.");
+
+        Console.WriteLine("              Copy it somewhere every account can reach rather than " +
+                          "pointing the machine PATH into a user profile:");
+        Console.WriteLine("                  a service that depends on a user's AppData breaks " +
+                          "when that profile is touched.");
+
+        return asService.Count == 0;
     }
 
     private static void ReportFreeSpace(CamWatchConfig config)
