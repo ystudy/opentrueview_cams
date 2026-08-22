@@ -216,9 +216,15 @@ function spark(values, { floorRange = 1 } = {}) {
   return `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="${d}"/></svg>`;
 }
 
-function tile(k, v, s, values, opts) {
+/// The last two arguments are optional: a title and body for the shared info icon, which puts
+/// the nuance a tile cannot carry one click away instead of in its subtitle.
+function tile(k, v, s, values, opts, infoTitle, infoText) {
+  const info = infoText
+    ? ` data-info-title="${esc(infoTitle ?? k)}" data-info="${esc(infoText)}"`
+    : '';
+
   return `<div class="tile">
-    <span class="k">${esc(k)}</span>
+    <span class="k"${info}>${esc(k)}</span>
     <span class="v">${esc(v)}</span>
     <span class="s">${s ?? ''}</span>
     ${values ? spark(values, opts) : ''}
@@ -262,23 +268,33 @@ async function load() {
   const footage = m.volumes.find(v => v.footage) || m.volumes[0];
 
   $('#tiles').innerHTML = [
-    // The headline is the share of the whole machine, because that is the number the reader has
-    // Task Manager open beside and it was previously the one number on this page guaranteed to
-    // disagree with it.
+    // One number, and it is the share of this machine's CPU - the same thing Task Manager means
+    // by CPU, because anybody reading this tile has Task Manager to hand and any other unit
+    // reads as a fault.
     //
-    // It used to lead with share of one core - 32.5% while Task Manager said 8% - which is the
-    // same work in a different unit and reads as five times worse. A monitoring tile whose
-    // headline is alarming and whose alarm is a unit conversion is worse than no tile: it costs
-    // somebody an investigation, and the second time it does that they stop believing the panel.
-    // The per-core figure is kept underneath, because it is the one that compares across
-    // machines and every soak number in the notes is in it.
+    // This went through two wrong versions worth remembering. It began as share of *one core*,
+    // which is the honest engineering unit and the one every soak figure in CLAUDE.md is quoted
+    // in - and it showed 32.5% beside a Task Manager reading 8%. The first fix put both numbers
+    // up with a footnote explaining the difference, and that was still wrong, because the
+    // headline was still the alarming one and a footnote does not undo a number somebody has
+    // already reacted to. The per-core detail is now behind the icon, where somebody who wants
+    // it can ask.
     tile('CamWatch CPU',
          m.cpuPercent == null ? '—' : (m.cpuPercent / m.processors).toFixed(1) + '%',
-         m.cpuPercent == null
-           ? `across ${m.processes.length} process(es)`
-           : `of all ${m.processors} processors — the same figure Task Manager shows. `
-             + `That is ${m.cpuPercent.toFixed(0)}% of one core's worth of work, spread across them.`,
-         h.map(p => p.cpuPercent == null ? null : p.cpuPercent / m.processors), { floorRange: 2 }),
+         `of this machine's CPU, across ${m.processes.length} process(es)`,
+         h.map(p => p.cpuPercent == null ? null : p.cpuPercent / m.processors), { floorRange: 2 },
+         'How CamWatch CPU is measured',
+         `The share of this whole machine's processing power that CamWatch is using - the same `
+         + `figure Task Manager shows for a process, and on this host that is ${m.processors} `
+         + `logical processors.\n\n`
+         + `CamWatch is not confined to one of them. The recorder alone runs around thirty `
+         + `threads and Windows schedules them across all ${m.processors}; its processor `
+         + `affinity mask is 0xFFFFFF, which is every core on the box.\n\n`
+         + `Engineering notes elsewhere quote CPU as a share of a single core instead, because `
+         + `that is what compares between machines - 100% there means one core fully busy, and a `
+         + `process using several cores at once can exceed it. Right now CamWatch is at `
+         + `${m.cpuPercent == null ? '—' : m.cpuPercent.toFixed(0) + '%'} in those units. It is `
+         + `the same work, counted against one core rather than against ${m.processors}.`),
 
     tile('Working set', mb(m.processes.reduce((a, p) => a + p.workingSetBytes, 0)),
          'both processes together', h.map(p => p.workingSetBytes), { floorRange: 33554432 }),
@@ -314,20 +330,24 @@ async function load() {
 
     footage ? tile('Footage volume', gb(footage.freeBytes), `free on ${esc(footage.name)}`,
          h.map(p => p.freeBytes), { floorRange: 1073741824 }) : ''
+
   ].join('');
+
+  // The tiles are re-rendered every ten seconds, so any info icon among them is new each time
+  // and needs sweeping. Already-marked elements are skipped, so this is cheap.
+  window.CamWatch?.explain?.($('#tiles'));
 
   $('#procs').innerHTML = m.processes.length === 0
     ? `<p class="note">Neither the recorder nor the web app is running — which, since this page is
        being served, means the web app does not recognise its own process name. That is worth
        investigating rather than ignoring.</p>`
     : `<table>
-        <thead><tr><th>process</th><th class="n">pid</th><th class="n">cpu</th><th class="n">of 1 core</th><th class="n">working</th>
+        <thead><tr><th>process</th><th class="n">pid</th><th class="n">cpu</th><th class="n">working</th>
           <th class="n">private</th><th class="n">handles</th><th class="n">threads</th><th class="n">up</th></tr></thead>
         <tbody>${m.processes.map(p => `<tr>
           <td class="m">${esc(p.name)}${p.self ? ' <span class="self">this server</span>' : ''}</td>
           <td class="m n">${p.pid}</td>
           <td class="m n">${p.cpuPercent == null ? '—' : (p.cpuPercent / m.processors).toFixed(1) + '%'}</td>
-          <td class="m n">${p.cpuPercent == null ? '—' : p.cpuPercent.toFixed(1) + '%'}</td>
           <td class="m n">${mb(p.workingSetBytes)}</td>
           <td class="m n">${mb(p.privateBytes)}</td>
           <td class="m n">${p.handles}</td>

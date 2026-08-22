@@ -95,28 +95,27 @@ public static class MachineCommand
         }
         else
         {
-            Console.WriteLine("  process         pid      cpu   of 1 core   working   private  handles  threads  up");
-            Console.WriteLine("  --------------  ------  -----  ---------  --------  -------  -------  -------  --");
+            Console.WriteLine("  process         pid     cpu   working   private  handles  threads  up");
+            Console.WriteLine("  --------------  ------  ----  --------  -------  -------  -------  --");
 
             foreach (var p in s.Processes)
                 Console.WriteLine(
                     $"  {p.Name,-14}  {p.Pid,6}  " +
-                    $"{(p.CpuPercent is { } c ? $"{c / s.Processors,4:0.0}%" : "    -")}  " +
-                    $"{(p.CpuPercent is { } c2 ? $"{c2,8:0.0}%" : "        -")}  " +
+                    $"{(p.CpuPercent is { } c ? $"{c / s.Processors,3:0.0}%" : "   -")}  " +
                     $"{Mb(p.WorkingSetBytes),8}  {Mb(p.PrivateBytes),7}  " +
                     $"{p.Handles,7}  {p.Threads,7}  {(p.Uptime is { } u ? Span(u) : "?")}" +
                     (p.Self ? "   <- this command" : ""));
 
-            // 'cpu' first and it is the share of the whole host, because that is the number
-            // anybody comparing against Task Manager is holding. 'of 1 core' is the same work in
-            // the unit that compares between machines - every soak figure in CLAUDE.md is in it -
-            // and it is second because on its own it reads as many times worse than the truth.
+            // One column, and it is the share of the whole host - what Task Manager means by CPU.
             //
-            // Nothing here is confined to a core. Checked rather than assumed: the recorder's
-            // processor affinity mask is 0xFFFFFF, all 24 logical processors, across 34 threads.
-            Console.WriteLine($"\n  'cpu' is share of this whole {s.Processors}-processor host, the same as Task Manager."
-                              + "\n  'of 1 core' is that work as a share of a single core, which is how the soak "
-                              + "numbers\n  in CLAUDE.md are quoted. Nothing here is pinned to one core.");
+            // It has been three things. Share of one core, which is the honest engineering unit
+            // and reads five times worse than the truth beside Task Manager; then both columns
+            // with a footnote, which still led with the alarming one; and now the plain answer to
+            // the plain question, with the per-core figure kept for the places that need to
+            // compare between machines rather than put on screen beside a number it contradicts.
+            Console.WriteLine($"\n  cpu is the share of this whole {s.Processors}-processor host that CamWatch is "
+                              + "using -\n  the same figure Task Manager shows, and not a share of one core. Nothing "
+                              + "here\n  is pinned to a core: the recorder's threads run across all of them.");
         }
 
         // The only thing on this box that decodes anything, and much the most common answer to

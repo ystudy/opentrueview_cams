@@ -6364,30 +6364,37 @@ lets a measurement here be compared with one taken on a different box, which is 
 numbers in this file are in it. But it was printed as a bare `cpu%` next to figures a reader has
 Task Manager open beside, and that is the whole of the problem.
 
-**Labelling both was not enough, and the second attempt is the one that mattered.** The first fix
-added the machine-relative figure beside the per-core one and explained the difference in a
-footnote - and the tile still *led* with `32.5%` while Task Manager said 8%. The reply to that was
-the useful one: *"the amount you are displaying is alarming. why can't it match what the CPU task
-manager is saying."*
+**It took three goes, and the first two are the instructive ones.**
 
-Quite right. **A monitoring tile whose headline is alarming, and whose alarm turns out to be a unit
-conversion, is worse than no tile** - it costs somebody an investigation, and the second time it
-does that they stop believing the panel. An explanation underneath does not undo a number that has
-already made somebody's stomach drop. So the headline is now the share of the whole host, matching
-Task Manager, and the per-core figure is the supporting detail:
+1. **Share of one core, unlabelled.** The honest engineering unit, and it showed `32.5%` beside a
+   Task Manager reading `8%`.
+2. **Both numbers, with a footnote explaining the difference.** Still wrong, and the reply said
+   why: *"the amount you are displaying is alarming. why can't it match what the CPU task manager
+   is saying."* The headline was still the alarming one. **An explanation underneath does not undo
+   a number somebody has already reacted to** - and a monitoring tile whose headline is alarming,
+   whose alarm turns out to be a unit conversion, is worse than no tile: it costs an
+   investigation, and the second time it does that nobody believes the panel again.
+3. **One number, in the units of the question.** *"CamWatch utilizes % of CPU is simply the
+   easiest way to explain what is happening"* - which is right, and is where it should have
+   started. One `cpu` column, one tile, the same figure Task Manager shows.
 
 ```
-  process         pid      cpu   of 1 core   working   private  handles  threads  up
-  CamWatch.Probe    1128   4.3%     103.4%    140 MB   103 MB      682       55  0m
+  process         pid     cpu   working   private  handles  threads  up
+  CamWatch.Probe    9052  4.4%    155 MB   118 MB      644       51  0m
 
-  'cpu' is share of this whole 24-processor host, the same as Task Manager.
-  'of 1 core' is that work as a share of a single core, which is how the soak numbers
-  in CLAUDE.md are quoted. Nothing here is pinned to one core.
+  cpu is the share of this whole 24-processor host that CamWatch is using -
+  the same figure Task Manager shows, and not a share of one core.
 ```
 
-That `103.4%` is the proof of the answer, incidentally: a figure above 100% of one core is only
-possible on more than one core. Checked directly as well - the recorder's processor affinity mask
-is **`0xFFFFFF`, all 24 logical processors**, across 34 threads. It was never pinned to anything.
+**The per-core figure did not go away, it went behind the info icon** - which is what that feature
+is for, and it arrived two asks earlier. Somebody who wants to know why the engineering notes quote
+a different number can ask; nobody has to read it to find out CamWatch is using 1.9%.
+
+The answer to the question underneath it, checked rather than asserted: the recorder's processor
+affinity mask is **`0xFFFFFF`, all 24 logical processors**, across 34 threads. It was never pinned
+to anything. The old display demonstrated it in passing without anybody noticing - it read
+`103.4%` during the start-up burst, and a figure above 100% of one core is not something one core
+can do.
 
 **It is the same fault this file keeps recording, in the mildest possible form**: a number that is
 correct, and is read as something else. Frames written that never decoded, decoders timed without
