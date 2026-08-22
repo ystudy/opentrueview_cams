@@ -336,8 +336,16 @@ Footage on legal hold is never deleted by either pass. If holds are all that is 
 
         <div class="row">
           <button class="save" id="saveStorage">Save storage settings</button>
+          <button class="ghost" type="button" id="resetStorage" hidden
+                  data-info-title="Back to the built-in retention policy"
+                  data-info="Puts the retention clocks and the free-space floor back to what CamWatch ships with: 30 days of clips, 14 of continuous, 20 GB kept free.
+
+The footage location is not part of it, and that is deliberate. There is no built-in answer to where a site's video lives - the value this would 'restore' is a first-run placeholder on the system drive, and putting it back would undo the most consequential storage decision a site makes.
+
+Read the line underneath before agreeing to it. Lowering either clock does not merely change a policy: the next retention sweep deletes everything already older than the new number, and footage is not recoverable afterwards.">Back to built-in</button>
           <span id="storageState" class="hint"></span>
         </div>
+        <p class="hint" id="storageDiff"></p>
       </div>
     </section>
 
@@ -375,8 +383,16 @@ Footage on legal hold is never deleted by either pass. If holds are all that is 
         <div class="msgs" id="defmsgs"></div>
         <div class="row">
           <button class="save" id="saveDefaults">Save defaults</button>
+          <button class="ghost" type="button" id="resetDefaults" hidden
+                  data-info-title="Back to the built-in settings"
+                  data-info="Puts back the settings CamWatch ships with, so a site that has tuned itself into a corner has somewhere to get back to.
+
+It fills the form and stops there - nothing is written until you press Save, and the clip-floor line above updates as it goes, so you can see what it would cost before agreeing to it.
+
+The numbers come from the recorder itself rather than from a copy kept by this page. A second copy would eventually disagree with the first, and the disagreement would be invisible: each would be right wherever it was read.">Back to built-in</button>
           <span id="defState" class="hint"></span>
         </div>
+        <p class="hint" id="defDiff"></p>
       </div>
     </section>
 
@@ -560,19 +576,31 @@ async function boot() {
   $('#continuousRetentionDays').value = S.storage.continuousRetentionDays;
   $('#minFreeGb').value = S.storage.minFreeGb;
 
+  renderStorageReset();
+  for (const id of ['#retentionDays', '#continuousRetentionDays', '#minFreeGb'])
+    $(id).addEventListener('input', renderStorageReset);
+
+  // A site default that is somehow absent falls back to the built-in the *recorder* reports,
+  // not to a number written here. These five lines carried their own copy of that table until
+  // 2026-08-21 - a fourth copy, after the two inside the recorder that had already drifted apart
+  // on post-roll - and a page-side copy is the worst of them, because it is the one somebody
+  // reads off the screen and believes.
   const d = S.defaults || {};
-  $('#d_pre').value = d.preRollSeconds ?? 10;
-  $('#d_post').value = d.postRollSeconds ?? 10;
-  $('#d_merge').value = d.mergeWindowSeconds ?? 20;
-  $('#d_max').value = d.maxClipMinutes ?? 10;
-  $('#d_seg').value = d.segmentMinutes ?? 5;
+  const b = S.builtins?.recording || {};
+  $('#d_pre').value = d.preRollSeconds ?? b.preRollSeconds;
+  $('#d_post').value = d.postRollSeconds ?? b.postRollSeconds;
+  $('#d_merge').value = d.mergeWindowSeconds ?? b.mergeWindowSeconds;
+  $('#d_max').value = d.maxClipMinutes ?? b.maxClipMinutes;
+  $('#d_seg').value = d.segmentMinutes ?? b.segmentMinutes;
   // Matches the built-in default, which is off. Reading an absent value as "on" was right while
   // the safety net was the default and is a silent policy change now that it is not.
-  $('#d_cont').checked = d.continuous === true;
+  $('#d_cont').checked = d.continuous ?? !!b.continuous;
 
   renderClipFloor();
-  for (const id of ['#d_pre', '#d_post', '#d_merge'])
-    $(id).addEventListener('input', renderClipFloor);
+  renderDefaultsReset();
+  for (const id of ['#d_pre', '#d_post', '#d_merge', '#d_max', '#d_seg'])
+    $(id).addEventListener('input', () => { renderClipFloor(); renderDefaultsReset(); });
+  $('#d_cont').addEventListener('change', renderDefaultsReset);
 
   renderEstimate();
   renderCameras();
@@ -876,7 +904,13 @@ To find out what is triggering a camera, run \`motion ${esc(c.id)} --map\` at th
         <div class="topics" data-topiclist hidden></div>
         <div class="row">
           <label class="row" style="gap:.5rem"><input type="checkbox" data-f="enabled" ${c.enabled?'checked':''}><span>Enabled</span></label>
-          <label class="row" style="gap:.5rem"><input type="checkbox" data-f="continuous" ${c.continuous?'checked':''}><span>Keep the substream</span></label>
+          <label class="row" style="gap:.5rem"><span>Keep the substream</span>
+            <select data-f="continuous">
+              <option value=""  ${c.continuousSet === null || c.continuousSet === undefined ? 'selected' : ''}>inherit (${c.continuous ? 'keep' : 'no'})</option>
+              <option value="1" ${c.continuousSet === true  ? 'selected' : ''}>keep</option>
+              <option value="0" ${c.continuousSet === false ? 'selected' : ''}>no</option>
+            </select>
+          </label>
           <label class="row" style="gap:.5rem"><input type="checkbox" data-f="recordAudio" ${c.recordAudio?'checked':''}><span>Record audio</span></label>
         </div>
         <p class="inherit" style="margin:0">
@@ -897,6 +931,15 @@ To find out what is triggering a camera, run \`motion ${esc(c.id)} --map\` at th
         <div class="msgs" data-msgs></div>
         <div class="row">
           <button class="save" data-save>Save ${c.id}</button>
+          <button class="ghost" type="button" data-inherit hidden
+                  data-info-title="Back to the site defaults"
+                  data-info="Empties this camera's recording overrides so it follows the site defaults again - pre-roll, post-roll, merge window, max clip, segment length, keep-the-substream, motion mode and threshold.
+
+Emptying rather than typing the site's numbers in, which is not the same thing: an empty field follows the site default from now on, while the same number typed in pins this camera to it and a later change to the site default stops reaching it.
+
+Four things are deliberately left alone, because none of them is tuning. Audio is a legal decision and never inherited from anywhere. A detection zone describes this camera's view - the palm, the fence - and clearing it silently would start recording whatever it was drawn to ignore. Trigger topics and object classes are what this camera says about itself, discovered rather than chosen.
+
+It fills the form; nothing is written until you press Save.">Back to site defaults</button>
           <span class="hint" data-state></span>
           <span style="flex:1 1 auto"></span>
           <button class="ghost" data-remove>Remove</button>
@@ -963,6 +1006,10 @@ To find out what is triggering a camera, run \`motion ${esc(c.id)} --map\` at th
     d.querySelector('[data-preview]').addEventListener('click', () => tune(d, false));
     d.querySelector('[data-apply]').addEventListener('click', () => tune(d, true));
     d.querySelector('[data-topics]').addEventListener('click', () => readTopics(d));
+    d.querySelector('[data-inherit]').addEventListener('click', () => inheritDefaults(d));
+    for (const f of d.querySelectorAll('[data-f]'))
+      f.addEventListener(f.tagName === 'SELECT' ? 'change' : 'input', () => renderInheritState(d));
+    renderInheritState(d);
     wireZone(d);
 
     // The cards are rendered after the shared script has already swept the page, so anything
@@ -1385,6 +1432,41 @@ async function readTopics(d) {
   }));
 }
 
+/// The recording fields a camera can override, and which are pinned on this card right now.
+///
+/// Audio, the detection zone, trigger topics and object classes are deliberately not here. None
+/// of them is a departure from a site default - audio has none by design, and the other three
+/// describe this camera's own view and what it says about itself.
+const INHERITABLE = ['preRollSeconds', 'postRollSeconds', 'mergeWindowSeconds', 'maxClipMinutes',
+                     'segmentMinutes', 'continuous', 'motionMode', 'motionThreshold'];
+
+const pinnedOn = d => INHERITABLE.filter(k => (d.querySelector(`[data-f="${k}"]`)?.value ?? '') !== '');
+
+/// Absent when there is nothing pinned, rather than present and inert - the same rule as the
+/// site panel's. It also names the count, because "this camera departs from the site in three
+/// places" is the fact somebody is actually after when they open a card they did not set up.
+function renderInheritState(d) {
+  const pinned = pinnedOn(d);
+  const b = d.querySelector('[data-inherit]');
+
+  b.hidden = pinned.length === 0;
+  b.textContent = pinned.length === 1
+    ? 'Back to site defaults (1 override)'
+    : `Back to site defaults (${pinned.length} overrides)`;
+}
+
+/// Empties them, which is what "inherit" *is* in this config - not the site's numbers typed in.
+function inheritDefaults(d) {
+  for (const k of INHERITABLE) {
+    const f = d.querySelector(`[data-f="${k}"]`);
+    if (f) f.value = '';
+  }
+
+  renderInheritState(d);
+  d.querySelector('[data-state]').textContent =
+    'overrides cleared — press Save to apply, and this camera follows the site defaults';
+}
+
 async function saveCamera(d) {
   const f = k => d.querySelector(`[data-f="${k}"]`);
   const body = {
@@ -1395,7 +1477,12 @@ async function saveCamera(d) {
     mergeWindowSeconds: numOrNull(f('mergeWindowSeconds')),
     maxClipMinutes: numOrNull(f('maxClipMinutes')),
     segmentMinutes: numOrNull(f('segmentMinutes')),
-    continuous: f('continuous').checked,
+
+    // Three states, not two: null inherits the site default, and a checkbox could only ever say
+    // one of the other two. Saving a camera used to pin this whichever way the box happened to
+    // sit, so a site that later changed its own default found that change did not reach any
+    // camera anybody had touched.
+    continuous: f('continuous').value === '' ? null : f('continuous').value === '1',
     motionMode: f('motionMode').value,
     // Shown as a percentage because "0.25% of the frame" is what the threshold means to a person;
     // stored as a fraction because that is what the detector compares against.
@@ -1412,6 +1499,7 @@ async function saveCamera(d) {
     objectClasses: list(f('objectClasses'))
   };
   await post(`/api/cameras/${d.dataset.id}`, body, d.querySelector('[data-msgs]'), d.querySelector('[data-state]'));
+  renderInheritState(d);
 }
 
 async function post(url, body, msgEl, stateEl) {
@@ -1457,6 +1545,58 @@ $('#root').addEventListener('input', () => {
   checkTimer = setTimeout(checkPath, 350);
 });
 
+/// Retention is the one reset on this page that can destroy evidence, so it says so in the units
+/// of the thing being destroyed - days of footage - before it is agreed to.
+///
+/// Going *down* is not a policy edit that takes effect from now on. The next sweep deletes every
+/// day folder already older than the new number, and on this site the space pass runs daily. Going
+/// up is harmless and is described as harmless, because a warning that fires on the safe direction
+/// too is a warning nobody reads.
+function renderStorageReset() {
+  const b = S.builtins?.storage;
+  if (!b) return;
+
+  const now = {
+    clips: Number($('#retentionDays').value),
+    cont:  Number($('#continuousRetentionDays').value),
+    free:  Number($('#minFreeGb').value)
+  };
+
+  const changes = [];
+  if (now.clips !== b.retentionDays) changes.push(`clips ${now.clips} → ${b.retentionDays} days`);
+  if (now.cont !== b.continuousRetentionDays) changes.push(`continuous ${now.cont} → ${b.continuousRetentionDays} days`);
+  if (now.free !== b.minFreeGb) changes.push(`free-space floor ${now.free} → ${b.minFreeGb} GB`);
+
+  $('#resetStorage').hidden = changes.length === 0;
+
+  if (!changes.length) { $('#storageDiff').textContent = ''; return; }
+
+  const cuts = [];
+  if (b.retentionDays < now.clips)
+    cuts.push(`every motion clip between ${b.retentionDays} and ${now.clips} days old`);
+  if (b.continuousRetentionDays < now.cont)
+    cuts.push(`every substream segment between ${b.continuousRetentionDays} and ${now.cont} days old`);
+
+  $('#storageDiff').innerHTML = cuts.length
+    ? `<b class="bad">Back to built-in would change ${changes.join(', ')} — and the next retention ` +
+      `sweep would then delete ${cuts.join(', and ')}.</b> That footage does not come back.`
+    : `Back to built-in would change ${changes.join(', ')}. Nothing would be deleted by it: ` +
+      `every clock is going up or staying put.`;
+}
+
+$('#resetStorage').addEventListener('click', () => {
+  const b = S.builtins.storage;
+
+  // The root is untouched on purpose - see the icon on this button.
+  $('#retentionDays').value = b.retentionDays;
+  $('#continuousRetentionDays').value = b.continuousRetentionDays;
+  $('#minFreeGb').value = b.minFreeGb;
+
+  renderStorageReset();
+  renderEstimate();
+  $('#storageState').textContent = 'built-in policy filled in — press Save to apply';
+});
+
 $('#saveStorage').addEventListener('click', async () => {
   const ok = await post('/api/storage', {
     root: $('#root').value.trim(),
@@ -1465,7 +1605,64 @@ $('#saveStorage').addEventListener('click', async () => {
     minFreeGb: Number($('#minFreeGb').value)
   }, $('#storagemsgs'), $('#storageState'));
 
-  if (ok) { S = await fetch('/api/settings').then(r => r.json()); renderEstimate(); }
+  if (ok) {
+    S = await fetch('/api/settings').then(r => r.json());
+    renderEstimate();
+    renderStorageReset();
+  }
+});
+
+/// The site defaults against what CamWatch ships with, and the offer to put those back.
+///
+/// Two decisions in here worth keeping.
+///
+/// **It fills the form; Save writes it.** A reset that saved by itself would be a second path
+/// into the config that looks like a tidy-up rather than a change - and one of these fields is
+/// post-roll, which is a floor under every clip on the site. Filling the form runs it through
+/// the same Save, the same validation and the same clip-floor line, so the cost is on screen
+/// before anybody agrees to it.
+///
+/// **The button is absent when there is nothing to undo**, rather than present and inert. A
+/// control that does nothing when pressed teaches people the page is broken; one that is not
+/// there says "you are already on the defaults" without a sentence.
+function renderDefaultsReset() {
+  const b = S.builtins?.recording;
+  if (!b) return;
+
+  const fields = [
+    ['#d_pre',   'preRollSeconds',     'Pre-roll',     's'],
+    ['#d_post',  'postRollSeconds',    'Post-roll',    's'],
+    ['#d_merge', 'mergeWindowSeconds', 'Merge window', 's'],
+    ['#d_max',   'maxClipMinutes',     'Max clip',     ' min'],
+    ['#d_seg',   'segmentMinutes',     'Segment',      ' min']
+  ];
+
+  const differs = fields
+    .filter(([sel, key]) => Number($(sel).value) !== b[key])
+    .map(([sel, key, label, unit]) => `${label} ${$(sel).value}${unit} → ${b[key]}${unit}`);
+
+  if ($('#d_cont').checked !== !!b.continuous)
+    differs.push(b.continuous ? 'keep the substream' : 'stop keeping the substream');
+
+  $('#resetDefaults').hidden = differs.length === 0;
+  $('#defDiff').textContent = differs.length
+    ? `Back to built-in would change: ${differs.join(', ')}.`
+    : '';
+}
+
+$('#resetDefaults').addEventListener('click', () => {
+  const b = S.builtins.recording;
+
+  $('#d_pre').value = b.preRollSeconds;
+  $('#d_post').value = b.postRollSeconds;
+  $('#d_merge').value = b.mergeWindowSeconds;
+  $('#d_max').value = b.maxClipMinutes;
+  $('#d_seg').value = b.segmentMinutes;
+  $('#d_cont').checked = !!b.continuous;
+
+  renderClipFloor();
+  renderDefaultsReset();
+  $('#defState').textContent = 'built-in settings filled in — press Save defaults to apply';
 });
 
 $('#saveDefaults').addEventListener('click', async () => {
@@ -1478,7 +1675,12 @@ $('#saveDefaults').addEventListener('click', async () => {
     continuous: $('#d_cont').checked
   }, $('#defmsgs'), $('#defState'));
 
-  if (ok) { S = await fetch('/api/settings').then(r => r.json()); renderEstimate(); renderCameras(); }
+  if (ok) {
+    S = await fetch('/api/settings').then(r => r.json());
+    renderEstimate();
+    renderCameras();
+    renderDefaultsReset();
+  }
 });
 
 // ---------------------------------------------------------------- accounts

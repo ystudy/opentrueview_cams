@@ -93,9 +93,27 @@
   footer{border-top:1px solid var(--line);padding-top:1rem;color:var(--muted);font-size:.78rem;
          display:flex;flex-direction:column;gap:.3rem}
   code{font-family:"IBM Plex Mono",monospace;background:var(--surface-2);padding:0 .25rem;border-radius:3px}
+  /* This page used class="save" and class="ghost" on three buttons and defined neither, so all
+     three rendered as raw browser buttons - which is why the recorder panel read as unfinished
+     beside a settings page whose Save is teal. The same shape as the other two faults of this
+     kind here: a class that means "styled like the rest of the site" and silently means nothing
+     on the one page that forgot to say what it is. */
+  button.ghost,button.save{font:inherit;font-size:.82rem;padding:.4rem .75rem;border-radius:5px;
+        border:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer}
+  button.save{background:var(--confirmed);border-color:var(--confirmed);color:#fff;font-weight:600}
+  button:disabled{opacity:.55;cursor:default}
+  button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
   #reccard .ok{color:var(--confirmed)}
   #reccard .bad{color:var(--refused)}
   #reccard .lead{font-size:.95rem;margin:.2rem 0 .8rem}
+
+  /* The one control on this page that changes what the property is doing, so it carries the
+     state rather than only the verb. Start is the recording green the menu-bar light uses, so
+     the two agree; Stop is outlined in the refused colour rather than filled with it, because
+     it is not a warning - it is a legitimate thing to do that should not be a reflex. */
+  #recstart{background:var(--live);border-color:var(--live);color:#fff;font-weight:600}
+  #recstop{border-color:var(--refused);color:var(--refused);font-weight:600}
 </style>
 <script src="/session.js"></script>
 </head>

@@ -999,6 +999,47 @@ public static class SelfTest
         Check("a camera override wins", options.PreRoll == TimeSpan.FromSeconds(20));
         Check("the site default applies where there is no override", options.PostRoll == TimeSpan.FromSeconds(12));
         Check("the built-in fallback applies where there is neither", options.MergeWindow == TimeSpan.FromSeconds(20));
+
+        // The check that would have caught it, and the reason this one exists at all.
+        //
+        // The built-in settings were written down twice - once as what a new config is seeded
+        // with, once as the fallback for a field nobody set - and they had drifted apart on
+        // post-roll: 30 against 10, on the single largest lever this site has over its storage.
+        // Neither copy was wrong where it was read, which is why nothing caught it for months and
+        // why reading the code would not have either. It surfaced only when the site asked for a
+        // "back to defaults" button, because that is a question with one answer.
+        //
+        // So the two are asked the same question at once. A default that exists in two places
+        // will eventually disagree with itself; the cheap defence is a check that reads both.
+        var fresh = new CamWatchConfig();
+        var untouched = fresh.ClipOptionsFor(new CameraConfig { Id = "y" }, ".");
+
+        Check("what a new config is seeded with is what an unset field falls back to",
+            untouched.PreRoll == TimeSpan.FromSeconds(RecordingDefaults.PreRollSeconds) &&
+            untouched.PostRoll == TimeSpan.FromSeconds(RecordingDefaults.PostRollSeconds) &&
+            untouched.MergeWindow == TimeSpan.FromSeconds(RecordingDefaults.MergeWindowSeconds) &&
+            untouched.MaxClipLength == TimeSpan.FromMinutes(RecordingDefaults.MaxClipMinutes),
+            $"seeded pre {fresh.Defaults.PreRollSeconds} post {fresh.Defaults.PostRollSeconds}, " +
+            $"resolved pre {untouched.PreRoll.TotalSeconds:0} post {untouched.PostRoll.TotalSeconds:0}");
+
+        Check("and the same holds for the substream tier and the trigger source",
+            fresh.ContinuousOptionsFor(new CameraConfig { Id = "y" }, ".").SegmentLength
+                == TimeSpan.FromMinutes(RecordingDefaults.SegmentMinutes) &&
+            fresh.ContinuousEnabledFor(new CameraConfig { Id = "y" }) == RecordingDefaults.Continuous &&
+            fresh.MotionModeFor(new CameraConfig { Id = "y" }) == RecordingDefaults.MotionMode);
+
+        // "Back to site defaults" on a camera card empties its overrides rather than typing the
+        // site's numbers into them, and those are different futures: an emptied field follows a
+        // later change to the site default and a typed one never does again. Pinned because the
+        // page's button would look identical either way on the day it was pressed.
+        var site = new CamWatchConfig { Defaults = new RecordingOverrides { PreRollSeconds = 7 } };
+        var cleared = new CameraConfig { Id = "z", Tuning = new RecordingOverrides() };
+
+        Check("a camera with its overrides emptied follows the site, not the value it used to hold",
+            site.ClipOptionsFor(cleared, ".").PreRoll == TimeSpan.FromSeconds(7));
+
+        Check("and emptying them is what IsEmpty means, so nothing is left pinned",
+            cleared.Tuning!.IsEmpty);
     }
 
     /// <summary>

@@ -723,6 +723,27 @@ app.MapGet("/api/settings", (HttpContext http) =>
             minFreeGb = config.Storage.MinFreeGb
         },
         defaults = config.Defaults,
+
+        // What CamWatch does when nobody has said otherwise, so the page can offer to put it back
+        // without keeping a second copy of the numbers. It would only be a matter of time before
+        // that copy disagreed with the recorder's - which is exactly what had happened between
+        // the two copies inside the recorder itself, on post-roll, until RecordingDefaults.
+        //
+        // The storage root is deliberately absent. There is no built-in answer to where a site's
+        // footage lives, and offering to reset it would be offering to undo the move off C:.
+        builtins = new
+        {
+            recording = RecordingDefaults.Block,
+            motionThreshold = RecordingDefaults.MotionThreshold,
+            motionMode = RecordingDefaults.MotionMode,
+            recordAudio = RecordingDefaults.RecordAudio,
+            storage = new
+            {
+                retentionDays = StorageOptions.DefaultRetentionDays,
+                continuousRetentionDays = StorageOptions.DefaultContinuousRetentionDays,
+                minFreeGb = StorageOptions.DefaultMinFreeGb
+            }
+        },
         problems = config.Validate(),
         estimate = Estimate(config),
         cameras = config.Cameras.Select(c => new
@@ -739,6 +760,12 @@ app.MapGet("/api/settings", (HttpContext http) =>
             record = c.Record is null ? null : new { c.Record.Width, c.Record.Height, c.Record.Codec, c.Record.Fps, gop = c.Record.GopSeconds },
             view = c.View is null ? null : new { c.View.Width, c.View.Height, c.View.Codec, c.View.Fps, gop = c.View.GopSeconds },
             continuous = config.ContinuousEnabledFor(c),
+
+            // What this camera has *pinned*, as opposed to what it currently resolves to. Null is
+            // "inherits the site default", and until 2026-08-21 the page could not express that:
+            // the safety net was a plain checkbox, so saving any camera pinned it either way and
+            // the site default silently stopped reaching it from then on.
+            continuousSet = c.Tuning?.Continuous,
             recordAudio = config.AudioEnabledFor(c),
 
             // What the camera last said it offers, so the page can say "this would record

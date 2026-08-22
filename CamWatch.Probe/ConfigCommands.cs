@@ -31,6 +31,7 @@ public static class ConfigCommands
             "disable" => SetEnabled(Need(rest, 2, "camera"), false),
             "passwd" => Passwd(Need(rest, 2, "camera"), Opt(rest, 3), flags),
             "set" => Set(rest.Skip(2).ToList()),
+            "reset" => Reset(Need(rest, 2, "camera, 'defaults' or 'storage'"), flags),
             "order" => Order(rest.Skip(2).ToList()),
             "rescan" => await RescanAsync(Opt(rest, 2) ?? "all", ct),
             "tune" => await TuneAsync(Opt(rest, 2) ?? "all", flags, ct),
@@ -60,6 +61,12 @@ public static class ConfigCommands
                                                 parts of the picture pixel detection leaves
                                                 alone, as fractions of the frame. Aim it with
                                                 'motion <camera> --map'.  '-' clears it
+          config reset <camera>                 empty a camera's overrides so it follows the
+                                                site again. Its audio setting and its detection
+                                                zone are kept - neither inherits from anything
+          config reset defaults|storage         put the site defaults or the retention policy
+                                                back to what CamWatch ships with. Both are a
+                                                dry run until  --apply
           config passwd <camera> [pass]         re-enter a camera's password  [--machine]
                                                 --env VAR names an environment variable to read it
                                                 from, which is how to hold a password off Windows
@@ -430,6 +437,164 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
     /// list, so moving one entry moves it everywhere; that is the whole point, and it is why the
     /// order lives in the config rather than in a page.</para>
     /// </summary>
+    /// <summary>
+    /// Put a camera, the site defaults, or the retention policy back where they started.
+    ///
+    /// <para><c>config set &lt;cam&gt; &lt;key&gt; -</c> has always cleared one override, and the
+    /// comment beside it says why: without it there is no way back short of hand-editing the file.
+    /// What was missing is the whole block - eight keys typed one at a time, each of which is a
+    /// separate chance to forget one - and the settings page grew a button for it, so the CLI
+    /// grows the same thing rather than the two surfaces being able to do different things.</para>
+    ///
+    /// <para><b>A dry run by default</b>, like <c>retention</c>, <c>config tune</c> and
+    /// <c>export</c>. Two of the three targets can lose something: a camera's tuning is a set of
+    /// decisions somebody made, and the retention clocks going down means the next sweep deletes
+    /// footage that has not expired under the policy in force this morning. So it prints what it
+    /// would do and <c>--apply</c> does it.</para>
+    ///
+    /// <para>What it deliberately does not touch is the same list the page leaves alone: audio,
+    /// which is a legal decision and inherits from nothing; the detection zone, which describes
+    /// one camera's view and whose silent removal would start recording the palm again; the
+    /// trigger topics and object classes, which are what a camera says about itself; and the
+    /// storage root, because there is no built-in answer to where a site's footage lives.</para>
+    /// </summary>
+    private static int Reset(string target, Flags flags)
+    {
+        var config = CamWatchConfig.Load();
+        var apply = flags.Has("apply");
+        var changes = new List<string>();
+        CamWatchConfig updated;
+
+        if (target.Equals("defaults", StringComparison.OrdinalIgnoreCase))
+        {
+            var b = RecordingDefaults.Block;
+            var d = config.Defaults;
+
+            void Say(string what, object? was, object? now)
+            {
+                if (!Equals(was, now)) changes.Add($"  {what,-16}  {was?.ToString() ?? "unset",-8} -> {now}");
+            }
+
+            Say("preroll", d.PreRollSeconds, b.PreRollSeconds);
+            Say("postroll", d.PostRollSeconds, b.PostRollSeconds);
+            Say("mergewindow", d.MergeWindowSeconds, b.MergeWindowSeconds);
+            Say("maxclipminutes", d.MaxClipMinutes, b.MaxClipMinutes);
+            Say("segmentminutes", d.SegmentMinutes, b.SegmentMinutes);
+            Say("continuous", d.Continuous, b.Continuous);
+
+            updated = config with { Defaults = b };
+            Console.WriteLine($"\nSite defaults -> the settings CamWatch ships with.\n");
+        }
+        else if (target.Equals("storage", StringComparison.OrdinalIgnoreCase))
+        {
+            var s = config.Storage;
+            if (s.RetentionDays != StorageOptions.DefaultRetentionDays)
+                changes.Add($"  {"clips",-16}  {s.RetentionDays,-8} -> {StorageOptions.DefaultRetentionDays} days");
+            if (s.ContinuousRetentionDays != StorageOptions.DefaultContinuousRetentionDays)
+                changes.Add($"  {"continuous",-16}  {s.ContinuousRetentionDays,-8} -> {StorageOptions.DefaultContinuousRetentionDays} days");
+            if (s.MinFreeGb != StorageOptions.DefaultMinFreeGb)
+                changes.Add($"  {"free floor",-16}  {s.MinFreeGb,-8} -> {StorageOptions.DefaultMinFreeGb} GB");
+
+            updated = config with
+            {
+                Storage = s with
+                {
+                    RetentionDays = StorageOptions.DefaultRetentionDays,
+                    ContinuousRetentionDays = StorageOptions.DefaultContinuousRetentionDays,
+                    MinFreeGb = StorageOptions.DefaultMinFreeGb
+                }
+            };
+
+            Console.WriteLine($"\nRetention policy -> the built-in one. The footage root is not touched:\n" +
+                              $"  {s.Root}\n");
+
+            // The half that is not a settings change. Said before the table rather than after it,
+            // because it is the reason to read the table.
+            if (StorageOptions.DefaultRetentionDays < s.RetentionDays)
+                Console.WriteLine($"  ! The next retention sweep would delete every clip between " +
+                                  $"{StorageOptions.DefaultRetentionDays} and {s.RetentionDays} days old.");
+            if (StorageOptions.DefaultContinuousRetentionDays < s.ContinuousRetentionDays)
+                Console.WriteLine($"  ! And every substream segment between " +
+                                  $"{StorageOptions.DefaultContinuousRetentionDays} and {s.ContinuousRetentionDays} days old.");
+            if (StorageOptions.DefaultRetentionDays < s.RetentionDays ||
+                StorageOptions.DefaultContinuousRetentionDays < s.ContinuousRetentionDays)
+                Console.WriteLine("    That footage does not come back.\n");
+        }
+        else
+        {
+            var cam = config.Find(target);
+            if (cam is null)
+            {
+                Console.Error.WriteLine($"No camera '{target}'. Use a camera id, 'defaults' or 'storage'.");
+                return 2;
+            }
+
+            var t = cam.Tuning;
+            void Had(string what, object? was) { if (was is not null) changes.Add($"  {what,-16}  {was} -> inherit"); }
+
+            Had("preroll", t?.PreRollSeconds);
+            Had("postroll", t?.PostRollSeconds);
+            Had("mergewindow", t?.MergeWindowSeconds);
+            Had("maxclipminutes", t?.MaxClipMinutes);
+            Had("segmentminutes", t?.SegmentMinutes);
+            Had("continuous", t?.Continuous);
+            Had("motionmode", t?.MotionMode);
+            Had("motionthreshold", t?.MotionThreshold);
+
+            // Emptied, not filled with the site's current numbers. The two look identical today
+            // and are different futures: an emptied field follows a later change to the site
+            // default and a copied one never does again.
+            var newCam = cam with
+            {
+                Tuning = new RecordingOverrides
+                {
+                    RecordAudio = t?.RecordAudio,
+                    MotionIgnore = t?.MotionIgnore
+                }
+            };
+
+            // An empty override block is noise in the file, the same as it is after a 'set - '.
+            if (newCam.Tuning is { IsEmpty: true }) newCam = newCam with { Tuning = null };
+
+            Replace(config, newCam);
+            updated = config;
+
+            Console.WriteLine($"\n{cam.Display} -> the site defaults.\n");
+
+            if (t?.MotionIgnore is { Length: > 0 } zone)
+                Console.WriteLine($"  Keeping its detection zone ({zone.Length} region(s)) - that is a statement\n" +
+                                  $"  about this camera's view, not a departure from a site default.\n");
+            if (t?.RecordAudio is not null)
+                Console.WriteLine("  Keeping its audio setting - audio inherits from nothing, by design.\n");
+        }
+
+        if (changes.Count == 0)
+        {
+            Console.WriteLine("  Already there - nothing to reset.\n");
+            return 0;
+        }
+
+        foreach (var line in changes) Console.WriteLine(line);
+
+        if (!apply)
+        {
+            Console.WriteLine($"\n  Dry run. Add --apply to write it.\n");
+            return 0;
+        }
+
+        var problems = updated.Validate();
+        if (problems.Count > 0)
+        {
+            foreach (var p in problems) Console.Error.WriteLine($"ERROR: {p}");
+            return 1;
+        }
+
+        updated.Save();
+        Console.WriteLine($"\n  Written to {CamWatchConfig.ResolvePath()}");
+        NoteIfRecording();
+        return 0;
+    }
+
     private static int Order(List<string> words)
     {
         var config = CamWatchConfig.Load();

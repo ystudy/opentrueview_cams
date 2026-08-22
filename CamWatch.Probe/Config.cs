@@ -216,6 +216,63 @@ public sealed record RecordingOverrides
         (MotionIgnore is null || MotionIgnore.Length == 0);
 }
 
+/// <summary>
+/// The built-in recording settings: what CamWatch does when nobody has said otherwise, and the
+/// only place those numbers are written down.
+///
+/// <para><b>They used to be written twice and one pair disagreed.</b> A new config was seeded
+/// with a 30 second post-roll while the fallback used when the field was absent said 10 - so the
+/// same setting had two answers depending on how it came to be unset, and the difference is 20
+/// seconds of main stream on the end of every clip on the site. Nothing could see it, because
+/// each table was right where it was read.</para>
+///
+/// <para>It surfaced when the site asked for a "back to defaults" button, which is a question
+/// only a single table can answer. That is the general shape: <b>a default duplicated is a
+/// default that will eventually disagree with itself</b>, and the disagreement is invisible
+/// until something asks both copies at once. The self-test now asks both.</para>
+///
+/// <para>The value kept is 10. It is what this site measured and runs, it is what
+/// <c>ClipOptionsFor</c> has always fallen back to, and a 30 second tail on a one-second event
+/// is a 60 second floor under every clip - which the twelve-hour soak priced at about a seventh
+/// of the clip tier.</para>
+/// </summary>
+public static class RecordingDefaults
+{
+    public const int PreRollSeconds = 10;
+    public const int PostRollSeconds = 10;
+    public const int MergeWindowSeconds = 20;
+    public const int MaxClipMinutes = 10;
+    public const int SegmentMinutes = 5;
+
+    /// <summary>The safety net, off - the substream is watched for motion and not written.</summary>
+    public const bool Continuous = false;
+
+    /// <summary>Never inherited from the site, unlike the rest. See RecordingOverrides.RecordAudio.</summary>
+    public const bool RecordAudio = false;
+
+    public const string MotionMode = "auto";
+
+    /// <summary>0.25% of the frame. A person at moderate distance is about 0.33%.</summary>
+    public const double MotionThreshold = 0.0025;
+
+    /// <summary>
+    /// The same values as a settable block, which is what a new config is seeded with and what
+    /// "put the built-in settings back" writes.
+    ///
+    /// <para><c>MotionIgnore</c> is deliberately absent rather than empty: a detection zone has
+    /// no site-wide answer, so it is not a thing the site defaults can hold at all.</para>
+    /// </summary>
+    public static RecordingOverrides Block => new()
+    {
+        PreRollSeconds = PreRollSeconds,
+        PostRollSeconds = PostRollSeconds,
+        MergeWindowSeconds = MergeWindowSeconds,
+        MaxClipMinutes = MaxClipMinutes,
+        Continuous = Continuous,
+        SegmentMinutes = SegmentMinutes
+    };
+}
+
 public sealed record StorageOptions
 {
     /// <summary>
@@ -236,7 +293,7 @@ public sealed record StorageOptions
     /// How long motion clips are kept. Deliberate, not generous: holding 90 days when the
     /// written policy says 30 is a discovery problem if there is ever litigation.
     /// </summary>
-    public int RetentionDays { get; init; } = 30;
+    public int RetentionDays { get; init; } = DefaultRetentionDays;
 
     /// <summary>
     /// How long the continuous substream footage is kept - separately, and shorter by default.
@@ -248,10 +305,24 @@ public sealed record StorageOptions
     /// the full policy period. Fourteen days of substream plus thirty days of clips costs far
     /// less than thirty days of both and loses almost nothing.
     /// </summary>
-    public int ContinuousRetentionDays { get; init; } = 14;
+    public int ContinuousRetentionDays { get; init; } = DefaultContinuousRetentionDays;
 
     /// <summary>Stop recording rather than fill the volume to zero and take the OS with it.</summary>
-    public int MinFreeGb { get; init; } = 20;
+    public int MinFreeGb { get; init; } = DefaultMinFreeGb;
+
+    /// <summary>
+    /// The built-in policy, named so that "put it back" has something to put back.
+    ///
+    /// <para>The root is not among them, and that is the point of it being a separate question:
+    /// there is no built-in answer to where a site's footage lives. The default this type carries
+    /// is a first-run placeholder on <c>C:</c>, and this file has said since the fleet was
+    /// surveyed that footage must not stay there - so offering to "reset" a root that has been
+    /// moved to the right volume would be offering to undo the most important storage decision
+    /// the site has made.</para>
+    /// </summary>
+    public const int DefaultRetentionDays = 30;
+    public const int DefaultContinuousRetentionDays = 14;
+    public const int DefaultMinFreeGb = 20;
 }
 
 public sealed record CamWatchConfig
@@ -259,19 +330,15 @@ public sealed record CamWatchConfig
     public int Version { get; init; } = 1;
     public StorageOptions Storage { get; init; } = new();
 
-    /// <summary>Site-wide recording settings. Each camera may override any of them.</summary>
-    public RecordingOverrides Defaults { get; init; } = new()
-    {
-        PreRollSeconds = 10,
-        PostRollSeconds = 30,
-        MergeWindowSeconds = 20,
-        MaxClipMinutes = 10,
-
-        // The safety net, off. Motion cuts the clips and the clips are the evidence; the
-        // substream is watched for motion and not written. See ContinuousEnabledFor.
-        Continuous = false,
-        SegmentMinutes = 5
-    };
+    /// <summary>
+    /// Site-wide recording settings. Each camera may override any of them.
+    ///
+    /// <para>Seeded from <see cref="RecordingDefaults"/> rather than from numbers written here,
+    /// because these were written here once and drifted from the fallbacks in
+    /// <see cref="ClipOptionsFor"/> - post-roll 30 against 10, on the setting the soak found to
+    /// be the biggest lever on this site's storage.</para>
+    /// </summary>
+    public RecordingOverrides Defaults { get; init; } = RecordingDefaults.Block;
 
     /// <summary>
     /// The fleet, <b>in the order it should be shown in</b>.
@@ -342,10 +409,10 @@ public sealed record CamWatchConfig
 
         return new ClipOptions
         {
-            PreRoll = TimeSpan.FromSeconds(Pick(o?.PreRollSeconds, d.PreRollSeconds, 10)),
-            PostRoll = TimeSpan.FromSeconds(Pick(o?.PostRollSeconds, d.PostRollSeconds, 10)),
-            MergeWindow = TimeSpan.FromSeconds(Pick(o?.MergeWindowSeconds, d.MergeWindowSeconds, 20)),
-            MaxClipLength = TimeSpan.FromMinutes(Pick(o?.MaxClipMinutes, d.MaxClipMinutes, 10)),
+            PreRoll = TimeSpan.FromSeconds(Pick(o?.PreRollSeconds, d.PreRollSeconds, RecordingDefaults.PreRollSeconds)),
+            PostRoll = TimeSpan.FromSeconds(Pick(o?.PostRollSeconds, d.PostRollSeconds, RecordingDefaults.PostRollSeconds)),
+            MergeWindow = TimeSpan.FromSeconds(Pick(o?.MergeWindowSeconds, d.MergeWindowSeconds, RecordingDefaults.MergeWindowSeconds)),
+            MaxClipLength = TimeSpan.FromMinutes(Pick(o?.MaxClipMinutes, d.MaxClipMinutes, RecordingDefaults.MaxClipMinutes)),
 
             // Deliberately not through Pick: audio takes no site default, so that opting one
             // camera in cannot opt the rest in by inheritance.
@@ -365,7 +432,7 @@ public sealed record CamWatchConfig
     public ContinuousOptions ContinuousOptionsFor(CameraConfig cam, string outputDirectory) => new()
     {
         SegmentLength = TimeSpan.FromMinutes(
-            cam.Tuning?.SegmentMinutes ?? Defaults.SegmentMinutes ?? 5),
+            cam.Tuning?.SegmentMinutes ?? Defaults.SegmentMinutes ?? RecordingDefaults.SegmentMinutes),
         OutputDirectory = outputDirectory,
         MinFreeBytes = Storage.MinFreeGb * 1024L * 1024 * 1024,
         Keep = ContinuousEnabledFor(cam)
@@ -385,13 +452,13 @@ public sealed record CamWatchConfig
     /// default at all: a per-camera decision with a legal consequence should have to be made per
     /// camera, and a site default is exactly how one gets made once and inherited fourteen times.
     /// </summary>
-    public bool AudioEnabledFor(CameraConfig cam) => cam.Tuning?.RecordAudio ?? false;
+    public bool AudioEnabledFor(CameraConfig cam) => cam.Tuning?.RecordAudio ?? RecordingDefaults.RecordAudio;
 
     public bool ContinuousEnabledFor(CameraConfig cam) =>
-        cam.Tuning?.Continuous ?? Defaults.Continuous ?? false;
+        cam.Tuning?.Continuous ?? Defaults.Continuous ?? RecordingDefaults.Continuous;
 
     public string MotionModeFor(CameraConfig cam) =>
-        (cam.Tuning?.MotionMode ?? Defaults.MotionMode ?? "auto").ToLowerInvariant();
+        (cam.Tuning?.MotionMode ?? Defaults.MotionMode ?? RecordingDefaults.MotionMode).ToLowerInvariant();
 
     /// <summary>
     /// Resolves where this camera's motion triggers come from. <c>auto</c> is answered from

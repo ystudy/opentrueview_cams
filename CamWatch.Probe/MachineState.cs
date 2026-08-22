@@ -314,6 +314,11 @@ public sealed class MachineSampler
     /// </summary>
     private static int? AffinityCores(Process process)
     {
+        // Guarded rather than merely caught. It is a real platform difference - macOS has no
+        // per-process affinity to read at all - and the analyser is right to say so: an
+        // unguarded call is a warning today and a wrong answer on the platform that grows one.
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return null;
+
         try { return System.Numerics.BitOperations.PopCount((ulong)(long)process.ProcessorAffinity); }
         catch { return null; }
     }
