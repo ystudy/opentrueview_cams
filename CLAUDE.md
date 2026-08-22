@@ -564,6 +564,7 @@ question is what found both:
 | drawing a rectangle and reading back where it landed | a drag measured against the border box and drawn against the padding box |
 | counting how many cameras the settings page drew | **a backtick in an explanation ending the template literal it sat in - no cameras at all** |
 | being asked why a CPU figure disagreed with Task Manager | a percentage printed for years without saying what it was a percentage of |
+| being told the labelled version was still alarming | that explaining a misleading headline does not stop it being the headline |
 | re-running the map four hours later | **it offered a zone over the car park, because a passing car outranks a becalmed palm** |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
@@ -6363,15 +6364,30 @@ lets a measurement here be compared with one taken on a different box, which is 
 numbers in this file are in it. But it was printed as a bare `cpu%` next to figures a reader has
 Task Manager open beside, and that is the whole of the problem.
 
-Both surfaces now print both, and say which is which:
+**Labelling both was not enough, and the second attempt is the one that mattered.** The first fix
+added the machine-relative figure beside the per-core one and explained the difference in a
+footnote - and the tile still *led* with `32.5%` while Task Manager said 8%. The reply to that was
+the useful one: *"the amount you are displaying is alarming. why can't it match what the CPU task
+manager is saying."*
+
+Quite right. **A monitoring tile whose headline is alarming, and whose alarm turns out to be a unit
+conversion, is worse than no tile** - it costs somebody an investigation, and the second time it
+does that they stop believing the panel. An explanation underneath does not undo a number that has
+already made somebody's stomach drop. So the headline is now the share of the whole host, matching
+Task Manager, and the per-core figure is the supporting detail:
 
 ```
-  process         pid     1 core   of box   working   private  handles  threads  up
-  CamWatch.Probe   20528    22.0%     0.9%    214 MB   179 MB      742       63  6m
+  process         pid      cpu   of 1 core   working   private  handles  threads  up
+  CamWatch.Probe    1128   4.3%     103.4%    140 MB   103 MB      682       55  0m
 
-  '1 core' is share of a single core, so 100% is one core busy and this host has 24.
-  'of box' is the same number over all of them, which is what Task Manager shows.
+  'cpu' is share of this whole 24-processor host, the same as Task Manager.
+  'of 1 core' is that work as a share of a single core, which is how the soak numbers
+  in CLAUDE.md are quoted. Nothing here is pinned to one core.
 ```
+
+That `103.4%` is the proof of the answer, incidentally: a figure above 100% of one core is only
+possible on more than one core. Checked directly as well - the recorder's processor affinity mask
+is **`0xFFFFFF`, all 24 logical processors**, across 34 threads. It was never pinned to anything.
 
 **It is the same fault this file keeps recording, in the mildest possible form**: a number that is
 correct, and is read as something else. Frames written that never decoded, decoders timed without

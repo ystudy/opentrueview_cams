@@ -262,16 +262,23 @@ async function load() {
   const footage = m.volumes.find(v => v.footage) || m.volumes[0];
 
   $('#tiles').innerHTML = [
-    // Both numbers, because one of them was being read as the other. A process is not confined
-    // to a core - the recorder runs sixty-odd threads across all of them - so "% of one core"
-    // can exceed 100 and looks alarming beside a Task Manager reading that is the same work
-    // divided by the core count.
-    tile('CamWatch CPU', m.cpuPercent == null ? '—' : m.cpuPercent.toFixed(1) + '%',
+    // The headline is the share of the whole machine, because that is the number the reader has
+    // Task Manager open beside and it was previously the one number on this page guaranteed to
+    // disagree with it.
+    //
+    // It used to lead with share of one core - 32.5% while Task Manager said 8% - which is the
+    // same work in a different unit and reads as five times worse. A monitoring tile whose
+    // headline is alarming and whose alarm is a unit conversion is worse than no tile: it costs
+    // somebody an investigation, and the second time it does that they stop believing the panel.
+    // The per-core figure is kept underneath, because it is the one that compares across
+    // machines and every soak number in the notes is in it.
+    tile('CamWatch CPU',
+         m.cpuPercent == null ? '—' : (m.cpuPercent / m.processors).toFixed(1) + '%',
          m.cpuPercent == null
-           ? `of one core, across ${m.processes.length} process(es)`
-           : `of one core — ${(m.cpuPercent / m.processors).toFixed(1)}% of all ${m.processors}, `
-             + `which is what Task Manager shows`,
-         h.map(p => p.cpuPercent), { floorRange: 5 }),
+           ? `across ${m.processes.length} process(es)`
+           : `of all ${m.processors} processors — the same figure Task Manager shows. `
+             + `That is ${m.cpuPercent.toFixed(0)}% of one core's worth of work, spread across them.`,
+         h.map(p => p.cpuPercent == null ? null : p.cpuPercent / m.processors), { floorRange: 2 }),
 
     tile('Working set', mb(m.processes.reduce((a, p) => a + p.workingSetBytes, 0)),
          'both processes together', h.map(p => p.workingSetBytes), { floorRange: 33554432 }),
@@ -314,13 +321,13 @@ async function load() {
        being served, means the web app does not recognise its own process name. That is worth
        investigating rather than ignoring.</p>`
     : `<table>
-        <thead><tr><th>process</th><th class="n">pid</th><th class="n">1 core</th><th class="n">of box</th><th class="n">working</th>
+        <thead><tr><th>process</th><th class="n">pid</th><th class="n">cpu</th><th class="n">of 1 core</th><th class="n">working</th>
           <th class="n">private</th><th class="n">handles</th><th class="n">threads</th><th class="n">up</th></tr></thead>
         <tbody>${m.processes.map(p => `<tr>
           <td class="m">${esc(p.name)}${p.self ? ' <span class="self">this server</span>' : ''}</td>
           <td class="m n">${p.pid}</td>
-          <td class="m n">${p.cpuPercent == null ? '—' : p.cpuPercent.toFixed(1) + '%'}</td>
           <td class="m n">${p.cpuPercent == null ? '—' : (p.cpuPercent / m.processors).toFixed(1) + '%'}</td>
+          <td class="m n">${p.cpuPercent == null ? '—' : p.cpuPercent.toFixed(1) + '%'}</td>
           <td class="m n">${mb(p.workingSetBytes)}</td>
           <td class="m n">${mb(p.privateBytes)}</td>
           <td class="m n">${p.handles}</td>

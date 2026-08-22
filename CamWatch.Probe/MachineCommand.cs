@@ -43,8 +43,8 @@ public static class MachineCommand
         }
 
         Console.WriteLine($"\nSampling every {every.TotalSeconds:0.#}s. Ctrl+C to stop.");
-        Console.WriteLine($"  cpu is share of one core - 100% is one core busy, and this host has "
-                          + $"{Environment.ProcessorCount}.\n");
+        Console.WriteLine($"  cpu is share of this whole {Environment.ProcessorCount}-processor host, "
+                          + "the same as Task Manager.\n");
         Console.WriteLine("  time      cpu%    working   private  handles  threads  ffmpeg  conns  free GB");
         Console.WriteLine("  --------  ------  --------  -------  -------  -------  ------  -----  -------");
 
@@ -58,7 +58,7 @@ public static class MachineCommand
                 // CamWatch costs and not which half of it. `machine` on its own breaks it down.
                 Console.WriteLine(
                     $"  {sample.At.LocalDateTime:HH:mm:ss}  " +
-                    $"{(sample.CpuPercent is { } cpu ? $"{cpu,5:0.0}%" : "     -")}  " +
+                    $"{(sample.CpuPercent is { } cpu ? $"{cpu / sample.Processors,5:0.0}%" : "     -")}  " +
                     $"{Mb(sample.Processes.Sum(p => p.WorkingSetBytes)),8}  " +
                     $"{Mb(sample.Processes.Sum(p => p.PrivateBytes)),7}  " +
                     $"{sample.Processes.Sum(p => p.Handles),7}  " +
@@ -95,28 +95,28 @@ public static class MachineCommand
         }
         else
         {
-            Console.WriteLine("  process         pid     1 core   of box   working   private  handles  threads  up");
-            Console.WriteLine("  --------------  ------  -------  -------  --------  -------  -------  -------  --");
+            Console.WriteLine("  process         pid      cpu   of 1 core   working   private  handles  threads  up");
+            Console.WriteLine("  --------------  ------  -----  ---------  --------  -------  -------  -------  --");
 
             foreach (var p in s.Processes)
                 Console.WriteLine(
                     $"  {p.Name,-14}  {p.Pid,6}  " +
-                    $"{(p.CpuPercent is { } c ? $"{c,6:0.0}%" : "      -")}  " +
-                    $"{(p.CpuPercent is { } c2 ? $"{c2 / s.Processors,6:0.0}%" : "      -")}  " +
+                    $"{(p.CpuPercent is { } c ? $"{c / s.Processors,4:0.0}%" : "    -")}  " +
+                    $"{(p.CpuPercent is { } c2 ? $"{c2,8:0.0}%" : "        -")}  " +
                     $"{Mb(p.WorkingSetBytes),8}  {Mb(p.PrivateBytes),7}  " +
                     $"{p.Handles,7}  {p.Threads,7}  {(p.Uptime is { } u ? Span(u) : "?")}" +
                     (p.Self ? "   <- this command" : ""));
 
-            // Two columns because they answer different questions and one of them was being read
-            // as the other. "1 core" is how much work a process is doing and is comparable
-            // between machines; "of box" is that divided by the core count, which is the number
-            // Task Manager shows. A process is not confined to one core - the recorder runs
-            // sixty-odd threads across all of them - so the first column can and does exceed
-            // 100%, which is exactly what makes it look alarming next to a Task Manager reading
-            // twenty-four times smaller.
-            Console.WriteLine($"\n  '1 core' is share of a single core, so 100% is one core busy and this host has "
-                              + $"{s.Processors}.\n  'of box' is the same number over all of them, which is what "
-                              + "Task Manager shows.");
+            // 'cpu' first and it is the share of the whole host, because that is the number
+            // anybody comparing against Task Manager is holding. 'of 1 core' is the same work in
+            // the unit that compares between machines - every soak figure in CLAUDE.md is in it -
+            // and it is second because on its own it reads as many times worse than the truth.
+            //
+            // Nothing here is confined to a core. Checked rather than assumed: the recorder's
+            // processor affinity mask is 0xFFFFFF, all 24 logical processors, across 34 threads.
+            Console.WriteLine($"\n  'cpu' is share of this whole {s.Processors}-processor host, the same as Task Manager."
+                              + "\n  'of 1 core' is that work as a share of a single core, which is how the soak "
+                              + "numbers\n  in CLAUDE.md are quoted. Nothing here is pinned to one core.");
         }
 
         // The only thing on this box that decodes anything, and much the most common answer to
