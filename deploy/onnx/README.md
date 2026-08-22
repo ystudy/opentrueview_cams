@@ -54,8 +54,8 @@ something fetched from outside" — not the download, the provenance.
 ```
 pip install onnxruntime numpy
 
-config ai --detector C:\OpenTrueView-AI\venv\Scripts\python.exe ^
-          --args "C:\OpenTrueView-AI\detect.py --model C:\OpenTrueView-AI\yolox_nano.onnx --size 640x360" ^
+config ai --detector C:\CamWatch-AI\venv\Scripts\python.exe ^
+          --args "C:\CamWatch-AI\detect.py --model C:\CamWatch-AI\yolox_nano.onnx --size 640x360" ^
           --size 640x360 ^
           --classes person,car,truck,bus,bicycle
 ```

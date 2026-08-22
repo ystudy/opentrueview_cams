@@ -31,7 +31,19 @@ live install is still:
   V:\CamWatch                    the footage, ~99 GB
   "CamWatch recorder"            scheduled task, SYSTEM, start-up trigger
   "CamWatch web"                 scheduled task, SYSTEM, start-up trigger
+
+  /opt/camwatch                  and the WSL install, likewise not migrated
+  /etc/camwatch                  its config, and the `camwatch` service user
 ```
+
+**Three paths deliberately do NOT move and are not part of any migration**, because renaming them
+would either falsify history or break something outside this product:
+
+| | |
+|---|---|
+| `C:\CamWatch-AI` | the site's own Python, ONNX runtime and model. Outside the product, chosen by the site, and **named by absolute path in the live config's detector command** - renaming the directory without editing that command silently switches the object tier off |
+| `C:\CamWatch` | the intermediate install directory from 2026-08-22, deleted the same day. It is in the git history under that name and was never called anything else |
+| `Secret.DpapiEntropy` | key material - see below |
 
 ### The migration is one script, and it is a dry run until told otherwise
 
@@ -480,7 +492,7 @@ AI, and can use one" for the whole of it; the four things a fresh session most n
   gated camera at a detector that could not start: it recorded, said why at the moment, and said
   it again in the summary.
 - **A real model is installed and has been run** — Python 3.12.10, onnxruntime 1.19.2 and
-  `yolox_nano.onnx` at `C:\OpenTrueView-AI`, configured on the **live** config with **no camera
+  `yolox_nano.onnx` at `C:\CamWatch-AI`, configured on the **live** config with **no camera
   switched on**, so nothing about what this property records has changed. It cost **15% of one
   core and 78 MB per camera**, about 19x the pixel differencer, and it found that OpenTrueView was
   sending frames in the wrong shape — the stretch to a square model input was worth up to **2.8x**
@@ -2030,7 +2042,7 @@ dotnet run --project C:\Users\Camera\Desktop\CODE\CamWatch\OpenTrueView.Probe --
 | Motion clips | `{root}\{camera id}\{yyyy-MM-dd}\*.mp4` | kept `storage.retentionDays` (30) |
 | Continuous | `{root}\{camera id}\{yyyy-MM-dd}\continuous\cont-*.mp4` | kept `storage.continuousRetentionDays` (14) |
 | **FFmpeg** | **`C:\Program Files\FFmpeg\bin`, on the machine `PATH`** | **Put there 2026-08-22, and it is what the two services resolve.** A second copy remains at `%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\ffmpeg-9.0-full_build\bin`, on the **user** `PATH` only, and that is what a console resolves - `config check` names both when they differ. Never linked; a subprocess only. **Do not point the machine `PATH` into a user profile**: a service that depends on somebody's `AppData` breaks when that profile is touched, which is precisely what cost six cameras six hours |
-| **The object detector** | **`C:\OpenTrueView-AI`** on this host — `config ai` prints it | **not part of the install**, and outside the repository on purpose. OpenTrueView ships no model and no runtime; it runs whatever command the site configured, as a subprocess. Here that is a venv on Python 3.12.10 with **onnxruntime 1.19.2** (1.29 and 1.22 both fail on this host's 2020-vintage VC++ runtime) and `yolox_nano.onnx`. **Configured on the live config, with no camera switched on** |
+| **The object detector** | **`C:\CamWatch-AI`** on this host — `config ai` prints it | **not part of the install**, and outside the repository on purpose. OpenTrueView ships no model and no runtime; it runs whatever command the site configured, as a subprocess. Here that is a venv on Python 3.12.10 with **onnxruntime 1.19.2** (1.29 and 1.22 both fail on this host's 2020-vintage VC++ runtime) and `yolox_nano.onnx`. **Configured on the live config, with no camera switched on** |
 
 **Config resolution order**, highest first — worth knowing because it is easy to edit one file
 and run against another:
@@ -3426,9 +3438,9 @@ Done 2026-08-22, at the site's instruction, and it is the reason the caveat abov
 | | |
 |---|---|
 | Python | **3.12.10**, per-user via winget, into `%LOCALAPPDATA%\Programs\Python\Python312` |
-| A venv | **`C:\OpenTrueView-AI\venv`**, so nothing lands in a system site-packages |
+| A venv | **`C:\CamWatch-AI\venv`**, so nothing lands in a system site-packages |
 | Runtime | **onnxruntime 1.19.2** and numpy 2.5.2 — the version matters, see below |
-| Model | **`C:\OpenTrueView-AI\yolox_nano.onnx`**, 3,659,407 bytes, SHA-256 `c789161e…18a0b7d` |
+| Model | **`C:\CamWatch-AI\yolox_nano.onnx`**, 3,659,407 bytes, SHA-256 `c789161e…18a0b7d` |
 | Licence | **Apache-2.0, read off the GitHub API** rather than from anybody's memory |
 
 The model is 416x416 in, `[1, 3549, 85]` out — 3549 being 52² + 26² + 13², so it is the
@@ -3551,7 +3563,7 @@ OpenTrueView column. The ffmpeg count does move, by one per camera.
 ### The measurement error, which is the usual shape
 
 The first cost reading said **0.0 seconds of CPU and 8 MB** for two detectors that were plainly
-working. The filter was `Get-Process python | where Path -like "C:\OpenTrueView-AI\*"`, and it matched
+working. The filter was `Get-Process python | where Path -like "C:\CamWatch-AI\*"`, and it matched
 exactly the wrong thing: **a venv's `python.exe` is a 4 MB launcher shim that re-executes the base
 interpreter**, so the process doing 15% of a core is `%LOCALAPPDATA%\Programs\Python\Python312\
 python.exe` and the one being measured had done nothing at all.
@@ -8426,12 +8438,12 @@ So both are published Release to **`C:\Program Files\OpenTrueView`** and started
 solution builds.
 
 **It went there in two steps and the intermediate one is worth knowing about**, because a fresh
-session will find `C:\OpenTrueView` in the git history and not on disk. The move was made first to
-`C:\OpenTrueView`, which needs no elevation — and that is exactly what was wrong with it: an install
+session will find `C:\CamWatch` in the git history and not on disk. The move was made first to
+`C:\CamWatch`, which needs no elevation — and that is exactly what was wrong with it: an install
 directory this account can write to is one that anything running as this account can replace the
 recorder binary in. The site asked for the protected location the same day, so an elevated
 console created `C:\Program Files\OpenTrueView`, the verified bits were **copied** rather than
-re-published into it, and `C:\OpenTrueView` was deleted.
+re-published into it, and `C:\CamWatch` was deleted.
 
 Copied rather than re-published on purpose: the bits at that point were the ones already running
 and already checked, and re-publishing inside an elevated shell would have introduced a fresh
@@ -8456,7 +8468,7 @@ three times now — it is what lets `OPENTRUEVIEW_CONFIG` aim a whole scratch si
 port keep `/etc` and `/var/lib` apart, and what lets this directory be one nobody can write to.
 
 **And the autostart entry had to be re-pointed**, because a scheduled task stores an absolute path
-and the old one named `C:\OpenTrueView\OpenTrueView.Probe.exe`. One `autostart --install --at-logon` run
+and the old one named `C:\CamWatch\CamWatch.Probe.exe`. One `autostart --install --at-logon` run
 *from the new location* does it, since the entry is built from the executable beside whatever
 installs it. Left alone it would have been the fault the report already checks for — *"it would
 run X, and there is nothing there"* — which Task Scheduler calls a healthy task until the morning
@@ -8508,7 +8520,7 @@ exists**. Those are different questions with the same answer on any ordinary ins
 different answers the moment the process reading the report lives somewhere else.
 
 Found by driving the panel from a scratch site: it reported the installed entry using the scratch
-config, when the entry points at `C:\OpenTrueView` and would resolve `C:\ProgramData`. Now
+config, when the entry points at `C:\CamWatch` and would resolve `C:\ProgramData`. Now
 `AutostartReport.Config` is derived from **the entry's own executable** via `Autostart.ConfigFor`,
 and two self-test checks pin it.
 
