@@ -25,8 +25,23 @@ namespace OpenTrueView.Probe;
 /// treat it as "nothing to say" rather than as an alarm: crying wolf at an older recorder is a
 /// worse fault than the silence this replaces.</para>
 /// </param>
+/// <param name="CanClassify">
+/// A detector could be <b>started</b> for this camera without restarting anything: its substream
+/// is being pulled, and this site had a detector configured when the recorder built its plans.
+///
+/// <para>Deliberately not "one is running" and deliberately not <paramref name="Watching"/>
+/// either, close as it is. It exists so that the one setting whose live answer differs per camera
+/// - <c>aiMode</c> - can be answered by the surfaces rather than guessed at: see
+/// <see cref="SettingEffect.PerCamera"/> and <see cref="CameraFacts"/>. Reading it off the config
+/// instead would answer about the file that has just been edited rather than about the process
+/// that is recording.</para>
+///
+/// <para>Null means a recorder that did not report it, and callers turn that into "restart it" -
+/// the same direction as <paramref name="Detecting"/>, for the same reason.</para>
+/// </param>
 public sealed record HeartbeatCamera(
-    string Camera, bool Clips, bool Watching, bool KeepingSubstream, bool? Detecting = null);
+    string Camera, bool Clips, bool Watching, bool KeepingSubstream, bool? Detecting = null,
+    bool? CanClassify = null);
 
 /// <summary>The recorder saying it is alive, and what it is doing.</summary>
 public sealed record Heartbeat

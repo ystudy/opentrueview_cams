@@ -39,15 +39,26 @@ namespace OpenTrueView.Probe;
 /// that will not be swept against for half an hour, and would have said it about a clip timing
 /// that lands whenever the current clip closes.</para>
 /// </param>
+/// <param name="RestartWhy">
+/// Why a key that is live on most cameras is not live on <i>this</i> one - the fourth shape of
+/// answer, and the one <c>aiMode</c> needed.
+///
+/// <para>Empty is the ordinary case. When it is not, saying only "it needs a restart" would be
+/// true and misleading: the same edit on the camera beside it is instant, so somebody meeting the
+/// exception would reasonably conclude the feature had broken rather than that the camera is
+/// different. The phrases come from <see cref="LiveTunable.WhyNotLive"/>, so both surfaces give
+/// the same reason.</para>
+/// </param>
 public sealed record LiveNotice(
     int Pid,
     IReadOnlyList<string> PickedUp,
     IReadOnlyList<string> NeedRestart,
     bool OlderRecorder,
-    IReadOnlyList<string> Lands)
+    IReadOnlyList<string> Lands,
+    IReadOnlyList<string> RestartWhy)
 {
     /// <summary>Nothing worth saying: no recorder, or nothing it reads was touched.</summary>
-    public static readonly LiveNotice Nothing = new(0, [], [], false, []);
+    public static readonly LiveNotice Nothing = new(0, [], [], false, [], []);
 
     public bool Silent => PickedUp.Count == 0 && NeedRestart.Count == 0;
 
@@ -67,7 +78,17 @@ public sealed record LiveNotice(
     /// <see cref="LiveTunable"/> does not know rounds to needing a restart, which is what makes
     /// this safe to hand a field nobody has classified.
     /// </param>
-    public static LiveNotice For(IEnumerable<string> changed, Heartbeat? beat, DateTimeOffset now)
+    /// <param name="camera">
+    /// The camera whose settings these are, or null for a site-wide save.
+    ///
+    /// <para>It exists for the one key whose answer is not the same on every camera. Both call
+    /// sites already have it - <c>config set</c> is given a camera to set, and the settings POST
+    /// is addressed to one - so threading it here costs nothing and is the difference between
+    /// answering <c>aiMode</c> honestly and rounding it to whichever answer is true more often.
+    /// Null resolves conditional keys to needing a restart, which is the safe direction.</para>
+    /// </param>
+    public static LiveNotice For(
+        IEnumerable<string> changed, Heartbeat? beat, DateTimeOffset now, string? camera = null)
     {
         // Anything a running recorder does not read is dropped before the heartbeat is even
         // consulted. This is the branch that stops renaming a camera advising somebody to restart
@@ -77,20 +98,33 @@ public sealed record LiveNotice(
 
         if (beat is null || beat.Age(now) >= Stale) return Nothing;
 
-        var live = keys.Where(LiveTunable.IsLive).ToList();
-        var restart = keys.Where(k => !LiveTunable.IsLive(k)).ToList();
+        // What this recorder has open for this camera, which is what a conditional key turns on.
+        // Read off the heartbeat rather than off the config, because the config is the thing that
+        // has just been edited.
+        var facts = CameraFacts.Of(beat, camera);
+
+        var live = keys.Where(k => LiveTunable.IsLive(k, facts)).ToList();
+        var restart = keys.Where(k => !LiveTunable.IsLive(k, facts)).ToList();
 
         // An older recorder ignores recorder.reload entirely, so its live keys are restart keys -
         // and saying they had been picked up, on the strength of the build doing the telling
         // rather than the build doing the recording, would be a confident lie about a running NVR.
         if (live.Count > 0 && !beat.LiveTunables)
-            return new LiveNotice(beat.Pid, [], [.. live, .. restart], true, []);
+            return new LiveNotice(beat.Pid, [], [.. live, .. restart], true, [], []);
 
         var lands = live.Select(LiveTunable.LandsWhen)
                         .OfType<string>()
                         .Distinct(StringComparer.OrdinalIgnoreCase)
                         .ToList();
 
-        return new LiveNotice(beat.Pid, live, restart, false, lands);
+        // Only for the keys that really fell to a restart on this camera, so the sentence never
+        // appears beside a key that needs one everywhere - there the ordinary wording is the whole
+        // answer and a "because" would invite somebody to go looking for a camera to fix.
+        var why = restart.Select(k => LiveTunable.WhyNotLive(k, facts))
+                         .OfType<string>()
+                         .Distinct(StringComparer.OrdinalIgnoreCase)
+                         .ToList();
+
+        return new LiveNotice(beat.Pid, live, restart, false, lands, why);
     }
 }

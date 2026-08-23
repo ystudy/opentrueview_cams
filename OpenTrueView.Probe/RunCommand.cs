@@ -29,15 +29,6 @@ public static class RunCommand
 
     private static readonly TimeSpan AuditInterval = TimeSpan.FromMinutes(1);
 
-    /// <param name="Substream">
-    /// Open the substream at all - needed for pixel detection, for keeping it, or both.
-    /// </param>
-    /// <param name="KeepSubstream">Write it to disk as well as watching it.</param>
-    /// <param name="AiMode">off, observe or gate. See <see cref="OpenTrueViewConfig.AiModeFor"/>.</param>
-    /// <param name="Subjects">
-    /// What the outside classifier has seen lately on this camera, or null when the tier is off
-    /// here - which is the ordinary case and what a site with no detector always is.
-    /// </param>
     /// <summary>
     /// Re-reads the config and hands each camera - and the retention policy - the settings they
     /// are allowed to adopt.
@@ -83,7 +74,14 @@ public static class RunCommand
                 config.PixelMotionFor(cam),
                 config.ClipOptionsFor(cam, "").Timings,
                 config.ContinuousOptionsFor(cam, "").Timings,
-                config.ClipOptionsFor(cam, "").Triggers);
+                config.ClipOptionsFor(cam, "").Triggers,
+                new AiTier(config.AiModeFor(cam)));
+
+            // Said before the applied changes and whether or not there were any, because this is
+            // the line that contradicts a surface which has just told somebody no restart was
+            // needed. A refusal nobody prints is a setting that silently never took effect.
+            foreach (var why in plan.Settings.Declined)
+                Say($"{plan.Cam.Id}  wait   {why}");
 
             if (changes.Count == 0) continue;
 
@@ -120,12 +118,36 @@ public static class RunCommand
         static void Say(string line) => Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {line}");
     }
 
+    /// <param name="Substream">
+    /// Open the substream at all - needed for pixel detection, for keeping it, for the object
+    /// tier, or for any combination of them.
+    /// </param>
+    /// <param name="KeepSubstream">Write it to disk as well as watching it.</param>
+    /// <param name="Subjects">
+    /// What the outside classifier has seen lately on this camera, or null when it could never
+    /// see anything here - no substream open, or no detector configured on this site when the run
+    /// built its plans.
+    ///
+    /// <para><b>Not null merely because the tier is off</b>, which it was until aiMode became
+    /// live. The window costs a few fields and its presence is precisely the fact that decides
+    /// whether the tier can be started later without a restart - so it is created for every camera
+    /// that could run one, and <see cref="LiveSettings.Ai"/> says whether one is.</para>
+    /// </param>
     private sealed record Plan(
         CameraConfig Cam, string Pass, bool Clips, bool Substream, bool KeepSubstream,
         bool OnvifMotion, bool PixelMotion, MotionBus Bus, TriggerAudit? Audit,
-        string AiMode = OpenTrueViewConfig.AiMode.Off, SubjectWindow? Subjects = null,
-        LiveSettings? Live_ = null)
+        SubjectWindow? Subjects = null, LiveSettings? Live_ = null)
     {
+        /// <summary>
+        /// Whether a detector could be started here without restarting anything - the one fact
+        /// behind the one conditional key. Published in the heartbeat as
+        /// <see cref="HeartbeatCamera.CanClassify"/> so the two surfaces can answer as well.
+        /// </summary>
+        public bool CanClassify => Subjects is not null;
+
+        /// <summary>What the object tier is doing here right now, which can change mid-run.</summary>
+        public AiTier Ai => Settings.Ai;
+
         /// <summary>What is actually running for this camera, as against what it is armed to do.</summary>
         public Live Live { get; } = new();
 
@@ -346,19 +368,28 @@ public static class RunCommand
             // arrangement the motion bus and the audit already have, and for the same reason:
             // either recorder can restart without the other, and the classifier's recent history
             // must not restart with it.
-            var subjects = aiMode == OpenTrueViewConfig.AiMode.Off ? null : new SubjectWindow(config.Ai!);
+            //
+            // Made for every camera the tier *could* run on rather than only the ones it is
+            // running on, which is what makes off -> observe live: a window is a few fields, and
+            // creating it here is the difference between a mode somebody can change while the
+            // property is being recorded and one that costs a restart.
+            var subjects = substream && config.Ai is { Configured: true }
+                ? new SubjectWindow(config.Ai)
+                : null;
 
-            if (subjects is not null)
+            if (aiMode != OpenTrueViewConfig.AiMode.Off)
                 Console.Error.WriteLine(aiMode == OpenTrueViewConfig.AiMode.Gate
                     ? $"  note {cam.Id}: only clips where the detector recognises something wanted"
                     : $"  note {cam.Id}: the detector is watching, and changes nothing");
 
             plans.Add(new Plan(cam, pass, clips, substream, keepSubstream,
-                               onvifMotion, pixelMotion, new MotionBus(), audit, aiMode, subjects,
+                               onvifMotion, pixelMotion, new MotionBus(), audit, subjects,
                                new LiveSettings(config.PixelMotionFor(cam),
                                                 config.ClipOptionsFor(cam, "").Timings,
                                                 config.ContinuousOptionsFor(cam, "").Timings,
-                                                config.ClipOptionsFor(cam, "").Triggers)));
+                                                config.ClipOptionsFor(cam, "").Triggers,
+                                                new AiTier(aiMode),
+                                                canClassify: subjects is not null)));
         }
 
         return plans;
@@ -497,10 +528,15 @@ public static class RunCommand
         // large is a run whose gate was mostly not a gate, and nothing else would say so.
         foreach (var plan in plans)
         {
+            // A camera that could have classified and never did is not worth a line: the window
+            // exists on every camera the tier could run on, so its presence stopped meaning "the
+            // tier was on here" the day the mode became live. A camera switched off part-way
+            // through has answers and still reports what it did.
             if (plan.Subjects is not { } subjects) continue;
+            if (!plan.Ai.Running && subjects.Answers == 0) continue;
 
             var t = totals[plan.Cam.Id];
-            var line = $"  {plan.Cam.Id,-14} object tier ({plan.AiMode}): ";
+            var line = $"  {plan.Cam.Id,-14} object tier ({plan.Ai.Mode}): ";
 
             if (subjects.Answers == 0)
             {
@@ -513,7 +549,7 @@ public static class RunCommand
                 $"{t.AiFrames} frame(s) classified, {subjects.Subjects} with something wanted" +
                 (subjects.Ready is { } ready ? $"  [{ready.Describe()}]" : ""));
 
-            if (plan.AiMode == OpenTrueViewConfig.AiMode.Gate && t.AiSuppressed > 0)
+            if (t.AiSuppressed > 0)
                 Console.WriteLine($"                 {t.AiSuppressed} trigger(s) NOT recorded - " +
                                   "nothing it was asked to look for");
 
@@ -604,7 +640,12 @@ public static class RunCommand
                 options = options with
                 {
                     Subject = () => subjects.Judge(DateTimeOffset.UtcNow),
-                    GateOnSubject = plan.AiMode == OpenTrueViewConfig.AiMode.Gate
+
+                    // The starting value only. The recorder is handed plan.Settings as well and
+                    // reads the gate off it per trigger, so switching one off does not wait for
+                    // a restart - which for the one setting that can stop a clip being recorded
+                    // is the transition that matters most.
+                    GateOnSubject = plan.Ai.Gate
                 };
 
             var recorder = new ClipRecorder(
@@ -723,19 +764,17 @@ public static class RunCommand
             // from the differencer rather than folded into it: they want different pictures - one
             // greyscale at 160x90 four times a second, the other RGB at the model's input size
             // twice - and a stalled classifier must not be able to slow motion detection down.
-            ObjectDetector? objects = null;
-            Task classifying = Task.CompletedTask;
+            //
+            // Started and stopped *while this runs* rather than only when it starts, because
+            // aiMode is live: see RunObjectTierAsync. Its own token, so ending the tier ends its
+            // subprocesses without disturbing the substream recording they were reading from -
+            // the same arrangement the pixel observer's stand-down uses.
+            using var tier = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var classifying = Task.CompletedTask;
 
             if (plan.Subjects is { } subjects && config.Ai is { Configured: true } ai)
-            {
-                objects = new ObjectDetector(cam.View.Codec ?? "H264", ai);
-                objects.Log += log;
-                objects.Detected += subjects.Record;
-                objects.ReadyReceived += subjects.RecordReady;
-
-                recorder.FrameReceived += objects.Push;
-                classifying = RunObjectDetectorAsync(objects, log, ct);
-            }
+                classifying = RunObjectTierAsync(
+                    plan, subjects, ai, recorder, cam.View.Codec ?? "H264", tally, log, tier.Token);
 
             try
             {
@@ -761,18 +800,109 @@ public static class RunCommand
                     try { await watch; } catch { }
                 }
 
-                if (objects is not null)
+                tier.Cancel();
+                try { await classifying; } catch { }
+            }
+        }, () => tally.ContinuousRestarts++);
+    }
+
+    /// <summary>
+    /// Runs the object tier for as long as this substream recorder does, starting and stopping the
+    /// detector as <c>aiMode</c> changes underneath it.
+    ///
+    /// <para><b>Why a loop rather than a value read somewhere.</b> Every other live setting is a
+    /// number or a small record that something already consults; this one is a subprocess tree.
+    /// Three of its four transitions are trivially live - a gate flips a boolean the clip recorder
+    /// reads per trigger, and switching off ends a process that is already running - but starting
+    /// one is a lifecycle change, and lifecycle changes need somebody to make them. This is that
+    /// somebody, and it exists per substream recorder because that is what owns the frames.</para>
+    ///
+    /// <para><b>What it does not do is start a tier this camera cannot run.</b> That refusal is
+    /// <see cref="LiveSettings.Apply"/>'s, made once and reported, so by the time the mode reaches
+    /// this loop it is a mode this camera can honour. A second check here would be a second place
+    /// for the two to disagree.</para>
+    ///
+    /// <para>Polled rather than signalled, once a second, which is the same interval the stop file
+    /// is checked on and for the same reason: a reload arrives as a file, and a second's delay on
+    /// a subprocess that takes several to load a model is not the part anybody notices.</para>
+    /// </summary>
+    private static async Task RunObjectTierAsync(
+        Plan plan, SubjectWindow subjects, AiOptions ai, ContinuousRecorder recorder,
+        string codec, Tally tally, Action<string> log, CancellationToken ct)
+    {
+        ObjectDetector? objects = null;
+        CancellationTokenSource? life = null;
+        Task classifying = Task.CompletedTask;
+        var announce = false;
+
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                var wanted = plan.Ai;
+
+                if (wanted.Running && objects is null)
+                {
+                    // Its own token inside the tier's, so a deliberate stop can be told from the
+                    // detector dying - which decides whether RunObjectDetectorAsync raises the
+                    // alarm about nothing classifying this camera any more.
+                    life = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+                    objects = new ObjectDetector(codec, ai);
+                    objects.Log += log;
+                    objects.Detected += subjects.Record;
+                    objects.ReadyReceived += subjects.RecordReady;
+
+                    recorder.FrameReceived += objects.Push;
+                    classifying = RunObjectDetectorAsync(objects, log, life.Token);
+
+                    // Silent on the first pass: the plan has already said what this camera is set
+                    // to, and a second line saying the same thing at start-up is noise on a run
+                    // that opens fourteen of them.
+                    if (announce)
+                        log($"ai: {wanted.Mode} - the detector is starting. Until it answers, " +
+                            "nothing is suppressed.");
+                }
+                else if (!wanted.Running && objects is not null)
                 {
                     recorder.FrameReceived -= objects.Push;
 
                     tally.AiFrames += objects.FramesAnalysed;
                     tally.AiSightings += objects.SightingsWithSomething;
 
+                    life!.Cancel();
                     objects.Dispose();
                     try { await classifying; } catch { }
+
+                    life.Dispose();
+                    life = null;
+                    objects = null;
+                    classifying = Task.CompletedTask;
+
+                    log("ai: off - nothing is classifying this camera now, and every trigger is " +
+                        "recorded. That is what off means here, not a fault.");
                 }
+
+                announce = true;
+                await Task.Delay(TimeSpan.FromSeconds(1), ct);
             }
-        }, () => tally.ContinuousRestarts++);
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            if (objects is not null)
+            {
+                recorder.FrameReceived -= objects.Push;
+
+                tally.AiFrames += objects.FramesAnalysed;
+                tally.AiSightings += objects.SightingsWithSomething;
+
+                objects.Dispose();
+                try { await classifying; } catch { }
+            }
+
+            life?.Dispose();
+        }
     }
 
     /// <summary>
@@ -877,7 +1007,8 @@ public static class RunCommand
                     At = DateTimeOffset.Now,
                     Cameras = plans
                         .Select(p => new HeartbeatCamera(
-                            p.Cam.Id, p.Clips, p.Substream, p.KeepSubstream, p.Live.Detecting(p)))
+                            p.Cam.Id, p.Clips, p.Substream, p.KeepSubstream, p.Live.Detecting(p),
+                            p.CanClassify))
                         .ToList()
                 });
 

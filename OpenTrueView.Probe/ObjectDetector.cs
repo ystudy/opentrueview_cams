@@ -302,6 +302,38 @@ public sealed record GateDecision(GateVerdict Verdict, string Reason)
 }
 
 /// <summary>
+/// What the object tier is doing on one camera, as of now - the live half of <c>aiMode</c>.
+///
+/// <para><b>Read per trigger and per lifecycle pass, never latched</b>, unlike the clip timings
+/// and the segment length. Those decide when a file stops being written, so they are fixed when
+/// it opens; this decides whether a trigger becomes a clip at all, and that judgement is over the
+/// instant it is made. There is nothing whose rules could change underneath it, so latching would
+/// be ceremony rather than safety - and would make a gate somebody had just switched off go on
+/// suppressing clips for as long as the current one ran.</para>
+///
+/// <para>A record rather than a bare string so the two questions anything actually asks -
+/// <see cref="Running"/> for the subprocess, <see cref="Gate"/> for the clip decision - are asked
+/// by name rather than by comparing strings at four call sites.</para>
+/// </summary>
+public sealed record AiTier(string Mode)
+{
+    /// <summary>What every camera is until somebody says otherwise, and what a site with no
+    /// detector always is.</summary>
+    public static readonly AiTier Off = new(OpenTrueViewConfig.AiMode.Off);
+
+    /// <summary>Whether a detector should be classifying this camera's frames at all.</summary>
+    public bool Running => !Is(OpenTrueViewConfig.AiMode.Off);
+
+    /// <summary>
+    /// Whether a trigger with no subject behind it is dropped rather than merely noted - the one
+    /// setting in OpenTrueView that can stop a clip being recorded.
+    /// </summary>
+    public bool Gate => Is(OpenTrueViewConfig.AiMode.Gate);
+
+    private bool Is(string mode) => string.Equals(Mode, mode, StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>
 /// Whether a subject was seen near a given moment - the whole of the gate's judgement, kept apart
 /// from the subprocess so it can be driven without one.
 ///

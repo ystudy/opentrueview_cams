@@ -28,11 +28,16 @@ public static class RecorderState
     /// fifteen on a card, and warning about the other fourteen is how the page came to advise a
     /// restart for something instant.
     /// </param>
-    public static object? Notice(IReadOnlyList<string> changed)
+    /// <param name="camera">
+    /// The camera this save was addressed to, or null for a site-wide panel. Needed for the one
+    /// setting whose live answer differs per camera - see <see cref="SettingEffect.PerCamera"/> -
+    /// and the endpoint always has it, because the route carries it.
+    /// </param>
+    public static object? Notice(IReadOnlyList<string> changed, string? camera = null)
     {
         try
         {
-            var notice = LiveNotice.For(changed, RecorderHeartbeat.Read(), DateTimeOffset.UtcNow);
+            var notice = LiveNotice.For(changed, RecorderHeartbeat.Read(), DateTimeOffset.UtcNow, camera);
             if (notice.Silent) return null;
 
             // The one side effect, kept out of the judgement so it happens exactly where it can
@@ -48,7 +53,12 @@ public static class RecorderState
 
                 // Empty means every picked-up key is in force now, which is the only thing that
                 // makes the page safe to say so. See LiveNotice.Lands.
-                lands = notice.Lands
+                lands = notice.Lands,
+
+                // Why a key that is live on most cameras is not live on this one. Empty on every
+                // camera of this fleet, and the whole reason aiMode could be answered honestly
+                // rather than rounded. See LiveNotice.RestartWhy.
+                why = notice.RestartWhy
             };
         }
         catch

@@ -6,12 +6,14 @@ namespace OpenTrueView.Probe;
 ///
 /// <para><b>The per-camera holder</b>; <see cref="LiveRetention"/> is the site-wide one, and the
 /// split is not tidiness - a camera's settings belong to a plan that outlives its recorders, and
-/// the retention policy belongs to one sweep loop for the whole fleet. It holds two things: the
-/// detection knobs, which are what somebody changes, looks at, and changes again, and the clip
-/// timings, which decide when a clip closes. The segment length is the same *kind* of setting and
-/// is not here yet. <see cref="Applies"/> is what keeps that honest: until a key is really applied
-/// it stays <see cref="SettingEffect.NeedsRestart"/> in <see cref="LiveTunable"/>, and the
-/// self-test fails if <see cref="LiveTunable.Applied"/> and the live set ever disagree.</para>
+/// the retention policy belongs to one sweep loop for the whole fleet. It holds the detection
+/// knobs, which are what somebody changes, looks at, and changes again; the clip timings and the
+/// segment length, which decide when a file stops being written; the trigger filter, which decides
+/// what counts as motion; and the object tier's mode, which is the one whose answer is not the
+/// same on every camera. <see cref="Applies"/> is what keeps all of it honest: until a key is
+/// really applied it stays <see cref="SettingEffect.NeedsRestart"/> in <see cref="LiveTunable"/>,
+/// and the self-test fails if <see cref="LiveTunable.Applied"/> and the live set ever
+/// disagree.</para>
 ///
 /// <para><b>The two halves are held differently, and the difference is worth reading before
 /// adding a third.</b> The clip timings are a record of their own, carrying nothing but the three
@@ -34,13 +36,25 @@ namespace OpenTrueView.Probe;
 /// sees the old value or the new one and never a half-applied mixture - the same guarantee as
 /// applying between access units, without a queue or a scheduling hop to get wrong.</para>
 /// </summary>
+/// <param name="canClassify">
+/// Whether the object tier could be <b>started</b> on this camera without a restart - its
+/// substream is open and this site had a detector configured when the run built its plans.
+///
+/// <para><b>It is a constructor argument rather than something the caller checks</b>, and that
+/// placement is the whole safety of the conditional key. <see cref="Apply"/> refuses an
+/// <c>aiMode</c> it cannot honour and says so, so "a camera is never told about a tier it cannot
+/// run" is a property of this class instead of a guard every caller has to remember - the same
+/// reasoning that made the detection settings a merge rather than a swap.</para>
+/// </param>
 public sealed class LiveSettings(
-    PixelMotionOptions motion, ClipTimings clip, ContinuousTimings segment, TriggerFilter triggers)
+    PixelMotionOptions motion, ClipTimings clip, ContinuousTimings segment, TriggerFilter triggers,
+    AiTier? ai = null, bool canClassify = false)
 {
     private volatile PixelMotionOptions _motion = motion;
     private volatile ClipTimings _clip = clip;
     private volatile ContinuousTimings _segment = segment;
     private volatile TriggerFilter _triggers = triggers;
+    private volatile AiTier _ai = ai ?? AiTier.Off;
 
     /// <summary>What the pixel differencer should decide with, as of now.</summary>
     public PixelMotionOptions Motion => _motion;
@@ -70,8 +84,34 @@ public sealed class LiveSettings(
     /// </summary>
     public TriggerFilter Triggers => _triggers;
 
+    /// <summary>
+    /// What the object tier should be doing here, as of now - and <b>now</b> rather than next,
+    /// for the reason in <see cref="AiTier"/>: a gate judges a trigger, and a trigger is over the
+    /// instant it is judged.
+    /// </summary>
+    public AiTier Ai => _ai;
+
+    /// <summary>
+    /// Whether a detector could be started here without a restart. Read by the tier's own
+    /// lifecycle loop, which has no other way to know.
+    /// </summary>
+    public bool CanClassify => canClassify;
+
     /// <summary>How many changes this camera has been told about. For the log and for the tests.</summary>
     public int Applied { get; private set; }
+
+    /// <summary>
+    /// What the last <see cref="Apply"/> would not adopt, and why. Empty is the ordinary case and
+    /// is what every camera on a fleet whose substreams are all open will always say.
+    ///
+    /// <para>Reported rather than swallowed, and this is the more important half of a conditional
+    /// key: a surface can be wrong about a camera - it reads a heartbeat that is up to ten seconds
+    /// old, on a recorder that may have no plan for the camera at all - and when it is, the
+    /// recorder's own log has to be the thing that says so. A refusal nobody prints is a setting
+    /// that silently never took effect, which is the failure the whole table exists to
+    /// prevent.</para>
+    /// </summary>
+    public IReadOnlyList<string> Declined { get; private set; } = [];
 
     /// <summary>
     /// The keys this class actually applies, kept beside the code that applies them.
@@ -99,7 +139,12 @@ public sealed class LiveSettings(
 
         // Per camera only - a topic set and a class list are what a camera says about itself,
         // discovered rather than chosen, so they have no site-wide spelling to keep in step.
-        "objectclasses", "triggertopics"
+        "objectclasses", "triggertopics",
+
+        // Applied here, and applied conditionally - which is why the table calls it PerCamera and
+        // why this set is checked against Live *and* PerCamera rather than against Live alone.
+        // Something does apply it; what varies is the camera. See Apply and Declined.
+        "aimode"
     };
 
     /// <summary>
@@ -107,12 +152,19 @@ public sealed class LiveSettings(
     /// recorder can say so. An empty list means this camera's settings did not move, which is
     /// worth reporting too - it is the difference between "applied" and "nothing here was for me".
     /// </summary>
+    /// <param name="nextAi">
+    /// What the object tier should be doing here now, or null from a caller that has no tier -
+    /// <c>watch</c>, and the self-test. Null leaves the mode exactly as it is rather than
+    /// resolving to off, because "this caller does not deal in the object tier" and "the site has
+    /// switched it off" are different facts and only one of them should stop a detector.
+    /// </param>
     public IReadOnlyList<string> Apply(
         PixelMotionOptions next, ClipTimings nextClip, ContinuousTimings nextSegment,
-        TriggerFilter nextTriggers)
+        TriggerFilter nextTriggers, AiTier? nextAi = null)
     {
         var current = _motion;
         var changed = new List<string>();
+        var declined = new List<string>();
 
         if (Math.Abs(current.AreaThreshold - next.AreaThreshold) > double.Epsilon)
             changed.Add($"motionThreshold {current.AreaThreshold:P2} -> {next.AreaThreshold:P2}");
@@ -144,6 +196,30 @@ public sealed class LiveSettings(
             changed.Add($"triggerTopics {List(_triggers.TriggerTopics)} -> {List(nextTriggers.TriggerTopics)}" +
                         " - matched against the next event");
 
+        // The conditional one. Three of its four transitions want nothing this camera has not
+        // already got; the fourth - starting a detector - wants frames, and a camera whose
+        // substream nothing is pulling has none. Refusing here rather than half-applying is the
+        // whole point: a tier that quietly never started, on a site that had been told no restart
+        // was needed, is the failure LiveTunable exists to make impossible.
+        var aiMoved = nextAi is not null && !string.Equals(_ai.Mode, nextAi.Mode, StringComparison.OrdinalIgnoreCase);
+
+        if (aiMoved && !canClassify)
+        {
+            declined.Add($"aiMode {_ai.Mode} -> {nextAi!.Mode} needs a restart on this camera: " +
+                         LiveTunable.WhyNotLive("aiMode", new CameraFacts(false)));
+            aiMoved = false;
+        }
+        else if (aiMoved)
+        {
+            changed.Add($"aiMode {_ai.Mode} -> {nextAi!.Mode}" + (nextAi.Running
+                ? _ai.Running
+                    ? " - matched against the next trigger"
+                    : " - the detector is starting; until it answers, nothing is suppressed"
+                : " - the detector is stopping, so every trigger will be recorded"));
+        }
+
+        Declined = declined;
+
         if (changed.Count == 0) return [];
 
         // Only the two live fields. The analysis geometry, the frame rate, the warm-up and the
@@ -159,6 +235,7 @@ public sealed class LiveSettings(
         if (clipMoved.Count > 0) _clip = nextClip;
         if (segmentMoved) _segment = nextSegment;
         if (triggersMoved) _triggers = nextTriggers;
+        if (aiMoved) _ai = nextAi!;
 
         Applied++;
         return changed;

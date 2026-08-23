@@ -18,6 +18,32 @@ public enum SettingEffect
     NeedsRestart,
 
     /// <summary>
+    /// Live on some cameras and needs a restart on others, and <b>only the camera can say
+    /// which</b>. Every other member of this enum is a property of the key; this one is a
+    /// property of the key and the camera together, which is why it cannot be answered by
+    /// <see cref="LiveTunable.Keys"/> alone.
+    ///
+    /// <para><c>aiMode</c> is the whole of it today and is the reason the member exists. Three of
+    /// its four transitions are trivially live - gate on, gate off, and stopping a detector that
+    /// is running. The fourth, starting one, needs frames, and frames come from the substream: on
+    /// a camera whose substream is already open it is instant, and on one whose is not it means
+    /// standing a substream recorder up, which is a restart. On this fleet every camera is in the
+    /// first case and on somebody else's fleet they will not be.</para>
+    ///
+    /// <para><b>What must never happen is marking such a key <see cref="Live"/> and applying it
+    /// where possible.</b> A site switching an event-only camera from off to gate would be told no
+    /// restart was needed and the tier would silently never start - the exact failure this whole
+    /// table exists to make impossible, arriving through the one key the table could not describe.
+    /// So the answer is conditional and the condition is named, rather than the question being
+    /// rounded to whichever answer is true more often.</para>
+    ///
+    /// <para><see cref="LiveTunable.EffectOf(string, CameraFacts?)"/> resolves it. With no camera
+    /// to ask it resolves to <see cref="NeedsRestart"/>, which is the safe direction and the only
+    /// one available.</para>
+    /// </summary>
+    PerCamera,
+
+    /// <summary>
     /// Nothing about a running recorder depends on it, so there is nothing to restart for and
     /// nothing to apply. A camera's friendly name is the clearest case: the pages read it from
     /// the config every time they draw.
@@ -30,6 +56,50 @@ public enum SettingEffect
     /// marking a down ONVIF service red on the health page.</para>
     /// </summary>
     NotTheRecorder
+}
+
+/// <summary>
+/// What a running recorder already has open for one camera - the facts a
+/// <see cref="SettingEffect.PerCamera"/> answer needs, and deliberately nothing else.
+///
+/// <para><b>It is read off the heartbeat rather than off the config</b>, and that is the point of
+/// it. The question is not "what is this camera configured to do" - the config is what has just
+/// been changed - but "what is the process that is recording right now able to do without being
+/// restarted". Only the recorder knows, and since 2026-08-22 it has been saying so.</para>
+/// </summary>
+/// <param name="CanClassify">
+/// A detector could be started for this camera without restarting anything: its substream is
+/// being pulled, and this site had a detector configured when the recorder built its plans.
+///
+/// <para><b>Not "one is running"</b> - a camera sitting on <c>aiMode off</c> with its substream
+/// open answers true, which is exactly what a conditional live answer needs to know. Nor is it
+/// the same as the substream being <i>kept</i>: pixel detection pulls it and throws it away, and
+/// that is enough for a classifier to read.</para>
+/// </param>
+public readonly record struct CameraFacts(bool CanClassify)
+{
+    /// <summary>
+    /// What the heartbeat says about one camera, or <c>null</c> when it says nothing - no
+    /// heartbeat, no camera named, a camera the running recorder has no plan for, or a recorder
+    /// too old to report the field.
+    ///
+    /// <para>Null is not "false with a shrug": callers turn it into
+    /// <see cref="SettingEffect.NeedsRestart"/>, so a fact nobody can establish costs somebody a
+    /// restart they may not have needed and never costs them a setting that silently never
+    /// applied. Same direction as <see cref="HeartbeatCamera.Detecting"/> being nullable, for the
+    /// same reason.</para>
+    /// </summary>
+    public static CameraFacts? Of(Heartbeat? beat, string? camera)
+    {
+        if (beat is null || string.IsNullOrWhiteSpace(camera)) return null;
+
+        var row = beat.Cameras.FirstOrDefault(
+            c => string.Equals(c.Camera, camera, StringComparison.OrdinalIgnoreCase));
+
+        if (row is null) return null;
+
+        return row.CanClassify is { } can ? new CameraFacts(can) : null;
+    }
 }
 
 /// <summary>
@@ -56,18 +126,17 @@ public static class LiveTunable
     public static readonly IReadOnlyDictionary<string, SettingEffect> Keys =
         new Dictionary<string, SettingEffect>(StringComparer.OrdinalIgnoreCase)
         {
-            // NOT-YET-LIVE, and marked NeedsRestart deliberately.
+            // Nothing below is NOT-YET-LIVE any more, and that is worth saying plainly because
+            // for two days most of it was. A key that is live in *kind* - a number consulted per
+            // frame, per clip or per sweep - stayed NeedsRestart here until something actually
+            // applied it, because saying Live would tell a site no restart was needed and leave
+            // the setting silently never in force. Every one of those candidates has since been
+            // wired up, and the last of them, aiMode, turned out not to have one answer at all.
             //
-            // Several keys below are live in *kind* - they are numbers consulted per frame, per
-            // clip or per sweep, exactly like the ones that are live - and are still marked
-            // NeedsRestart because nothing applies them yet. That is the honest answer while it
-            // is true: saying Live would tell a site no restart was needed and leave the setting
-            // silently never in force, which is a worse failure than the restart it saves.
-            //
-            // Applied, below, is the other half. It lists what is really applied, and the
-            // self-test asserts the two sets are identical - so moving a key into Live without
-            // wiring it fails, and wiring one without moving it fails too. Each key marked
-            // NOT-YET-LIVE below is a candidate, in rough order of value.
+            // Applied, below, is the other half, and it is what kept that promise honest. It
+            // lists what is really applied, and the self-test asserts the two sets are identical -
+            // so moving a key into Live without wiring it fails, and wiring one without moving it
+            // fails too. Restore that discipline before adding a key here, not after.
 
             // -- site-wide ------------------------------------------------------------------
 
@@ -135,10 +204,12 @@ public static class LiveTunable
             ["motionthreshold"] = SettingEffect.Live,
             ["motionignore"] = SettingEffect.Live,
 
-            // NOT-YET-LIVE, and the hardest of the candidates: it starts or stops a subprocess
-            // rather than swapping a value, so it is a lifecycle change wearing a setting's
-            // clothes. Worth doing after the cheap ones.
-            ["aimode"] = SettingEffect.NeedsRestart,
+            // PER CAMERA, and the only key in this table whose answer is not the same on every
+            // camera - see SettingEffect.PerCamera for why, and Conditions below for the fact it
+            // turns on. It was called "a lifecycle change wearing a setting's clothes", which was
+            // right and not specific enough: read per transition it comes apart into three that
+            // are trivially live and one that needs the substream already open.
+            ["aimode"] = SettingEffect.PerCamera,
 
             // LIVE, and the only live keys that are not latched: they are matched per event, and
             // an event is over the instant it is judged, so there is no file whose rules could
@@ -184,9 +255,11 @@ public static class LiveTunable
     /// apply them.
     ///
     /// <para>The self-test asserts this is exactly the set <see cref="Keys"/> calls
-    /// <see cref="SettingEffect.Live"/>, which is what stops a key being advertised as live while
-    /// nothing applies it - a site told no restart was needed, and a setting that silently never
-    /// took effect.</para>
+    /// <see cref="SettingEffect.Live"/> or <see cref="SettingEffect.PerCamera"/>, which is what
+    /// stops a key being advertised as live while nothing applies it - a site told no restart was
+    /// needed, and a setting that silently never took effect. A conditional key belongs in this
+    /// set because something does apply it; what varies is the camera, not whether anything is
+    /// wired up.</para>
     ///
     /// <para><b>The composition is here rather than in the test</b>, and that placement is the
     /// point: a holder left out of a union that lives in a test is a hole nobody sees until it
@@ -197,6 +270,44 @@ public static class LiveTunable
     public static IReadOnlySet<string> Applied =>
         new HashSet<string>(
             LiveSettings.Applies.Concat(LiveRetention.Applies), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// What has to be true of a camera before a <see cref="SettingEffect.PerCamera"/> key is live
+    /// on it, and what to say when it is not.
+    ///
+    /// <para>The condition and its explanation are one entry on purpose. A conditional answer that
+    /// could say "restart needed" without saying why would be the worst version of this: on
+    /// thirteen cameras of this fleet the same edit is instant, so somebody meeting the fourteenth
+    /// would reasonably conclude the feature had broken rather than that the camera is
+    /// different.</para>
+    /// </summary>
+    /// <param name="Live">Whether the key is live on a camera in this state.</param>
+    /// <param name="WhyNot">
+    /// A clause completing "... needs the recorder restarted, because ___", written to be read at
+    /// a console and in a browser alike - the same split <see cref="LiveNotice"/> makes between a
+    /// judgement and its remedy.
+    /// </param>
+    public sealed record Condition(Func<CameraFacts, bool> Live, string WhyNot);
+
+    private static readonly IReadOnlyDictionary<string, Condition> Conditions =
+        new Dictionary<string, Condition>(StringComparer.OrdinalIgnoreCase)
+        {
+            // The object tier reads the substream, at its own rate, alongside whatever else is
+            // reading it. Switching it off, or from observe to gate and back, needs nothing this
+            // camera has not already got. Switching it on needs frames, and a camera whose
+            // substream nothing is pulling has none to give - so starting one means standing a
+            // substream recorder up, which is a restart however the setting is spelled.
+            ["aimode"] = new(
+                f => f.CanClassify,
+                // Reads after "... because", at a console and in a browser alike, and after "on
+                // this camera" in both - hence "its" rather than "this camera's", which said it
+                // twice in one sentence.
+                "nothing is reading its substream, so there is no picture for a detector to " +
+                "classify")
+        };
+
+    /// <summary>Every key whose answer depends on the camera, for the self-test to check.</summary>
+    public static IReadOnlyCollection<string> Conditional => Conditions.Keys.ToList();
 
     /// <summary>
     /// When a live setting really takes effect, for the ones where that is not straight away.
@@ -257,6 +368,45 @@ public static class LiveTunable
     public static SettingEffect EffectOf(string key) =>
         Keys.TryGetValue(key, out var effect) ? effect : SettingEffect.NeedsRestart;
 
+    /// <summary>
+    /// What changing <paramref name="key"/> does to a running recorder <i>on this camera</i>.
+    ///
+    /// <para>Identical to <see cref="EffectOf(string)"/> for every key but the conditional ones,
+    /// which resolve here to <see cref="SettingEffect.Live"/> or
+    /// <see cref="SettingEffect.NeedsRestart"/> and never come back out as
+    /// <see cref="SettingEffect.PerCamera"/> - a caller that has asked about a camera has been
+    /// given an answer, not another question. A null <paramref name="camera"/> - a site-wide save,
+    /// a recorder that has no plan for it, one too old to say - resolves to
+    /// <see cref="SettingEffect.NeedsRestart"/>.</para>
+    /// </summary>
+    public static SettingEffect EffectOf(string key, CameraFacts? camera)
+    {
+        var effect = EffectOf(key);
+
+        if (effect != SettingEffect.PerCamera) return effect;
+
+        return camera is { } facts && Conditions.TryGetValue(key, out var condition)
+               && condition.Live(facts)
+            ? SettingEffect.Live
+            : SettingEffect.NeedsRestart;
+    }
+
+    /// <summary>
+    /// Why a conditional key is not live on this camera, or null when the question does not
+    /// arise - the key is live here, or it needs a restart everywhere and the ordinary sentence
+    /// already covers it.
+    /// </summary>
+    public static string? WhyNotLive(string key, CameraFacts? camera) =>
+        EffectOf(key) == SettingEffect.PerCamera
+        && EffectOf(key, camera) != SettingEffect.Live
+        && Conditions.TryGetValue(key, out var condition)
+            ? condition.WhyNot
+            : null;
+
     /// <summary>Whether a running recorder can be told about this without being restarted.</summary>
     public static bool IsLive(string key) => EffectOf(key) == SettingEffect.Live;
+
+    /// <summary>The same question about one camera. See <see cref="EffectOf(string, CameraFacts?)"/>.</summary>
+    public static bool IsLive(string key, CameraFacts? camera) =>
+        EffectOf(key, camera) == SettingEffect.Live;
 }

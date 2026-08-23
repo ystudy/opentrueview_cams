@@ -1691,6 +1691,10 @@ function recorderNotes(rec) {
                        `It says what it applied in its own log.`));
   }
 
+  // The "because" is said only when a key that is live on most cameras is not live on this one -
+  // on this fleet, never. Without it the sentence above is true and misleading: the same edit on
+  // the camera beside it is instant, and somebody meeting the exception has no way to tell an
+  // exception from a broken feature.
   if (rec.needRestart && rec.needRestart.length)
     out.push(msg('warn', `Saved, but not yet in force: ${keys(rec.needRestart)} ` +
                          `${rec.needRestart.length === 1 ? 'needs' : 'need'} the recorder ` +
@@ -1698,7 +1702,10 @@ function recorderNotes(rec) {
                          `settings it started with` +
                          (rec.older ? ', and it is an older build that cannot be told about a ' +
                                       'change while it runs' : '') +
-                         `. Restart it from <a href="/machine.html">machine</a>.`));
+                         `. Restart it from <a href="/machine.html">machine</a>.` +
+                         ((rec.why && rec.why.length)
+                            ? ` On this camera, because ${rec.why.map(esc).join('; and because ')}.`
+                            : '')));
 
   return out;
 }

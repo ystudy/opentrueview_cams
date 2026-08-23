@@ -138,6 +138,12 @@ public sealed record ClipOptions
     /// it is off unless a site set it per camera, and why <see cref="GateDecision.Record"/> is
     /// true for every verdict except one. A classifier that has crashed or has not answered yet
     /// suppresses nothing.</para>
+    ///
+    /// <para><b>The value the run started with.</b> A recorder given a <see cref="LiveSettings"/>
+    /// reads <see cref="LiveSettings.Ai"/> per trigger instead, so a gate can be backed out
+    /// without a restart - which matters more here than for any other live setting, because this
+    /// is the only one that can stop a clip being recorded and needing a restart to undo one
+    /// would be exactly the wrong way round.</para>
     /// </summary>
     public bool GateOnSubject { get; init; }
 }
@@ -237,6 +243,17 @@ public sealed class ClipRecorder(
 
         if (options.Subject is not { } ask) return true;
 
+        // The live half, read here rather than latched: this decides whether a trigger becomes a
+        // clip, and that is over the instant it is decided, so there is no file whose rules could
+        // change underneath it. Falls back to what the run started with for a recorder given no
+        // holder - `watch`, and the self-test.
+        var tier = live?.Ai;
+
+        // Off means off. The window is still here and still has the last thing the detector said,
+        // and a stale sighting three seconds old must not put a subject into a sidecar on a camera
+        // the site has just switched the tier off for.
+        if (tier is { Running: false }) return true;
+
         GateDecision decision;
 
         try
@@ -255,7 +272,7 @@ public sealed class ClipRecorder(
         if (decision.Verdict == GateVerdict.Subject) subject = decision.Reason;
         if (decision.Verdict == GateVerdict.Unknown) GateUnknown++;
 
-        if (!options.GateOnSubject || decision.Record) return true;
+        if (!(tier?.Gate ?? options.GateOnSubject) || decision.Record) return true;
 
         GateSuppressed++;
 

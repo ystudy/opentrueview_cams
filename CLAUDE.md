@@ -175,9 +175,11 @@ the machine panel would have read `undefined%` and still rendered.
 
 ## Changing a setting without restarting the recorder
 
-**Built over two sessions, 2026-08-22. Live now: the motion threshold, the detection zone and all
-three retention clocks - from the command line and from the settings page alike. The clip timings
-are not, and say so.** The site asked for it after being told that saving a detection zone does
+**Built over three sessions, 2026-08-22 to 2026-08-23, and now finished. Live: the motion
+threshold, the detection zone, all three retention clocks, all three clip timings, the substream
+segment length, a camera's trigger topics and object classes, and - conditionally, per camera -
+the object tier's mode. Everything else needs a restart and says so.** The site asked for it after
+being told that saving a detection zone does
 nothing until the recorder is restarted: *"having to restart when a config is changed is a hassle.
 is it possible to be a live adjustment?"*
 
@@ -476,7 +478,9 @@ different sentence from the four above - it is not "not yet in force", it is "st
 is the per-camera holder, on the `Plan` rather than on a recorder because recorders are replaced
 on every reconnect and a camera that dropped would otherwise revert to the settings it started the
 day with; `LiveRetention` is the site-wide one, because there is one sweep loop for the whole
-fleet. `FrameDifferencer` *pulls* from its holder once per frame rather than being pushed to,
+fleet; `LiveNotice` is the judgement both surfaces share, and since `aiMode` it takes the camera as
+well as the keys, because one key's answer is not the same on every camera.
+`FrameDifferencer` *pulls* from its holder once per frame rather than being pushed to,
 which gets reconnects right for free, and the sweep pulls from its holder once per pass. The
 trigger is `recorder.reload` beside the config - the shape `recorder.stop` already has - and
 `config set`, the camera cards, the retention panel and the password field all drop it and say so.
@@ -487,9 +491,9 @@ edits. That is the right shape and worth knowing before somebody reads the log a
 
 ### `aiMode` is the last one, and it is not one setting - it is three transitions with three answers
 
-**Analysed 2026-08-23 and deliberately not built**, because doing it properly needs a decision
-about the table rather than more wiring, and doing it improperly is the exact failure this feature
-exists to prevent. What follows is the work, so the next session decides rather than re-derives.
+**Analysed 2026-08-23, and then built the same day - option 2 below, the honest one.** The
+analysis is kept above the outcome because the four transitions are still why the code looks as it
+does, and because the decision it framed is the only interesting thing about this key.
 
 The design has called this one "a lifecycle change wearing a setting's clothes" since it was
 written, which is right and is not specific enough. Read per transition it comes apart:
@@ -512,17 +516,17 @@ recorder up, which is a restart.
 **So the answer is per camera, and `LiveTunable` answers per key.** That is the decision, and it
 has to be made deliberately:
 
-1. **Leave it restart-only**, which is where it is. Always honest, never a lie, and costs a site
-   one restart the day it decides to gate a camera.
+1. **Leave it restart-only.** Always honest, never a lie, and costs a site one restart the day it
+   decides to gate a camera.
 2. **Give the table a conditional answer**, and thread the camera through `LiveNotice`. The fact
-   it needs is *already published*: the heartbeat's `Watching` per camera is exactly
-   `plan.Substream`. What is missing is that `LiveNotice.For` takes keys and not the camera they
+   it needs was nearly published already: the heartbeat's `Watching` per camera is exactly
+   `plan.Substream`. What was missing is that `LiveNotice.For` took keys and not the camera they
    belong to, and both call sites have it - `SetCamera` has `cam`, the settings POST has the
-   camera. This is the honest version and it is a real change: a fourth shape of answer, two
-   surfaces, and a new class of self-test.
+   camera. **This is the one that was taken**, and it was a real change: a fourth shape of answer,
+   two surfaces, and a new class of self-test.
 3. **Open the substream whenever the site has a detector configured**, which makes the condition
    go away by making it always true. Costs an RTSP session per camera on a site that is not using
-   the tier, on a fleet where every camera already carries up to five. Rejected here: spending a
+   the tier, on a fleet where every camera already carries up to five. Rejected: spending a
    camera's session budget to make a setting instant is the wrong trade, and it changes the
    recording plan to serve a message.
 
@@ -535,6 +539,115 @@ through the one key whose answer is not the same for every camera.
 free-space floor: it asks whether *something* applies a key, not whether it applies for the camera
 being asked about.
 
+### So the table answers per camera now, and the fact it turns on is not the one the design named
+
+`SettingEffect.PerCamera` is the fourth answer, and `EffectOf(key, CameraFacts?)` resolves it -
+never back out as `PerCamera`, because a caller that has asked about a camera has been given an
+answer and not another question. **With no camera to ask it resolves to `NeedsRestart`**, which is
+the safe direction and the only one available; so does a camera the running recorder has no plan
+for, and so does a recorder too old to say.
+
+**The fact is `CanClassify`, not `Watching`**, and that correction is the one thing in this section
+worth carrying. The design proposed reading the heartbeat's existing `Watching` field, which is
+`plan.Substream` - and it is *nearly* right, which is the dangerous kind of nearly. It misses the
+case where the site configures a detector while the recorder is running: the substream is open, so
+`Watching` says yes, and the tier still cannot start, because `SubjectWindow` is built when the run
+makes its plans and there was no detector to build one for. The surfaces would have said "in force
+now" and nothing would have happened - **the exact failure this whole key was being careful
+about, reintroduced by the shortcut of reusing a field that was already there.**
+
+So the heartbeat carries a new field that means what the question needs: *a detector could be
+started here without restarting anything.* Deliberately not "one is running" - a camera sitting on
+`off` with its substream open answers **true**, which is precisely what a conditional live answer
+has to know.
+
+**And a fourth shape of answer needs a fourth sentence**, because "it needs a restart" is true and
+misleading on a fleet where the same edit is instant on the camera beside it. `LiveNotice.RestartWhy`
+carries the reason, from `LiveTunable.WhyNotLive`, so both surfaces say the same thing - and only
+for the conditional key, because a "because" beside `recordAudio` would send somebody looking for
+a camera to fix.
+
+```
+  (console)   ! A recorder is running (pid 20956) and is still using the settings it
+                started with. Restart it for this to take effect.
+                On this camera, because nothing is reading its substream, so there is
+                no picture for a detector to classify.
+```
+
+### The refusal that matters is the recorder's, not the surface's
+
+A surface reads a heartbeat up to ten seconds old, on a recorder that may have no plan for the
+camera at all. So the holder refuses too, and says so: `LiveSettings` takes `canClassify` as a
+**constructor argument** rather than trusting its callers, `Apply` declines an `aiMode` it cannot
+honour, and `LiveSettings.Declined` is printed by the reload. That makes "a camera is never told
+about a tier it cannot run" a property of the class instead of a guard every caller has to
+remember - the same reasoning that made the detection settings a merge rather than a swap.
+
+Measured on `cam-26` with `motionMode onvif` and the substream kept nowhere, so nothing was
+pulling it:
+
+```
+  12:23:46   cam-26  wait   aiMode off -> observe needs a restart on this camera: nothing is
+                            reading its substream, so there is no picture for a detector
+  12:23:46   cam-26  live   motionThreshold 0.25 % -> 1.00 %
+```
+
+**The threshold in that pair is not decoration.** `config set cam-26 aiMode observe` alone asks for
+no reload at all - the console had already judged the key not live here - so the recorder would
+never have heard of it. The threshold is what forced a reload, and it is the only way to see the
+holder make the judgement independently of the surface that had already made it.
+
+### Proved by what the gate stopped and started doing, not by the log line
+
+Seven minutes on `cam-25` against a scratch config and a scratch footage root, with the **stub
+detector** standing in for a model - it answers every frame with "nothing", so `gate` means
+*record nothing* and `observe` means *record everything*, which is as sharp a behavioural signal as
+this fleet can produce:
+
+```
+  12:14:48   clip opened               aiMode off
+  12:15:01   aiMode off -> gate        "the detector is starting; until it answers, nothing
+                                        is suppressed"
+  12:15:02   detector ready            one second later, nothing restarted
+  12:15:07   ai: not recording         and every trigger after it, for 67 seconds
+  12:15:36   clip closed               the one that was already open, under its own rules
+
+  12:16:14   aiMode gate -> observe    "matched against the next trigger"
+  12:16:14   clip opened               the SAME SECOND, with 11.0s of pre-roll
+
+  12:16:49   aiMode observe -> off     detector subprocess count 1 -> 0
+  12:17:10   aiMode off -> observe     detector subprocess count 0 -> 1
+```
+
+**All four transitions, on a live camera, and `analysing 160x90 grey at 4 fps` appears exactly
+once in the whole run** - which is the same proof every other live setting here rests on, because
+a rebuilt detector prints it again. Three clips, all decoding with zero errors; pre-roll 11.0s and
+11.2s across the reloads, so the buffer was untouched.
+
+**The second line is the one to read.** A clip opened in the same second the gate was backed out.
+That is the transition the analysis above called the one that matters most - a gate is the only
+setting in OpenTrueView that can stop a clip being recorded, and needing a restart to back one out
+is the wrong way round - and it is now instant.
+
+**Both surfaces were then driven against a real fleet**, on one page, with a recorder running on
+both cameras:
+
+```
+  cam-25   In force now: the running recorder (pid 11664) has been asked to pick up aiMode,
+           without a restart.
+  cam-26   Saved, but not yet in force: aiMode needs the recorder restarted. ... On this
+           camera, because nothing is reading its substream ...
+```
+
+Two cameras of one fleet, two honest answers, and the recorder started `cam-25`'s detector one
+second after the page's save. **659 self-test checks**, up from 638.
+
+**Nothing on the live installation was touched**: `opentrueview.json` unchanged since 10:31, the
+event log and the account store since 10:27, and the site's own recorder (pid 3448, started 08:39)
+ran throughout. Its heartbeat has no `CanClassify` field, so on this site `aiMode` correctly reports
+as needing a restart until the build is deployed - which is the older-recorder rule doing its job
+on the very key it was hardest to get right.
+
 ### The sixth trap, which the design missed
 
 **Pre-roll cannot be live, and it looked like the easiest of the clip timings.** `PreRollBuffer`
@@ -544,19 +657,23 @@ away, and hand back a **shorter clip than the setting says** - quietly, in the r
 direction, which is the one that must never happen to evidence. It needs the buffer resized, not
 a value swapped, so it is restart-only and the table says why.
 
-### What is deliberately NOT live yet, and how that is kept honest
+### Nothing is NOT-YET-LIVE any more, and that is worth saying rather than quietly deleting
 
-`aiMode` is live *in kind* - in three of its four transitions, and conditionally in the
-fourth - and is still marked `NeedsRestart`, because nothing applies them yet. Saying otherwise would tell
-a site no restart was needed and leave a setting silently never in force - a worse failure than the
-restart it saves. (The clip timings were on this list until 2026-08-23 and are now live; the
-pre-roll never was, and never will be.)
+**The list is empty as of 2026-08-23**, and for two days it was most of the table. A key that is
+live in *kind* - a number consulted per frame, per clip or per sweep - stayed `NeedsRestart` until
+something actually applied it, because saying otherwise would tell a site no restart was needed and
+leave a setting silently never in force. Every candidate has since been wired up, and the last of
+them turned out not to have one answer at all. The pre-roll was never on the list and never will
+be; the discipline is what matters, not the emptiness.
 
-**`LiveTunable.Applied` is what stops that being a promise.** It is composed from the holders that
-do the applying - `LiveSettings.Applies` and `LiveRetention.Applies` - and the self-test asserts it
-is exactly the set the table calls `Live`. So moving a key into `Live` without wiring it fails, and
-wiring one without moving it fails too. Each candidate is marked `NOT-YET-LIVE` in the table with
-what it would take.
+**`LiveTunable.Applied` is what stopped that being a promise.** It is composed from the holders
+that do the applying - `LiveSettings.Applies` and `LiveRetention.Applies` - and the self-test
+asserts it is exactly the set the table calls `Live` **or `PerCamera`**. So moving a key into the
+live buckets without wiring it fails, and wiring one without moving it fails too. A conditional key
+belongs in `Applied` because something does apply it; what varies is the camera, not whether
+anything is wired up.
+
+**Restore that discipline before adding a key, not after.** An empty list is easy to lose.
 
 **The composition is in `LiveTunable` rather than in the self-test, and that placement is the
 point.** A union assembled in a test is a place to forget the third holder; the one edit that marks
@@ -564,11 +681,10 @@ a key live is made in that file, three lines from the list of who applies it.
 
 ### The rest of this section is the design as written before any of it was built
 
-It is kept because the five traps below are still the reasons the code looks as it does, and
-because `aiMode` is still outstanding. Items 1, 3, 4 and 5 of
-"what to build" are done - the table, the holders, the control file and the diff, and both surfaces
-consulting the table - and item 2 is done for detection, for retention and, since 2026-08-23, for
-the clip timings, the segment length and the trigger filter.
+It is kept because the five traps below are still the reasons the code looks as it does. **Every
+item of "what to build" is now done**, and the design was right about all of them except the one
+place it named a fact - see the correction under `aiMode` above, which is the only paragraph in
+this whole section that reverses something the design decided.
 
 **Read the last subsection first if you are short of time.** The hard part is not applying a
 change; it is being certain which settings may be applied and which may not, and never letting
@@ -594,7 +710,7 @@ consults every frame or every trigger:
 |---|---|
 | `motionThreshold` | `FrameDifferencer` compares it per frame (`options.AreaThreshold`) |
 | `motionIgnore` (detection zones) | one `Mask`, rebuilt from the region list |
-| `aiMode` off / observe / gate | starts or stops a subprocess; the gate consults `SubjectWindow` |
+| `aiMode` off / observe / gate | starts or stops a subprocess; the gate consults `SubjectWindow`. **The one whose answer is the camera's** - live where its substream is already open |
 | pre-roll, post-roll, merge window, max clip | read when a clip opens, so they apply to the *next* one |
 | object classes, trigger topics | matched per event |
 
@@ -924,11 +1040,17 @@ that is the site's call rather than a build's.
   the frame loop, and per camera with no site-wide spelling. Proved by pointing cam-22's override
   at `Monitoring/ProcessorUsage` - a notification it sends on a timer and had been ignoring all
   run - and watching it cut a clip 21 seconds later.
-- **`aiMode` is the only thing left on that list, and it was analysed rather than built.** Three
-  of its four transitions are trivially live and the fourth is live only when that camera's
-  substream is already open - so the blocker is that `LiveTunable` answers per key and this answer
-  is per camera. Three ways to resolve that, and what each costs, are written up; the one that
-  must not be taken is marking it live and applying it where possible.
+- **And then `aiMode`, which was the last of the five and the one that broke the table's
+  vocabulary.** Analysed first and built after: three of its four transitions are trivially live
+  and the fourth is live only when that camera's substream is already open, so `LiveTunable` grew
+  a fourth answer - `PerCamera` - and `LiveNotice` now takes the camera as well as the keys.
+  Proved on `cam-25` with a stub detector, where `gate` means record nothing: **the gate started
+  suppressing five seconds after the reload, and a clip opened in the same second it was backed
+  out.** The list of live settings is now finished.
+- **And the fact the design named for it was the wrong one**, which is the finding worth keeping:
+  it proposed the heartbeat's existing `Watching`, and that misses a site which configures a
+  detector while the recorder is running - substream open, tier still unstartable, both surfaces
+  cheerfully saying "in force now". The heartbeat carries `CanClassify` instead.
 - **And that found a real hole**: `storage.minFreeGb` was live for the retention sweep and stale
   for the substream tier's pause floor - two readers of one setting, and only one of them through
   the holder. `LiveTunable.Applied` cannot catch that shape, because it asks whether *something*
@@ -1339,7 +1461,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **638 of 638** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **659 of 659** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `opentrueview` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `OpenTrueView.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -1478,8 +1600,8 @@ correctly on screen.
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings, the substream segment length and a camera's trigger topics and object classes change under a running recorder — from `config set` *and* from the settings page, which says which keys were picked up, which still want a restart, and *when* a picked-up one lands, per key, off the one table. Everything else needs a restart and says so honestly; see item 0** |
-| Self-test | **638 checks, all passing** — `dotnet run -- selftest` |
+| **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings, the substream segment length, a camera's trigger topics and object classes, and — per camera, where its substream is already open — the object detector's mode all change under a running recorder. From `config set` *and* from the settings page, which say which keys were picked up, which still want a restart, *when* a picked-up one lands, and *why* a key that is live elsewhere is not live on this camera — all of it off the one table. Everything else needs a restart and says so honestly; see item 0** |
+| Self-test | **659 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -1593,36 +1715,38 @@ and kept struck through so a fresh session does not re-raise them.**
 
 **If you read only three things:**
 
-1. **Four commits are in the repository and none of them is running.** The installed build is the
-   08:39 one from this morning. Everything the session after it built - the clip timings, the
-   segment length, the trigger filter, and the free-space floor no longer being stale - is in
-   `master` and is not recording anything. Deploying is
+1. **Five commits are in the repository and none of them is running.** The installed build is the
+   08:39 one from this morning. Everything the sessions after it built - the clip timings, the
+   segment length, the trigger filter, the free-space floor no longer being stale, and `aiMode` -
+   is in `master` and is not recording anything. Deploying is
    [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console, dry run first,
    and it cost six seconds of not recording the last time it ran. **That is the site's call, not a
    build's**, which is why it was left.
 2. **This site is writing 469.2 GB/day and the volume fills in about 3.4 days** - item 1, and it
    has got worse on every one of the three days it has been measured.
-3. **Item 0's code is finished.** What is left of it is `aiMode`, which is a decision about the
-   table's vocabulary rather than wiring - see item 0. The next *buildable* things are in the
-   backlog, where the eight items the site asked for on 2026-08-23 are still unprioritised.
+3. **Item 0 is finished, and nothing on the next-step list is code any more.** `aiMode` was the
+   last of it. The next *buildable* things are in the backlog, where the eight items the site
+   asked for on 2026-08-23 are still unprioritised.
 
 Those meet at retention: a clock can now be lowered without restarting the recorder, so the policy
 in item 1 can be tightened, watched for a day and put back with the property recorded throughout -
 but only once the build carrying that is actually on this machine, which it was as of 08:39.
 
-**0. Live adjustment without restarting the recorder — asked for 2026-08-22. The threshold, the
-detection zone, all three retention clocks and, since 2026-08-23, the three clip timings and the
-segment length are live on both surfaces, and since the same day so is the trigger filter.
-`aiMode` is not, and the code says so rather than promising.** The tuning loop items 1, 2 and 3 all
-depend on — change a threshold or a zone, look, change again — no longer costs a restart, and
-neither does lowering a retention clock on a volume that is filling, or shortening the tail on
-every clip. See "Changing a setting without restarting the recorder" at the top of this file for
-what was built, how it was measured, and the sixth trap (the pre-roll buffer) that the design
-missed.
+**0. Live adjustment without restarting the recorder — asked for 2026-08-22, and DONE as of
+2026-08-23. The threshold, the detection zone, all three retention clocks, the three clip timings,
+the substream segment length, the trigger filter and — conditionally, per camera — `aiMode` are
+all live on both surfaces. Nothing is left on this item that is code.** The tuning loop items 1, 2
+and 3 all depend on — change a threshold or a zone, look, change again — no longer costs a restart,
+and neither does lowering a retention clock on a volume that is filling, shortening the tail on
+every clip, or backing out a gate that is suppressing footage. See "Changing a setting without
+restarting the recorder" at the top of this file for what was built, how it was measured, and the
+sixth trap (the pre-roll buffer) that the design missed.
 
    **Everything below the threshold and the zone is in the repository and not on this machine.**
    The installed build is the 08:39 one, which carries the threshold, the zone and the retention
-   clocks. The clip timings, the segment length and the trigger filter are committed and undeployed.
+   clocks. The clip timings, the segment length, the trigger filter and `aiMode` are committed and
+   undeployed — and until they are deployed the surfaces correctly answer `aiMode` with "restart
+   it", because the running recorder's heartbeat has no `CanClassify` field to answer with.
 
    **The page reads the table now, which was the loose end.** It had a single boolean,
    `staleRecorder`, so it advised a restart for every recording setting — including the detection
@@ -1631,8 +1755,8 @@ missed.
    at once. Two holes closed with it, both of which had never said anything at all: the retention
    panel, and the password field.
 
-   **What is left, in the order a fresh session should take it.** Each is the same pattern as the
-   three that are done, and the pattern is now established, so these are wiring rather than design:
+   **What was left, in the order it was taken.** The first three were the same pattern as the
+   three before them; the fourth was not, and is the only one that changed the table itself:
 
    1. ~~**The clip timings — post-roll, merge window, max clip.**~~ **Done 2026-08-23**, and it
       was the awkward one as expected — see "And the clip timings" at the top. The shape worth
@@ -1644,14 +1768,13 @@ missed.
    3. ~~**Object classes and trigger topics**, matched per event.~~ **Done 2026-08-23**, and it
       broke the pattern twice - not latched, and read off the event task. See "the one live pair
       that is not latched" at the top of this file.
-   4. **`aiMode`** last, and **analysed rather than built** - see "it is not one setting, it is
-      three transitions with three answers" at the top of this file. Three of its four transitions
-      are trivially live and the fourth is live only when that camera's substream is already open,
-      which is every camera on this fleet and not every camera anywhere. So the blocker is not
-      wiring: it is that `LiveTunable` answers per key and this answer is per camera. The write-up
-      sets out the three ways to resolve that and what each costs; **do not resolve it by marking
-      the key `Live` and applying it where possible**, which is the silent failure the table
-      exists to prevent arriving through the one key it cannot describe.
+   4. ~~**`aiMode`** last, and **analysed rather than built**.~~ **Done 2026-08-23**, and it is
+      the only one of the five that changed the table rather than being wired into it - see "it is
+      not one setting, it is three transitions with three answers" at the top of this file. The
+      blocker was never wiring: `LiveTunable` answered per key and this answer is per camera, so
+      the table grew a fourth answer and `LiveNotice` grew a camera. **It was still not resolved
+      by marking the key `Live` and applying it where possible**, which is the silent failure the
+      table exists to prevent arriving through the one key it could not describe.
 
    **The rule that keeps this honest, and the only thing that can really go wrong:** a key stays
    `NeedsRestart` in `LiveTunable` until something actually applies it, and `LiveTunable.Applied` —
@@ -1991,6 +2114,7 @@ question is what found both:
 | writing down where a clip timing's built-in value comes from | **a fourth copy of the post-roll**, in `ClipOptions`' own initialisers - agreeing with the other three today, which is the only state that copy is ever in until it is not |
 | comparing two freshly parsed topic overrides | **a record with an array member compares it by reference**, so every reload would have reported a change nobody made, on every camera, for ever |
 | making the segment length live and looking for who else reads the free-space floor | **`storage.minFreeGb` was live for the sweep and stale for the tier it pauses** - one setting, two readers, and the guard that exists for exactly this asks a question one step too narrow |
+| taking the fact a design had named, and asking what it actually decides | **`Watching` is nearly the right fact and not the right one** - a site that configures a detector mid-run has the substream open and still cannot start the tier, so both surfaces would have said "in force now" about nothing at all |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -4552,9 +4676,11 @@ section, which is what running a real model found.
   on**~~ - **`cam-17` OFFICE 1 was put on `observe` by the site at 19:57 on 2026-08-22**, through
   the settings page, and it is the first camera on this property to use the object tier. Read off
   the live config rather than told: `config show cam-17` is the authority.
-  **In force since the 08:39 deploy on 2026-08-23**, because `aiMode` needs a restart and that is
-  what a deploy is. So the week of sidecars has started, and the tier is now costing this host
-  something for the first time.
+  **In force since the 08:39 deploy on 2026-08-23**, because `aiMode` needed a restart then and a
+  deploy is one. So the week of sidecars has started, and the tier is now costing this host
+  something for the first time. *(It stopped needing a restart later the same day - see "`aiMode`
+  is the last one" at the top - but not on the installed build, whose heartbeat cannot answer the
+  question the surfaces now ask.)*
 
   **Measured on the running site rather than estimated: about 15% of one core and 45-49 MB**, from
   `CPU Time` on the detector process over 33 seconds of wall clock, and 11m31s of CPU in the first
@@ -4740,6 +4866,11 @@ recorded:
 ```
 config set cam-26 aiMode observe        watch, change nothing, and label every clip
 ```
+
+**Since 2026-08-23 it costs no restart either**, on any camera whose substream is already open -
+which on this fleet is all fourteen. That matters most in the other direction: a `gate` that is
+suppressing footage can be backed out at once rather than at the next convenient moment to stop
+recording the property.
 
 What is still open is unchanged in kind and much sharper in detail: **a night**. Every number here
 comes from single frames pulled by hand and one four-minute run. Whether 0.40 is the right floor
@@ -5137,13 +5268,13 @@ no use for a heatmap.
 
 ### Saved is not the same as in force, and nothing had ever said so
 
-**Being narrowed, 2026-08-22.** The site asked for live adjustment after meeting this warning, and
-it is the next thing to build - see "Next build: changing a setting without restarting the
-recorder" at the top. The paragraph below stays true of the settings that define a *stream*, and
-stops being true of thresholds, detection zones, `aiMode`, the clip timings and retention. **The
-warning itself then becomes the problem**: it fires on any recording setting because it compares
-nothing, so once some settings are instant it would be crying wolf on exactly the ones this
-feature fixes.
+**Narrowed 2026-08-22 and finished 2026-08-23.** The site asked for live adjustment after meeting
+this warning - see "Changing a setting without restarting the recorder" at the top. The paragraph
+below stays true of the settings that define a *stream*, and stopped being true of thresholds,
+detection zones, the clip timings, the segment length, the trigger filter, retention and (per
+camera) `aiMode`. **The warning itself was then the problem**: it fired on any recording setting
+because it compared nothing, so it would have been crying wolf on exactly the ones this feature
+fixed. It is per key now, from the one table, and it takes the camera too.
 
 The recorder loads `opentrueview.json` once, at start-up, and never again. That is right - re-reading
 it mid-run would mean re-deriving a camera's profile while a clip is open - but it means every
@@ -5364,7 +5495,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`OpenTrueView.Probe` — builds clean, **638 self-test checks pass**, and has now run twelve hours
+`OpenTrueView.Probe` — builds clean, **659 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -5452,7 +5583,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    638 checks + pre-roll accuracy table
+dotnet run -- selftest                    659 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -5664,13 +5795,18 @@ argv, which is world-readable in the process list.
   silence and an empty ignore list changes nothing. Owns the two denominators that keep a zone
   from quietly changing the threshold's meaning or breaking dusk suppression - see "Detection
   zones", which is the one part of this worth reading before touching it.
-- `LiveTunable.cs` - what each setting does to a *running* recorder: live, needs-a-restart, or
-  nothing the recorder reads. **One table, and it is the vocabulary rather than an annotation on
-  it** - both `config set` switches consult it before dispatching, so a case added to either is
-  unreachable until this says what the key does. That makes one direction of drift structural
-  instead of a rule somebody has to remember. The third bucket exists because without it the
-  honest answer gets rounded up to yes: renaming a camera used to tell somebody to restart the
-  recorder that records their property.
+- `LiveTunable.cs` - what each setting does to a *running* recorder: live, needs-a-restart,
+  nothing the recorder reads, or - for exactly one key - **it depends on the camera**. **One
+  table, and it is the vocabulary rather than an annotation on it** - both `config set` switches
+  consult it before dispatching, so a case added to either is unreachable until this says what the
+  key does. That makes one direction of drift structural instead of a rule somebody has to
+  remember. The third bucket exists because without it the honest answer gets rounded up to yes:
+  renaming a camera used to tell somebody to restart the recorder that records their property. The
+  fourth exists because `aiMode` genuinely has no single answer, and the alternative to admitting
+  that was rounding it to whichever answer is true more often - which on this fleet would have
+  been right fourteen times out of fourteen and wrong on the first site that is not this one.
+  `CameraFacts` is what it asks, read off the heartbeat rather than the config, because the config
+  is the thing that has just been edited.
 - `LiveSettings.cs` - the per-camera holder the recorder reads through, on the `Plan` rather than
   on a recorder because recorders are replaced on every reconnect and a camera that dropped would
   otherwise revert to the settings it started the day with. It holds two things and holds them
@@ -5685,6 +5821,11 @@ argv, which is world-readable in the process list.
   really handles
   and it is half of `LiveTunable.Applied`, which the self-test asserts equals the table's live
   set - what stops a setting being advertised as instant while nothing applies it.
+  **It also refuses, which is new as of 2026-08-23**: `canClassify` is a constructor argument
+  rather than something callers check, so `Apply` declines an `aiMode` this camera could never run
+  and reports it in `Declined`. That makes "a camera is never told about a tier it cannot run" a
+  property of the class rather than a guard somebody has to remember - and the refusal is printed,
+  because a surface judging on a ten-second-old heartbeat can be wrong and the recorder cannot.
 - `LiveRetention.cs` - the site-wide holder, because the sweep is site-wide: one loop for the
   whole fleet, so one object rather than one per camera. **The sweep is not its only
   reader**, as of 2026-08-23: the free-space floor in it is what pauses the substream tier, and the
@@ -5702,6 +5843,9 @@ argv, which is world-readable in the process list.
   `Lands` is the third thing it answers, added 2026-08-23: **when** a picked-up key is really acted
   on, from `LiveTunable.LandsWhen`. Empty means every one of them is in force now, which is what
   makes it safe for a surface to say so - and both surfaces had been saying it regardless.
+  `RestartWhy` is the fourth, added the same day with `aiMode`: **why** a key that is live on most
+  cameras is not live on this one. It takes a camera now as well as the keys, and both call sites
+  always had one to give.
 - `SettingChanges.cs` - what a save actually moved, in the table's vocabulary, by diffing the
   stored record against the one replacing it. A card posts fifteen fields at once, and warning
   about the fourteen that did not move is how the page came to advise a restart for a zone that
@@ -5728,7 +5872,9 @@ argv, which is world-readable in the process list.
   that can only be exercised by starting a Python process is a parser nobody exercises. And
   `SubjectWindow`, which is the gate's whole judgement, clock-injected like `TriggerAudit`, and
   **opens on doubt**: a classifier that has crashed, has not answered yet, or was never set up
-  suppresses nothing. That is the property the tier rests on rather than a nicety.
+  suppresses nothing. That is the property the tier rests on rather than a nicety. And `AiTier`,
+  which is the live half of `aiMode` - read per trigger and per lifecycle pass, never latched,
+  because a trigger is over the instant it is judged.
 - `AiModels.cs` - what may legally be installed and the one thing that may not, shared by
   `config ai --models` and the settings panel. A table rather than a paragraph because a licence
   rule written down twice is one that will eventually disagree with itself. Deliberately carries

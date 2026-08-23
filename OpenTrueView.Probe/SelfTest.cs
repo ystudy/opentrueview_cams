@@ -1097,12 +1097,40 @@ public static class SelfTest
             LiveTunable.IsLive("motionThreshold"));
         Check("a detection zone is live - it is one mask, rebuilt in place",
             LiveTunable.IsLive("motionIgnore"));
-        // Not yet, and the check says so rather than aspiring. aiMode starts or stops a
-        // subprocess rather than swapping a value - a lifecycle change wearing a setting's
-        // clothes - so it is the hardest of the remaining candidates and stays restart-only
-        // until something applies it. The pair of checks below is what forces that to stay true.
-        Check("aiMode is not yet live, and is honestly reported as needing a restart",
-            LiveTunable.EffectOf("aiMode") == SettingEffect.NeedsRestart);
+        // The one key whose answer is not the same on every camera, and the checks that keep it
+        // from being rounded to whichever answer is true more often. Asked without a camera it
+        // must never come back live - that is the direction that would tell a site no restart was
+        // needed and leave the tier silently never started.
+        Check("aiMode is answered per camera, not once for the fleet",
+            LiveTunable.EffectOf("aiMode") == SettingEffect.PerCamera);
+        Check("and with no camera to ask, it needs a restart",
+            LiveTunable.EffectOf("aiMode", null) == SettingEffect.NeedsRestart
+            && !LiveTunable.IsLive("aiMode"));
+        Check("live on a camera whose substream a detector could read",
+            LiveTunable.EffectOf("aiMode", new CameraFacts(true)) == SettingEffect.Live);
+        Check("and needing a restart on one whose substream nothing is pulling",
+            LiveTunable.EffectOf("aiMode", new CameraFacts(false)) == SettingEffect.NeedsRestart);
+
+        // A conditional answer that could not say why would be the worst version of this: the
+        // same edit is instant on thirteen of this fleet's fourteen cameras, so the exception has
+        // to name itself or it reads as a broken feature.
+        Check("and saying why, but only where the answer really was the camera's",
+            LiveTunable.WhyNotLive("aiMode", new CameraFacts(false)) is { Length: > 0 }
+            && LiveTunable.WhyNotLive("aiMode", new CameraFacts(true)) is null
+            && LiveTunable.WhyNotLive("recordAudio", new CameraFacts(false)) is null);
+
+        // The two halves of the conditional bucket, checked against each other the same way Live
+        // and Applied are: a key marked PerCamera with no condition would resolve to "restart"
+        // for ever and nobody would know why, and a condition against a key the table does not
+        // call PerCamera is a rule that is never consulted.
+        var conditional = LiveTunable.Keys.Where(k => k.Value == SettingEffect.PerCamera)
+                                          .Select(k => k.Key)
+                                          .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        Check("every per-camera key names the fact it turns on, and every such fact names a key",
+            conditional.SetEquals(LiveTunable.Conditional),
+            string.Join(", ", conditional.Except(LiveTunable.Conditional, StringComparer.OrdinalIgnoreCase)
+                                         .Concat(LiveTunable.Conditional.Except(conditional, StringComparer.OrdinalIgnoreCase))));
 
         // Each of these would be a lie in the dangerous direction: a site told no restart was
         // needed, and a setting silently never in force.
@@ -1125,7 +1153,12 @@ public static class SelfTest
         // Advertised-but-not-applied is the dangerous direction - a site told no restart was
         // needed, and a setting that silently never took effect - and applied-but-not-advertised
         // means a change that lands while the tool tells somebody to restart for it.
-        var advertised = LiveTunable.Keys.Where(k => k.Value == SettingEffect.Live)
+        //
+        // The conditional bucket counts as advertised. Something does apply aiMode - what varies
+        // is the camera, not whether it is wired up - so leaving it out here would make the join
+        // fail the moment it was implemented, which is the wrong way round for a check whose job
+        // is to fail when it is *not*.
+        var advertised = LiveTunable.Keys.Where(k => k.Value is SettingEffect.Live or SettingEffect.PerCamera)
                                          .Select(k => k.Key)
                                          .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -1335,6 +1368,74 @@ public static class SelfTest
             && built.MaxClipLength == TimeSpan.FromMinutes(RecordingDefaults.MaxClipMinutes),
             $"pre {built.PreRoll.TotalSeconds:0} post {built.PostRoll.TotalSeconds:0} " +
             $"merge {built.MergeWindow.TotalSeconds:0} max {built.MaxClipLength.TotalMinutes:0}");
+
+        TheObjectTierIsLiveOnlyWhereItCanBe(motion, clip, segment);
+    }
+
+    /// <summary>
+    /// The conditional key, from the holder's side. The refusal is the half worth pinning: a
+    /// surface reads a heartbeat up to ten seconds old and can be wrong about a camera, so the
+    /// holder has to be the thing that cannot be.
+    /// </summary>
+    private static void TheObjectTierIsLiveOnlyWhereItCanBe(
+        PixelMotionOptions motion, ClipTimings clip, ContinuousTimings segment)
+    {
+        var triggers = new TriggerFilter(null, null);
+
+        var able = new LiveSettings(motion, clip, segment, triggers, AiTier.Off, canClassify: true);
+
+        var observing = able.Apply(motion, clip, segment, triggers, new AiTier(OpenTrueViewConfig.AiMode.Observe));
+
+        Check("a camera that can classify adopts a tier it was off for",
+            able.Ai is { Mode: "observe", Running: true, Gate: false } && able.Declined.Count == 0,
+            string.Join("; ", observing));
+        Check("and says the detector is starting rather than that it is already gating",
+            observing.Any(w => w.Contains("aiMode") && w.Contains("starting")),
+            string.Join("; ", observing));
+
+        var gating = able.Apply(motion, clip, segment, triggers, new AiTier(OpenTrueViewConfig.AiMode.Gate));
+
+        Check("observe to gate is a flip, not a start", able.Ai.Gate
+            && gating.Any(w => w.Contains("next trigger")), string.Join("; ", gating));
+
+        // The transition that matters most, and the reason this key was worth doing at all: the
+        // gate is the one setting that can stop a clip being recorded, and needing a restart to
+        // back one out is the wrong way round.
+        var back = able.Apply(motion, clip, segment, triggers, new AiTier(OpenTrueViewConfig.AiMode.Observe));
+
+        Check("and gate back to observe is a flip too, so a gate can be backed out at once",
+            !able.Ai.Gate && able.Ai.Running, string.Join("; ", back));
+
+        var offAgain = able.Apply(motion, clip, segment, triggers, AiTier.Off);
+
+        Check("switching the tier off says every trigger will now be recorded",
+            !able.Ai.Running && offAgain.Any(w => w.Contains("every trigger")),
+            string.Join("; ", offAgain));
+
+        // The refusal. A camera whose substream nothing is pulling has no frames to give, so
+        // starting a detector on it is a restart however the setting is spelled - and the holder
+        // says so rather than adopting a mode that would silently never take effect.
+        var unable = new LiveSettings(motion, clip, segment, triggers, AiTier.Off, canClassify: false);
+
+        var refused = unable.Apply(motion, clip, segment, triggers, new AiTier(OpenTrueViewConfig.AiMode.Gate));
+
+        Check("a camera that cannot classify does not adopt a tier it could never run",
+            !unable.Ai.Running && refused.Count == 0);
+        Check("and says so, because a refusal nobody prints is a setting silently never in force",
+            unable.Declined.Count == 1 && unable.Declined[0].Contains("aiMode")
+            && unable.Declined[0].Contains("restart"),
+            string.Join("; ", unable.Declined));
+
+        // A caller with no object tier at all - `watch`, and most of this file - must not have
+        // one implied for it. "This caller does not deal in the tier" and "the site switched it
+        // off" are different facts, and only one of them should stop a detector.
+        var untouched = new LiveSettings(motion, clip, segment, triggers,
+                                         new AiTier(OpenTrueViewConfig.AiMode.Observe), canClassify: true);
+
+        untouched.Apply(motion with { AreaThreshold = 0.05 }, clip, segment, triggers);
+
+        Check("a caller that says nothing about the tier leaves it exactly as it was",
+            untouched.Ai.Mode == OpenTrueViewConfig.AiMode.Observe);
     }
 
     /// <summary>
@@ -1411,6 +1512,55 @@ public static class SelfTest
         Check("no recorder means silence", LiveNotice.For(["recordAudio"], null, now).Silent);
         Check("and so does a heartbeat that has gone stale",
             LiveNotice.For(["recordAudio"], stale, now).Silent);
+
+        // ---- the key whose answer is the camera's ------------------------------------------
+        //
+        // The whole point of threading a camera through. Four cameras on one heartbeat: one the
+        // tier could start on, one it could not, one the recorder has no plan for, and one from a
+        // recorder that does not report the field at all. Only the first may answer "live".
+        var fleet = beat with
+        {
+            Cameras =
+            [
+                new HeartbeatCamera("cam-25", true, true, false, true, CanClassify: true),
+                new HeartbeatCamera("cam-27", true, false, false, true, CanClassify: false),
+                new HeartbeatCamera("cam-29", true, true, false, true)
+            ]
+        };
+
+        var onACamera = LiveNotice.For(["aiMode"], fleet, now, "cam-25");
+        Check("aiMode is picked up on a camera whose substream a detector could read",
+            onACamera is { ShouldReload: true } && onACamera.NeedRestart.Count == 0
+            && onACamera.RestartWhy.Count == 0);
+
+        var noSubstream = LiveNotice.For(["aiMode"], fleet, now, "cam-27");
+        Check("and needs a restart on one whose substream nothing is pulling",
+            noSubstream is { ShouldReload: false } && noSubstream.NeedRestart is ["aiMode"]);
+        Check("and says why, because the same edit is instant on the camera beside it",
+            noSubstream.RestartWhy.Count == 1
+            && noSubstream.RestartWhy[0].Contains("substream"),
+            string.Join("; ", noSubstream.RestartWhy));
+
+        // Three ways of not knowing, and all three must round to the restart. Answering "live"
+        // for any of them is the failure the conditional answer exists to prevent: a site told no
+        // restart was needed, and a tier that silently never started.
+        Check("a recorder too old to report the field means a restart, not a guess",
+            LiveNotice.For(["aiMode"], fleet, now, "cam-29").NeedRestart is ["aiMode"]);
+        Check("so does a camera this recorder has no plan for",
+            LiveNotice.For(["aiMode"], fleet, now, "cam-99").NeedRestart is ["aiMode"]);
+        Check("and so does not naming a camera at all",
+            LiveNotice.For(["aiMode"], fleet, now).NeedRestart is ["aiMode"]);
+
+        // The reason belongs to the conditional key alone. A key that needs a restart everywhere
+        // must not acquire a "because", or it invites somebody to go looking for a camera to fix.
+        Check("a key that needs a restart everywhere is given no camera-shaped excuse",
+            LiveNotice.For(["recordAudio"], fleet, now, "cam-27").RestartWhy.Count == 0);
+
+        // A camera the tier can run on is still not a camera that can adopt anything, if the
+        // build recording it predates the whole feature.
+        Check("and an older build is still an older build, whatever the camera can do",
+            LiveNotice.For(["aiMode"], old with { Cameras = fleet.Cameras }, now, "cam-25")
+                is { OlderRecorder: true, ShouldReload: false });
 
         // ---- what moved -------------------------------------------------------------------
 

@@ -1013,7 +1013,12 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
     /// The setting that changed, or <c>null</c> when several changed at once - which is what
     /// <c>config reset</c> does, and there the honest answer is the cautious one.
     /// </param>
-    internal static void NoteIfRecording(string? key = null)
+    /// <param name="camera">
+    /// The camera this was set on, or null for a site-wide key. It is needed for the one setting
+    /// whose live answer differs per camera - see <see cref="SettingEffect.PerCamera"/> - and
+    /// every per-camera call site already has it.
+    /// </param>
+    internal static void NoteIfRecording(string? key = null, string? camera = null)
     {
         try
         {
@@ -1026,7 +1031,8 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
             // unclassified key rather than as nothing, so it rounds to the cautious answer
             // instead of to silence.
             var notice = LiveNotice.For(
-                [key ?? SettingChanges.Unclassified], RecorderHeartbeat.Read(), DateTimeOffset.UtcNow);
+                [key ?? SettingChanges.Unclassified], RecorderHeartbeat.Read(), DateTimeOffset.UtcNow,
+                camera);
 
             if (notice.Silent) return;
 
@@ -1052,6 +1058,13 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                 : "    started with. Restart it for this to take effect.";
 
             Console.WriteLine($"\n  ! A recorder is running (pid {notice.Pid}) and is still using the settings it\n{why}");
+
+            // Said only when a key that is live on most cameras is not live on this one, which on
+            // this fleet is never. Without it the message above is true and misleading: the same
+            // edit on the camera beside it is instant, and somebody meeting the exception has no
+            // way to tell an exception from a broken feature.
+            foreach (var because in notice.RestartWhy)
+                Console.WriteLine($"    On this camera, because {because}.");
         }
         catch { /* a liveness hint must never be the thing that fails a save */ }
     }
@@ -1158,7 +1171,7 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
                 Replace(config, updated);
                 config.Save();
-                NoteIfRecording(key);
+                NoteIfRecording(key, cam.Id);
                 return 0;
             }
 
@@ -1241,7 +1254,7 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
         Console.WriteLine($"{cam.Id}: {key} = {(clear ? "(site default)" : value)}");
 
-        NoteIfRecording(key);
+        NoteIfRecording(key, cam.Id);
 
         if (key.Equals("objectClasses", StringComparison.OrdinalIgnoreCase) && !clear)
             Console.WriteLine("Camera-side classification is uneven across this fleet - treat it as a cheap " +

@@ -1432,7 +1432,7 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
     return Results.Ok(new
     {
         saved = true,
-        recorder = OpenTrueView.Web.RecorderState.Notice(SettingChanges.Between(cam, updated))
+        recorder = OpenTrueView.Web.RecorderState.Notice(SettingChanges.Between(cam, updated), cam.Id)
     });
 
     static string[]? Clean(string[]? values)
@@ -1561,7 +1561,7 @@ app.MapPost("/api/cameras/{id}/password", (string id, PasswordUpdate update, Htt
         saved = true,
         held = secret.Describe(),
         warnings,
-        recorder = OpenTrueView.Web.RecorderState.Notice(["password"])
+        recorder = OpenTrueView.Web.RecorderState.Notice(["password"], cam.Id)
     });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
