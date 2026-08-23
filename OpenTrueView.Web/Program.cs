@@ -1823,6 +1823,11 @@ static object Estimate(OpenTrueViewConfig config)
             clipGbPerDay = Math.Round(use.ClipGbPerDay, 1),
             continuousGbPerDay = Math.Round(use.ContinuousGbPerDay, 1),
             recordedHours = Math.Round(use.RecordedHours, 1),
+
+            // Which clock the hours came from. The span-derived one reads high on a site that is
+            // quiet overnight, and a page that quoted it without saying so is how this figure came
+            // to be six times too large for two days with nobody noticing.
+            measuredFrom = use.MeasuredFrom.ToString(),
             onDiskGb = Math.Round(onDiskGb, 1),
             heldAtPolicyTb = Math.Round(held / 1000, 2),
 

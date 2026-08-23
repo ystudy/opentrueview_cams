@@ -791,9 +791,14 @@ function renderEstimate() {
 
   $('#measured').hidden = false;
 
-  // Per 24 hours of *recording*, not per calendar day - the continuous tier is the clock, so a
-  // fleet that ran for seven hours is measured against seven hours.
-  const basis = `over ${m.recordedHours}h of recording`;
+  // Per 24 hours of *recording*, not per calendar day - so a fleet that ran for seven hours is
+  // measured against seven hours. Which clock those hours came from is part of the figure and not
+  // a footnote: the substream tier measures recorder uptime exactly, and where it is not kept the
+  // clips themselves are the clock, which counts a quiet night as not recording and therefore
+  // reads high. Quoting the second as though it were the first is how this number came to be six
+  // times too large for two days with nobody noticing.
+  const basis = `over ${m.recordedHours}h of recording`
+              + (m.measuredFrom === 'ClipSpan' ? ' · timed from the clips, so a quiet night reads high' : '');
 
   $('#measuredgrid').innerHTML = `
     <div><b>${m.gbPerDay}</b><span>GB per day measured · ${basis}</span></div>

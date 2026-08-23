@@ -1977,6 +1977,15 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                 Console.WriteLine();
                 Console.WriteLine($"  measured     {use.GbPerDay:0.0} GB/day over {use.RecordedHours:0.#}h of recording " +
                                   $"({use.ClipGbPerDay:0.0} clips + {use.ContinuousGbPerDay:0.0} continuous)");
+
+                // Which clock, because the two are not equally good and the weaker one reads high
+                // on a fleet that is quiet at night. Said rather than hidden: a rate quoted to two
+                // significant figures with no note of how the denominator was got is how this
+                // number came to be six times too big for two days without anybody noticing.
+                if (use.MeasuredFrom == RecordedFrom.ClipSpan)
+                    Console.WriteLine("               recording time is measured from the clips themselves, because the " +
+                                      "substream\n               is not kept. Hours no camera saw anything count as not " +
+                                      "recording, so this\n               reads high on a site that is quiet overnight.");
                 Console.WriteLine($"               {use.TotalBytes / 1e9:0.0} GB on disk now -> ~{held / 1000:0.00} TB " +
                                   $"held at the current policy");
 

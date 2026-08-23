@@ -173,6 +173,118 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## The storage rate was measured against a clock that had stopped
+
+**Found 2026-08-23 by the site asking a one-line question**: *"469 GB/day? are you saying that
+True View is putting that much on the drive? or are you including what Blue Iris is putting on the
+drive too?"*
+
+The answer to what was asked is **Open True View alone** - `StorageUsage.Measure` walks
+`storage.root` and nothing else, so Blue Iris's 2,003 GB on `V:\VideoStor` and 1,152 GB on
+`W:\Video` are not in it, and never were. But answering it properly meant measuring the tree, and
+the tree does not hold anything like 469 GB/day.
+
+### What was wrong
+
+`StorageDay.RecordedHours` derived recording time from the **continuous tier**, and the reasoning
+for that is still correct: the substream tier writes fixed-length segments whenever the recorder is
+up and stops when it is not, so it measures *uptime* rather than activity. Dividing by the calendar
+instead was already known to be wrong - the first soak started at 16:11, and a midnight-based
+denominator reported 66 GB/day for a fleet writing 194.
+
+**Then, on 2026-08-21, this site stopped keeping the substream.** Not a bug: the recording model
+changed at the site's own instruction, and the substream has been watched-and-thrown-away ever
+since. But from that day every day folder held clips and **no segments**, so:
+
+| | |
+|---|---|
+| numerator | every day's clip bytes, growing daily |
+| denominator | hours from the only days that ever wrote segments - **the soak, 12.1h, frozen in August** |
+
+```
+  2026-08-19    62.3 GB clips   1332 segments      <- the soak: 12.1h of recording
+  2026-08-20    23.7 GB clips    700 segments
+  2026-08-21    43.2 GB clips      0 segments      <- the substream stopped being kept
+  2026-08-22    77.0 GB clips      0 segments
+  2026-08-23    41.6 GB clips      0 segments
+```
+
+So the reported rate was `total archive / 12.1h * 24`, and it matches the three recorded figures to
+the decimal: 99/12.09*24 = 196.5, 193.9/12.09*24 = 385, 236.5/12.09*24 = 469. **The "it is not
+levelling off" trend was the archive growing.**
+
+### It is this file's oldest shape, and this time it survived being written down three times
+
+*A number that is correct about what it measures and silent about the question it is being read
+for.* Frames written that never decoded; decoders timed without counting their output; a clock
+check about the wrong clock; a detector's score that says magnitude and not place; a CPU percentage
+with an unstated denominator. This one is worse than most because **it was recorded as a trend**:
+three measurements on three days, each written into this file as evidence that the situation was
+deteriorating, and each of them the same arithmetic with a bigger numerator.
+
+**What would have caught it** is the one thing none of the three did: dividing the day folders by
+the calendar and noticing that 77 GB and 469 GB are not the same number. It took a question from
+somebody who was not looking at the code.
+
+### The fix, and what it costs
+
+Where a day has no segments, the clips are the clock: **first write to last write**, extended to
+now for today, clamped to 24 hours. The walk already stats every file for its length, so the write
+times are free.
+
+**It is a weaker measurement and it says so.** A camera that sees nothing between midnight and six
+has those hours counted as not recording, so a quiet site reads high - `config check` and the
+settings page both print which clock was used, because a rate quoted to two significant figures
+with no note of how its denominator was got is exactly how this happened. `RecordedFrom` is the
+enum, and `StorageUse.MeasuredFrom` reports the **weakest** clock any day in the window used, not
+the commonest: a window that is partly spans is only as good as the spans in it.
+
+```
+  measured     98.6 GB/day over 62.7h of recording (95.1 clips + 3.5 continuous)
+               recording time is measured from the clips themselves, because the substream
+               is not kept. Hours no camera saw anything count as not recording, so this
+               reads high on a site that is quiet overnight.
+               257.7 GB on disk now -> ~2.90 TB held at the current policy
+  !            at this rate the policy does not fit: the disk fills in about 16 days
+```
+
+Cross-checked two other ways, both independent of the code: file mtimes over 48 hours give
+**79.0 GB/day** of wall clock, and the two full day folders since the model changed hold 77.0 and
+41.5 GB. The three answers differ because they answer different questions - per 24h of recording,
+per 24h of wall clock including downtime, and per calendar day - and they are within a factor of
+1.25 of each other rather than a factor of six.
+
+### The self-test could not have caught it, and that is the lesson
+
+The storage fixture wrote **segments alongside its clips**, so it only ever exercised the tier this
+site no longer has. *A fixture that always supplies the thing being divided by cannot find a
+division by zero.* The new check writes a day of clips and **no continuous folder at all**, which
+is what a motion-first site actually produces - plus a stray file stamped three days late, because
+a clock that went backwards must not be able to manufacture a 40-hour day and halve the rate.
+
+**664 checks**, up from 659.
+
+### What is NOT invalidated by this, which matters as much as what is
+
+**Every storage figure measured on or before 2026-08-20 stands** - the soak's 189-210 GB/day, the
+per-camera split that found `cam-25` was a quarter of the archive, the post-roll arithmetic. The
+substream was being kept then, so the segment clock was measuring exactly what it claimed to, and
+the numbers were right. Only the three figures after the recording model changed were wrong, and
+only because the tier they divided by had gone.
+
+That also explains a drop that would otherwise look suspicious: **161 GB/day of clips during the
+soak against ~95 now.** Real, and accounted for - the post-roll went from 30s to 10s on 2026-08-20,
+and `cam-25` and `cam-45` gained detection zones on 2026-08-21. Both were predicted to help and
+neither had a clean before-and-after until now.
+
+### One thing that is not a bug: 257 GB and 239 GB are the same number
+
+Found in passing and worth writing down, because it looks like a 7% discrepancy and is not.
+OpenTrueView prints **decimal** GB (`/1e9`) and Windows, PowerShell and File Explorer print
+**binary** GiB (`/2^30`) while calling them GB. 256,934,293,117 bytes is 256.9 of the first and
+239.3 of the second. The free-space floor `storage.minFreeGb` is decimal too, so a 20 GB floor is
+18.6 GiB as Explorer would show it.
+
 ## Changing a setting without restarting the recorder
 
 **Built over three sessions, 2026-08-22 to 2026-08-23, and now finished. Live: the motion
@@ -984,20 +1096,49 @@ the first time. See the rename section at the top.
 Last updated **2026-08-23**. Everything below this section is the accumulated detail; this is the
 state of play.
 
-### If you read nothing else: this volume fills in about three days
+### If you read nothing else: this volume fills in about two weeks, and the three figures below were wrong
 
-Measured on 2026-08-23 at 10:15, off the site's own footage, and it is the third measurement in
-three days:
+**Corrected 2026-08-23 at 13:00, and the correction is larger than anything it corrects.** This
+site writes about **80-99 GB/day**, not 469. The escalating series this section used to open with
+was an artefact, and it was read three times as a worsening trend:
 
 ```
-  2026-08-21   196.4 GB/day   fills in about 8.7 days
-  2026-08-22   384.7 GB/day   fills in about 4.2 days
-  2026-08-23   469.2 GB/day   fills in about 3.4 days     1.5 TB free on V:
+  what it said              what it was                            what is true
+  2026-08-21  196.4 GB/day   99 GB of archive / 12.1h of soak       ~80 GB/day, and it has
+  2026-08-22  384.7 GB/day   193.9 GB of archive / 12.1h of soak    not moved much across
+  2026-08-23  469.2 GB/day   236.5 GB of archive / 12.1h of soak    the three days
 ```
 
-**It is not levelling off, and nothing about it is a bug** - it is fourteen cameras recording what
-their detectors decide is worth keeping, and the detectors are firing more than the numbers
-written down anywhere below. `triggers --days 1` this morning:
+**Every one of those is the whole archive divided by the twelve hours of the August soak.** The
+numerator grew each day and the denominator was frozen, so the "trend" was the archive getting
+bigger. `StorageUsage` derives recording time from the **continuous tier** - segments divided by
+the cameras writing them - because that measures recorder *uptime* rather than activity, which is
+the right idea and was the right implementation until **2026-08-21, when this site stopped keeping
+the substream**. From that day on every day answered *zero hours* while its clip bytes stayed in
+the numerator, and the last hours anybody had written were the soak's.
+
+Fixed the same day: where there are no segments the clips are the clock, first write to last
+write, and both surfaces now say which clock was used because the two are not equally good. A
+day nothing moved between midnight and six counts those hours as not recording, so the span-derived
+rate **reads high** - bounded and wrong by tens of per cent, where the thing it replaces was wrong
+by six times. See "The storage rate was measured against a clock that had stopped".
+
+Measured three ways, which is why the range above is a range:
+
+```
+  config check      98.6 GB/day over 62.7h of recording    per 24h the recorder was up
+  file mtimes, 48h  79.0 GB/day                            per 24h of wall clock, downtime included
+  day folders       77.0 GB (08-22), 41.5 GB (08-23 part)  the two days since the model changed
+```
+
+**At ~80 GB/day the volume fills in about 20 days, not 3.4**, and the 30-day clip policy wants
+~2.9 TB against 1.58 TB free. It still does not fit - but by about a factor of two, and retiring
+Blue Iris (2.0 TB on `V:`) would make it fit comfortably. That is a materially different decision
+from the one this section described this morning.
+
+**The per-camera split is unchanged in shape and is still where the answer is**: `cam-25` 19.6%,
+`cam-26` 15.8%, `cam-23` 14.7%, `cam-21` 11.1%. The detectors are firing hard, and that half was
+never in doubt - `triggers --days 1`:
 
 ```
   cam-24  13.5/hr  its own      cam-23  12.7/hr  its own      cam-26  10.9/hr  its own
@@ -1018,6 +1159,10 @@ tightened, watched for a day, and put back, without the property stopping being 
 of it. And `cam-17` is the one camera already running the object tier in `observe`, which is
 exactly the evidence a `gate` decision needs: it is cutting 128 clips a day that its own
 classifier finds no person in.
+
+**And it is far less urgent than it looked**, which is the practical effect of the correction: a
+fortnight of headroom rather than a long weekend. Nothing about the decision changed except how
+much time there is to make it.
 
 **None of it is applied here**, for the reason this file gives every time: raising a threshold or
 drawing a zone on a live security camera trades storage for the chance of missing something, and
@@ -1461,7 +1606,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **659 of 659** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **664 of 664** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `opentrueview` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `OpenTrueView.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -1601,7 +1746,7 @@ correctly on screen.
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
 | **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings, the substream segment length, a camera's trigger topics and object classes, and — per camera, where its substream is already open — the object detector's mode all change under a running recorder. From `config set` *and* from the settings page, which say which keys were picked up, which still want a restart, *when* a picked-up one lands, and *why* a key that is live elsewhere is not live on this camera — all of it off the one table. Everything else needs a restart and says so honestly; see item 0** |
-| Self-test | **659 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **664 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -1722,8 +1867,11 @@ and kept struck through so a fresh session does not re-raise them.**
    [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console, dry run first,
    and it cost six seconds of not recording the last time it ran. **That is the site's call, not a
    build's**, which is why it was left.
-2. **This site is writing 469.2 GB/day and the volume fills in about 3.4 days** - item 1, and it
-   has got worse on every one of the three days it has been measured.
+2. **This site writes about 80 GB/day and the volume fills in about 20 days** - item 1. The
+   469.2 GB/day this file carried until 2026-08-23 was wrong by six times, and so were the two
+   figures before it: the rate divided by a clock derived from the substream tier, which this site
+   stopped keeping on 2026-08-21. Read "The storage rate was measured against a clock that had
+   stopped" before acting on any storage number written here before that date.
 3. **Item 0 is finished, and nothing on the next-step list is code any more.** `aiMode` was the
    last of it. The next *buildable* things are in the backlog, where the eight items the site
    asked for on 2026-08-23 are still unprioritised.
@@ -1790,46 +1938,53 @@ sixth trap (the pre-roll buffer) that the design missed.
    test on purpose — the one edit that marks a key live is made in that file, three lines from the
    list of who applies it.
 
-1. **Decide the storage policy. It is the most urgent thing on this list and it has got worse
-   every day it has been measured.**
+1. **Decide the storage policy. Still the most urgent thing on this list, and much less urgent
+   than it looked until 2026-08-23 at 13:00 - the rate had been measured against a clock that
+   stopped when the substream stopped being kept.**
 
    ```
-     2026-08-21   196.4 GB/day   fills in about 8.7 days
-     2026-08-22   384.7 GB/day   fills in about 4.2 days      193.9 GB on disk
-     2026-08-23   469.2 GB/day   fills in about 3.4 days      236.5 GB on disk, 1.5 TB free
+     what it said                          what is true
+     2026-08-21   196.4 GB/day              ~80 GB/day of wall clock, 98.6 per 24h of recording
+     2026-08-22   384.7 GB/day              fills in about 20 days, not 3.4
+     2026-08-23   469.2 GB/day              257.7 GB on disk, 1.58 TB free
    ```
 
-   **At 469 GB/day the configured 30-day clip policy wants 13.8 TB against a 3.7 TB volume**, so
-   what is actually in force from day four is the space pass - which sheds the substream tier
-   first and then deletes clips early, and `retention --drill` has already shown where that
-   settles. The heaviest cameras this morning are `cam-25` at 20.0%, `cam-26` at 15.8%, `cam-23`
-   at 14.2% and `cam-21` at 12.1%, and the busiest by clip rate is **`cam-24` at 13.5 an hour,
-   triggered by its own detector** - a camera-side sensitivity question rather than one of ours,
-   and not a camera any earlier session flagged.
+   All three were the whole archive divided by the twelve hours of the August soak - see "The
+   storage rate was measured against a clock that had stopped". **The trend was the archive
+   growing.**
 
-   **The doubling on 2026-08-22 was written up as probably `cam-20` losing its detection zone**,
-   and a third day of climbing says that was at most part of it: `cam-20` is 11.5 clips an hour,
-   which is real and is not the top of the table. The honest position is that this fleet's
-   detectors are simply firing more than any earlier measurement recorded, on both sides -
-   `cam-24` and `cam-23` are camera-triggered, `cam-25`, `cam-17` and `cam-20` are ours. **It
-   wants `triggers` and `motion --map` per camera before anything is changed**, and it is no
-   longer a decision that can wait for the overnight run - the volume now fills inside a long
-   weekend.
+   **At ~80 GB/day the configured 30-day clip policy wants about 2.9 TB against 1.58 TB free**, so
+   it still does not fit and the space pass is still what is actually in force - but from about
+   day twenty rather than day four, and **retiring Blue Iris (2.0 TB on `V:`) would make it fit
+   comfortably**, which at 469 GB/day it could not have. `retention --drill` has already shown
+   where the space pass settles, and its inputs are now worth re-running.
+
+   The heaviest cameras are `cam-25` at 19.6%, `cam-26` at 15.8%, `cam-23` at 14.7% and `cam-21`
+   at 11.1%, and the busiest by clip rate is **`cam-24` at 13.5 an hour, triggered by its own
+   detector** - a camera-side sensitivity question rather than one of ours, and not a camera any
+   earlier session flagged.
+
+   **The doubling on 2026-08-22 was written up as probably `cam-20` losing its detection zone.**
+   That reading is retired along with the numbers under it: there was no doubling. What is real is
+   that this fleet's detectors fire hard on both sides - `cam-24` and `cam-23` camera-triggered,
+   `cam-25`, `cam-17` and `cam-20` ours. **It wants `triggers` and `motion --map` per camera before
+   anything is changed**, and it can now wait for the overnight run in item 3 rather than needing
+   an answer before the weekend.
 
    **Changing a retention clock no longer costs a restart**, as of 2026-08-22 - see item 0. It
    applies at the next sweep, within half an hour, and the recorder says when that is. That
    removes the last practical reason to put this decision off: it can be lowered, watched for a
    day and raised again without the property stopping being recorded for any of it.
 
-   The older reasoning, still sound: the site writes **180-196 GB/day** on the 2026-08-21
-   measurement and holds 30 days of clips, which wants 5.4 TB against 1.7 TB free.
-   `retention --drill` runs the real policy against backdated folders rather than arguing it from
-   arithmetic: **the volume fills on day nine**, the space pass takes over, and the policy in
-   force becomes **11 days of clips and 1 day of continuous**. Retiring Blue Iris does not fix
-   it - on the whole 3.6 TB it fills on day 21 and settles at 23 days, still with a one-day
-   safety net. **What fits at the measured rate is 8 days of clips today, 20 after Blue Iris
-   retires.** Still a decision, not a task, but now one with numbers on both sides. See
-   "Retention, finally exercised".
+   **The `retention --drill` numbers below were run against 180-196 GB/day and are now known to be
+   the wrong input**, which is worth saying plainly rather than quietly deleting: that figure came
+   from the same broken denominator. The drill itself is sound - it runs the real policy against
+   backdated folders rather than arguing it from arithmetic - so **re-running it at ~80 GB/day is
+   the next thing to do on this item**, and it is a second. What it said at the old rate: the
+   volume fills on day nine, the space pass takes over, and the policy in force becomes 11 days of
+   clips and 1 of continuous; on the whole 3.6 TB it fills on day 21 and settles at 23 days. At a
+   quarter of the rate all of those numbers move out by roughly four. See "Retention, finally
+   exercised".
 2. **Four cameras want work. `.25` and `.20` now have detection zones; `.26` and `.23` do not.**
    Read the rest of this item as history - it is the reasoning that led to the zones, and the
    threshold figure in it is superseded twice over.
@@ -2115,6 +2270,7 @@ question is what found both:
 | comparing two freshly parsed topic overrides | **a record with an array member compares it by reference**, so every reload would have reported a change nobody made, on every camera, for ever |
 | making the segment length live and looking for who else reads the free-space floor | **`storage.minFreeGb` was live for the sweep and stale for the tier it pauses** - one setting, two readers, and the guard that exists for exactly this asks a question one step too narrow |
 | taking the fact a design had named, and asking what it actually decides | **`Watching` is nearly the right fact and not the right one** - a site that configures a detector mid-run has the substream open and still cannot start the tier, so both surfaces would have said "in force now" about nothing at all |
+| the site asking whether 469 GB/day included Blue Iris | **it was Open True View alone and it was six times too big** - the rate divides by a clock derived from the substream tier, and this site stopped keeping the substream two days earlier, so every figure since was the whole archive divided by the twelve hours of the August soak. Written into this file three times and read as a worsening trend |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -2226,13 +2382,16 @@ argued from numbers in there.
   anywhere - and it found a bug in the dry run while it was there. See "Retention, finally
   exercised". What no drill can cover is retention deleting *this site's own* footage, and only
   a fortnight of running provides that.
-- **The site does not have room for its own retention policy.** Measured at **189 GB/day**, the
-  configured 30 days of clips wants **5.4 TB** against 1.7 TB free — full in about 9 days. See
-  "The soak test"; this is a policy decision, not a bug, and it is now made against a measured
-  number rather than a ceiling. **First lever pulled 2026-08-20: post-roll 30s → 10s** (see
-  below), and `retention --drill` has since put the whole thing beyond argument: it fills on
-  day nine, the space pass takes over, and what the site actually holds from then on is 11 days
-  of clips and 1 of continuous. See "Retention, finally exercised".
+- **The site does not have room for its own retention policy, but it is closer than this file said
+  until 2026-08-23.** At the **~80 GB/day** it actually writes under motion-only recording, 30 days
+  of clips wants about **2.9 TB** against 1.58 TB free — full in about 20 days. The 189 GB/day
+  below is the *soak-era* figure and is correct for the period it measured, when the substream was
+  still being kept; the 469 GB/day this file carried for two days is not, and is written up under
+  "The storage rate was measured against a clock that had stopped". This is a policy decision, not
+  a bug. **First lever pulled 2026-08-20: post-roll 30s → 10s** (see below), and `retention
+  --drill` put the whole thing beyond argument at the old rate: it filled on day nine and settled
+  at 11 days of clips and 1 of continuous. **Re-run it at the real rate** — everything it said
+  moves out by roughly four. See "Retention, finally exercised".
 - **Reolink cameras leak RTSP sessions continuously, and it corrupts anything that does not defend
   against it.** Not only on reconnect, as first written up: `cam-32` pushed **15.7 million foreign
   RTP packets** down one twelve-hour session during the soak, about 364 a second, start to finish.
@@ -5495,7 +5654,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`OpenTrueView.Probe` — builds clean, **659 self-test checks pass**, and has now run twelve hours
+`OpenTrueView.Probe` — builds clean, **664 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -5583,7 +5742,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    659 checks + pre-roll accuracy table
+dotnet run -- selftest                    664 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -6017,6 +6176,14 @@ argv, which is world-readable in the process list.
   **And per camera**, which is the half that can be acted on: a total says how much, and only the
   split says what to do about it. Shared by
   `config check` and the settings page. See "So the storage figures are now measured".
+  **The denominator is the whole difficulty and it broke once already**: recording time comes from
+  the continuous tier where there is one, because segments measure recorder *uptime* rather than
+  activity - and from the clips' own first-to-last write span where there is not, because this site
+  stopped keeping the substream and every day after that answered zero hours while its bytes stayed
+  in the numerator. `RecordedFrom` says which was used and `StorageUse.MeasuredFrom` reports the
+  **weakest** clock in the window, because a rate quoted without saying how its denominator was got
+  is how it came to be six times too large for two days. See "The storage rate was measured against
+  a clock that had stopped".
 - `ContinuousIndex.cs` — the same idea for the continuous tier, and what makes the safety net
   reviewable rather than merely stored. Segment lengths are derived from the last write rather
   than from the nominal length or the next segment's start, and gaps between segments are kept

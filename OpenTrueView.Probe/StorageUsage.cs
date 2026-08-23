@@ -1,24 +1,89 @@
 namespace OpenTrueView.Probe;
 
+/// <summary>Which clock a day's recording time was measured with. They are not equally good.</summary>
+public enum RecordedFrom
+{
+    /// <summary>Nothing was written that day, so there is nothing to divide by.</summary>
+    Nothing,
+
+    /// <summary>
+    /// The continuous tier, which is exact: it writes fixed-length segments whenever the recorder
+    /// is up and stops when it is not, so it measures uptime and not activity.
+    /// </summary>
+    Segments,
+
+    /// <summary>
+    /// The span the clips themselves cover, used when the substream is not kept - see
+    /// <see cref="StorageDay.RecordedHours"/>. It measures the window clips were being cut in
+    /// rather than how long the recorder was up, and reads high on a fleet that is quiet at night.
+    /// </summary>
+    ClipSpan
+}
+
 /// <summary>One day of footage as it sits on disk, per tier.</summary>
-public sealed record StorageDay(DateOnly Day, long ClipBytes, long ContinuousBytes, int Clips, int Segments)
+/// <param name="FirstWrite">
+/// Earliest and latest write across both tiers that day, or null if nothing was written. They are
+/// the fallback clock, and they are collected during the walk because it is already stat-ing every
+/// file for its length.
+/// </param>
+public sealed record StorageDay(
+    DateOnly Day, long ClipBytes, long ContinuousBytes, int Clips, int Segments,
+    DateTime? FirstWrite = null, DateTime? LastWrite = null)
 {
     public long Bytes => ClipBytes + ContinuousBytes;
 
     /// <summary>
-    /// How long the recorder was actually running that day, derived from the continuous tier.
+    /// How long the recorder was actually running that day.
     ///
-    /// <para>This is the part that makes a rate honest. Dividing a day's bytes by 24 hours assumes
+    /// <para>This is the part that makes a rate honest, and it is the part that quietly stopped
+    /// being honest when the recording model changed. Dividing a day's bytes by 24 hours assumes
     /// the recorder ran all day, and dividing today's bytes by the hours since midnight assumes it
     /// started at midnight - the first soak started at 16:11, so that assumption reported
-    /// <b>66 GB/day</b> for a fleet writing 194. The continuous tier is the clock: it writes
-    /// fixed-length segments whenever the recorder is up and stops when it is not, so segments
-    /// divided by the cameras writing them is recording time, in units of one segment.</para>
+    /// <b>66 GB/day</b> for a fleet writing 194.</para>
+    ///
+    /// <para><b>The continuous tier was the answer, and it is still the best one where it
+    /// exists</b>: it writes fixed-length segments whenever the recorder is up and stops when it
+    /// is not, so segments divided by the cameras writing them is recording time, in units of one
+    /// segment. It measures <i>uptime</i>, which is the thing actually wanted, rather than
+    /// activity.</para>
+    ///
+    /// <para><b>But on 2026-08-21 the substream stopped being kept</b>, and this site has written
+    /// no segments since. A day with clips and no segments answered <b>zero hours</b> while its
+    /// bytes stayed in the numerator, so the fleet-wide rate became "every day's clips divided by
+    /// the twelve hours of the soak" - and it grew every day, because the numerator grew and the
+    /// denominator was frozen in August. It read 469 GB/day for a site writing about 80. See the
+    /// storage section in CLAUDE.md.</para>
+    ///
+    /// <para>So where there are no segments the clips are the clock: first write to last write,
+    /// which is exactly the span the old midnight-based version got wrong. It is a weaker
+    /// measurement and <see cref="RecordedFrom"/> says so - a camera that sees nothing between
+    /// midnight and six has those hours counted as not recording, so a quiet site reads high. It
+    /// is bounded and wrong by tens of per cent, where the thing it replaces was wrong by six
+    /// times.</para>
     /// </summary>
-    public double RecordedHours(int cameras, double segmentMinutes) =>
-        cameras <= 0 || Segments == 0
-            ? 0
-            : Math.Min(24, (double)Segments / cameras * segmentMinutes / 60);
+    /// <param name="now">
+    /// Used only to extend today's span to the present: the last clip may have closed an hour ago
+    /// on a quiet afternoon, and that hour was still recorded. Injected rather than read here so
+    /// the self-test can drive a day that is not today.
+    /// </param>
+    public double RecordedHours(int cameras, double segmentMinutes, DateTime now)
+    {
+        if (cameras > 0 && Segments > 0)
+            return Math.Min(24, (double)Segments / cameras * segmentMinutes / 60);
+
+        if (FirstWrite is not { } first || LastWrite is not { } last) return 0;
+
+        // Today is still running, so the span reaches now rather than the last thing written.
+        var end = Day == DateOnly.FromDateTime(now) && now > last ? now : last;
+
+        return Math.Clamp((end - first).TotalHours, 0, 24);
+    }
+
+    /// <summary>Which clock <see cref="RecordedHours"/> would use for this day.</summary>
+    public RecordedFrom MeasuredFrom(int cameras) =>
+        cameras > 0 && Segments > 0 ? RecordedFrom.Segments
+        : FirstWrite is not null ? RecordedFrom.ClipSpan
+        : RecordedFrom.Nothing;
 }
 
 /// <summary>
@@ -48,11 +113,21 @@ public sealed record StorageUse
     public List<StorageCamera> Cameras { get; init; } = [];
 
     /// <summary>
-    /// Recording time all these days add up to, from the continuous tier rather than the calendar.
-    /// A day the recorder was down for half of is half a day here, which is what makes the rates
-    /// below comparable across a fleet that has been stopped and started.
+    /// Recording time all these days add up to, from the footage rather than the calendar. A day
+    /// the recorder was down for half of is half a day here, which is what makes the rates below
+    /// comparable across a fleet that has been stopped and started.
     /// </summary>
     public double RecordedHours { get; init; }
+
+    /// <summary>
+    /// The weakest clock any measured day used - so a caller can say which, and never quote a
+    /// span-derived rate as though it were the segment-derived one.
+    ///
+    /// <para>Weakest rather than commonest, deliberately. A window that is mostly segments and
+    /// partly spans is only as good as the spans in it, and this site's window is exactly that
+    /// shape: two days of soak footage and three days of motion-only recording.</para>
+    /// </summary>
+    public RecordedFrom MeasuredFrom { get; init; } = RecordedFrom.Nothing;
 
     /// <summary>Per 24 hours of <i>recording</i>, not per calendar day.</summary>
     public double ClipGbPerDay { get; init; }
@@ -130,21 +205,29 @@ public static class StorageUsage
                 var clips = 0;
                 var segments = 0;
 
+                // The fallback clock, for the days no segment was ever written. Free here: the
+                // walk is already stat-ing every file for its length.
+                DateTime? first = null, last = null;
+
                 // Non-recursive, so the continuous subfolder is not counted twice - the same trap
                 // Retention had to avoid, where double-counting makes a space pass think it freed
                 // twice what it did.
                 foreach (var file in Directory.EnumerateFiles(dayDir, "*.mp4"))
                 {
-                    clipBytes += Length(file);
+                    var (length, written) = Stat(file);
+                    clipBytes += length;
                     clips++;
+                    Span(written, ref first, ref last);
                 }
 
                 var contDir = Path.Combine(dayDir, OpenTrueViewConfig.ContinuousFolder);
                 if (Directory.Exists(contDir))
                     foreach (var file in Directory.EnumerateFiles(contDir, "*.mp4"))
                     {
-                        contBytes += Length(file);
+                        var (length, written) = Stat(file);
+                        contBytes += length;
                         segments++;
+                        Span(written, ref first, ref last);
                     }
 
                 var current = byDay.TryGetValue(day, out var existing)
@@ -156,7 +239,12 @@ public static class StorageUsage
                     ClipBytes = current.ClipBytes + clipBytes,
                     ContinuousBytes = current.ContinuousBytes + contBytes,
                     Clips = current.Clips + clips,
-                    Segments = current.Segments + segments
+                    Segments = current.Segments + segments,
+
+                    // Across every camera's folder for that day, because the recorder is one
+                    // process: the day's recording window is the union, not one camera's slice.
+                    FirstWrite = Earlier(current.FirstWrite, first),
+                    LastWrite = Later(current.LastWrite, last)
                 };
 
                 var mine = byCamera.TryGetValue(cam.Id, out var seen)
@@ -181,11 +269,22 @@ public static class StorageUsage
 
         // Cameras that actually wrote something that day, not cameras configured: a camera added
         // yesterday must not make last week look like it was recorded by fifteen.
-        var hours = use.Sum(d => d.RecordedHours(CamerasWithSegments(config, root, d.Day), segmentMinutes));
+        var now = DateTime.Now;
+
+        var hours = use.Sum(d => d.RecordedHours(
+            CamerasWithSegments(config, root, d.Day), segmentMinutes, now));
+
+        // The weakest clock any day with footage used. A window that is partly spans is only as
+        // good as the spans in it.
+        var measured = use.Select(d => d.MeasuredFrom(CamerasWithSegments(config, root, d.Day)))
+                          .Where(m => m != RecordedFrom.Nothing)
+                          .DefaultIfEmpty(RecordedFrom.Nothing)
+                          .Max();
 
         return new StorageUse
         {
             Days = use,
+            MeasuredFrom = measured,
 
             // Heaviest first, because the question this answers is "which camera is the bill" and
             // the answer is nearly always two of them.
@@ -230,12 +329,33 @@ public static class StorageUsage
     /// A file that vanished between the listing and the measurement is not an error: retention
     /// deletes, and the recorder rotates, while this is walking.
     /// </summary>
-    private static long Length(string path)
+    /// <summary>
+    /// Size and last write in one stat. They are read together because the walk cannot afford two
+    /// passes over tens of thousands of files, and because a file that vanished between them would
+    /// otherwise contribute bytes to one answer and nothing to the other.
+    /// </summary>
+    private static (long Length, DateTime? Written) Stat(string path)
     {
-        try { return new FileInfo(path).Length; }
-        catch (IOException) { return 0; }
-        catch (UnauthorizedAccessException) { return 0; }
+        try
+        {
+            var info = new FileInfo(path);
+            return (info.Length, info.LastWriteTime);
+        }
+        catch (IOException) { return (0, null); }
+        catch (UnauthorizedAccessException) { return (0, null); }
     }
+
+    private static void Span(DateTime? at, ref DateTime? first, ref DateTime? last)
+    {
+        first = Earlier(first, at);
+        last = Later(last, at);
+    }
+
+    private static DateTime? Earlier(DateTime? a, DateTime? b) =>
+        a is null ? b : b is null ? a : a < b ? a : b;
+
+    private static DateTime? Later(DateTime? a, DateTime? b) =>
+        a is null ? b : b is null ? a : a > b ? a : b;
 
     private static long Free(string root)
     {

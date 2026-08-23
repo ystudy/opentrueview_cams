@@ -2559,6 +2559,88 @@ public static class SelfTest
             });
 
             Check("and a site with no footage quotes no rate", !empty.Reliable && empty.GbPerDay == 0);
+
+            Check("a window measured off segments says so",
+                use.MeasuredFrom == RecordedFrom.Segments, use.MeasuredFrom.ToString());
+
+            MotionOnlyFootageIsStillTimed();
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// The case that broke the storage rate for two days without anybody noticing: <b>a day with
+    /// clips and no segments</b>, which is what every day looks like since the substream stopped
+    /// being kept.
+    ///
+    /// <para>It answered zero recording hours while its bytes stayed in the numerator, so the
+    /// fleet-wide rate became every day's clips divided by whatever hours the last continuous
+    /// footage happened to represent - on this site, the twelve hours of a soak in August. It grew
+    /// every day, because the numerator grew and the denominator was frozen, and it was read three
+    /// times as a worsening trend. It reported 469 GB/day for a site writing about 80.</para>
+    ///
+    /// <para>The old fixture could not catch it, and that is the lesson worth carrying: it wrote
+    /// segments alongside its clips, so it only ever exercised the tier this site no longer has.
+    /// <b>A fixture that always supplies the thing being divided by cannot find a division by
+    /// zero.</b></para>
+    /// </summary>
+    private static void MotionOnlyFootageIsStillTimed()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"opentrueview-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new OpenTrueViewConfig
+            {
+                Storage = new StorageOptions { Root = root, RetentionDays = 30, ContinuousRetentionDays = 14 },
+                Defaults = new RecordingOverrides { SegmentMinutes = 5 },
+                Cameras = { new CameraConfig { Id = "cam-a", Host = "192.168.20.1" } }
+            };
+
+            // Yesterday rather than today, so the span is the whole of what was written and not
+            // extended to now - the two cases are different and this is the simpler one.
+            var day = DateOnly.FromDateTime(DateTime.Today.AddDays(-1));
+            var dayDir = Path.Combine(root, "cam-a", day.ToString("yyyy-MM-dd"));
+            Directory.CreateDirectory(dayDir);
+
+            // Four clips of 10 MB spanning six hours. No continuous folder at all - which is what
+            // a motion-first site writes, and what the old fixture never modelled.
+            for (var i = 0; i < 4; i++)
+            {
+                var path = Path.Combine(dayDir, $"192_168_20_1-{day:yyyyMMdd}-0{i}0000.mp4");
+                File.WriteAllBytes(path, new byte[10_000_000]);
+                File.SetLastWriteTime(path, day.ToDateTime(new TimeOnly(2 + i * 2, 0)));
+            }
+
+            var use = StorageUsage.Measure(config);
+
+            Check("a day of clips with no segments is still given a recording time",
+                Math.Abs(use.RecordedHours - 6) < 0.05, $"{use.RecordedHours:0.##}h");
+
+            // 40 MB over six hours is 0.16 GB/day. Divided by zero hours it was nothing at all,
+            // and every byte of it landed in a fleet total measured against somebody else's clock.
+            Check("so its bytes are divided by its own hours rather than by another day's",
+                Math.Abs(use.GbPerDay - 0.16) < 0.01, $"{use.GbPerDay:0.###} GB/day");
+
+            // The weaker clock has to announce itself, or a page quotes it as though it were the
+            // exact one. Weakest-of, not commonest-of: a window that is partly spans is only as
+            // good as the spans in it.
+            Check("and it says which clock it used, because the two are not equally good",
+                use.MeasuredFrom == RecordedFrom.ClipSpan, use.MeasuredFrom.ToString());
+
+            // Bounded above by the calendar however the files are stamped: a clock that went
+            // backwards, or a file copied in from another day, must not manufacture a 40-hour day
+            // and halve the rate.
+            var stray = Path.Combine(dayDir, $"192_168_20_1-{day:yyyyMMdd}-235959.mp4");
+            File.WriteAllBytes(stray, new byte[1000]);
+            File.SetLastWriteTime(stray, day.ToDateTime(new TimeOnly(2, 0)).AddDays(3));
+
+            Check("and a day can never be longer than a day, whatever a file's stamp says",
+                StorageUsage.Measure(config).RecordedHours <= 24.0001,
+                $"{StorageUsage.Measure(config).RecordedHours:0.##}h");
         }
         finally
         {
