@@ -142,6 +142,7 @@ public static class SelfTest
 
         WhatWasDoneAndByWhomSurvivesTheRoundTrip();
         TheConsoleIsNotAnAccount();
+        ARetentionChangeAtTheConsoleIsRecorded();
         ALogCannotBeBrokenByTheThingItIsLogging();
         NothingSecretEverReachesTheLog();
 
@@ -4564,6 +4565,133 @@ public static class SelfTest
         finally
         {
             try { File.Delete(path); } catch { /* best effort */ }
+        }
+    }
+
+    /// <summary>
+    /// A retention change made at the console is recorded, the same as one made on the settings
+    /// page.
+    ///
+    /// <para><b>It was not, until 2026-08-23.</b> The settings page wrote <c>retention-changed</c>
+    /// and <c>config set</c> wrote nothing, so lowering this site's clip retention from 30 days to
+    /// 14 left no trace at all - found by making that change and then looking for it in
+    /// <c>log</c>. Two surfaces, one fact, and only one of them recording it.</para>
+    ///
+    /// <para>It is the sharpest entry this log carries. The change is invisible until a sweep acts
+    /// on it, what it then deletes does not come back, and the footage that would have answered
+    /// "when was this shortened" is the footage it deleted.</para>
+    /// </summary>
+    private static void ARetentionChangeAtTheConsoleIsRecorded()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"opentrueview-selftest-{Guid.NewGuid():N}.jsonl");
+
+        static OpenTrueViewConfig With(int clips, int continuous, int floor) => new()
+        {
+            Storage = new StorageOptions
+            {
+                Root = "V:\\OpenTrueView",
+                RetentionDays = clips,
+                ContinuousRetentionDays = continuous,
+                MinFreeGb = floor
+            }
+        };
+
+        try
+        {
+            var thirty = With(30, 14, 20);
+
+            // Nothing moved, so there is nothing to say. A log that records non-changes is a log
+            // whose real entries are buried in them.
+            ConfigCommands.RecordStorageChange(thirty, thirty, path);
+            Check("an unchanged storage block records nothing", EventLog.Read(path: path).Count == 0);
+
+            ConfigCommands.RecordStorageChange(thirty, With(14, 14, 20), path);
+
+            var lowered = EventLog.Read(path: path);
+            Check("lowering a clock at the console is recorded",
+                lowered.Count == 1 && lowered[0].Did == EventLog.RetentionChanged,
+                lowered.Count == 0 ? "nothing was written" : lowered[0].Did);
+
+            // The direction is in the entry, so a reader a year later does not have to subtract
+            // two numbers to find out whether this is the entry that explains missing footage.
+            Check("and says it was lowered, which is the direction that destroys something",
+                lowered[0].Note?.Contains("lowered") == true, lowered[0].Note ?? "(no note)");
+
+            ConfigCommands.RecordStorageChange(With(14, 14, 20), With(30, 14, 20), path);
+            Check("raising one is recorded without that warning",
+                EventLog.Read(path: path)[0].Note?.Contains("lowered") == false);
+
+            // The other half of Retention.Sweep. A higher floor sends the space pass after the
+            // oldest footage regardless of age, which is the same consequence by another route -
+            // and it had no warning at all until it was asked for explicitly.
+            ConfigCommands.RecordStorageChange(With(30, 14, 20), With(30, 14, 40), path);
+            Check("raising the free floor warns too, because the space pass takes the oldest",
+                EventLog.Read(path: path)[0].Note?.Contains("space pass") == true,
+                EventLog.Read(path: path)[0].Note ?? "(no note)");
+
+            ConfigCommands.RecordStorageChange(With(30, 14, 40), With(30, 14, 10), path);
+            Check("and lowering the floor does not, because that is the safe direction",
+                EventLog.Read(path: path)[0].Note?.Contains("space pass") == false);
+
+            ConfigCommands.RecordStorageChange(thirty, thirty with { Storage = thirty.Storage with { Root = "W:\\Other" } }, path);
+            Check("moving the footage root is its own entry, never something to infer",
+                EventLog.Read(path: path)[0].Did == EventLog.StorageRootMoved);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { /* best effort */ }
+        }
+
+        // And that 'config set' still CALLS it, which is the half that was actually broken. The
+        // checks above pin what the method does; a method that does the right thing and is no
+        // longer reached is exactly the bug this test exists for, and it would pass all of them.
+        // So this drives the real command, through the real entry point, against a scratch site.
+        var scratch = Path.Combine(Path.GetTempPath(), $"opentrueview-setlog-{Guid.NewGuid():N}");
+        var previous = Environment.GetEnvironmentVariable("OPENTRUEVIEW_CONFIG");
+        var stdout = Console.Out;
+
+        try
+        {
+            Directory.CreateDirectory(scratch);
+            Environment.SetEnvironmentVariable("OPENTRUEVIEW_CONFIG", Path.Combine(scratch, "opentrueview.json"));
+
+            // No cameras, which is what 'config init' produces and what Validate is happy with -
+            // a bare camera entry has no record stream URL and would be refused, and this check
+            // is about the storage block rather than about the fleet.
+            new OpenTrueViewConfig
+            {
+                Storage = new StorageOptions
+                {
+                    Root = Path.Combine(scratch, "footage"),
+                    RetentionDays = 30,
+                    ContinuousRetentionDays = 14,
+                    MinFreeGb = 20
+                }
+            }.Save();
+
+            // The command reports what it set; the self-test's own output is not the place for it.
+            Console.SetOut(new StringWriter());
+            // "config" included, because RunAsync is handed the whole argument list and reads the
+            // verb out of it - rest[0] is "config" and rest[1] is the subcommand.
+            var exit = ConfigCommands.RunAsync(["config", "set", "storage.retentionDays", "14"], CancellationToken.None)
+                                     .GetAwaiter().GetResult();
+            Console.SetOut(stdout);
+
+            var written = EventLog.Read();
+
+            Check("and 'config set' still reaches it, which is the wiring that was missing",
+                exit == 0 && written.Count == 1 && written[0].Did == EventLog.RetentionChanged,
+                $"exit {exit}, {written.Count} entr(y/ies)");
+
+            Check("with the change itself in the entry, not just the fact that one happened",
+                written.Count > 0 && written[0].Note?.Contains("30 -> 14") == true,
+                written.Count > 0 ? written[0].Note ?? "(no note)" : "(nothing written)");
+        }
+        finally
+        {
+            Console.SetOut(stdout);
+            Environment.SetEnvironmentVariable("OPENTRUEVIEW_CONFIG", previous);
+            try { Directory.Delete(scratch, recursive: true); } catch { /* best effort */ }
         }
     }
 

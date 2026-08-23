@@ -285,6 +285,91 @@ OpenTrueView prints **decimal** GB (`/1e9`) and Windows, PowerShell and File Exp
 239.3 of the second. The free-space floor `storage.minFreeGb` is decimal too, so a 20 GB floor is
 18.6 GiB as Explorer would show it.
 
+## Clip retention is 14 days, and setting it found the log's own blind spot
+
+**Set 2026-08-23 at 16:10 at the site's instruction**, immediately after the deploy, and it is the
+decision item 1 had been waiting on since the drill was corrected. `config set
+storage.retentionDays 14`, backed up first as `opentrueview.json.backup-20260823-161010`.
+
+**The diff is one line and nothing else moved:**
+
+```
+  5c5
+  <     "retentionDays": 30,
+  ---
+  >     "retentionDays": 14,
+```
+
+**It deletes nothing today, which is worth stating plainly** rather than leaving somebody to worry
+about it: the oldest footage on this site is 2026-08-19, four days old, so `retention` reports
+**"nothing to remove"**. What changed is that the written policy now matches what actually happens
+- the drill says this volume fills on day 15 and takes clips from then on, so a 30-day policy was
+a claim the disk could not honour. The first real expiry is around 2026-09-03.
+
+**And it cost no restart**, which is the live-tunables work paying off on the setting it was most
+wanted for:
+
+```
+  storage.retentionDays = 14
+
+    The running recorder (pid 19220) has been asked to pick this up.
+    No restart needed; it takes effect at the next retention sweep, within half an hour.
+```
+
+Confirmed reaching the running process by the `recorder.reload` file being **gone** - the recorder
+consumed it - rather than by the message saying so.
+
+**The other half of the decision is still open**: retiring Blue Iris (~2.0 TB on `V:\VideoStor`)
+makes the original 30-day policy fit outright, with 439 GB spare and the space pass never firing.
+14 days is the honest number for the volume as it stands, and it goes back up the moment the space
+is there.
+
+### The gap it found: the console did not record it
+
+**`log` showed nothing.** The settings page writes `retention-changed`; **`config set` wrote
+nothing at all**, so lowering this site's clip retention left no trace in the audit trail. Two
+surfaces, one fact, and only one of them recording it - the same shape as a default written down
+twice, except it is a behaviour written down once and missing from the other path.
+
+**It is the sharpest entry this log carries.** The log deliberately records very little - retention
+sweeps and reconnects are the job, not events - and what it keeps is the handful of things that are
+*hard to reconstruct afterwards*. A retention clock is the worst of them: the change is invisible
+until a sweep acts on it, what it then deletes does not come back, and **the footage that would
+have answered "when was this shortened" is the footage it deleted.**
+
+`ConfigCommands.RecordStorageChange` is the fix, shared by both storage keys so a fourth setting is
+covered by existing rather than by somebody remembering. It says which direction, because a reader
+a year later should not have to subtract two numbers to find out whether this is the entry that
+explains missing footage:
+
+```
+  clips 30 -> 14 days, continuous 14 -> 14 days, free floor 20 -> 20 GB
+    - a clock was lowered, so the next sweep expires footage that has not expired until now
+```
+
+**And writing that warning found a second gap of my own.** The first version warned only on a
+lowered clock. **Raising `storage.minFreeGb` deletes unexpired footage too** - by the space pass
+rather than by age, taking the oldest regardless - and got nothing. Different halves of
+`Retention.Sweep`, same consequence, so both are warned about and lowering the floor stays quiet
+because that is the safe direction.
+
+**678 checks**, up from 669, and they pin both halves separately - which matters, because the two
+fail differently:
+
+| | |
+|---|---|
+| what the method does | an unchanged storage block records nothing; a lowered clock says so; a raised floor says so; a lowered floor does not; a moved root is its own entry |
+| **that `config set` still calls it** | driven through the real entry point against a scratch site, because **a method that does the right thing and is no longer reached is exactly the bug this exists for, and it would pass every check above** |
+
+Verified by re-introducing the original bug on purpose - deleting the one call - and watching the
+second pair fail while the first pair passed, which is the whole argument for pinning them apart.
+
+**The change made at 16:10 is not in the log, and it is not being back-filled.** It predates the
+fix by twenty minutes. Writing an entry with a timestamp for something that was not recorded at the
+time would be a fabricated audit entry, which this file already records as a worse fault than the
+gap - the self-test put 120 invented `certificate-replaced` lines into this site's log once. It is
+written down here instead, which is the honest place for it.
+
 ## The deploy of 2026-08-23 at 15:47
 
 **Sixteen commits went onto this site at the site's instruction, and cost six seconds of not
@@ -1619,6 +1704,12 @@ that is the site's call rather than a build's.
   carries `CanClassify` on all fourteen cameras - so `aiMode` is answerable per camera here rather
   than always needing a restart. Verified from the new heartbeat, the footage tree and the live
   pages rather than from the script's own summary. See "The deploy of 2026-08-23 at 15:47".
+- **And then the storage decision was made: clip retention is 14 days**, set at 16:10 with no
+  restart. It deletes nothing today - the oldest footage here is four days old - and it makes the
+  written policy match what the disk can honour. **Setting it found that `config set` never
+  recorded a retention change at all** while the settings page did, so this site's own clock
+  change left no trace in the audit trail. Fixed, pinned two ways, and the 16:10 change is
+  written up here rather than back-filled into the log.
 - **Both surfaces stopped saying "in force now" about changes that are not.** A retention clock is
   live and waits up to half an hour for the next sweep; a clip timing waits for the open clip to
   close. When a live key lands is in the same table as what it does, and both surfaces read it.
@@ -2029,7 +2120,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **669 of 669** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **678 of 678** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `opentrueview` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `OpenTrueView.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -2171,7 +2262,7 @@ correctly on screen.
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
 | **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings, the substream segment length, a camera's trigger topics and object classes, and — per camera, where its substream is already open — the object detector's mode all change under a running recorder. From `config set` *and* from the settings page, which say which keys were picked up, which still want a restart, *when* a picked-up one lands, and *why* a key that is live elsewhere is not live on this camera — all of it off the one table. Everything else needs a restart and says so honestly; see item 0** |
-| Self-test | **669 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **678 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -2462,10 +2553,16 @@ sixth trap (the pre-roll buffer) that the design missed.
    deliberately as a development reference; that was the right call while OpenTrueView was being
    built and it is now the whole of the storage problem.
 
-   **Lowering the clock costs no restart** (item 0), so the reversible half can be done today:
-   `config set storage.retentionDays 14` makes the written policy match what actually happens, and
-   it can be put back the moment the space is there. Both are the site's call, and neither is
-   applied here.
+   ~~**Lowering the clock costs no restart** (item 0), so the reversible half can be done today.~~
+   **Done 2026-08-23 at 16:10, at the site's instruction: `storage.retentionDays` is 14.** No
+   restart, one line changed, and `retention` reports **"nothing to remove"** because the oldest
+   footage here is four days old - the written policy now matches what the disk can actually
+   honour, rather than promising thirty days it fills before reaching. See "Clip retention is 14
+   days, and setting it found the log's own blind spot".
+
+   **What is still open is the other half**: retiring Blue Iris makes the 30-day policy fit
+   outright, with 439 GB spare and the space pass never firing. 14 days is honest for the volume
+   as it stands and goes back up the moment the space is there. That is the site's call.
 2. **Four cameras want work. `.25` and `.20` now have detection zones; `.26` and `.23` do not.**
    Read the rest of this item as history - it is the reasoning that led to the zones, and the
    threshold figure in it is superseded twice over.
@@ -2756,6 +2853,8 @@ question is what found both:
 | asking what the auth gate would do with a newly shared stylesheet | **the sign-in page would have rendered unstyled and said nothing** - a gated stylesheet is a 302 to the sign-in page, and a browser handed HTML where it asked for CSS discards it in silence. Invisible to anybody already signed in, which is everybody who would have tested it |
 | adding `theme.js` and leaving it out of the allowlist on purpose | **the guard written one commit earlier caught it**, on the first asset the sign-in page acquired after it existed - which is the argument for inverting a guarantee rather than writing it down |
 | computing the contrast ratios instead of asserting them | **`--line` is 1.4:1 on both the light and dark palettes**, against the 3:1 asked of an interface edge, and `--signal` is 3.92:1 on light. Pre-existing, recorded rather than quietly changed, and the sharpest argument for why a contrast theme is a requirement and not a fourth mood |
+| setting this site's retention to 14 days and then looking for it in `log` | **it was not there** - the settings page wrote `retention-changed` and `config set` wrote nothing, so a clock lowered at the console left no trace at all. The entry the log most needs: the change is invisible until a sweep acts on it, and the footage that would date it is the footage it deleted |
+| writing that warning, and asking what else deletes unexpired footage | **raising `storage.minFreeGb` does** - by the space pass rather than by age - and it got no warning. Different halves of `Retention.Sweep`, same consequence |
 | a clean rebuild, after an incremental one said `0 Warning(s)` | **a CS8604 of my own** on a project whose bar is zero - `WebRootPath` is nullable. The same shape as the session that checked a build with a grep for `error` and hid five |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
@@ -6160,7 +6259,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`OpenTrueView.Probe` — builds clean, **669 self-test checks pass**, and has now run twelve hours
+`OpenTrueView.Probe` — builds clean, **678 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -6248,7 +6347,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    669 checks + pre-roll accuracy table
+dotnet run -- selftest                    678 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
