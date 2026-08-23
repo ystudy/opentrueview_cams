@@ -160,8 +160,16 @@ $at = ($checkOutput | Select-String -SimpleMatch 'FFmpeg:' | Select-Object -Firs
 if ($at) {
     # The verdict about a *service* is in the lines under the headline, not in it - the headline
     # names the copy this console would start, and on this host those are two different binaries.
-    $from = $at.LineNumber - 1
-    $block = $checkOutput[$from..([Math]::Min($from + 3, $checkOutput.Count - 1))]
+    # The headline plus its own indented continuation lines and nothing else. Taking a fixed
+    # number of lines swept in "Connecting to 14 camera(s)..." - the next thing config check
+    # prints - and reported it under a heading about FFmpeg, which is a small version of exactly
+    # the fault this step exists to avoid.
+    $from = $at.LineNumber
+    $block = @($at.Line)
+    while ($from -lt $checkOutput.Count -and $checkOutput[$from] -match '^\s+\S' -and $checkOutput[$from] -notmatch 'Connecting to') {
+        $block += $checkOutput[$from]
+        $from++
+    }
 
     foreach ($l in $block) {
         if ($l -match 'FFmpeg: FAIL') {

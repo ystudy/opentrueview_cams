@@ -181,13 +181,25 @@ are not, and say so.** The site asked for it after being told that saving a dete
 nothing until the recorder is restarted: *"having to restart when a config is changed is a hassle.
 is it possible to be a live adjustment?"*
 
-**None of it is in force on this site's own recorder yet, and the tool says so rather than
-pretending.** The installed build at `C:\Program Files\OpenTrueView` predates all of this - its
-heartbeat carries no `LiveTunables` field at all - so both surfaces correctly answer a live key
-with *"it is an older build that cannot be told about this one"*. That is the whole reason the
-field exists: saying a change had been picked up on the strength of the build doing the telling
-rather than the build doing the recording would be a confident lie about a running NVR. It becomes
-true at the next deploy, and nothing about the live config or the live footage has been touched.
+~~**None of it is in force on this site's own recorder yet**~~ - **it was deployed on 2026-08-23
+at 08:39 and is in force now.** The heartbeat carries `LiveTunables: true`, which is the field
+that decides what both surfaces say: until this morning the installed build had no such field and
+they correctly answered a live key with *"it is an older build that cannot be told about this
+one"*. That is the whole reason it exists - saying a change had been picked up on the strength of
+the build doing the telling rather than the build doing the recording would be a confident lie
+about a running NVR.
+
+**The deploy cost six seconds of not recording**, measured by the script that did it - stop file
+down, heartbeat gone in about 2s, mirror the staged build in, `schtasks /run`, heartbeat back six
+seconds after it went. Against the rename migration's 90 seconds, and for the same reason it is
+that much cheaper: nothing moved, and the checking had all been done before anything stopped. See
+"How to run it" for the script.
+
+Verified by looking rather than by reading the script's own summary: **pid 3448, 14/14 armed,
+14/14 detecting**, the web app reading the accounts rather than offering to create a first
+administrator, and the certificate fingerprint `6F:9C:96:77:…:59:2E` **unchanged**, so nobody
+re-trusts anything. Of 172 clips written in the hour after it, exactly two had no sidecar and both
+were open at the moment of counting - which is what an in-progress clip is, and not a loss.
 
 ### What is live now, measured on the real recorder
 
@@ -711,6 +723,11 @@ The first two look identical on disk and could not be more different.
   `dotnet build` on the solution. **The install is read-only to the account OpenTrueView runs as**,
   which is the point of it being there; deploying to it needs an elevated console. See "Where it
   is installed".
+  **The build installed there since 2026-08-23 08:39 is the one with live tunables in it**, so the
+  threshold, the detection zone and the retention clocks are adjustable on this site's own
+  recorder without stopping it - and `cam-17`'s object tier went into force with the same restart.
+  The previous install is kept beside it at `C:\Program Files\OpenTrueView.previous`, which is the
+  way back and is safe to delete once nobody wants one.
 - **It comes back after a reboot, with nobody logged in - and this host was rebooted on
   2026-08-22 to prove it.** The **boot** entry is installed at the site's instruction: a scheduled
   task with a start-up trigger, principal `SYSTEM`, running
@@ -1084,9 +1101,9 @@ because another install would face the same move and because it documents the or
 other two directories under `deploy/`, this one has actually been executed. And
 [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1), written 2026-08-23, which is the ordinary
 version of the same thing: replace the installed build with a staged one, keeping the old install
-beside it. **Its dry run has been exercised and its `-Apply` path has not** - the account this
-project is developed from cannot elevate, so the deploy itself is the site's to run, and that
-caveat is the same one `deploy/systemd/` and `deploy/onnx/` carried until somebody ran them.
+beside it. **Run against this host the same day and it cost six seconds of not recording** - so
+both PowerShell scripts under `deploy/` have now been executed here, and the two directories have
+not.
 **Zero NuGet dependencies**, and worth keeping that way — the
 authentication, export, HTTPS, the whole Linux port and now the object tier all held that line,
 using `Rfc2898DeriveBytes`, ASP.NET's own cookie scheme, `CertificateRequest`,
@@ -4094,9 +4111,30 @@ section, which is what running a real model found.
   on**~~ - **`cam-17` OFFICE 1 was put on `observe` by the site at 19:57 on 2026-08-22**, through
   the settings page, and it is the first camera on this property to use the object tier. Read off
   the live config rather than told: `config show cam-17` is the authority.
-  **It is saved and not yet in force** - `aiMode` needs a restart and the running recorder is
-  still the 17:07 process - so the week of sidecars starts whenever that recorder is next
-  restarted, and the CPU cost above (15% of one core) starts then too.
+  **In force since the 08:39 deploy on 2026-08-23**, because `aiMode` needs a restart and that is
+  what a deploy is. So the week of sidecars has started, and the tier is now costing this host
+  something for the first time.
+
+  **Measured on the running site rather than estimated: about 15% of one core and 45-49 MB**, from
+  `CPU Time` on the detector process over 33 seconds of wall clock, and 11m31s of CPU in the first
+  69 minutes - which is the same 15% the single-frame measurements predicted. Two `python.exe`
+  processes as expected: the 2 MB venv shim and the interpreter doing the work.
+
+  **And it works, which is a different question from running.** `detect cam-17` classified **51
+  frames in 25 seconds - exactly the configured 2 fps** - and recognised the office furniture:
+  chair on 100% of frames, bottle on 82%, tv on 61%, all at 25-34%. Nothing counted, correctly:
+  they are under the 0.40 floor *and* not classes this site asked for. Its clips since the restart
+  carry `"trigger":"pixel"` and no subject, which is what an empty office looks like rather than a
+  detector that has failed - and the difference between those two was worth thirty seconds to
+  establish.
+
+  **One thing to know before reading a week of its sidecars.** `cam-17`'s substream is
+  **1024x480**, which is 2.13:1, and the detector is configured `--size 640x360`, which is 16:9 -
+  so this camera's frames are **stretched**, which is the exact distortion measured at up to
+  **2.8x of a detection** on the marginal scenes when the letterbox fix went in. It is a setting
+  rather than a defect - `config ai --size` is site-wide and this is the one camera on it - and it
+  is deliberately not changed here, because the honest way to settle it is to compare against a
+  week of sidecars rather than to adjust the instrument in the middle of the measurement.
 
 ### And then a real model was installed and run, which changed one of the decisions above
 
