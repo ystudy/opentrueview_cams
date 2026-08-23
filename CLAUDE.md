@@ -625,8 +625,62 @@ the first time. See the rename section at the top.
 
 ## Where things stand — read this first
 
-Last updated **2026-08-21**, after the session below titled "five questions". Everything below
-this section is the accumulated detail; this is the state of play.
+Last updated **2026-08-23**. Everything below this section is the accumulated detail; this is the
+state of play.
+
+### If you read nothing else: this volume fills in about three days
+
+Measured on 2026-08-23 at 10:15, off the site's own footage, and it is the third measurement in
+three days:
+
+```
+  2026-08-21   196.4 GB/day   fills in about 8.7 days
+  2026-08-22   384.7 GB/day   fills in about 4.2 days
+  2026-08-23   469.2 GB/day   fills in about 3.4 days     1.5 TB free on V:
+```
+
+**It is not levelling off, and nothing about it is a bug** - it is fourteen cameras recording what
+their detectors decide is worth keeping, and the detectors are firing more than the numbers
+written down anywhere below. `triggers --days 1` this morning:
+
+```
+  cam-24  13.5/hr  its own      cam-23  12.7/hr  its own      cam-26  10.9/hr  its own
+  cam-25  13.1/hr  pixel        cam-20  11.5/hr  pixel        cam-21   8.2/hr  pixel
+  cam-17  12.8/hr  pixel
+```
+
+Against the historical write-ups further down, three of those are new facts rather than known
+ones: **`cam-24` is now the busiest camera on the fleet** and is triggered by its own detector, so
+it is a camera-side sensitivity question and not ours; **`cam-17` fires 12.8 an hour on a 0.06%
+threshold**, which is four times more sensitive than the fleet default and is entirely our
+differencer; and `cam-20` is still at 11.5 an hour, which is consistent with this file's standing
+hypothesis that it lost its detection zone and is watching the public road again.
+
+**Two things make this more actionable than it was.** A retention clock can now be lowered without
+restarting the recorder - it applies at the next sweep, within half an hour - so the policy can be
+tightened, watched for a day, and put back, without the property stopping being recorded for any
+of it. And `cam-17` is the one camera already running the object tier in `observe`, which is
+exactly the evidence a `gate` decision needs: it is cutting 128 clips a day that its own
+classifier finds no person in.
+
+**None of it is applied here**, for the reason this file gives every time: raising a threshold or
+drawing a zone on a live security camera trades storage for the chance of missing something, and
+that is the site's call rather than a build's.
+
+### What happened on 2026-08-23
+
+- **Live tunables finished and deployed.** The retention clocks joined the threshold and the
+  detection zone, the settings page stopped guessing and reads the one table per key, and the
+  build went onto this site at 08:39 - **six seconds of not recording**. The live heartbeat carries
+  `LiveTunables: true`. See "Changing a setting without restarting the recorder".
+- **`cam-17`'s object tier went into force with that restart** and is measured at ~15% of one core.
+  The week of sidecars `observe` exists to produce has started.
+- **[`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) exists and has been run**, so deploying is
+  one elevated command with a dry run in front of it rather than six typed while nothing records.
+- **Six new backlog items** arrived and are at the top of the backlog, unprioritised: a phone app,
+  an update path, tabs on the settings page, a sortable wall, Home Assistant, and themes.
+- **A real fault fixed**: the Record audio box on the camera card was never sent, so ticking it did
+  nothing and every unrelated save of that card silently switched audio off.
 
 ### The recording model changed on 2026-08-21, and everything below predates it
 
@@ -1315,21 +1369,31 @@ sixth trap (the pre-roll buffer) that the design missed.
    test on purpose — the one edit that marks a key live is made in that file, three lines from the
    list of who applies it.
 
-1. **Decide the storage policy, and it got twice as urgent on 2026-08-22.** Measured again after
-   the rename migration, from a full day of the site's own recording:
+1. **Decide the storage policy. It is the most urgent thing on this list and it has got worse
+   every day it has been measured.**
 
    ```
      2026-08-21   196.4 GB/day   fills in about 8.7 days
-     2026-08-22   384.7 GB/day   fills in about 4.2 days      193.9 GB on disk now
+     2026-08-22   384.7 GB/day   fills in about 4.2 days      193.9 GB on disk
+     2026-08-23   469.2 GB/day   fills in about 3.4 days      236.5 GB on disk, 1.5 TB free
    ```
 
-   **The rate nearly doubled and nothing about the rename touched recording.** The likely cause is
-   already written down two items below: `cam-20` lost its detection zone at some point, so the
-   public road beyond the fence is triggering it again, and this is the first full day measured
-   with that zone gone. `cam-25` is still the heaviest single camera at 20.3%. This wants
-   confirming with `triggers` and `motion --map` before anything is changed, but **at 384 GB/day a
-   30-day clip policy is not a decision that can wait for the overnight run** - the volume fills
-   inside a working week.
+   **At 469 GB/day the configured 30-day clip policy wants 13.8 TB against a 3.7 TB volume**, so
+   what is actually in force from day four is the space pass - which sheds the substream tier
+   first and then deletes clips early, and `retention --drill` has already shown where that
+   settles. The heaviest cameras this morning are `cam-25` at 20.0%, `cam-26` at 15.8%, `cam-23`
+   at 14.2% and `cam-21` at 12.1%, and the busiest by clip rate is **`cam-24` at 13.5 an hour,
+   triggered by its own detector** - a camera-side sensitivity question rather than one of ours,
+   and not a camera any earlier session flagged.
+
+   **The doubling on 2026-08-22 was written up as probably `cam-20` losing its detection zone**,
+   and a third day of climbing says that was at most part of it: `cam-20` is 11.5 clips an hour,
+   which is real and is not the top of the table. The honest position is that this fleet's
+   detectors are simply firing more than any earlier measurement recorded, on both sides -
+   `cam-24` and `cam-23` are camera-triggered, `cam-25`, `cam-17` and `cam-20` are ours. **It
+   wants `triggers` and `motion --map` per camera before anything is changed**, and it is no
+   longer a decision that can wait for the overnight run - the volume now fills inside a long
+   weekend.
 
    **Changing a retention clock no longer costs a restart**, as of 2026-08-22 - see item 0. It
    applies at the next sweep, within half an hour, and the recorder says when that is. That
