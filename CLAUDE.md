@@ -485,6 +485,56 @@ trigger is `recorder.reload` beside the config - the shape `recorder.stop` alrea
 reload carrying both changes, because the file is a request to re-read rather than a queue of
 edits. That is the right shape and worth knowing before somebody reads the log and counts.
 
+### `aiMode` is the last one, and it is not one setting - it is three transitions with three answers
+
+**Analysed 2026-08-23 and deliberately not built**, because doing it properly needs a decision
+about the table rather than more wiring, and doing it improperly is the exact failure this feature
+exists to prevent. What follows is the work, so the next session decides rather than re-derives.
+
+The design has called this one "a lifecycle change wearing a setting's clothes" since it was
+written, which is right and is not specific enough. Read per transition it comes apart:
+
+| | what it needs | live? |
+|---|---|---|
+| `observe` -> `gate` | flip `GateOnSubject`, a bool read at trigger time | **yes, trivially** |
+| `gate` -> `observe` | the same | **yes** - and this is the one that matters most, because a gate is the only setting in OpenTrueView that can stop a clip being recorded, and needing a restart to back one out is the wrong way round |
+| `observe`/`gate` -> `off` | stop the subprocess, stop consulting the window | **yes** - the detector is running, so it can be stopped |
+| `off` -> `observe`/`gate` | start the subprocess, and it needs frames | **only if that camera's substream is already open** |
+
+**The last row is the whole difficulty and it is narrower than it looks.** The object tier reads
+the substream, and `run` opens the substream when *anything* wants it -
+`pixelMotion || keepSubstream || aiMode != off`. `MotionSourcesFor` gives `pixelMotion` for
+`auto`, `pixel` and `both`, so **on this fleet every camera's substream is already open** and all
+four transitions would be live on all fourteen. The exception is a camera on `motionMode onvif` or
+`off` that also keeps nothing: for that one, switching the tier on means standing a substream
+recorder up, which is a restart.
+
+**So the answer is per camera, and `LiveTunable` answers per key.** That is the decision, and it
+has to be made deliberately:
+
+1. **Leave it restart-only**, which is where it is. Always honest, never a lie, and costs a site
+   one restart the day it decides to gate a camera.
+2. **Give the table a conditional answer**, and thread the camera through `LiveNotice`. The fact
+   it needs is *already published*: the heartbeat's `Watching` per camera is exactly
+   `plan.Substream`. What is missing is that `LiveNotice.For` takes keys and not the camera they
+   belong to, and both call sites have it - `SetCamera` has `cam`, the settings POST has the
+   camera. This is the honest version and it is a real change: a fourth shape of answer, two
+   surfaces, and a new class of self-test.
+3. **Open the substream whenever the site has a detector configured**, which makes the condition
+   go away by making it always true. Costs an RTSP session per camera on a site that is not using
+   the tier, on a fleet where every camera already carries up to five. Rejected here: spending a
+   camera's session budget to make a setting instant is the wrong trade, and it changes the
+   recording plan to serve a message.
+
+**What must not happen is marking it `Live` and applying it where possible.** A site switching an
+`onvif`-only camera from off to observe would be told no restart was needed, and the tier would
+silently never start - which is the failure the whole table exists to make impossible, arriving
+through the one key whose answer is not the same for every camera.
+
+`LiveTunable.Applied` would not catch it, for the same reason it did not catch the stale
+free-space floor: it asks whether *something* applies a key, not whether it applies for the camera
+being asked about.
+
 ### The sixth trap, which the design missed
 
 **Pre-roll cannot be live, and it looked like the easiest of the clip timings.** `PreRollBuffer`
@@ -496,7 +546,8 @@ a value swapped, so it is restart-only and the table says why.
 
 ### What is deliberately NOT live yet, and how that is kept honest
 
-`aiMode` is live *in kind* and is still marked `NeedsRestart`, because nothing applies them yet. Saying otherwise would tell
+`aiMode` is live *in kind* - in three of its four transitions, and conditionally in the
+fourth - and is still marked `NeedsRestart`, because nothing applies them yet. Saying otherwise would tell
 a site no restart was needed and leave a setting silently never in force - a worse failure than the
 restart it saves. (The clip timings were on this list until 2026-08-23 and are now live; the
 pre-roll never was, and never will be.)
@@ -873,8 +924,11 @@ that is the site's call rather than a build's.
   the frame loop, and per camera with no site-wide spelling. Proved by pointing cam-22's override
   at `Monitoring/ProcessorUsage` - a notification it sends on a timer and had been ignoring all
   run - and watching it cut a clip 21 seconds later.
-- **`aiMode` is the only thing left on that list**, and it is a lifecycle change wearing a
-  setting's clothes rather than another value to swap.
+- **`aiMode` is the only thing left on that list, and it was analysed rather than built.** Three
+  of its four transitions are trivially live and the fourth is live only when that camera's
+  substream is already open - so the blocker is that `LiveTunable` answers per key and this answer
+  is per camera. Three ways to resolve that, and what each costs, are written up; the one that
+  must not be taken is marking it live and applying it where possible.
 - **And that found a real hole**: `storage.minFreeGb` was live for the retention sweep and stale
   for the substream tier's pause floor - two readers of one setting, and only one of them through
   the holder. `LiveTunable.Applied` cannot catch that shape, because it asks whether *something*
@@ -1567,8 +1621,14 @@ measured, and the sixth trap (the pre-roll buffer) that the design missed.
    3. ~~**Object classes and trigger topics**, matched per event.~~ **Done 2026-08-23**, and it
       broke the pattern twice - not latched, and read off the event task. See "the one live pair
       that is not latched" at the top of this file.
-   4. **`aiMode`** last: it starts or stops a subprocess rather than swapping a value, so it is a
-      lifecycle change wearing a setting's clothes.
+   4. **`aiMode`** last, and **analysed rather than built** - see "it is not one setting, it is
+      three transitions with three answers" at the top of this file. Three of its four transitions
+      are trivially live and the fourth is live only when that camera's substream is already open,
+      which is every camera on this fleet and not every camera anywhere. So the blocker is not
+      wiring: it is that `LiveTunable` answers per key and this answer is per camera. The write-up
+      sets out the three ways to resolve that and what each costs; **do not resolve it by marking
+      the key `Live` and applying it where possible**, which is the silent failure the table
+      exists to prevent arriving through the one key it cannot describe.
 
    **The rule that keeps this honest, and the only thing that can really go wrong:** a key stays
    `NeedsRestart` in `LiveTunable` until something actually applies it, and `LiveTunable.Applied` —
