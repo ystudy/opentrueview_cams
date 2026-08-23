@@ -299,6 +299,71 @@ in kind and is not: it is read per frame, but whether the substream is *written*
 with the motion mode, whether the substream is opened at all. A pipeline rather than a decision
 made against one.
 
+### And the trigger topics and object classes, which are the one live pair that is not latched
+
+Item 3, and the only one of the five that breaks the pattern rather than repeating it - in two
+ways, both worth knowing before item 4.
+
+**They are read per event and not latched**, unlike everything else that is live. The clip
+timings and the segment length decide when a *file* stops being written, so they are fixed when it
+opens; these decide whether a notification is a trigger at all, and a notification is over the
+instant it is judged. There is nothing whose rules could change underneath it, so latching would
+be ceremony rather than safety - and would make a topic override take effect at a moment nobody
+could predict.
+
+**And they are the first live setting read off the event task rather than the frame loop**, so
+*"all clip state is mutated only on the frame loop"* stops being the whole story. It is safe for a
+narrower reason than that rule: `TriggerFilter` is one immutable record read in a single
+assignment and never written there, so an event sees the old set or the new one and never a
+mixture - and nothing about a clip is touched, because the event task still does nothing but
+record that motion happened. **Read once per event rather than twice**, so one notification is
+judged against one set of rules however it arrives.
+
+**Per camera only**, with no site-wide spelling, which is the other break from the pattern: a
+topic set and a class list are what a camera says about itself, discovered rather than chosen. An
+inherited default would be a claim about a camera nobody had asked. The self-test pins that
+`defaults.triggerTopics` does not exist.
+
+### Proved by pointing a camera's override at something it sends on a timer
+
+Waiting for real motion on a camera that fires twelve times an hour is not a test anybody can run,
+so the check used what this fleet already publishes constantly: **`Monitoring/ProcessorUsage`**,
+which Hikvision sends down the same pipe as motion and which `EventTopics` correctly ignores. It
+is the notification that made the whole allowlist necessary in the first place.
+
+```
+  11:23:29   run starts on cam-22       ProcessorUsage arriving and correctly ignored
+  11:24:37   triggerTopics (the built-in classification) -> Monitoring/ProcessorUsage
+                                        "matched against the next event"
+  11:24:58   motion: Monitoring/ProcessorUsage
+             clip: opened with 64 pre-roll frames (10.4s before trigger)
+  11:25:29   clip: closed - 245 frames, 40.5s
+  11:25:51   triggerTopics Monitoring/ProcessorUsage -> (the built-in classification)
+             ... and nothing was triggered for the rest of the run
+```
+
+**Twenty-one seconds from the override landing to a notification it had been ignoring cutting a
+clip**, and silence again once it was cleared. 19 events over the run, exactly 1 trigger, one 4K
+H.265 clip that decodes with no errors and carries `"trigger":"Monitoring/ProcessorUsage"` in its
+sidecar. One `analysing 160x90 grey at 4 fps` line, so nothing was restarted.
+
+**One thing in that run looks like a fault and is not**, and it is worth writing down before
+somebody repeats the test: the trigger audit then reported *"its own detector fired 1x -
+working"*. That is correct. `OnvifTriggered` is raised for anything that passes the topic filter,
+and the site had just declared ProcessorUsage a trigger - the audit counts what the site says
+counts, and it demonstrates that the override reaches everything downstream of the filter rather
+than only the clip decision.
+
+**Clearing an override is not "nothing triggers"**, and the log line has to read that way or
+somebody will conclude the camera has been switched off: it hands the decision back to the
+built-in classification, which is what almost every camera here uses. `(the built-in
+classification)` rather than `(none)`.
+
+**One trap in the comparison, and it would have been invisible.** `TriggerFilter` carries arrays,
+and a record's generated equality compares those **by reference** - so two freshly parsed configs
+differ every time, and every reload would have reported a change nobody made, on every camera,
+for ever. Compared by contents, and the self-test re-parses the same topics and asserts silence.
+
 ### The hole it found: a live setting with two consumers, one of them stale
 
 **`storage.minFreeGb` has been advertised as live since the retention clocks were, and it has two
@@ -431,8 +496,7 @@ a value swapped, so it is restart-only and the table says why.
 
 ### What is deliberately NOT live yet, and how that is kept honest
 
-The object classes, the trigger topics and `aiMode` are all live *in kind* and
-are all still marked `NeedsRestart`, because nothing applies them yet. Saying otherwise would tell
+`aiMode` is live *in kind* and is still marked `NeedsRestart`, because nothing applies them yet. Saying otherwise would tell
 a site no restart was needed and leave a setting silently never in force - a worse failure than the
 restart it saves. (The clip timings were on this list until 2026-08-23 and are now live; the
 pre-roll never was, and never will be.)
@@ -450,10 +514,10 @@ a key live is made in that file, three lines from the list of who applies it.
 ### The rest of this section is the design as written before any of it was built
 
 It is kept because the five traps below are still the reasons the code looks as it does, and
-because the topics, the object classes and `aiMode` are still outstanding. Items 1, 3, 4 and 5 of
+because `aiMode` is still outstanding. Items 1, 3, 4 and 5 of
 "what to build" are done - the table, the holders, the control file and the diff, and both surfaces
 consulting the table - and item 2 is done for detection, for retention and, since 2026-08-23, for
-the clip timings and the segment length.
+the clip timings, the segment length and the trigger filter.
 
 **Read the last subsection first if you are short of time.** The hard part is not applying a
 change; it is being certain which settings may be applied and which may not, and never letting
@@ -804,6 +868,13 @@ that is the site's call rather than a build's.
   under the rules it began with. Proved by *when a clip closed* and *how long a segment ran*
   rather than by the log line. **Not yet deployed to this site** - the build is in the repository
   and the running install is the 08:39 one.
+- **And the trigger topics and object classes after them**, which was item 3 and the one that
+  breaks the pattern: matched per event rather than latched, read off the event task rather than
+  the frame loop, and per camera with no site-wide spelling. Proved by pointing cam-22's override
+  at `Monitoring/ProcessorUsage` - a notification it sends on a timer and had been ignoring all
+  run - and watching it cut a clip 21 seconds later.
+- **`aiMode` is the only thing left on that list**, and it is a lifecycle change wearing a
+  setting's clothes rather than another value to swap.
 - **And that found a real hole**: `storage.minFreeGb` was live for the retention sweep and stale
   for the substream tier's pause floor - two readers of one setting, and only one of them through
   the holder. `LiveTunable.Applied` cannot catch that shape, because it asks whether *something*
@@ -1210,7 +1281,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **630 of 630** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **638 of 638** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `opentrueview` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `OpenTrueView.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -1349,8 +1420,8 @@ correctly on screen.
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings and the substream segment length change under a running recorder — from `config set` *and* from the settings page, which says which keys were picked up, which still want a restart, and *when* a picked-up one lands, per key, off the one table. Everything else needs a restart and says so honestly; see item 0** |
-| Self-test | **630 checks, all passing** — `dotnet run -- selftest` |
+| **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings, the substream segment length and a camera's trigger topics and object classes change under a running recorder — from `config set` *and* from the settings page, which says which keys were picked up, which still want a restart, and *when* a picked-up one lands, per key, off the one table. Everything else needs a restart and says so honestly; see item 0** |
+| Self-test | **638 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -1469,8 +1540,8 @@ somebody will want to change a retention clock without stopping the recording.
 
 **0. Live adjustment without restarting the recorder — asked for 2026-08-22. The threshold, the
 detection zone, all three retention clocks and, since 2026-08-23, the three clip timings and the
-segment length are live on both surfaces. The topics, the object classes and `aiMode` are not, and
-the code says so rather than promising.** The tuning loop items 1, 2 and 3 all depend on — change a
+segment length are live on both surfaces, and since the same day so is the trigger filter.
+`aiMode` is not, and the code says so rather than promising.** The tuning loop items 1, 2 and 3 all depend on — change a
 threshold or a zone, look, change again — no longer costs a restart, and neither does lowering a
 retention clock on a volume that is filling, or shortening the tail on every clip. See "Changing a
 setting without restarting the recorder" at the top of this file for what was built, how it was
@@ -1493,11 +1564,9 @@ measured, and the sixth trap (the pre-roll buffer) that the design missed.
    2. ~~**Segment length**, read per frame in the continuous recorder's rotation test.~~ **Done
       2026-08-23**, and it found that `storage.minFreeGb` had two consumers and only one of them
       read the holder - see "the hole it found" at the top of this file.
-   3. **Object classes and trigger topics**, matched per event. Read on the *event* task rather
-      than the frame loop, which is the one thing here that is not the established pattern — they
-      are consulted in `Consider`, not in the frame loop where all clip state is mutated. Reading a
-      volatile record there is still safe; the point is that "apply on the frame loop" stops being
-      the whole story, so say so in the code rather than leaving it to be noticed.
+   3. ~~**Object classes and trigger topics**, matched per event.~~ **Done 2026-08-23**, and it
+      broke the pattern twice - not latched, and read off the event task. See "the one live pair
+      that is not latched" at the top of this file.
    4. **`aiMode`** last: it starts or stops a subprocess rather than swapping a value, so it is a
       lifecycle change wearing a setting's clothes.
 
@@ -1837,6 +1906,7 @@ question is what found both:
 | saving a camera card and reading back what the server said had changed | **the Record audio box was never sent** - so ticking it did nothing, and every unrelated save of that card silently switched audio off. The same fault as the `aiMode` select, three lines from the comment warning about it |
 | making one more setting live and reading what the page then said about it | **both surfaces said "In force now" about a retention clock that will not be swept against for half an hour** - live and instant taken as one claim, and already wrong before the clip timings arrived |
 | writing down where a clip timing's built-in value comes from | **a fourth copy of the post-roll**, in `ClipOptions`' own initialisers - agreeing with the other three today, which is the only state that copy is ever in until it is not |
+| comparing two freshly parsed topic overrides | **a record with an array member compares it by reference**, so every reload would have reported a change nobody made, on every camera, for ever |
 | making the segment length live and looking for who else reads the free-space floor | **`storage.minFreeGb` was live for the sweep and stale for the tier it pauses** - one setting, two readers, and the guard that exists for exactly this asks a question one step too narrow |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
@@ -5211,7 +5281,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`OpenTrueView.Probe` — builds clean, **630 self-test checks pass**, and has now run twelve hours
+`OpenTrueView.Probe` — builds clean, **638 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -5299,7 +5369,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    630 checks + pre-roll accuracy table
+dotnet run -- selftest                    638 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio

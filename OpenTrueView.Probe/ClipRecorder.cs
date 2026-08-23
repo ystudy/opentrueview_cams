@@ -26,6 +26,32 @@ namespace OpenTrueView.Probe;
 /// <param name="MaxClipLength">The cap that stops a stuck sensor filling the disk.</param>
 public sealed record ClipTimings(TimeSpan PostRoll, TimeSpan MergeWindow, TimeSpan MaxClipLength);
 
+/// <summary>
+/// Which of a camera's own notifications count as motion, and what it has to say it saw - the
+/// second live part of <see cref="ClipOptions"/>, and the one that is <b>not</b> latched.
+///
+/// <para><b>Read per event rather than per clip, which is the honest reading of what these do.</b>
+/// The clip timings decide when a file stops being written, so they are fixed when it opens; these
+/// decide whether a notification is a trigger at all, and a notification is over the instant it is
+/// judged. There is nothing whose rules could change underneath it.</para>
+///
+/// <para><b>They are also the first live setting read off the event task rather than the frame
+/// loop</b>, so "all clip state is mutated only on the frame loop" stops being the whole story and
+/// is worth saying rather than leaving to be noticed. It is safe for a narrower reason than that
+/// rule: this is one immutable record read in a single assignment and never written here, so an
+/// event sees the old set or the new one and never a mixture. Nothing about a clip is touched -
+/// the event task still does nothing but record that motion happened.</para>
+/// </summary>
+/// <param name="ObjectClasses">
+/// If set, only events whose camera-reported class matches trigger a clip. A pre-filter, not the
+/// final word - on this fleet one camera of fourteen classifies anything.
+/// </param>
+/// <param name="TriggerTopics">
+/// Overrides which ONVIF topics count. Null uses <see cref="EventTopics"/>'s built-in
+/// classification, which is what almost every install wants.
+/// </param>
+public sealed record TriggerFilter(string[]? ObjectClasses, string[]? TriggerTopics);
+
 public sealed record ClipOptions
 {
     /// <summary>
@@ -86,6 +112,12 @@ public sealed record ClipOptions
     /// <see cref="ClipTimings"/> for why they travel apart from the rest of this record.
     /// </summary>
     public ClipTimings Timings => new(PostRoll, MergeWindow, MaxClipLength);
+
+    /// <summary>
+    /// The event-matching half a running recorder can be told about. See
+    /// <see cref="TriggerFilter"/> for why it is read per event and not latched.
+    /// </summary>
+    public TriggerFilter Triggers => new(ObjectClasses, TriggerTopics);
 
     /// <summary>
     /// What the outside classifier makes of the scene right now, if this site has one and this
@@ -446,7 +478,13 @@ public sealed class ClipRecorder(
         // Most of what a PullPoint subscription carries is not motion at all - Hikvision
         // publishes processor usage and reboot times down the same pipe, and acting on those
         // records continuously while nothing happens.
-        if (!EventTopics.IsRecordable(e.Topic, options.TriggerTopics))
+        //
+        // Read through the holder once per event, so a topic override or a class list saved while
+        // this runs is matched against the next notification rather than the next restart. Once,
+        // rather than twice, so one event is judged against one set of rules however it arrives.
+        var filter = live?.Triggers ?? options.Triggers;
+
+        if (!EventTopics.IsRecordable(e.Topic, filter.TriggerTopics))
         {
             NoteNonTrigger(e.Topic, initial: false);
             return;
@@ -456,7 +494,7 @@ public sealed class ClipRecorder(
         // as a start, because several cameras send stateless pulses for their smart events.
         if (e.IsActive == false) return;
 
-        if (options.ObjectClasses is { Length: > 0 } wanted)
+        if (filter.ObjectClasses is { Length: > 0 } wanted)
         {
             var cls = e.ObjectClass;
             if (cls is null || !wanted.Any(w => cls.Contains(w, StringComparison.OrdinalIgnoreCase)))

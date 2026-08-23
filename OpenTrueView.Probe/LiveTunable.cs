@@ -140,10 +140,15 @@ public static class LiveTunable
             // clothes. Worth doing after the cheap ones.
             ["aimode"] = SettingEffect.NeedsRestart,
 
-            // NOT-YET-LIVE. Matched per event, against events already arriving, but reached
-            // through the clip options record.
-            ["objectclasses"] = SettingEffect.NeedsRestart,
-            ["triggertopics"] = SettingEffect.NeedsRestart,
+            // LIVE, and the only live keys that are not latched: they are matched per event, and
+            // an event is over the instant it is judged, so there is no file whose rules could
+            // change underneath it. They are also the only ones read off the event task rather
+            // than the frame loop - see TriggerFilter for why that is safe.
+            //
+            // Per camera only. A topic set and a class list are what a camera says about itself,
+            // discovered rather than chosen, so there is no site-wide spelling of either.
+            ["objectclasses"] = SettingEffect.Live,
+            ["triggertopics"] = SettingEffect.Live,
 
             // Which detectors exist for this camera at all - an event pump, a pixel differencer,
             // or both - so it is a process tree rather than a decision.

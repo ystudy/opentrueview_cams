@@ -1155,11 +1155,12 @@ public static class SelfTest
         };
         var timings = new ClipTimings(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20), TimeSpan.FromMinutes(10));
         var seg = new ContinuousTimings(TimeSpan.FromMinutes(5));
-        var live = new LiveSettings(running, timings, seg);
+        var trig = new TriggerFilter(null, null);
+        var live = new LiveSettings(running, timings, seg, trig);
 
         // A freshly computed record that differs in a live field AND in fields that must not move.
         var incoming = running with { AreaThreshold = 0.01, Width = 320, Height = 180, Fps = 12 };
-        var applied = live.Apply(incoming, timings, seg);
+        var applied = live.Apply(incoming, timings, seg, trig);
 
         Check("a live field is adopted", Math.Abs(live.Motion.AreaThreshold - 0.01) < 1e-9, applied.Count.ToString());
         Check("the analysis geometry is not, because a running decoder is using it",
@@ -1168,9 +1169,9 @@ public static class SelfTest
             live.Motion.IgnoreRegions.Count == 1);
 
         Check("applying the same settings twice reports no change the second time",
-            live.Apply(incoming, timings, seg).Count == 0 && live.Applied == 1);
+            live.Apply(incoming, timings, seg, trig).Count == 0 && live.Applied == 1);
 
-        ClipTimingsLandOnTheNextClip(live, incoming, timings, seg);
+        ClipTimingsLandOnTheNextClip(live, incoming, timings, seg, trig);
 
         // The differencer must pick a change up without losing what it carries between frames -
         // the reference frame and the warm-up count. Rebuilding it would reset both, and the
@@ -1181,7 +1182,7 @@ public static class SelfTest
         for (var i = 0; i < 12; i++) differ.Push(grey);
         var seenBefore = differ.Seen;
 
-        source.Apply(running with { AreaThreshold = 0.2 }, source.Clip, source.Segment);
+        source.Apply(running with { AreaThreshold = 0.2 }, source.Clip, source.Segment, source.Triggers);
         differ.Push(grey);
 
         Check("a threshold change does not reset the differencer's warm-up or reference frame",
@@ -1196,7 +1197,8 @@ public static class SelfTest
     /// site is told about when it lands.
     /// </summary>
     private static void ClipTimingsLandOnTheNextClip(
-        LiveSettings live, PixelMotionOptions motion, ClipTimings before, ContinuousTimings segment)
+        LiveSettings live, PixelMotionOptions motion, ClipTimings before, ContinuousTimings segment,
+        TriggerFilter triggers)
     {
         // Both spellings, because a camera's effective value resolves camera override -> site
         // default -> built-in. One live and the other not would be right for part of a fleet and
@@ -1221,7 +1223,7 @@ public static class SelfTest
         // A change is adopted, and says which clip it will be true of. "In force now" would be a
         // lie on a camera in the middle of a ten-minute merge.
         var after = before with { PostRoll = TimeSpan.FromSeconds(30) };
-        var said = live.Apply(motion, after, segment);
+        var said = live.Apply(motion, after, segment, triggers);
 
         Check("a clip timing is adopted", live.Clip.PostRoll == TimeSpan.FromSeconds(30));
         Check("and the change says it lands on the next clip, not on one already open",
@@ -1232,7 +1234,7 @@ public static class SelfTest
             live.Clip.MergeWindow == before.MergeWindow && live.Clip.MaxClipLength == before.MaxClipLength);
 
         Check("applying the same timings twice reports no change the second time",
-            live.Apply(motion, after, segment).Count == 0);
+            live.Apply(motion, after, segment, triggers).Count == 0);
 
         // The substream tier's own, and the same rule: a segment rotates on the length it began
         // with, or its length is neither the old setting nor the new one.
@@ -1240,7 +1242,7 @@ public static class SelfTest
             LiveTunable.IsLive("segmentMinutes") && LiveTunable.IsLive("defaults.segmentMinutes"));
 
         var longer = segment with { SegmentLength = TimeSpan.FromMinutes(2) };
-        var saidSeg = live.Apply(motion, after, longer);
+        var saidSeg = live.Apply(motion, after, longer, triggers);
 
         Check("a segment length is adopted", live.Segment.SegmentLength == TimeSpan.FromMinutes(2));
         Check("and says it lands on the next segment, not on one already being written",
@@ -1250,6 +1252,64 @@ public static class SelfTest
         Check("keeping the substream is not live - it decides whether the tier exists at all",
             LiveTunable.EffectOf("continuous") == SettingEffect.NeedsRestart
             && LiveTunable.EffectOf("defaults.continuous") == SettingEffect.NeedsRestart);
+
+        TriggerFilterIsMatchedAgainstTheNextEvent(live, motion, after, longer);
+    }
+
+    /// <summary>
+    /// The one live pair that is not latched, because a notification is over the instant it is
+    /// judged - and the only one read off the event task rather than the frame loop.
+    /// </summary>
+    private static void TriggerFilterIsMatchedAgainstTheNextEvent(
+        LiveSettings live, PixelMotionOptions motion, ClipTimings clip, ContinuousTimings segment)
+    {
+        Check("objectClasses and triggerTopics are live - they are matched per event",
+            LiveTunable.IsLive("objectClasses") && LiveTunable.IsLive("triggerTopics"));
+
+        // No site-wide spelling, unlike every other live pair. A topic set is what a camera says
+        // about itself, so an inherited default would be a claim about a camera nobody has asked.
+        Check("and neither has a site-wide spelling to keep in step",
+            !LiveTunable.Keys.ContainsKey("defaults.objectClasses")
+            && !LiveTunable.Keys.ContainsKey("defaults.triggerTopics"));
+
+        // Neither says when it lands, because "at once" is the answer and a phrase would only be
+        // there to be read as a delay.
+        Check("neither is qualified with a wait, because there is not one",
+            LiveTunable.LandsWhen("objectClasses") is null && LiveTunable.LandsWhen("triggerTopics") is null);
+
+        var topics = new TriggerFilter(null, ["VideoSource/MotionAlarm"]);
+        var said = live.Apply(motion, clip, segment, topics);
+
+        Check("a topic override is adopted",
+            live.Triggers.TriggerTopics is ["VideoSource/MotionAlarm"]);
+        Check("and says it is matched against the next event",
+            said.Any(w => w.Contains("triggerTopics") && w.Contains("next event")),
+            string.Join("; ", said));
+
+        // The trap in comparing a record with an array member: the compiler's == is reference
+        // equality there, so two freshly parsed configs would differ on every single reload and
+        // every reload would report a change nobody made.
+        var reparsed = new TriggerFilter(null, ["VideoSource/MotionAlarm"]);
+
+        Check("the same topics parsed again are not reported as a change",
+            live.Apply(motion, clip, segment, reparsed).Count == 0);
+
+        var classes = reparsed with { ObjectClasses = ["Human"] };
+        var saidClasses = live.Apply(motion, clip, segment, classes);
+
+        Check("a class list is adopted alongside the topics it arrived with",
+            live.Triggers.ObjectClasses is ["Human"]
+            && live.Triggers.TriggerTopics is ["VideoSource/MotionAlarm"],
+            string.Join("; ", saidClasses));
+
+        // Clearing a topic override is not "nothing triggers" - it hands the decision back to the
+        // built-in classification, and the line has to read that way or somebody will believe the
+        // camera has been switched off.
+        var cleared = live.Apply(motion, clip, segment, new TriggerFilter(["Human"], null));
+
+        Check("clearing a topic override says the built-in classification decides again",
+            cleared.Any(w => w.Contains("triggerTopics") && w.Contains("built-in")),
+            string.Join("; ", cleared));
 
         // The one place the three are named together, so ClipOptions and the holder cannot come
         // to disagree about which number is which.

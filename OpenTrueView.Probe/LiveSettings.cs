@@ -34,11 +34,13 @@ namespace OpenTrueView.Probe;
 /// sees the old value or the new one and never a half-applied mixture - the same guarantee as
 /// applying between access units, without a queue or a scheduling hop to get wrong.</para>
 /// </summary>
-public sealed class LiveSettings(PixelMotionOptions motion, ClipTimings clip, ContinuousTimings segment)
+public sealed class LiveSettings(
+    PixelMotionOptions motion, ClipTimings clip, ContinuousTimings segment, TriggerFilter triggers)
 {
     private volatile PixelMotionOptions _motion = motion;
     private volatile ClipTimings _clip = clip;
     private volatile ContinuousTimings _segment = segment;
+    private volatile TriggerFilter _triggers = triggers;
 
     /// <summary>What the pixel differencer should decide with, as of now.</summary>
     public PixelMotionOptions Motion => _motion;
@@ -60,6 +62,13 @@ public sealed class LiveSettings(PixelMotionOptions motion, ClipTimings clip, Co
     /// length is neither the old setting nor the new one.
     /// </summary>
     public ContinuousTimings Segment => _segment;
+
+    /// <summary>
+    /// Which notifications count as motion, as of now - and <b>now</b> rather than next, unlike
+    /// the two above. They are matched per event and a notification is over the instant it is
+    /// judged, so there is no file whose rules could change underneath it.
+    /// </summary>
+    public TriggerFilter Triggers => _triggers;
 
     /// <summary>How many changes this camera has been told about. For the log and for the tests.</summary>
     public int Applied { get; private set; }
@@ -86,7 +95,11 @@ public sealed class LiveSettings(PixelMotionOptions motion, ClipTimings clip, Co
         "defaults.postroll", "defaults.mergewindow", "defaults.maxclipminutes",
 
         // The substream tier's own, and both spellings for the same reason.
-        "segmentminutes", "defaults.segmentminutes"
+        "segmentminutes", "defaults.segmentminutes",
+
+        // Per camera only - a topic set and a class list are what a camera says about itself,
+        // discovered rather than chosen, so they have no site-wide spelling to keep in step.
+        "objectclasses", "triggertopics"
     };
 
     /// <summary>
@@ -95,7 +108,8 @@ public sealed class LiveSettings(PixelMotionOptions motion, ClipTimings clip, Co
     /// worth reporting too - it is the difference between "applied" and "nothing here was for me".
     /// </summary>
     public IReadOnlyList<string> Apply(
-        PixelMotionOptions next, ClipTimings nextClip, ContinuousTimings nextSegment)
+        PixelMotionOptions next, ClipTimings nextClip, ContinuousTimings nextSegment,
+        TriggerFilter nextTriggers)
     {
         var current = _motion;
         var changed = new List<string>();
@@ -116,6 +130,20 @@ public sealed class LiveSettings(PixelMotionOptions motion, ClipTimings clip, Co
                         $"{nextSegment.SegmentLength.TotalMinutes:0.#}m - from the next segment; " +
                         "one already open rotates on the length it began with");
 
+        // Compared by contents rather than by the record's own equality, which for an array
+        // member is reference equality - two freshly parsed configs would differ every reload.
+        var triggersMoved =
+            !SameList(_triggers.ObjectClasses, nextTriggers.ObjectClasses) ||
+            !SameList(_triggers.TriggerTopics, nextTriggers.TriggerTopics);
+
+        if (!SameList(_triggers.ObjectClasses, nextTriggers.ObjectClasses))
+            changed.Add($"objectClasses {List(_triggers.ObjectClasses)} -> {List(nextTriggers.ObjectClasses)}" +
+                        " - matched against the next event");
+
+        if (!SameList(_triggers.TriggerTopics, nextTriggers.TriggerTopics))
+            changed.Add($"triggerTopics {List(_triggers.TriggerTopics)} -> {List(nextTriggers.TriggerTopics)}" +
+                        " - matched against the next event");
+
         if (changed.Count == 0) return [];
 
         // Only the two live fields. The analysis geometry, the frame rate, the warm-up and the
@@ -130,6 +158,7 @@ public sealed class LiveSettings(PixelMotionOptions motion, ClipTimings clip, Co
         // whole reason it is a record of its own. See the class remarks.
         if (clipMoved.Count > 0) _clip = nextClip;
         if (segmentMoved) _segment = nextSegment;
+        if (triggersMoved) _triggers = nextTriggers;
 
         Applied++;
         return changed;
@@ -169,6 +198,20 @@ public sealed class LiveSettings(PixelMotionOptions motion, ClipTimings clip, Co
         if (a is null || b is null || a.Count != b.Count) return false;
         return !a.Where((r, i) => !r.Equals(b[i])).Any();
     }
+
+    private static bool SameList(string[]? a, string[]? b)
+    {
+        if ((a is null || a.Length == 0) && (b is null || b.Length == 0)) return true;
+        return a is not null && b is not null && a.SequenceEqual(b, StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// A list for a log line, and <c>(the camera's own)</c> rather than <c>(none)</c> for null -
+    /// an absent topic override does not mean nothing triggers, it means the built-in
+    /// classification decides, which is what almost every camera here uses.
+    /// </summary>
+    private static string List(string[]? v) =>
+        v is { Length: > 0 } ? string.Join("/", v) : "(the built-in classification)";
 
     private static string Regions(IReadOnlyList<MotionRegion>? v) =>
         v is { Count: > 0 } ? $"{v.Count} region(s)" : "(none)";

@@ -82,7 +82,8 @@ public static class RunCommand
             var changes = plan.Settings.Apply(
                 config.PixelMotionFor(cam),
                 config.ClipOptionsFor(cam, "").Timings,
-                config.ContinuousOptionsFor(cam, "").Timings);
+                config.ContinuousOptionsFor(cam, "").Timings,
+                config.ClipOptionsFor(cam, "").Triggers);
 
             if (changes.Count == 0) continue;
 
@@ -137,7 +138,8 @@ public static class RunCommand
         /// change nobody made and nothing would report.</para>
         /// </summary>
         public LiveSettings Settings { get; } = Live_ ?? new LiveSettings(
-            new PixelMotionOptions(), new ClipOptions().Timings, new ContinuousOptions().Timings);
+            new PixelMotionOptions(), new ClipOptions().Timings, new ContinuousOptions().Timings,
+            new ClipOptions().Triggers);
     }
 
     /// <summary>
@@ -355,7 +357,8 @@ public static class RunCommand
                                onvifMotion, pixelMotion, new MotionBus(), audit, aiMode, subjects,
                                new LiveSettings(config.PixelMotionFor(cam),
                                                 config.ClipOptionsFor(cam, "").Timings,
-                                                config.ContinuousOptionsFor(cam, "").Timings)));
+                                                config.ContinuousOptionsFor(cam, "").Timings,
+                                                config.ClipOptionsFor(cam, "").Triggers)));
         }
 
         return plans;
