@@ -1236,10 +1236,11 @@ power cut with nobody logged in, which is what that item existed to achieve.
 2026-08-22 - so for one day the backlog and the next-step list held nothing at all that was
 code.** What is left of it is a model, which is the site's to fetch, and a measurement.
 
-**That lasted until 2026-08-23**, when the site asked for five more - a phone app, an update path,
-tabs on the settings page, a sortable wall, and Home Assistant. Four of the five are code and one
-is a decision about how much of it to write; they are at the top of the backlog, unprioritised.
-Item 3 is still a night's measurement and is still the most valuable *measurement* on the list.
+**That lasted until 2026-08-23**, when the site asked for six more - a phone app, an update path,
+tabs on the settings page, a sortable wall, Home Assistant, and themes. Five of the six are code
+and one is a decision about how much of it to write; they are at the top of the backlog,
+unprioritised. Item 3 is still a night's measurement and is still the most valuable *measurement*
+on the list.
 
 **What is actually next, in the order that makes sense. Item 0 is the code that is part-built and
 has an ordered remainder; items 1, 2 and 6 belong to the site; item 3 is a measurement. Items 4,
@@ -1612,12 +1613,17 @@ was still the right call.
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
 site gave them. That list is the product; the six items above are the next moves.
 
-**Five more arrived on 2026-08-23 and are at the top of that backlog, unprioritised**: a phone
-app (view, history, legal hold), an update path with three modes, breaking up the settings page,
-a sortable live wall, and Home Assistant - which was asked for as research and has been
-researched. **Read the paragraph above them before picking one**: the phone app, Home Assistant
-and any off-site access at all meet the same two missing pieces, which are authentication for a
-caller that is not a browser, and a decision about exposure beyond loopback.
+**Six more arrived on 2026-08-23 and are at the top of that backlog, unprioritised**: a phone app
+(view, history, legal hold), an update path with three modes, breaking up the settings page, a
+sortable live wall, Home Assistant - which was asked for as research and has been researched - and
+themes. **Read the paragraph above them before picking one**, because they overlap: the phone app,
+Home Assistant and any off-site access at all meet the same two missing pieces, which are
+authentication for a caller that is not a browser and a decision about exposure beyond loopback;
+and the settings page and the themes are the same seven `<style>` blocks.
+
+**The phone app is the one with a design already decided**, and it is not a narrower wall: a list
+of camera icons, one camera at a time, and the camera picked is what defines every clip and every
+picture after it. Never an index, never several streams at once.
 
 **How to run it, and where the evidence is.** For development, `dotnet run --project OpenTrueView.Web`
 then http://127.0.0.1:5087, and `dotnet run --project OpenTrueView.Probe -- run` for the recorder. Add
@@ -1722,15 +1728,16 @@ something already written down somewhere in this file.
 
 ### Asked for 2026-08-23, and not yet prioritised
 
-Five, in the order the site gave them. **No priority was assigned to them and none is invented
+Six, in the order the site gave them. **No priority was assigned to them and none is invented
 here** - the High/Medium/Low sections below carry the site's own ordering from 2026-08-20, and
 these have not been placed in it. What each item *does* carry is what this codebase already
-decides about it, which on two of them is most of the design.
+decides about it, which on three of them is most of the design.
 
-**They are not five independent items.** Three of them - the phone app, Home Assistant, and any
+**They are not six independent items.** Three of them - the phone app, Home Assistant, and any
 off-site access at all - meet the same two missing pieces: **a way for a caller that is not a
-browser to authenticate**, and **a decision about exposure beyond loopback**. Whoever takes the
-first of them builds those for the other two, and that is the thing to notice before starting.
+browser to authenticate**, and **a decision about exposure beyond loopback**. And two more meet
+each other: **breaking up the settings page and theming it are the same file, seven times over**,
+so whichever is done first should leave the CSS in a state the other can use.
 
 #### 1. A phone app: view, history, legal hold
 
@@ -1740,6 +1747,34 @@ operator's button. A native pair costs two more codebases, an Apple developer ac
 release process, on a product whose whole shape is zero dependencies and one implementation of
 everything. The case *for* native is push notification of motion, which nothing here has asked
 for yet and which is the only thing a PWA genuinely cannot do well on iOS.
+
+**The site said what the phone is, and it is not the wall.** Instructed 2026-08-23, and it
+decides the architecture rather than the styling: **a list of camera icons, and one camera at a
+time.** Tap a camera, then watch it live or look at its history. **No index, and never several
+streams playing at once** - the camera picked is what defines every clip and every picture on the
+screen after it.
+
+**So the wall does not reflow into this.** Its premise is fourteen things at once and the phone's
+premise is one thing at a time, which is a different page rather than a narrower one. That is
+worth saying plainly because "make the wall responsive" is the obvious reading of "phone app" and
+it is the wrong one.
+
+**And it is right for reasons this file has already measured, not only as a preference.** All
+fourteen tiles live cost 9.1% of one core *on the server* and add an RTSP session per camera to a
+fleet already carrying up to five - and that is the easy end. On the phone it is fourteen
+decoders, fourteen sockets and a cellular link, on a device that will drop to stills and look
+broken. One camera at a time keeps the cost of a viewer at exactly one session.
+
+**The icon list already exists and is deliberately not a live picture.** `ClipIndex.Poster` gives
+the newest clip's thumbnail per camera from two directory listings and no camera traffic at all -
+it was built for the archive's camera filter strip, for the reason that drawing that strip must
+not put fourteen requests on a fleet that is also recording. That argument is stronger on a phone,
+not weaker, and it means the list costs nothing before anybody has chosen anything.
+
+**After the pick, the filter is a query the API already answers.** `ClipIndex.Query` takes a
+camera, `/api/clips` already filters by one, `FootageCalendar` already knows which days that
+camera has footage for, and the review page already takes a camera. So this is an information
+architecture rather than a new back end - which is the reason it can be a PWA at all.
 
 Four things this project already knows that shape it:
 
@@ -1875,6 +1910,65 @@ Also worth knowing before anybody starts: **the four Reolinks publish no ONVIF e
 eight of fourteen cameras cannot be relied on to report their own motion**, so an integration that
 forwarded camera-side events would cover six cameras. Forwarding **OpenTrueView's own** triggers is
 the thing worth exposing, and it is the reason this is worth more than pointing HA at the cameras.
+
+#### 6. Themes: light, dark, high contrast - and the fun ones
+
+Asked for 2026-08-23, after the five above: light, dark, a contrast theme, **and room for
+something with character - techy, sci-fi**. The mechanism for it is already built and dormant on
+every page; the shape of the CSS is the reason this is not a small job anyway.
+
+**The switch is nearly free, because the hook is already on every page.** Each page carries
+`:root[data-theme="dark"]` beside a `@media (prefers-color-scheme: dark)` block, so the pages
+already follow the operating system's preference **and** already honour a forced theme - and
+**nothing anywhere writes that attribute.** There is no control, in any page or in `session.js`.
+A manual light/dark switch is therefore an attribute, a `localStorage` key and a control in the
+menu bar, next to the recorder light.
+
+**What is actually in the way is that the palette is written down twenty-one times.** Seven pages
+carry their own `<style>` block, and each block states the same dozen tokens three times over -
+once for light, once for the media query, once for the forced-dark attribute. There is **no `.css`
+file in `wwwroot` at all**; the site is twelve files and not one of them is a stylesheet. Adding
+themes multiplies twenty-one by the number of themes, on a project whose own hardest-won lesson is
+that **a value written down twice will eventually disagree with itself, invisibly, because each
+copy is right where it is read** - which is exactly how the built-in post-roll came to be 30 in one
+table and 10 in another.
+
+**Measured today rather than assumed: they have not drifted.** Every page's light palette is
+byte-identical except `--tile`, which the five pages with video tiles carry and `login` and
+`settings` do not - a real difference rather than a mistake. So this is the pleasant version of
+the problem: make it one thing *before* it has drifted, not after. A shared stylesheet costs one
+request that the existing `no-cache, must-revalidate` plus ETag answers as a 304 with no body, and
+the whole site is 296 KB on a LAN.
+
+Four things a theme feature has to get right here, and the first is the one with teeth:
+
+- **A theme may never touch the picture.** No tint, filter, scanline or CRT curve over video, no
+  themed overlay on a frame, and nothing that changes what a recorded pixel looks like. This is an
+  evidence viewer: it already refuses to interpolate a magnified frame past 3x because inventing
+  detail is the one thing it must not do, and a sci-fi theme that greens the footage is the same
+  fault wearing a nicer coat. **Chrome only** - and that constraint is what makes the fun themes
+  safe rather than what stops them.
+- **The recording states must stay four states.** REC, watching, not detecting and not recording
+  are read at a glance off colour, and the menu-bar light is deliberately green / grey / amber with
+  **no red anywhere in it**. A theme that flattens amber into orange-ish or drops `--live` for
+  something prettier takes the distinction with it - and "not detecting" cost this site six cameras
+  for six hours before it could be said at all. `--live` is defined in `session.js`, in all three
+  theme states, which makes it a twenty-second copy of the same problem.
+- **Contrast is a requirement, not a palette.** A high-contrast theme means measured ratios - 4.5:1
+  for body text, 3:1 for large text and interface edges - and it has to hold on the pages where
+  text sits over video and thumbnails, which is where the current palettes are least tested. It is
+  also the theme most likely to be somebody's only usable option, so it is the one to build second
+  rather than last.
+- **Where the choice lives is a decision.** Per browser in `localStorage` is right for a preference
+  about looking, matches how the wall already remembers what this machine cannot decode, and needs
+  no schema. Per account survives a new phone and would ride on `Users`. Per browser first; do not
+  do both.
+
+**And one thing to know before anybody adds a typeface to a theme.** The pages already pull Saira
+and IBM Plex from `fonts.googleapis.com`, so they have an external dependency today - fine on this
+host, which has egress, and not fine on an isolated network or a site that blocks it. A theme that
+adds more remote fonts multiplies that, and every theme should fall back to a system stack rather
+than to whatever the browser picks by default.
 
 ### High
 
