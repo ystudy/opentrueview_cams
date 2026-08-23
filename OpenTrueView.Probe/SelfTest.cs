@@ -107,6 +107,7 @@ public static class SelfTest
         ContinuousExpiresBeforeClips();
         TheSpacePassShedsTheSubstreamTierFirst();
         AFortnightOfOperationSettlesAtTheWrittenPolicy();
+        AMotionFirstFleetHasNoExpendableTierToShed();
         ALegalHoldOutlivesTheRetentionPolicy();
         ALegalHoldAlsoBeatsTheSpacePass();
         AHoldWorksOnTheSubstreamTierToo();
@@ -2852,6 +2853,14 @@ public static class SelfTest
                 ContinuousRetentionDays = 3,
                 MinFreeGb = 0
             },
+
+            // Said out loud, because this check is about the two clocks running separately and
+            // there is no second clock to watch unless something writes the second tier. It used
+            // to be implicit: the drill wrote a continuous folder for every camera whatever the
+            // config said, so this passed on a fleet that keeps no substream - which is every
+            // fleet by default since the recording model was settled.
+            Defaults = new RecordingOverrides { Continuous = true },
+
             Cameras =
             {
                 new CameraConfig { Id = "cam-22", Host = "192.168.20.22" },
@@ -2887,6 +2896,79 @@ public static class SelfTest
                 drill.SteadyFrom is null ? "never settled" : $"settled {drill.SteadyFrom.Date:yyyy-MM-dd}");
 
             Check("and with room to spare the space pass never fires", !drill.SpacePassFired);
+        }
+        finally
+        {
+            try { Directory.Delete(drill.Root, recursive: true); } catch { }
+        }
+    }
+
+
+    /// <summary>
+    /// The same drill against a fleet that does not keep its substream - which is every fleet by
+    /// default, and this site since 2026-08-21.
+    ///
+    /// <para>The space pass sheds continuous footage first because it is the expendable tier by
+    /// design. A fixture that writes that tier whatever the config says therefore hands the sweep
+    /// something cheap to sacrifice, and reports a squeeze that costs a safety net. With no
+    /// substream the oldest thing the sweep can reach for is a day folder of motion clips - the
+    /// evidence - which is a different answer to the only question this drill is ever asked.</para>
+    ///
+    /// <para>It is the storage rate's bug in a second place: <i>a fixture that always supplies the
+    /// tier being divided by, or sacrificed, cannot find out what happens when it is gone.</i></para>
+    /// </summary>
+    private static void AMotionFirstFleetHasNoExpendableTierToShed()
+    {
+        var config = new OpenTrueViewConfig
+        {
+            Storage = new StorageOptions
+            {
+                Root = "unused - the drill supplies its own",
+                RetentionDays = 30,
+                ContinuousRetentionDays = 14,
+                MinFreeGb = 1
+            },
+
+            // No Defaults.Continuous, so nothing keeps the substream - the built-in answer since
+            // the recording model was settled.
+            Cameras =
+            {
+                new CameraConfig { Id = "cam-25", Host = "h" },
+                new CameraConfig { Id = "cam-26", Host = "h" }
+            }
+        };
+
+        // Ten days of headroom against a thirty-day policy, so the space pass has to take footage
+        // that has not expired. That is the half of retention this whole drill exists to watch,
+        // and the half a motion-first site meets first.
+        var drill = RetentionDrill.Run(config, days: 20, diskGb: 101,
+            clipsGbPerCameraDay: 5, continuousGbPerCameraDay: 5);
+
+        try
+        {
+            Check("a fleet that keeps no substream is modelled as writing none",
+                !drill.HasSubstreamTier && drill.Days.All(d => d.ContinuousDays == 0),
+                $"{drill.SubstreamCameras} keeping, {drill.Days[^1].ContinuousDays} continuous day(s) held");
+
+            // Not an empty folder either. The sweep enumerates any continuous directory that
+            // exists and yields it as a tier folder, so an empty one is still sorted to the front
+            // of the space pass, deleted, and frees nothing - a model of a fleet shedding a tier
+            // it does not have.
+            Check("and writes no continuous folder at all, rather than an empty one",
+                !Directory.EnumerateDirectories(drill.Root, OpenTrueViewConfig.ContinuousFolder,
+                    SearchOption.AllDirectories).Any());
+
+            // The substream rate is charged per camera that keeps it, so a fleet with none is not
+            // billed for a tier it never writes - which is how 96 GB/day became 180.
+            Check("and is charged for the clip tier alone",
+                Math.Abs(drill.GbPerDay - 10) < 0.001, $"{drill.GbPerDay:0.##} GB/day");
+
+            Check("the space pass still fires", drill.SpacePassFired);
+
+            // The point of the whole check: with nothing expendable to take, it took evidence.
+            Check("and what it took was motion clips, because there was nothing else to take",
+                drill.Days[^1].ClipDays < config.Storage.RetentionDays,
+                $"{drill.Days[^1].ClipDays} clip day(s) against a {config.Storage.RetentionDays}-day policy");
         }
         finally
         {
@@ -3494,7 +3576,7 @@ public static class SelfTest
     /// <summary>
     /// The half that actually matters on this site. Age expiry is the easy case; the space pass
     /// deletes footage that has <i>not</i> expired, and per <c>retention --drill</c> it is the
-    /// policy in force here from day nine onwards. A hold that only survived the calendar would
+    /// policy in force here from day 15 onwards. A hold that only survived the calendar would
     /// protect nothing at all.
     /// </summary>
     private static void ALegalHoldAlsoBeatsTheSpacePass()

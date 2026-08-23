@@ -307,19 +307,81 @@ int Drill_(string[] args)
         ? gb
         : (Retention.FreeBytes(config.Storage.Root) ?? 1000L * 1024 * 1024 * 1024) / 1024.0 / 1024 / 1024;
 
-    var cameras = config.Cameras.Count > 0 ? config.Cameras.Count : 14;
-    var perDay = cameras * (RetentionDrill.ClipsGbPerCameraDay + RetentionDrill.ContinuousGbPerCameraDay);
+    // How many cameras there are and how many keep the substream, from the drill itself so there
+    // is one answer rather than two. The second is the fact the whole thing turns on: the space
+    // pass sheds that tier first, so a fleet with none has nothing expendable to lose and reaches
+    // straight for evidence. It is a per-camera override - on this fleet ten cameras carried one
+    // for months - so it is resolved per camera and never off the site default.
+    var (cameras, keeping) = RetentionDrill.FleetShape(config);
+
+    // What this site actually writes, rather than what the soak measured. The soak was recording a
+    // fleet that kept its substream and this one stopped on 2026-08-21, so quoting it here would
+    // answer the storage question with the old model's numbers - which is the mistake that made
+    // the headline rate six times too large for two days. Fall back to it only for a site with
+    // nothing on disk yet, and say which was used either way.
+    var use = StorageUsage.Measure(config);
+    var measured = use.Reliable && use.ClipGbPerDay > 0;
+
+    var clipPerCamera = measured
+        ? use.ClipGbPerDay / Math.Max(1, cameras)
+        : RetentionDrill.ClipsGbPerCameraDay;
+
+    // The substream rate is per camera that keeps it, and it is zero when none does - whatever is
+    // on disk. Measured continuous on a fleet that keeps none is footage from before the model
+    // changed, still inside the measurement window and expiring on its own clock; carrying it
+    // forward would model a tier that will never be written again.
+    var contPerCamera = keeping == 0
+        ? 0
+        : measured && use.ContinuousGbPerDay > 0
+            ? use.ContinuousGbPerDay / keeping
+            : RetentionDrill.ContinuousGbPerCameraDay;
+
+    var perDay = cameras * clipPerCamera + keeping * contPerCamera;
+
+    var rateSource = measured
+        ? $"measured over {use.RecordedHours:0.#}h of recording"
+        : "as measured by the soak - nothing on disk here to measure";
+
+    var tier = keeping == 0
+        ? "no camera keeps its substream, so there is no expendable tier"
+        : $"{keeping} of them keep the substream";
 
     Console.WriteLine($"""
         Retention drill - the real policy against a tree of backdated day folders
 
-          Fleet          {cameras} cameras writing {perDay:0.0} GB/day, as measured by the soak
+          Fleet          {cameras} cameras writing {perDay:0.0} GB/day, {rateSource}
+          Tiers          {tier}
           Modelled disk  {diskGb:0} GB, floor {config.Storage.MinFreeGb} GB
           Policy         clips {config.Storage.RetentionDays} days, continuous {config.Storage.ContinuousRetentionDays} days
           Simulating     {days} days, one sweep per day
 
         Footage is written at one byte per megabyte, so both sides of every comparison the sweep
         makes are scaled alike and this costs a few MB and a second rather than several terabytes.
+        """);
+
+    // Which clock the rate was got with, because the two are not equally good and the weaker one
+    // reads high on a site that is quiet at night. The storage panel says this for the same
+    // reason: a rate quoted with no note of how its denominator was got is how one came to be six
+    // times too big without anybody noticing.
+    if (measured && use.MeasuredFrom == RecordedFrom.ClipSpan)
+        Console.WriteLine("""
+
+        The rate is per 24h of recording, and recording time is measured from the clips
+        themselves because the substream is not kept. Hours no camera saw anything count as
+        not recording, so on a site that is quiet overnight this drill fills up too fast
+        rather than too slowly.
+        """);
+
+    if (keeping == 0 && use.ContinuousGbPerDay > 0)
+        Console.WriteLine($"""
+
+        There is {use.ContinuousGbPerDay:0.0} GB/day of substream footage in the measured window and it is history
+        rather than a rate: no camera keeps the substream now, so those segments are from
+        before that changed and expire on the {config.Storage.ContinuousRetentionDays}-day substream clock. It is not modelled
+        here, because it is not going to be written again.
+        """);
+
+    Console.WriteLine("""
 
           date        held        clips  cont  oldest  removed      free
           ----------  ----------  -----  ----  ------  -------  --------
@@ -330,7 +392,7 @@ int Drill_(string[] args)
 
     try
     {
-        result = RetentionDrill.Run(config, days, diskGb, onDay: day =>
+        result = RetentionDrill.Run(config, days, diskGb, clipPerCamera, contPerCamera, onDay: day =>
         {
             Console.WriteLine($"  {day.Date:yyyy-MM-dd}  {Gb(day.BytesHeld),7:0.0} GB  " +
                               $"{day.ClipDays,5}  {day.ContinuousDays,4}  {day.OldestAgeDays,5}d  " +
@@ -356,7 +418,10 @@ int Drill_(string[] args)
         Console.WriteLine();
         Console.WriteLine($"  Oldest footage held   {last.OldestAgeDays} days, against a {config.Storage.RetentionDays}-day clip policy");
         Console.WriteLine($"  Clip days held        {last.ClipDays}");
-        Console.WriteLine($"  Continuous days held  {last.ContinuousDays}, against {config.Storage.ContinuousRetentionDays}");
+
+        Console.WriteLine(result.HasSubstreamTier
+            ? $"  Continuous days held  {last.ContinuousDays}, against {config.Storage.ContinuousRetentionDays}"
+            : "  Continuous days held  none written - this fleet does not keep the substream");
 
         if (settled is not null && settled.Date != last.Date)
             Console.WriteLine($"  Stopped growing on    {settled.Date:yyyy-MM-dd}, and held there for the rest of the run");
@@ -368,28 +433,52 @@ int Drill_(string[] args)
             var day = (squeeze.Date - result.Days[0].Date).Days + 1;
 
             Console.WriteLine($"""
-                  The volume ran out on day {day} of {days} and the space pass took over: continuous
-                  footage first, oldest first, never today. That is retention failing safe rather
-                  than retention working - what it deletes from there on has not expired.
+                  The volume ran out on day {day} of {days} and the space pass took over, oldest
+                  first and never today. That is retention failing safe rather than retention
+                  working - what it deletes from there on has not expired.
+                """);
+
+            // What the space pass had to take. On a two-tier site that is the safety net, which is
+            // the expendable tier by design; on a motion-first one there is no such tier, so the
+            // first thing it reaches for is a day folder of motion clips. Same sweep, same
+            // ordering, and a materially different thing to tell somebody.
+            Console.WriteLine(result.HasSubstreamTier
+                ? $"""
 
                   So the policy in force is {last.ClipDays} days of clips and {last.ContinuousDays} of continuous, against the
                   {config.Storage.RetentionDays} and {config.Storage.ContinuousRetentionDays} written down. The substream tier goes first and goes almost
-                  entirely: it is the expendable one by design, but a safety net that survives a
-                  day is not much of a safety net. Shorten the written retention to something
+                  entirely: it is the expendable one by design, but a safety net that survives
+                  a day is not much of a safety net. Shorten the written retention to something
                   that fits, quieten whatever is triggering, or find the space.
+                """
+                : $"""
+
+                  So the policy in force is {last.ClipDays} days of clips, against the {config.Storage.RetentionDays} written down -
+                  and every day of that difference is deleted early. This fleet keeps no
+                  substream, so the space pass has no expendable tier to shed first: the
+                  oldest thing it can reach for is a day folder of motion clips, which is
+                  the evidence. Shorten the written retention to something that fits,
+                  quieten whatever is triggering, or find the space - because the disk
+                  filling is not a degraded safety net here, it is lost footage.
                 """);
 
-            // What would fit, from the same measured rate the drill is writing at. The whole
-            // difficulty of this decision has been that it was made against a ceiling nobody
-            // reaches and a floor everyone exceeds; a number is more use than either.
-            var clipRate = cameras * RetentionDrill.ClipsGbPerCameraDay;
-            var contRate = cameras * RetentionDrill.ContinuousGbPerCameraDay;
+            // What would fit, at the same rate the drill is writing at rather than at the soak's.
+            // The whole difficulty of this decision has been that it was made against a ceiling
+            // nobody reaches and a floor everyone exceeds; a number is more use than either.
+            var clipRate = cameras * clipPerCamera;
+            var contRate = keeping * contPerCamera;
             var budget = diskGb - config.Storage.MinFreeGb - contRate * config.Storage.ContinuousRetentionDays;
-            var fits = (int)Math.Floor(budget / clipRate);
+            var fits = (int)Math.Floor(budget / Math.Max(0.001, clipRate));
 
+            // Reserving room for the substream tier is right when there is one and is an invented
+            // deduction when there is not - on this volume it was holding back about 270 GB for
+            // footage nothing writes, so it understated what fits on top of overstating the rate.
             Console.WriteLine(fits >= 1
-                ? $"\n  {fits} days of clips alongside the {config.Storage.ContinuousRetentionDays} of continuous would fit this volume with " +
-                  $"nothing\n  deleted early. Re-run with --disk to price a bigger one."
+                ? result.HasSubstreamTier
+                    ? $"\n  {fits} days of clips alongside the {config.Storage.ContinuousRetentionDays} of continuous would fit this volume with " +
+                      $"nothing\n  deleted early. Re-run with --disk to price a bigger one."
+                    : $"\n  {fits} days of clips would fit this volume with nothing deleted early. Re-run with\n" +
+                      $"  --disk to price a bigger one."
                 : $"\n  {config.Storage.ContinuousRetentionDays} days of continuous alone wants {contRate * config.Storage.ContinuousRetentionDays:0} GB of a {diskGb:0} GB volume, so the " +
                   $"clip\n  policy has nowhere to go. The substream retention is what has to move first.");
         }

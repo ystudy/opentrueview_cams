@@ -46,8 +46,9 @@ public sealed record Hold
 ///
 /// <para><b>A hold has to beat the space pass, not just the calendar.</b> Age expiry is the easy
 /// half. On this site the space pass is the policy actually in force - <c>retention --drill</c>
-/// says the volume fills on day nine and everything after that is deleted early - so a hold that
-/// only survived the age sweep would protect nothing here at all.</para>
+/// says the volume fills on day 15 and everything after that is deleted early, and all of it is
+/// motion clips because this fleet keeps no substream to shed first - so a hold that only survived
+/// the age sweep would protect nothing here at all.</para>
 ///
 /// <para>The companions go with it: a held clip's sidecar and its thumbnail are protected too,
 /// because a clip whose index entry was swept away is an evidence file nobody can find.</para>

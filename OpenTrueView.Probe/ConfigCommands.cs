@@ -1949,9 +1949,19 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
             var contTb = contMbps * config.Storage.ContinuousRetentionDays * 86400 / 8 / 1e6;
             var clipTb = clipMbps * config.Storage.RetentionDays * 86400 / 8 / 1e6;
 
+            // Whether anything writes the substream at all, which changes what these two lines
+            // mean rather than only what they add up to. "Written whatever happens" is the point
+            // of a floor and is nonsense beside a zero, and crediting a tier that is not written
+            // with fitting is the same shape of wrong: a statement that is true and is read as
+            // being about this site.
+            var keepsSubstream = enabled.Any(config.ContinuousEnabledFor);
+
             Console.WriteLine($"  free space   {freeGb:0.0} GB on {drive.Name}  (floor {config.Storage.MinFreeGb} GB)");
             Console.WriteLine($"  continuous   {contMbps:0.0} Mbps -> ~{contTb:0.00} TB held at " +
-                              $"{config.Storage.ContinuousRetentionDays} days   (written whatever happens)");
+                              $"{config.Storage.ContinuousRetentionDays} days   " +
+                              (keepsSubstream
+                                  ? "(written whatever happens)"
+                                  : "(no camera keeps the substream, so nothing writes this)"));
             Console.WriteLine($"  clips        up to {clipMbps:0.0} Mbps -> ~{clipTb:0.00} TB at " +
                               $"{config.Storage.RetentionDays} days   (only if every camera triggered constantly)");
 
@@ -1961,9 +1971,13 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                                   "               turn it off on some cameras, or lower their substream bitrates " +
                                   "with 'config tune'.");
             else if ((contTb + clipTb) * 1024 > freeGb)
-                Console.WriteLine("  .            the continuous tier fits; the clip ceiling on top of it does not. " +
-                                  "Usually fine -\n               that ceiling assumes constant motion - but " +
-                                  "retention will be doing real work.");
+                Console.WriteLine(keepsSubstream
+                    ? "  .            the continuous tier fits; the clip ceiling on top of it does not. " +
+                      "Usually fine -\n               that ceiling assumes constant motion - but " +
+                      "retention will be doing real work."
+                    : "  .            the clip ceiling does not fit. Usually fine - that ceiling assumes " +
+                      "constant\n               motion - but retention will be doing real work, and with no " +
+                      "substream tier\n               to shed first, everything it deletes early is a clip.");
 
             // And what it has actually cost, which beats both of the figures above the moment
             // there is any of it. A floor nobody undershoots and a ceiling nobody reaches do not

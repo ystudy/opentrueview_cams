@@ -285,6 +285,129 @@ OpenTrueView prints **decimal** GB (`/1e9`) and Windows, PowerShell and File Exp
 239.3 of the second. The free-space floor `storage.minFreeGb` is decimal too, so a 20 GB floor is
 18.6 GiB as Explorer would show it.
 
+## And the same trap was in the retention drill, one layer along
+
+**Found 2026-08-23 while doing the obvious next thing** - the handover said to re-run
+`retention --drill` because its inputs were the broken rate. They were, and the rate was the
+smaller half of what was wrong with it.
+
+### The drill was modelling a fleet that stopped existing on 2026-08-21
+
+It wrote a `continuous` folder for **every camera, every day**, whatever the config said, at the
+soak's 19.3 GB/day. This site keeps no substream on any of the fourteen and has written no segment
+since 2026-08-21. So the drill was answering with a tier that is not there - and that tier is not
+incidental to the answer, it is the whole of it:
+
+**The space pass sheds continuous footage first, regardless of age, because it is the expendable
+one by design.** Give the sweep a substream tier and the squeeze costs a safety net. Take it away
+and the oldest thing the sweep can reach for is a day folder of motion clips, which is the
+evidence. Same tree, same sweep, opposite conclusion about what running out of disk costs.
+
+```
+  before   14 cameras writing 180.3 GB/day, as measured by the soak
+           volume ran out on day 9, settled at 9 days of clips and 1 of continuous
+           "7 days of clips alongside the 14 of continuous would fit"
+
+  after    14 cameras writing 96.6 GB/day, measured over 63.8h of recording
+           no camera keeps its substream, so there is no expendable tier
+           volume ran out on day 15, settled at 15 days of clips
+           "14 days of clips would fit this volume with nothing deleted early"
+```
+
+**Day 15 rather than day 9, and 14 days of clips would fit rather than 7** - the second number is
+twice as good and the reason is arithmetic nobody would have questioned: the old `fits` line
+deducted `contRate x 14` from the volume, holding back about **270 GB for footage nothing writes**.
+It understated what fits on top of overstating the rate.
+
+**The running recorder had been saying so the whole time**, which is the uncomfortable part. Its
+heartbeat carries `KeepingSubstream` per camera and reads **false on all fourteen**; `config list`
+prints `off` in the SUB column fourteen times; and `cam-26`'s tree has a `continuous` folder on
+2026-08-19 and 2026-08-20 and on no day since. Three independent statements of the fact, and the
+drill contradicted all three because it never asked - it wrote the tier from a constant.
+
+### It is the storage rate's own bug, and that is worth stating as a rule
+
+The section above records the fixture trap in those words: *a fixture that always supplies the
+thing being divided by cannot find a division by zero.* This is the same sentence with one word
+changed - **or sacrificed**. The drill always supplied the tier the space pass sacrifices first, so
+it could never find out what a squeeze costs a site that has none.
+
+Both were invisible for the same reason: they were written when this site kept its substream, they
+were correct then, and the recording model changed underneath them without either being re-read.
+**When a tier stops being written, grep for everything that divides by it, sheds it, or reserves
+room for it** - not just the thing that reports it. That is the same widening `storage.minFreeGb`
+needed when it turned out to have two readers and only one of them live.
+
+### What was changed
+
+- **`RetentionDrill` reads `ContinuousEnabledFor` per camera**, off the *real* config entries
+  before they are replaced by the bare stand-ins the sweep runs against - that is a per-camera
+  override, and reading it off the drill config would silently answer with the site default for
+  all fourteen. A camera that does not keep the substream gets **no continuous folder at all**.
+- **Not an empty one, and that distinction has teeth.** The sweep enumerates any `continuous`
+  directory that exists and yields it as a tier folder, so an empty one is still sorted to the
+  front of the space pass, deleted, and frees nothing - fourteen a day of a fleet shedding a tier
+  it does not have. The recorder does not create that directory when `ContinuousOptions.Keep` is
+  false, and now neither does the drill.
+- **The rate is measured, not quoted.** `retention --drill` asks `StorageUsage` what this tree
+  actually cost and falls back to the soak constants only for a site with nothing on disk yet -
+  saying which it used either way, and repeating the clip-span caveat, for the same reason the
+  storage panel does.
+- **The substream rate is zero when nobody keeps it, whatever is measured.** This is the subtle
+  one: `StorageUsage` currently reports **3.5 GB/day of continuous** on this site, and it is
+  history rather than a rate - soak-era segments still inside the 30-day measurement window,
+  expiring on their own 14-day clock around 2026-09-02. Carrying it forward would model a tier
+  that will never be written again, so the drill says so and models zero.
+- **The closing prose branches**, because "the substream tier goes first and goes almost entirely"
+  is advice about a tier this site does not write. On a motion-first fleet it now says the harder
+  thing: every day of the difference is deleted early, and all of it is a clip.
+
+### And `config check`'s predicted panel had the milder version
+
+Already correct in its arithmetic - it filters on `ContinuousEnabledFor`, so it reads `0.0 Mbps` -
+and wrong in two bits of prose beside the zero: *"(written whatever happens)"*, which is the whole
+point of a floor and is nonsense next to nothing, and *"the continuous tier fits"*, which credits a
+tier that is not written with fitting. Both are tier-aware now, and the second says what matters
+instead: with no substream tier to shed first, everything retention deletes early is a clip.
+
+**One residue deliberately left.** The `measured` line still projects that 3.5 GB/day through
+`HeldAtPolicyGb`, so the 30-day projection reads ~2.95 TB where ~2.90 is right - **49 GB in 2,950**,
+which changes no decision and self-corrects when the soak days expire. Fixing it means changing
+what a shared method means to the settings page as well, for 1.7%, and the panel already tells the
+reader the substream is not kept. Worth knowing it is there rather than rediscovering it.
+
+### The verification
+
+**669 checks**, up from 664, and the new one is written as a tripwire rather than a description:
+re-introducing the old fixture behaviour on purpose - always create the folder - **fails two of
+them**, which was checked by doing it rather than by assuming it. It pins that a fleet keeping no
+substream is modelled as writing none, that there is no empty folder either, that the fleet is
+charged for the clip tier alone, that the space pass still fires, and that **what it took was
+motion clips, because there was nothing else to take**.
+
+The existing fortnight check now says `Defaults = new RecordingOverrides { Continuous = true }`
+out loud. It is a check about the two clocks running separately, and there is no second clock to
+watch unless something writes the second tier - it had been passing on a fleet that keeps no
+substream, which is every fleet by default since the recording model was settled.
+
+**Both branches were driven, not just the one this site is on.** A scratch copy of the live config
+with `defaults.continuous true` reports *"14 of them keep the substream"*, holds `1` continuous day
+against 14, and prints the safety-net paragraph - so the two-tier account this file has carried
+since 2026-08-20 is still reachable and still correct where it applies. The live config was
+untouched throughout; the edit went to the copy, through `OPENTRUEVIEW_CONFIG`.
+
+**And there is one answer to "how many keep it", not two.** The command has to size its per-camera
+rates before it can call `Run`, so it was counting the keepers itself - which disagrees with the
+drill on a config with no cameras at all, where the drill substitutes a synthetic fourteen and the
+command would have counted none. `RetentionDrill.FleetShape` is the single answer both read.
+
+**Nothing on the live installation was touched.** The drill writes to a temp tree and deletes it;
+`opentrueview.json` is unchanged since 10:31, `users.json` and `events.jsonl` since 10:27, no
+footage was written into `V:`, and the site's own recorder (pid 3448, started 08:39) ran throughout
+at 14/14 armed and detecting. The one file that did move is `clocks.jsonl`, because `config check`
+reads every camera's clock and records it - which is ordinary use of that command and the way that
+history is meant to fill up.
+
 ## Changing a setting without restarting the recorder
 
 **Built over three sessions, 2026-08-22 to 2026-08-23, and now finished. Live: the motion
@@ -1093,16 +1216,20 @@ the first time. See the rename section at the top.
 
 ## Where things stand — read this first
 
-Last updated **2026-08-23, end of the fourth session that day**. Everything below this section is
+Last updated **2026-08-23, end of the fifth session that day**. Everything below this section is
 the accumulated detail; this is the state of play.
 
-**Two commits this session, and the second was not planned.** `aiMode` became live per camera,
-which finished item 0 and means **nothing on the next-step list is code any more**. Then the site
-asked a one-line question about a number in this file — *"469 GB/day? are you saying that True View
-is putting that much on the drive?"* — and the answer was that the number was six times too big and
-had been for two days. Both are written up at the top of the sections below.
+**Three commits this session, and none of the last two was planned.** `aiMode` became live per
+camera, which finished item 0 and means **nothing on the next-step list is code any more**. Then
+the site asked a one-line question about a number in this file — *"469 GB/day? are you saying that
+True View is putting that much on the drive?"* — and the answer was that the number was six times
+too big and had been for two days. **Then re-running the retention drill against the corrected rate
+found the same fault a second time, in a second place**, and it was the larger half of what was
+wrong there: the drill was modelling a substream tier this site stopped keeping on 2026-08-21, and
+that is the tier the space pass sacrifices first. All three are written up at the top of the
+sections below.
 
-**The thing a fresh session most needs to know: six commits are in `master` and none of them is
+**The thing a fresh session most needs to know: seven commits are in `master` and none of them is
 running.** The installed build is from 08:39 this morning. Deploying is
 [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console, dry run first, and
 it cost six seconds of not recording the last time it ran — but it stops the recorder, so it is the
@@ -1110,7 +1237,10 @@ site's call and was deliberately left.
 
 **The second thing: distrust any storage figure in this file dated 2026-08-21 or 2026-08-22.**
 Soak-era figures (2026-08-19/20) are sound. See "The storage rate was measured against a clock that
-had stopped" for which is which and why.
+had stopped" for which is which and why — **and note that "soak-era figures are sound" is a
+statement about what they measured, not about what they can be re-used for.** The drill was quoting
+them as this fleet's rate two days after the fleet changed, which is how the same mistake happened
+twice.
 
 ### If you read nothing else: this volume fills in about two weeks, and the three figures below were wrong
 
@@ -1151,6 +1281,19 @@ Measured three ways, which is why the range above is a range:
 ~2.9 TB against 1.58 TB free. It still does not fit - but by about a factor of two, and retiring
 Blue Iris (2.0 TB on `V:`) would make it fit comfortably. That is a materially different decision
 from the one this section described this morning.
+
+**And the drill was then run against that rate, which is how the day count gets pinned rather than
+divided out.** It fills on **day 15** and **14 days of clips fit** - fifteen rather than twenty
+because it uses the per-recording-day rate, which is the conservative of the two and the one that
+reads high on a site quiet overnight. Take 15 as the planning number and 20 as the optimistic one;
+they differ by their denominator and not by their arithmetic.
+
+**What the drill also found is worse than a day count, and is the reason to act on this rather than
+watch it.** It had been writing a substream tier for every camera every day whatever the config
+said - the tier the space pass sheds first - so it reported the squeeze costing a safety net. This
+fleet keeps no substream. **There is nothing expendable to lose: from day 15 the sweep deletes a
+day folder of motion clips, every day, and that is the evidence.** See "And the same trap was in
+the retention drill, one layer along".
 
 **The per-camera split is unchanged in shape and is still where the answer is**: `cam-25` 19.6%,
 `cam-26` 15.8%, `cam-23` 14.7%, `cam-21` 11.1%. The detectors are firing hard, and that half was
@@ -1223,6 +1366,14 @@ that is the site's call rather than a build's.
   as a worsening trend. **The site writes about 80 GB/day and has ~20 days of headroom, not 3.4.**
   Found by the site asking whether the number included Blue Iris. See "The storage rate was
   measured against a clock that had stopped".
+- **And then the same fault a second time, in the retention drill** - found by doing the obvious
+  next thing, which was re-running it at the corrected rate. The rate was the smaller half: the
+  drill wrote a **substream tier for every camera every day whatever the config said**, and that is
+  the tier the space pass sheds first, so it was modelling a squeeze that costs a safety net on a
+  fleet with no safety net to lose. Now **day 15 and 15 days of clips held, with 14 days fitting**,
+  against day 9 and 7. The old `fits` line was also reserving ~270 GB for a tier nothing writes.
+  **669 checks**, and re-introducing the old fixture behaviour on purpose fails two of them. See
+  "And the same trap was in the retention drill, one layer along".
 - **Both surfaces stopped saying "in force now" about changes that are not.** A retention clock is
   live and waits up to half an hour for the next sweep; a clip timing waits for the open clip to
   close. When a live key lands is in the same table as what it does, and both surfaces read it.
@@ -1633,7 +1784,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **664 of 664** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **669 of 669** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `opentrueview` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `OpenTrueView.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -1762,7 +1913,7 @@ correctly on screen.
 | Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls, trigger topics - and the **measured** GB/day beside the predicted one |
 | **Getting back to the defaults** | **`config reset` and a button on each panel - one table of built-in settings, and retention says what putting it back would delete** |
 | **Soaked** | **12 hours, whole fleet, 2026-08-19/20: clean shutdown, nothing leaked, 1,523 clips and 2,004 segments, 88.6 GB** |
-| **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass** |
+| **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass, at this fleet's own measured rate and with only the tiers it actually writes** |
 | **Who can sign in** | **viewer / operator / admin — cookie authentication, no new dependency, `users` on the CLI and an accounts panel on the settings page** |
 | **HTTPS** | **`--urls https://...` and the certificate makes itself — fingerprint verified against the live socket, and plain HTTP off loopback is now refused** |
 | **What was done, and by whom** | **`log` and `/log.html` — sign-ins, holds, exports, and every change to the site; a run of refused sign-ins is called out rather than left to be spotted** |
@@ -1773,7 +1924,7 @@ correctly on screen.
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
 | **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings, the substream segment length, a camera's trigger topics and object classes, and — per camera, where its substream is already open — the object detector's mode all change under a running recorder. From `config set` *and* from the settings page, which say which keys were picked up, which still want a restart, *when* a picked-up one lands, and *why* a key that is live elsewhere is not live on this camera — all of it off the one table. Everything else needs a restart and says so honestly; see item 0** |
-| Self-test | **664 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **669 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -1887,21 +2038,24 @@ and kept struck through so a fresh session does not re-raise them.**
 
 **If you read only three things:**
 
-1. **Six commits are in the repository and none of them is running.** The installed build is the
+1. **Seven commits are in the repository and none of them is running.** The installed build is the
    08:39 one from this morning. Everything the sessions after it built - the clip timings, the
-   segment length, the trigger filter, the free-space floor no longer being stale, `aiMode`, and
-   the storage-rate fix - is in `master` and is not recording anything. Deploying is
+   segment length, the trigger filter, the free-space floor no longer being stale, `aiMode`, the
+   storage-rate fix and the drill fix - is in `master` and is not recording anything. Deploying is
    [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console, dry run first,
    and it cost six seconds of not recording the last time it ran. **That is the site's call, not a
    build's**, which is why it was left.
-2. **This site writes about 80 GB/day and the volume fills in about 20 days** - item 1. The
-   469.2 GB/day this file carried until 2026-08-23 was wrong by six times, and so were the two
-   figures before it: the rate divided by a clock derived from the substream tier, which this site
+2. **This site writes about 96 GB/day per 24h of recording, and 14 days of clips fit the volume
+   against a 30-day policy** - item 1. The 469.2 GB/day this file carried until 2026-08-23 was
+   wrong by six times: the rate divided by a clock derived from the substream tier, which this site
    stopped keeping on 2026-08-21. Read "The storage rate was measured against a clock that had
    stopped" before acting on any storage number written here before that date.
-3. **Item 0 is finished, and nothing on the next-step list is code any more.** `aiMode` was the
-   last of it. The next *buildable* things are in the backlog, where the eight items the site
-   asked for on 2026-08-23 are still unprioritised.
+3. **When this volume fills there is nothing expendable to shed, and that is new information.**
+   The drill had been modelling a substream tier for every camera every day whatever the config
+   said - the tier the space pass sacrifices first - so it reported a squeeze costing a safety net.
+   This fleet keeps none, so the sweep deletes a day folder of motion clips instead. Item 0 is
+   finished and nothing on the next-step list is code; the next *buildable* things are the site's
+   eight backlog items, still unprioritised.
 
 Those meet at retention: a clock can now be lowered without restarting the recorder, so the policy
 in item 1 can be tightened, watched for a day and put back with the property recorded throughout -
@@ -1910,10 +2064,13 @@ and that half *is* on this machine, as of 08:39.
 **Where a fresh session should start.** Nothing here is urgent enough to do before reading, which
 is itself new:
 
-1. **Ask the site whether to deploy.** Six commits, one elevated command, six seconds of not
+1. **Ask the site whether to deploy.** Seven commits, one elevated command, six seconds of not
    recording. Everything else on this list is more useful afterwards than before.
-2. **Re-run `retention --drill`** at the real rate. Its inputs were the broken figure, so every
-   number it produced moves out by roughly four, and item 1 is a decision waiting on it.
+2. ~~**Re-run `retention --drill`** at the real rate.~~ **Done 2026-08-23, and the rate was the
+   smaller half of what was wrong with it** - the drill was also writing a substream tier this
+   site stopped keeping on 2026-08-21, which is the tier the space pass sheds first. The honest
+   answer is **day 15 and 15 days of clips, with 14 days fitting**, against day 9 and 7. See "And
+   the same trap was in the retention drill, one layer along".
 3. **Then the backlog**, where the site's eight items from this morning are still unprioritised -
    and the paragraph above them explains how they overlap, which is worth reading before picking.
 
@@ -2013,15 +2170,26 @@ sixth trap (the pre-roll buffer) that the design missed.
    removes the last practical reason to put this decision off: it can be lowered, watched for a
    day and raised again without the property stopping being recorded for any of it.
 
-   **The `retention --drill` numbers below were run against 180-196 GB/day and are now known to be
-   the wrong input**, which is worth saying plainly rather than quietly deleting: that figure came
-   from the same broken denominator. The drill itself is sound - it runs the real policy against
-   backdated folders rather than arguing it from arithmetic - so **re-running it at ~80 GB/day is
-   the next thing to do on this item**, and it is a second. What it said at the old rate: the
-   volume fills on day nine, the space pass takes over, and the policy in force becomes 11 days of
-   clips and 1 of continuous; on the whole 3.6 TB it fills on day 21 and settles at 23 days. At a
-   quarter of the rate all of those numbers move out by roughly four. See "Retention, finally
-   exercised".
+   **The drill was re-run on 2026-08-23, and it had two things wrong with it rather than one.**
+   The rate was the known-broken 180 GB/day; the part nobody had noticed is that it wrote a
+   **substream tier for every camera every day whatever the config said**, and that is the tier the
+   space pass sheds first. So it was reporting a squeeze that costs a safety net, on a fleet that
+   has no safety net to lose. Both fixed - see "And the same trap was in the retention drill, one
+   layer along" - and the answer changed materially:
+
+   ```
+     was    fills on day 9,  settles at 9 days of clips + 1 of continuous,  7 days would fit
+     is     fills on day 15, settles at 15 days of clips,                  14 days would fit
+   ```
+
+   **14 days of clips fit this volume today with nothing deleted early**, against a 30-day policy
+   written down - so the gap is a factor of two rather than the factor of four this item assumed,
+   and half of that improvement is the old `fits` line having reserved ~270 GB for a tier nothing
+   writes. **Retiring Blue Iris (2.0 TB on `V:`) would close the rest of it comfortably.**
+
+   **What is worse than it looked, and is the reason this is still item 1:** when this volume
+   fills, there is nothing expendable to shed. The old answer lost a safety net first; the real
+   one deletes a day folder of motion clips - the evidence - on day 15 and every day after.
 2. **Four cameras want work. `.25` and `.20` now have detection zones; `.26` and `.23` do not.**
    Read the rest of this item as history - it is the reasoning that led to the zones, and the
    threshold figure in it is superseded twice over.
@@ -2308,6 +2476,7 @@ question is what found both:
 | making the segment length live and looking for who else reads the free-space floor | **`storage.minFreeGb` was live for the sweep and stale for the tier it pauses** - one setting, two readers, and the guard that exists for exactly this asks a question one step too narrow |
 | taking the fact a design had named, and asking what it actually decides | **`Watching` is nearly the right fact and not the right one** - a site that configures a detector mid-run has the substream open and still cannot start the tier, so both surfaces would have said "in force now" about nothing at all |
 | the site asking whether 469 GB/day included Blue Iris | **it was Open True View alone and it was six times too big** - the rate divides by a clock derived from the substream tier, and this site stopped keeping the substream two days earlier, so every figure since was the whole archive divided by the twelve hours of the August soak. Written into this file three times and read as a worsening trend |
+| re-running the retention drill at the corrected rate, as the handover said to | **the rate was the smaller half of what was wrong with it** - the drill wrote a substream tier for every camera every day whatever the config said, and that is the tier the space pass sheds first. It was modelling a squeeze that costs a safety net, on a fleet with no safety net to lose. Same trap as the storage rate, one layer along: *a fixture that always supplies the tier being divided by - or sacrificed - cannot find out what happens when it is gone* |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -2426,9 +2595,11 @@ argued from numbers in there.
   still being kept; the 469 GB/day this file carried for two days is not, and is written up under
   "The storage rate was measured against a clock that had stopped". This is a policy decision, not
   a bug. **First lever pulled 2026-08-20: post-roll 30s → 10s** (see below), and `retention
-  --drill` put the whole thing beyond argument at the old rate: it filled on day nine and settled
-  at 11 days of clips and 1 of continuous. **Re-run it at the real rate** — everything it said
-  moves out by roughly four. See "Retention, finally exercised".
+  --drill` puts the whole thing beyond argument: re-run at this fleet's own rate on 2026-08-23 it
+  fills on **day 15** and settles at **15 days of clips**, with 14 days fitting against the 30
+  written down. **And nothing expendable is shed on the way** - this fleet keeps no substream, so
+  every folder the space pass takes is motion clips. See "And the same trap was in the retention
+  drill, one layer along".
 - **Reolink cameras leak RTSP sessions continuously, and it corrupts anything that does not defend
   against it.** Not only on reconnect, as first written up: `cam-32` pushed **15.7 million foreign
   RTP packets** down one twelve-hour session during the soak, about 364 a second, start to finish.
@@ -2788,7 +2959,7 @@ is the legitimate exception to the standing rule that holding more than the writ
 discovery problem. Two things make it harder than a flag:
 
 - It has to be honoured by **both** halves of `Retention.Sweep`, and the space pass is the one
-  that matters. Per `retention --drill`, this site fills on day nine and the space pass is the
+  that matters. Per `retention --drill`, this site fills on day 15 and the space pass is the
   policy actually in force from then on - so a hold that only blocked age expiry would protect
   nothing here.
 - Retention deletes **whole directories**, which is the property the entire storage design rests
@@ -5691,7 +5862,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`OpenTrueView.Probe` — builds clean, **664 self-test checks pass**, and has now run twelve hours
+`OpenTrueView.Probe` — builds clean, **669 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -5779,7 +5950,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    664 checks + pre-roll accuracy table
+dotnet run -- selftest                    669 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -6208,6 +6379,14 @@ argv, which is world-readable in the process list.
   so forty-five days of operation costs a few MB and a second. It is the only evidence retention
   has ever had, and the sweep takes an injectable clock and free-space probe so that the space
   pass - the half that deletes footage which has not expired - can be watched at all.
+  **Shaped like the real fleet means the tiers too, which it was not until 2026-08-23**: it wrote
+  a `continuous` folder for every camera every day whatever the config said, and the space pass
+  sheds that tier first, so it modelled a squeeze that costs a safety net on a fleet that keeps no
+  substream. It reads `ContinuousEnabledFor` per camera now, off the **real** entries before they
+  are replaced by the bare stand-ins the sweep runs against - that is an override, and reading it
+  off the drill config would answer with the site default for all fourteen. A camera that does not
+  keep it gets **no folder at all rather than an empty one**, because the sweep enumerates any
+  that exists and would sort it to the front of the space pass and free nothing from it.
 - `StorageUsage.cs` — what the footage has actually cost, walked off the tree: bytes per tier per
   day, and a rate expressed per 24 hours of *recording* rather than per calendar day.
   **And per camera**, which is the half that can be acted on: a total says how much, and only the
@@ -7656,6 +7835,26 @@ So the drill closes with what *would* fit at the measured rate: **8 days of clip
 Blue Iris retires**, alongside the configured 14 of continuous, with nothing deleted early. That
 is the decision next-step 1 has been waiting on, now stated in days rather than in terabytes.
 
+### Every number in this section is superseded, and both halves of why are worth reading
+
+**Corrected 2026-08-23.** The run above is a fair account of a fleet that keeps its substream, and
+this site stopped on 2026-08-21 - so it is history rather than the current answer, in two separate
+ways that pull in opposite directions:
+
+- **The rate was the soak's**, 180 GB/day, and this site writes about 96 per 24h of recording. So
+  it filled the volume nearly twice as fast as it should have.
+- **The drill wrote a substream tier regardless of the config**, which handed the space pass
+  something expendable to shed and produced the "1 day of continuous" line above. This fleet has
+  none, so the sweep goes straight for the clips.
+
+Re-run against the real fleet the answer is **day 15 and 15 days of clips**, with **14 days
+fitting** where this section says 8 - the old `fits` line was also reserving ~270 GB for a tier
+nothing writes. See "And the same trap was in the retention drill, one layer along" at the top.
+
+**What still stands is everything about the sweep itself**: the fencepost below, the four
+judgements of the space pass, the dry run that understated itself, and the scaling argument. Those
+are properties of `Retention`, and only the fleet underneath them changed.
+
 **And the fencepost is deliberate.** A thirty-day policy holds **31 dated folders**, because a
 folder dated exactly thirty days ago contains footage between 30 and 31 days old; expiring it that
 morning would bin evidence a few hours early. Retention errs by under a day in the direction that
@@ -7691,7 +7890,7 @@ email. So `Retention` takes a slower per-file path for the few day folders that 
 keeps the directory-delete fast path for every other day of the year.
 
 **A hold has to beat the space pass, not just the calendar**, and on this site that is the whole
-point. Age expiry is the easy half. `retention --drill` says this volume fills on day nine and
+point. Age expiry is the easy half. `retention --drill` says this volume fills on day 15 and
 everything after that is deleted *early* by the space pass - so a hold that only survived the age
 sweep would protect precisely nothing here. Both halves are pinned by the self-test, now **129
 checks**, along with the three things that are easy to get wrong:

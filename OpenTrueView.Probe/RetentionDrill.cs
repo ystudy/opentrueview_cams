@@ -18,6 +18,16 @@ public sealed record DrillResult(
     double DiskGb,
     List<DrillDay> Days)
 {
+    /// <summary>
+    /// How many of those cameras keep their substream, which decides what the space pass has to
+    /// work with. Zero means a motion-first site: there is no expendable tier, so everything the
+    /// space pass deletes is evidence. See <see cref="RetentionDrill"/>.
+    /// </summary>
+    public int SubstreamCameras { get; init; }
+
+    /// <summary>Whether this fleet writes a substream tier at all.</summary>
+    public bool HasSubstreamTier => SubstreamCameras > 0;
+
     /// <summary>The first day the tree stopped growing, or null if it never settled.</summary>
     public DrillDay? SteadyFrom => Days.FirstOrDefault(d =>
         Days.Where(o => o.Date >= d.Date).All(o => o.ClipDays == d.ClipDays));
@@ -48,6 +58,21 @@ public sealed record DrillResult(
 /// ones the real fleet would produce. The free-space probe scales back up before answering, so
 /// the floor the sweep reads out of the config is the site's genuine <c>minFreeGb</c> in real
 /// gigabytes rather than a model of it.
+///
+/// <para><b>The tier a camera does not keep is not written at all, and that is the whole shape of
+/// the answer rather than a detail of the fixture.</b> The space pass sheds continuous footage
+/// first, regardless of age, because it is the expendable tier - so a drill that writes a
+/// <c>continuous</c> folder for every camera every day hands the sweep something cheap to
+/// sacrifice, and reports a policy settling at "N days of clips and 1 of continuous". On a site
+/// that keeps no substream there is nothing cheap there: the first thing the space pass reaches
+/// for is a day folder of motion clips, which is evidence. Same tree, same sweep, and the
+/// opposite conclusion about what running out of disk costs.</para>
+///
+/// <para>This is the second place that trap has been found. The storage rate had it first, and it
+/// was six times wrong for two days: <c>RecordedHours</c> derived recording time from the
+/// continuous tier, which this site stopped writing on 2026-08-21, so every day answered zero
+/// hours while its bytes stayed in the numerator. <i>A fixture that always supplies the tier
+/// being divided by - or sacrificed - cannot find out what happens when it is gone.</i></para>
 /// </summary>
 public static class RetentionDrill
 {
@@ -55,14 +80,43 @@ public static class RetentionDrill
     private const long Scale = 1024L * 1024;
 
     /// <summary>
-    /// What each camera writes per day, from the soak of 2026-08-19/20: 161 GB/day of motion
+    /// What each camera wrote per day during the soak of 2026-08-19/20: 161 GB/day of motion
     /// clips and 19.3 GB/day of continuous, across fourteen cameras. Measured, not predicted -
     /// the predicted continuous floor was 1.7x the real figure, and a drill run on an estimate
     /// would answer the storage question with the estimate's error rather than the fleet's.
+    ///
+    /// <para><b>These are the fallback, not the answer.</b> They measure a fleet that was keeping
+    /// its substream, and this site stopped on 2026-08-21 - so quoting them at a motion-first site
+    /// overstates the clip rate by about two thirds and invents a substream tier underneath it.
+    /// <c>retention --drill</c> measures the real tree with <see cref="StorageUsage"/> and only
+    /// falls back here when there is nothing on disk to measure, which is a fresh install. Either
+    /// way it says which it used, for the same reason the storage panel does.</para>
     /// </summary>
     public const double ClipsGbPerCameraDay = 161.0 / 14;
 
     public const double ContinuousGbPerCameraDay = 19.3 / 14;
+
+    /// <summary>
+    /// The fleet this drill would model: how many cameras, and how many of those keep the
+    /// substream.
+    ///
+    /// <para>Exposed because the command has to size its per-camera rates <i>before</i> it can
+    /// call <see cref="Run"/>, and counting the keepers itself would be a second answer to the
+    /// question - one that disagrees on a config with no cameras at all, where the drill
+    /// substitutes a synthetic fourteen and the command would have counted none. That is the
+    /// shape of drift this project has paid for more than once.</para>
+    /// </summary>
+    public static (int Cameras, int Keeping) FleetShape(OpenTrueViewConfig config)
+    {
+        var fleet = Fleet(config);
+        return (fleet.Count, fleet.Count(config.ContinuousEnabledFor));
+    }
+
+    /// <summary>The configured cameras, or a synthetic fourteen so the drill answers at all.</summary>
+    private static List<CameraConfig> Fleet(OpenTrueViewConfig config) =>
+        config.Cameras.Count > 0
+            ? config.Cameras.ToList()
+            : Enumerable.Range(1, 14).Select(i => new CameraConfig { Id = $"cam-{i:00}" }).ToList();
 
     public static DrillResult Run(
         OpenTrueViewConfig config,
@@ -76,9 +130,17 @@ public static class RetentionDrill
         root ??= Path.Combine(Path.GetTempPath(), $"opentrueview-drill-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
 
-        var cameras = config.Cameras.Count > 0
-            ? config.Cameras.Select(c => c.Id).ToList()
-            : Enumerable.Range(1, 14).Select(i => $"cam-{i:00}").ToList();
+        var fleet = Fleet(config);
+        var cameras = fleet.Select(c => c.Id).ToList();
+
+        // Read off the real entries, before they are replaced below: whether a camera keeps its
+        // substream is a per-camera override resolved against the site default, and the bare
+        // stand-ins the sweep runs against carry no tuning. Getting this from the drill config
+        // would silently answer with the site default for all fourteen.
+        var keeps = fleet
+            .Where(config.ContinuousEnabledFor)
+            .Select(c => c.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var drillConfig = config with
         {
@@ -97,7 +159,8 @@ public static class RetentionDrill
             var date = today.AddDays(-i);
 
             foreach (var camera in cameras)
-                WriteDay(root, camera, date, clipsGbPerCameraDay, continuousGbPerCameraDay);
+                WriteDay(root, camera, date, clipsGbPerCameraDay,
+                    keeps.Contains(camera) ? continuousGbPerCameraDay : 0);
 
             var env = new SweepEnvironment(
                 () => date,
@@ -122,23 +185,37 @@ public static class RetentionDrill
             onDay?.Invoke(day);
         }
 
-        var perDay = cameras.Count * (clipsGbPerCameraDay + continuousGbPerCameraDay);
-        return new DrillResult(root, cameras.Count, perDay, diskGb, log);
+        // The mix, not a flat multiple: on this site fourteen cameras write clips and none writes
+        // a substream, so a total that charged all fourteen for both tiers would be the soak's
+        // fleet again under a measured-looking heading.
+        var perDay = cameras.Count * clipsGbPerCameraDay + keeps.Count * continuousGbPerCameraDay;
+
+        return new DrillResult(root, cameras.Count, perDay, diskGb, log)
+        {
+            SubstreamCameras = keeps.Count
+        };
     }
 
     // ---------------------------------------------------------------- building the tree
 
     /// <summary>
     /// A day folder shaped the way the recorder writes one: several clips with a sidecar and a
-    /// thumbnail beside each, and a continuous subfolder of segments. The shape matters as much
-    /// as the sizes - the sweep measures clip bytes non-recursively so the substream tier is not
-    /// counted twice, and a drill run on empty folders could never catch that being wrong.
+    /// thumbnail beside each, and - only where that camera keeps its substream - a continuous
+    /// subfolder of segments. The shape matters as much as the sizes: the sweep measures clip
+    /// bytes non-recursively so the substream tier is not counted twice, and a drill run on empty
+    /// folders could never catch that being wrong.
+    ///
+    /// <para><b>No substream means no folder, not an empty one.</b> An empty <c>continuous</c>
+    /// directory is still enumerated by the sweep and still yielded as a tier folder, so the space
+    /// pass would sort it to the front - it sorts substream first - delete it, free nothing, and
+    /// go round again. Fourteen of those a day is a model of a fleet shedding an expendable tier
+    /// that in fact has none, and the notes it produces would say so. The recorder does not create
+    /// that directory when <c>ContinuousOptions.Keep</c> is false, and neither does this.</para>
     /// </summary>
     private static void WriteDay(string root, string camera, DateTime date, double clipsGb, double continuousGb)
     {
         var dayDir = Path.Combine(root, camera, date.ToString("yyyy-MM-dd"));
-        var contDir = Path.Combine(dayDir, OpenTrueViewConfig.ContinuousFolder);
-        Directory.CreateDirectory(contDir);
+        Directory.CreateDirectory(dayDir);
 
         const int clipCount = 4;
         var clipBytes = Bytes(clipsGb) / clipCount;
@@ -157,6 +234,11 @@ public static class RetentionDrill
             Write(stem + ".mp4.json", 1);
             Write(stem + ".mp4.jpg", 1);
         }
+
+        if (continuousGb <= 0) return;
+
+        var contDir = Path.Combine(dayDir, OpenTrueViewConfig.ContinuousFolder);
+        Directory.CreateDirectory(contDir);
 
         const int segmentCount = 3;
         var segmentBytes = Bytes(continuousGb) / segmentCount;
