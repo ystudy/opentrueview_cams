@@ -1233,10 +1233,13 @@ decision behind it. The recorder starts at boot as SYSTEM and the property is re
 power cut with nobody logged in, which is what that item existed to achieve.
 
 **Item 5, the ONNX tier, was the only large feature outstanding and it was built on
-2026-08-22 - so the backlog and the next-step list now hold nothing at all that is code.** What is
-left of it is a model, which is the site's to fetch, and a measurement. Item 3 is a night's
-measurement and is now the most valuable thing on the list by a distance; everything else belongs
-to the site or to somebody at the property.
+2026-08-22 - so for one day the backlog and the next-step list held nothing at all that was
+code.** What is left of it is a model, which is the site's to fetch, and a measurement.
+
+**That lasted until 2026-08-23**, when the site asked for five more - a phone app, an update path,
+tabs on the settings page, a sortable wall, and Home Assistant. Four of the five are code and one
+is a decision about how much of it to write; they are at the top of the backlog, unprioritised.
+Item 3 is still a night's measurement and is still the most valuable *measurement* on the list.
 
 **What is actually next, in the order that makes sense. Item 0 is the code that is part-built and
 has an ordered remainder; items 1, 2 and 6 belong to the site; item 3 is a measurement. Items 4,
@@ -1609,6 +1612,13 @@ was still the right call.
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
 site gave them. That list is the product; the six items above are the next moves.
 
+**Five more arrived on 2026-08-23 and are at the top of that backlog, unprioritised**: a phone
+app (view, history, legal hold), an update path with three modes, breaking up the settings page,
+a sortable live wall, and Home Assistant - which was asked for as research and has been
+researched. **Read the paragraph above them before picking one**: the phone app, Home Assistant
+and any off-site access at all meet the same two missing pieces, which are authentication for a
+caller that is not a browser, and a decision about exposure beyond loopback.
+
 **How to run it, and where the evidence is.** For development, `dotnet run --project OpenTrueView.Web`
 then http://127.0.0.1:5087, and `dotnet run --project OpenTrueView.Probe -- run` for the recorder. Add
 `--urls https://127.0.0.1:5443` to serve it over TLS — the certificate makes itself, and `cert`
@@ -1709,6 +1719,162 @@ Requested 2026-08-20, priorities as given. This is the product wish-list; the nu
 is what is next *now*. Each item carries a note on the seam it plugs into or the constraint that
 already shapes it, because on this project most of the work in any feature turns out to be
 something already written down somewhere in this file.
+
+### Asked for 2026-08-23, and not yet prioritised
+
+Five, in the order the site gave them. **No priority was assigned to them and none is invented
+here** - the High/Medium/Low sections below carry the site's own ordering from 2026-08-20, and
+these have not been placed in it. What each item *does* carry is what this codebase already
+decides about it, which on two of them is most of the design.
+
+**They are not five independent items.** Three of them - the phone app, Home Assistant, and any
+off-site access at all - meet the same two missing pieces: **a way for a caller that is not a
+browser to authenticate**, and **a decision about exposure beyond loopback**. Whoever takes the
+first of them builds those for the other two, and that is the thing to notice before starting.
+
+#### 1. A phone app: view, history, legal hold
+
+**Start by deciding whether it is an app at all**, because the honest first answer is a **PWA** -
+the pages exist, they are already role-aware through `session.js`, and legal hold is already an
+operator's button. A native pair costs two more codebases, an Apple developer account and a
+release process, on a product whose whole shape is zero dependencies and one implementation of
+everything. The case *for* native is push notification of motion, which nothing here has asked
+for yet and which is the only thing a PWA genuinely cannot do well on iOS.
+
+Four things this project already knows that shape it:
+
+- **The gate is not the app, it is remote access.** The wall is loopback-bound and refuses plain
+  HTTP anywhere else; next-step 6 is putting it on the property network, and a phone off the
+  property is a further step again - a VPN, or a port forward and a certificate somebody's phone
+  will trust. Self-signed is the problem here rather than an inconvenience: a phone gives a much
+  worse click-through story than a desktop browser, and this file's whole position on the
+  fingerprint is that it must be compared out of band. **Decide the exposure before writing an
+  app**, or the app is a client for something unreachable.
+- **Live video on an iPhone needs one specific line.** iPhone Safari had no Media Source at all
+  until **iOS 17.1**, which shipped `ManagedMediaSource` - API-compatible with MSE, which is what
+  `index.html` already drives. But it **only activates when `disableRemotePlayback` is set true on
+  the video element** (or an AirPlay `<source>` alternative is supplied); without that,
+  `sourceopen` never fires. That is a wall of fourteen tiles that silently never start, on the one
+  device the feature is being built for, with nothing in the console saying why - so it belongs in
+  the code before anybody tests on a phone and concludes HEVC is the problem. The stills layer
+  underneath means it degrades rather than breaks, which is exactly why it would go unnoticed.
+- **The archive and review pages are the "history" half and they already work off `ClipIndex`**;
+  what they are not is laid out for a phone. The review timeline is a wheel-and-drag instrument
+  and wants a touch story of its own, and `zoom.js` is written against pointer events rather than
+  touch gestures.
+- **A hold from a phone is `POST /api/clips/hold` and is already operator-only**, and it already
+  records who placed it. Nothing new is needed there beyond authentication.
+
+#### 2. An update path: automatic, ask the owner, or never
+
+**Three modes as asked, and the default has to be one of the last two.** An NVR that updates
+itself unattended at four in the morning is the failure this file keeps meeting in other forms -
+an install that looks identical to no install - except self-inflicted and fleet-wide.
+
+The constraints are already written down and they are unusually specific for something unbuilt:
+
+- **Updating means not recording**, because you cannot overwrite a running program. The recorder
+  must be stopped with a stop file and never killed - a clean stop closes open clips and writes
+  their sidecars, and a kill has cost this site eleven clips' trigger positions across two
+  incidents. The rename migration is the measured precedent: **about 90 seconds of not recording**,
+  end to end, and 2 seconds of that was the stop.
+- **It needs elevation**, because the install is `C:\Program Files\OpenTrueView` and is read-only to
+  the account both processes run as. So the updater is a scheduled task as SYSTEM, or a service -
+  and that is a program with write access to the install, running as SYSTEM, fetching code from
+  the internet. **Signature verification is not a nicety on that path, it is the whole of its
+  safety.** There is no code signing today and no release channel; both are part of this item
+  rather than assumed around it.
+- **The self-test is the gate, and it is already the right shape.**
+  `deploy/migrate-to-opentrueview.ps1` copies a **staged build that has already been self-tested**
+  rather than publishing inside the elevated step, and checks everything checkable *before*
+  stopping the recorder. An update that cannot pass `selftest` on the target machine should never
+  reach the install directory, and one that fails afterwards should be able to put the previous
+  publish back - which means keeping it.
+- **What it must check before it starts** is the same list the migration ran: FFmpeg resolvable by
+  the account that records, the config readable, the footage root writable, and the boot entries
+  still naming a path that exists. A scheduled task stores an **absolute path**, so an update that
+  moves anything must re-point it - that has bitten once already.
+- **Ask-the-owner needs somewhere to ask.** The natural surface is the settings page, beside the
+  recorder controls, and the natural record is the event log, which already carries every other
+  change to the site. An update applied is exactly the kind of fact that is hard to reconstruct
+  afterwards, which is the test that decides what belongs in that log.
+
+#### 3. Break up the settings page
+
+It is one slab: storage, retention, site defaults, fourteen camera cards, accounts, the object
+detector, autostart, and the log dialog. Tabs, or a sidebar - the shape is a judgement, and three
+things constrain it rather than the choice being free:
+
+- **`/settings.html#log` is a documented deep link** and `/log.html` redirects to it, so whatever
+  is built must still open the log from a hash. Any tab scheme wants the hash to select the tab.
+- **The camera cards are most of the page**, so "cameras" is the tab that has to be good; the rest
+  are one panel each. Fourteen cards is already a lot of scrolling before anybody has changed
+  anything, and this is the page where a save costs a running NVR something.
+- **Two traps live in this file specifically.** No backticks in a `data-info` attribute - one has
+  ended the template literal the cards are built in **twice**, in consecutive sessions, and the
+  symptom is *no cameras at all*. And a class that means "styled like the rest of the site"
+  silently means nothing on a page that never defined it - `.save`, `.ghost`, `.note` and `.alarm`
+  have each done that here. Count the cards after the change; do not read the diff and assume.
+
+#### 4. A sortable live wall
+
+**The order already exists and there must not be a second one.** `config order` moves entries in
+the one camera list, and the wall, the archive, the review picker, the health page and `config
+list` all render that list without sorting it - which is a rule with teeth, because `config list`
+broke it once by ordering by id and disagreed with five surfaces invisibly.
+
+So this is a design decision rather than a feature, and it has exactly two honest answers:
+
+- **Drag-to-reorder on the wall that writes the same list** - `POST /api/cameras/order` already
+  exists and already takes a partial list. A second surface, one fact, and every other page
+  follows the drag. This is the answer that fits everything else here.
+- **A per-viewer arrangement stored in that browser** - defensible *only* for the wall, because a
+  wall is a way of looking rather than an order of record, and only if it is plainly a personal
+  view and is never written back. The moment it is shared or persisted server-side it is the
+  second source of truth this project already paid to remove.
+
+What must not happen is a sort that lives in the wall's JavaScript and disagrees with the archive.
+Worth deciding at the same time: **grouping** was raised and deliberately not built when ordering
+was - fourteen tiles is a page, forty would want headers, and that is a layout question rather
+than an ordering one.
+
+#### 5. Home Assistant integration - research
+
+**Researched 2026-08-23, and the shape is clearer than expected.** What follows is what the
+research found; what is *not* decided is which of the three routes this project takes, which is
+the actual open question.
+
+**The dominant pattern for a self-hosted NVR is MQTT with Home Assistant's discovery topics** -
+Frigate is the reference implementation and the thing any site will compare this to. The NVR
+publishes a retained `homeassistant/binary_sensor/<id>/config` per entity, then publishes state,
+and HA creates the entities by itself with nothing typed by anybody. Motion becomes a
+`binary_sensor`, and automations key off it.
+
+**What OpenTrueView would publish is events and facts, not video.** Home Assistant already talks
+RTSP and ONVIF to cameras directly and does not need this product for a picture. What it cannot
+get anywhere else is what *this* system knows: motion with the trigger source, the object tier's
+subject label, a clip id with its thumbnail, recorder up or down, cameras armed but **not
+detecting**, GB/day, free space against the floor, and legal holds. The heartbeat and
+`RecordingState` already compute exactly that and expose it to nothing but the pages.
+
+Three routes, and the trade is one this project has made twice before:
+
+| | what it costs |
+|---|---|
+| **An MQTT client in the recorder** | there is none in the framework. `MQTTnet` is MIT, so the objection is the **zero-NuGet line** rather than the licence - and MQTT 3.1.1 publish is a small binary protocol, comparable to the SOAP, RTSP, SNTP and DPAPI work already hand-rolled here. Gains discovery, retained state, and the pattern every HA user expects |
+| **HA webhooks over HTTPS** | **no dependency at all** - one `HttpClient` POST per event to `/api/webhook/<id>`. Gains triggers, loses discovery and entity state, so sensors would have to be configured by hand |
+| **A custom component, shipped as a protocol rather than as code** | exactly the arrangement the object tier already has: OpenTrueView exposes an API and the site installs a Python component from HACS. The honest fit for a product that ships no runtime it does not need - and it needs the same missing piece the phone app does |
+
+**That missing piece is the thing to build first whichever route wins: authentication for a caller
+that is not a browser.** Everything today is a sliding eight-hour cookie behind a PBKDF2 sign-in
+form, which is right for people and wrong for a machine that has to reconnect at three in the
+morning. A long-lived token, scoped to a role, revocable, and recorded in the event log when it is
+issued - `Users` and the security stamp are the seam, and the roles already exist.
+
+Also worth knowing before anybody starts: **the four Reolinks publish no ONVIF events at all, and
+eight of fourteen cameras cannot be relied on to report their own motion**, so an integration that
+forwarded camera-side events would cover six cameras. Forwarding **OpenTrueView's own** triggers is
+the thing worth exposing, and it is the reason this is worth more than pointing HA at the cameras.
 
 ### High
 
