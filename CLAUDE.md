@@ -677,8 +677,10 @@ that is the site's call rather than a build's.
   The week of sidecars `observe` exists to produce has started.
 - **[`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) exists and has been run**, so deploying is
   one elevated command with a dry run in front of it rather than six typed while nothing records.
-- **Six new backlog items** arrived and are at the top of the backlog, unprioritised: a phone app,
-  an update path, tabs on the settings page, a sortable wall, Home Assistant, and themes.
+- **Eight new backlog items** arrived and are at the top of the backlog, unprioritised: a phone
+  app, an update path, tabs on the settings page, a sortable wall, Home Assistant, themes, an
+  installer and an uninstaller. **There is no installer and no uninstaller today** - what exists
+  is pieces, and a first install is somebody following prose.
 - **A real fault fixed**: the Record audio box on the camera card was never sent, so ticking it did
   nothing and every unrelated save of that card silently switched audio off.
 
@@ -1312,11 +1314,11 @@ power cut with nobody logged in, which is what that item existed to achieve.
 2026-08-22 - so for one day the backlog and the next-step list held nothing at all that was
 code.** What is left of it is a model, which is the site's to fetch, and a measurement.
 
-**That lasted until 2026-08-23**, when the site asked for six more - a phone app, an update path,
-tabs on the settings page, a sortable wall, Home Assistant, and themes. Five of the six are code
-and one is a decision about how much of it to write; they are at the top of the backlog,
-unprioritised. Item 3 is still a night's measurement and is still the most valuable *measurement*
-on the list.
+**That lasted until 2026-08-23**, when the site asked for eight more - a phone app, an update path,
+tabs on the settings page, a sortable wall, Home Assistant, themes, an installer and an
+uninstaller. Seven of the eight are code and one is a decision about how much of it to write; they
+are at the top of the backlog, unprioritised. Item 3 is still a night's measurement and is still
+the most valuable *measurement* on the list.
 
 **What is actually next, in the order that makes sense. Item 0 is the code that is part-built and
 has an ordered remainder; items 1, 2 and 6 belong to the site; item 3 is a measurement. Items 4,
@@ -1699,13 +1701,14 @@ was still the right call.
 **Everything else that has been asked for is in "The backlog" below**, with priorities as the
 site gave them. That list is the product; the six items above are the next moves.
 
-**Six more arrived on 2026-08-23 and are at the top of that backlog, unprioritised**: a phone app
+**Eight more arrived on 2026-08-23 and are at the top of that backlog, unprioritised**: a phone app
 (view, history, legal hold), an update path with three modes, breaking up the settings page, a
-sortable live wall, Home Assistant - which was asked for as research and has been researched - and
-themes. **Read the paragraph above them before picking one**, because they overlap: the phone app,
-Home Assistant and any off-site access at all meet the same two missing pieces, which are
-authentication for a caller that is not a browser and a decision about exposure beyond loopback;
-and the settings page and the themes are the same seven `<style>` blocks.
+sortable live wall, Home Assistant - which was asked for as research and has been researched -
+themes, an installer and an uninstaller. **Read the paragraph above them before picking one**,
+because they overlap three ways: the phone app and Home Assistant both want authentication for a
+caller that is not a browser and a decision about exposure beyond loopback; the settings page and
+the themes are the same seven `<style>` blocks; and the update path, the installer and the
+uninstaller are one family that `deploy/deploy-build.ps1` is already two thirds of.
 
 **The phone app is the one with a design already decided**, and it is not a narrower wall: a list
 of camera icons, one camera at a time, and the camera picked is what defines every clip and every
@@ -1838,16 +1841,22 @@ something already written down somewhere in this file.
 
 ### Asked for 2026-08-23, and not yet prioritised
 
-Six, in the order the site gave them. **No priority was assigned to them and none is invented
+Eight, in the order the site gave them. **No priority was assigned to them and none is invented
 here** - the High/Medium/Low sections below carry the site's own ordering from 2026-08-20, and
 these have not been placed in it. What each item *does* carry is what this codebase already
-decides about it, which on three of them is most of the design.
+decides about it, which on four of them is most of the design.
 
-**They are not six independent items.** Three of them - the phone app, Home Assistant, and any
-off-site access at all - meet the same two missing pieces: **a way for a caller that is not a
-browser to authenticate**, and **a decision about exposure beyond loopback**. And two more meet
-each other: **breaking up the settings page and theming it are the same file, seven times over**,
-so whichever is done first should leave the CSS in a state the other can use.
+**They are not eight independent items**, and the overlaps are worth reading before picking one:
+
+- the **phone app**, **Home Assistant**, and any off-site access at all meet the same two missing
+  pieces - **a way for a caller that is not a browser to authenticate**, and **a decision about
+  exposure beyond loopback**;
+- **breaking up the settings page** and **theming** it are the same file, seven times over, so
+  whichever is done first should leave the CSS in a state the other can use;
+- and the **update path**, the **installer** and the **uninstaller** are one family sharing the
+  same pre-flight, the same stop-and-start ordering, and the same rule that everything checkable
+  is checked before the recorder stops. `deploy/deploy-build.ps1` is already two thirds of all
+  three.
 
 #### 1. A phone app: view, history, legal hold
 
@@ -2079,6 +2088,74 @@ and IBM Plex from `fonts.googleapis.com`, so they have an external dependency to
 host, which has egress, and not fine on an isolated network or a site that blocks it. A theme that
 adds more remote fonts multiplies that, and every theme should fall back to a system stack rather
 than to whatever the browser picks by default.
+
+#### 7. An installer
+
+Asked 2026-08-23, after the plain question "is there an installer and an uninstaller?" - and the
+answer was **no** to both. What exists is pieces: `deploy-build.ps1` **replaces** an install and
+refuses outright if there is not one already, `autostart --install` does the two boot entries,
+`autostart --grant-system` does two ACLs, `config init` does the file. A first install today is
+somebody following prose.
+
+**Every step of that prose has cost this site something at least once**, which is the whole
+argument for the item - the list below is not a design, it is this file's own scar tissue in
+order:
+
+| step | what it cost when it was got wrong |
+|---|---|
+| publish **both** projects into one folder | a web app whose `wwwroot` did not come with it binds its port and answers 404 for every page |
+| **no config inside the install** | rule 2 of config resolution must fall through, because a scheduled task cannot set an environment variable. A stray `opentrueview.json` there silently aims the recorder at it |
+| the camera password **scope** | `dpapi-user` cannot be read by SYSTEM, so a boot entry gives fourteen skips, *"Nothing left to record"*, exit 1, no heartbeat and a grey light - **an install indistinguishable from no install** |
+| `autostart --install`, run **from the install directory** | an entry is built from the executable beside it and a task stores an **absolute** path; an earlier move left one naming a directory that no longer existed, and Task Scheduler called it healthy |
+| `autostart --grant-system` | SYSTEM is neither the owner nor an Administrator, so without it the web app finds no accounts and offers to create a first administrator on a site that already has one |
+| FFmpeg on the **machine** PATH | six cameras recorded nothing for six hours. And write the registry value directly preserving `REG_EXPAND_SZ` - **never `setx /M`**, which merges the user PATH in and flattens every `%SystemRoot%` |
+| a footage root off `C:` | `StorageTarget` validates by **writing a file**, because inspecting permissions proves nothing |
+
+**Three things it must not do**, and they are what stops an installer becoming a liability:
+
+- **It must not choose the password scope or the boot variant.** Those are the site's - one widens
+  ten credentials to anything running on the host, the other settles whether the property is
+  recorded after a power cut with nobody logged in. `autostart --install` already refuses rather
+  than guessing, and an installer must inherit that refusal rather than paper over it.
+- **It must not create the first administrator.** That account is the site's to choose, and the
+  first-run form is loopback-only by construction.
+- **It must verify at the end rather than report success**, the way `deploy-build.ps1` does:
+  heartbeat present, armed and detecting counts, the web app reading the account store. "The copy
+  succeeded" is not evidence that anything records.
+
+**Shape**: a PowerShell script beside the other two is the honest fit - both of those have now been
+executed here, an MSI is a new toolchain, and nothing about this product wants a wizard. Make it
+idempotent, the way `config add` refreshes a camera in place rather than duplicating it.
+
+#### 8. An uninstaller, and the one hard decision in it
+
+Nothing today removes the install, `C:\ProgramData\OpenTrueView`, or the two scheduled tasks.
+
+**The ordering is already established** by the migration script and is not the difficulty: remove
+the boot entries **first**, so nothing restarts onto paths that are about to vanish; stop the
+recorder with a **stop file** and never a kill; then remove.
+
+**The difficulty is the footage, and it is a genuine one.** This site holds 236 GB of real
+evidence of a real property, some of it under legal hold. So:
+
+- **Keeping it is the default, and deleting it is a separate explicit flag.** Removing software
+  must not remove evidence as a side effect - the same rule `config remove` already follows, where
+  removing a camera keeps its footage and the confirmation says so.
+- **A delete must refuse while anything is on legal hold**, naming every held clip. `Holds` already
+  knows which they are, and a hold is a promise made to somebody outside this system.
+- **The event log is the other thing not to bin quietly.** It is the record of who did what to this
+  site, and an uninstaller that erases the audit trail is a convenience for exactly the wrong
+  person. Keep it, or export it and say where it went.
+
+Two smaller judgements worth writing down now: the **FFmpeg PATH entry** should be left alone,
+because an uninstaller cannot know whether it put it there and other things may depend on it; and
+`C:\CamWatch-AI` is **not its business** - the object detector is outside the product by design,
+which is the whole point of shipping no model and no runtime.
+
+**Installer, updater and uninstaller are one family.** They share the same pre-flight, the same
+stop-and-start ordering, and the same rule that everything checkable is checked before the
+recorder stops. Item 2 is the updater; whoever builds any one of the three should look at
+`deploy-build.ps1` first, because it is already two thirds of all of them.
 
 ### High
 
