@@ -38,13 +38,74 @@ public static class RunCommand
     /// What the outside classifier has seen lately on this camera, or null when the tier is off
     /// here - which is the ordinary case and what a site with no detector always is.
     /// </param>
+    /// <summary>
+    /// Re-reads the config and hands each camera the settings it is allowed to adopt.
+    ///
+    /// <para><b>Only the live ones, and only through <see cref="LiveSettings.Apply"/>.</b> The
+    /// whole config is loaded here - there is no cheaper way to read one field out of a JSON file
+    /// - but nothing else is done with it. No profile is re-derived, no recorder is rebuilt, no
+    /// stream is reopened. That distinction is the reason this is safe and the reason the config
+    /// is still loaded exactly once for everything else.</para>
+    ///
+    /// <para>It says what changed, per camera, because a live change with no evidence it landed
+    /// is worse than a restart somebody can see. A reload that changed nothing says so too.</para>
+    /// </summary>
+    private static void ApplyLiveSettings(List<Plan> plans)
+    {
+        OpenTrueViewConfig config;
+        try
+        {
+            config = OpenTrueViewConfig.Load();
+        }
+        catch (Exception ex)
+        {
+            // A config that will not parse leaves every running value exactly as it is. Failing
+            // towards "keep recording with what we have" is the only safe direction here: a zone
+            // that quietly became empty is a camera that stopped ignoring a palm tree.
+            Console.WriteLine($"\nreload: the config could not be read ({ex.Message}) - nothing changed");
+            return;
+        }
+
+        var touched = 0;
+
+        foreach (var plan in plans)
+        {
+            // The camera may have been removed, renamed or added since. A plan whose camera is no
+            // longer in the file keeps what it has: adding and removing cameras needs a restart,
+            // and half-applying that here would be the worst of both.
+            if (config.Find(plan.Cam.Id) is not { } cam) continue;
+
+            var changes = plan.Settings.Apply(config.PixelMotionFor(cam));
+            if (changes.Count == 0) continue;
+
+            touched++;
+            foreach (var what in changes)
+                Console.WriteLine($"{plan.Cam.Id}  live   {what}");
+        }
+
+        Console.WriteLine(touched == 0
+            ? "reload: nothing that can be applied without a restart had changed"
+            : $"reload: applied to {touched} camera(s) without restarting anything");
+    }
+
     private sealed record Plan(
         CameraConfig Cam, string Pass, bool Clips, bool Substream, bool KeepSubstream,
         bool OnvifMotion, bool PixelMotion, MotionBus Bus, TriggerAudit? Audit,
-        string AiMode = OpenTrueViewConfig.AiMode.Off, SubjectWindow? Subjects = null)
+        string AiMode = OpenTrueViewConfig.AiMode.Off, SubjectWindow? Subjects = null,
+        LiveSettings? Live_ = null)
     {
         /// <summary>What is actually running for this camera, as against what it is armed to do.</summary>
         public Live Live { get; } = new();
+
+        /// <summary>
+        /// The settings this camera can be told about without a restart.
+        ///
+        /// <para>It lives on the plan rather than on a recorder because the recorders are
+        /// replaced on every reconnect and this must not be: a camera that dropped and came back
+        /// would otherwise silently revert to the settings it started the day with, which is a
+        /// change nobody made and nothing would report.</para>
+        /// </summary>
+        public LiveSettings Settings { get; } = Live_ ?? new LiveSettings(new PixelMotionOptions());
     }
 
     /// <summary>
@@ -249,7 +310,8 @@ public static class RunCommand
                     : $"  note {cam.Id}: the detector is watching, and changes nothing");
 
             plans.Add(new Plan(cam, pass, clips, substream, keepSubstream,
-                               onvifMotion, pixelMotion, new MotionBus(), audit, aiMode, subjects));
+                               onvifMotion, pixelMotion, new MotionBus(), audit, aiMode, subjects,
+                               new LiveSettings(config.PixelMotionFor(cam))));
         }
 
         return plans;
@@ -580,7 +642,12 @@ public static class RunCommand
 
             if (plan.PixelMotion)
             {
-                detector = new PixelMotionDetector(cam.View.Codec ?? "H264", config.PixelMotionFor(cam));
+                // The initial options size the decoder; the source is what the differencer reads
+                // each frame, so a threshold or a zone changed while this is running lands
+                // without the detector - or this camera - being restarted.
+                detector = new PixelMotionDetector(cam.View.Codec ?? "H264",
+                                                   plan.Settings.Motion,
+                                                   () => plan.Settings.Motion);
                 detector.Log += log;
 
                 detector.Motion += _ =>
@@ -741,6 +808,10 @@ public static class RunCommand
         // up, which would be indistinguishable from a recorder that refuses to start.
         RecorderControl.ClearStop();
 
+        // Same reasoning, milder consequence: a reload left behind would be applied against a
+        // config this recorder has only just read, which is a no-op that would still print.
+        RecorderControl.ClearReload();
+
         try
         {
             while (!ct.IsCancellationRequested)
@@ -752,6 +823,7 @@ public static class RunCommand
                 {
                     Pid = pid,
                     StartedAt = started,
+                    LiveTunables = true,
                     At = DateTimeOffset.Now,
                     Cameras = plans
                         .Select(p => new HeartbeatCamera(
@@ -767,6 +839,12 @@ public static class RunCommand
                      waited < RecorderHeartbeat.Interval && !ct.IsCancellationRequested;
                      waited += TimeSpan.FromSeconds(1))
                 {
+                    if (RecorderControl.ReloadRequested())
+                    {
+                        RecorderControl.ClearReload();
+                        ApplyLiveSettings(plans);
+                    }
+
                     if (RecorderControl.StopRequested())
                     {
                         Console.WriteLine("\nstop requested - closing open clips");

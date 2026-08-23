@@ -36,6 +36,19 @@ public sealed record Heartbeat
     public DateTimeOffset At { get; init; }
     public List<HeartbeatCamera> Cameras { get; init; } = [];
 
+    /// <summary>
+    /// Whether this recorder will adopt a live setting when asked, rather than needing a restart
+    /// for everything.
+    ///
+    /// <para><b>Absent means no</b>, and that is the point of it existing. A recorder built
+    /// before live settings ignores <c>recorder.reload</c> entirely, so telling somebody their
+    /// threshold had been picked up - on the strength of the build doing the telling rather than
+    /// the build doing the recording - would be a confident lie about a running NVR. The same
+    /// shape as <see cref="HeartbeatCamera.Detecting"/>: what an older recorder did not say is
+    /// not evidence of anything.</para>
+    /// </summary>
+    public bool LiveTunables { get; init; }
+
     public TimeSpan Age(DateTimeOffset now) => now - At;
 }
 

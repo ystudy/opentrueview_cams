@@ -1025,8 +1025,23 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
             if (RecorderHeartbeat.Read() is not { } beat) return;
             if (beat.Age(DateTimeOffset.UtcNow) >= TimeSpan.FromSeconds(60)) return;
 
-            Console.WriteLine($"\n  ! A recorder is running (pid {beat.Pid}) and is still using the settings it\n" +
-                              "    started with. Restart it for this to take effect.");
+            // Live, and the recorder that is actually running is one that can adopt it. Both
+            // halves matter: an older recorder ignores the request entirely, and saying it had
+            // been picked up on the strength of *this* build rather than that one would be a
+            // confident lie about a running NVR.
+            if (key is not null && LiveTunable.IsLive(key) && beat.LiveTunables)
+            {
+                RecorderControl.RequestReload();
+                Console.WriteLine($"\n  The running recorder (pid {beat.Pid}) has been asked to pick this up.\n" +
+                                  "  No restart needed; it says what it applied in its own log.");
+                return;
+            }
+
+            var why = key is not null && LiveTunable.IsLive(key)
+                ? "    started with, and it is an older build that cannot be told about this one."
+                : "    started with. Restart it for this to take effect.";
+
+            Console.WriteLine($"\n  ! A recorder is running (pid {beat.Pid}) and is still using the settings it\n{why}");
         }
         catch { /* a liveness hint must never be the thing that fails a save */ }
     }

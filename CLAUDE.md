@@ -173,12 +173,60 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
-## Next build: changing a setting without restarting the recorder
+## Changing a setting without restarting the recorder
 
-**Designed 2026-08-22, not built.** The site asked for it after being told that saving a detection
-zone does nothing until the recorder is restarted: *"having to restart when a config is changed is
-a hassle. is it possible to be a live adjustment?"* It is, for exactly the settings that make it a
-hassle, and this section is the design plus the five ways it can go quietly wrong.
+**Designed and half built, 2026-08-22. The threshold and the detection zone are live now; the
+rest of the live-in-kind settings are not yet, and say so.** The site asked for it after being
+told that saving a detection zone does nothing until the recorder is restarted: *"having to
+restart when a config is changed is a hassle. is it possible to be a live adjustment?"*
+
+### What is live now, measured on the real recorder
+
+```
+  cam-25  live   motionThreshold 0.25 % -> 2.00 %
+  cam-20  live   motionIgnore (none) -> 1 region(s)
+  reload: applied to 2 camera(s) without restarting anything
+```
+
+Verified against two live cameras, not a fixture. cam-25 produced **zero** motion events in 90
+seconds at 0.25% and again at 2.00%, and fired within seconds of the threshold being dropped to
+0.001% - **55 events and a clip**, opened with **11.5s of pre-roll**, so the pre-roll buffer was
+untouched by the change. The detector's `analysing 160x90 grey at 4 fps` start-up line appears
+**exactly twice in the whole run**, which is the proof that nothing was restarted: a rebuilt
+detector prints it again. Clean shutdown, 270 frames written and 270 decoded, sidecar written.
+
+**How the pieces fit.** `LiveTunable` is the one table of what each setting does; `LiveSettings`
+is the per-camera holder, on the `Plan` rather than on a recorder because recorders are replaced
+on every reconnect and a camera that dropped would otherwise revert to the settings it started the
+day with. `FrameDifferencer` *pulls* from it once per frame rather than being pushed to, which
+gets reconnects right for free. The trigger is `recorder.reload` beside the config - the shape
+`recorder.stop` already has - and `config set` drops it and says so.
+
+### The sixth trap, which the design missed
+
+**Pre-roll cannot be live, and it looked like the easiest of the clip timings.** `PreRollBuffer`
+is constructed once with a window taken from the pre-roll and evicts anything older. Raising the
+pre-roll under a running recorder would therefore ask for frames the buffer had already thrown
+away, and hand back a **shorter clip than the setting says** - quietly, in the reassuring
+direction, which is the one that must never happen to evidence. It needs the buffer resized, not
+a value swapped, so it is restart-only and the table says why.
+
+### What is deliberately NOT live yet, and how that is kept honest
+
+The clip timings, the segment length, the object classes, the trigger topics, the retention clocks
+and `aiMode` are all live *in kind* and are all still marked `NeedsRestart`, because nothing
+applies them yet. Saying otherwise would tell a site no restart was needed and leave a setting
+silently never in force - a worse failure than the restart it saves.
+
+**`LiveSettings.Applies` is what stops that being a promise.** It lists what is really applied,
+and the self-test asserts it is exactly the set the table calls `Live`. So moving a key into
+`Live` without wiring it fails, and wiring one without moving it fails too. Each candidate is
+marked `NOT-YET-LIVE` in the table with what it would take.
+
+### The rest of this section is the design as written before any of it was built
+
+It is kept because the five traps below are still the reasons the code looks as it does, and
+because items 2 to 5 of "what to build" are still outstanding.
 
 **Read the last subsection first if you are short of time.** The hard part is not applying a
 change; it is being certain which settings may be applied and which may not, and never letting

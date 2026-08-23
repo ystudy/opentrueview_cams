@@ -151,13 +151,23 @@ public sealed class PixelMotionDetector : IDisposable
     public int SuppressedFrames { get; private set; }
     public double LastScore { get; private set; }
 
-    public PixelMotionDetector(string codec, PixelMotionOptions? options = null)
+    /// <param name="live">
+    /// Where to read the decision settings from each frame, when they can change under a running
+    /// recorder. Null pins them to <paramref name="options"/>, which is what <c>motion --file</c>,
+    /// the zone map and the self-test want.
+    ///
+    /// <para>Only the threshold and the detection zone are read through it. The analysis size and
+    /// rate stay as they were, because those are FFmpeg arguments for a decoder that is already
+    /// running - changing them means restarting it, and quietly keeping the old ones is the safe
+    /// half of that.</para>
+    /// </param>
+    public PixelMotionDetector(string codec, PixelMotionOptions? options = null, Func<PixelMotionOptions>? live = null)
     {
         _codec = codec.Contains("265", StringComparison.OrdinalIgnoreCase)
               || codec.Equals("HEVC", StringComparison.OrdinalIgnoreCase) ? "hevc" : "h264";
 
         _options = options ?? new PixelMotionOptions();
-        _differ = new FrameDifferencer(_options);
+        _differ = live is null ? new FrameDifferencer(_options) : new FrameDifferencer(live);
 
         // Bounded and drop-oldest: a backed-up decoder must cost detection latency, never
         // back-pressure onto the RTSP read loop that is also feeding the recorder.

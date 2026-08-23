@@ -46,6 +46,42 @@ public static class RecorderControl
         try { File.Delete(StopPath()); } catch { }
     }
 
+    /// <summary>Beside the config too, and the same shape as the stop file.</summary>
+    public static string ReloadPath() =>
+        Path.Combine(Path.GetDirectoryName(OpenTrueViewConfig.ResolvePath())!, "recorder.reload");
+
+    public static bool ReloadRequested() { try { return File.Exists(ReloadPath()); } catch { return false; } }
+
+    /// <summary>
+    /// Asks a running recorder to re-read the config and adopt the settings it is allowed to
+    /// adopt - see <see cref="LiveTunable"/> for which those are.
+    ///
+    /// <para><b>A file rather than a watcher on the config, deliberately.</b> A
+    /// <c>FileSystemWatcher</c> says "something in this file changed", which invites re-reading
+    /// everything - and re-deriving a camera's record and view profile while a clip is open is
+    /// precisely the thing this project has avoided by loading the config once. An explicit
+    /// signal says something narrower and truer: somebody changed a setting and would like the
+    /// live ones applied.</para>
+    ///
+    /// <para>Best-effort, like the stop file: a recorder that never sees it is a recorder still
+    /// using the settings it started with, which is exactly where things stood before.</para>
+    /// </summary>
+    public static void RequestReload()
+    {
+        try
+        {
+            var path = ReloadPath();
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, DateTimeOffset.Now.ToString("O"));
+        }
+        catch { }
+    }
+
+    public static void ClearReload()
+    {
+        try { File.Delete(ReloadPath()); } catch { }
+    }
+
     /// <summary>
     /// The recorder executable, found beside whatever is asking. Published layouts put
     /// OpenTrueView.Probe and OpenTrueView.Web in the same directory, which is what deploy/systemd

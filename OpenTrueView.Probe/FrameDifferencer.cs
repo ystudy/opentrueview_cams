@@ -56,20 +56,84 @@ public sealed record ChangeShape(int ChangedPixels, double SameSign, double Scal
 /// the plumbing, so the part that decides whether something moved can be tested with a handful
 /// of synthetic frames rather than a camera and a volunteer walking about.
 /// </summary>
-public sealed class FrameDifferencer(PixelMotionOptions options)
+public sealed class FrameDifferencer
 {
+    /// <summary>
+    /// The options and the mask rasterised from them, as one immutable pair.
+    ///
+    /// <para>They are swapped together and read together for exactly one reason: a threshold
+    /// belongs to the zone it was measured against. Reading a new threshold against an old mask,
+    /// or the reverse, for even a single frame would be a decision nothing in the config ever
+    /// described.</para>
+    /// </summary>
+    private sealed record Tuning(PixelMotionOptions Options, Mask Mask);
+
+    private readonly Func<PixelMotionOptions> _source;
+    private volatile Tuning _tuning;
+
     private byte[]? _previous;
     private int _warmup;
     private DiffResult? _held;
     private double _before;
 
     /// <summary>
-    /// The parts of the picture this camera is told to leave alone. Built once from the
-    /// options rather than per frame, and a no-op unless a zone is configured.
+    /// A fixed set of options, which is what the self-test, <c>motion --file</c> and the zone map
+    /// use - none of them wants a setting to move underneath it mid-analysis.
     /// </summary>
-    private readonly Mask _mask = Mask.Build(options.IgnoreRegions, options.Width, options.Height);
+    public FrameDifferencer(PixelMotionOptions options) : this(() => options) { }
 
-    public Mask Mask => _mask;
+    /// <summary>
+    /// Options read afresh each frame, which is how a running recorder picks up a new threshold
+    /// or detection zone without being restarted.
+    ///
+    /// <para><b>The differencer is never rebuilt to do that, and that is the whole point.</b> It
+    /// carries the reference frame, the warm-up count, a held one-signed candidate and the
+    /// previous score between frames; a new instance would restart the warm-up, discard the
+    /// reference frame and drop a half-made lighting decision - so tuning a threshold would
+    /// blind the camera for a moment, at the exact moment somebody is watching to see whether
+    /// the change worked.</para>
+    /// </summary>
+    public FrameDifferencer(Func<PixelMotionOptions> source)
+    {
+        _source = source;
+        var initial = source();
+        _tuning = new Tuning(initial, Mask.Build(initial.IgnoreRegions, initial.Width, initial.Height));
+    }
+
+    public Mask Mask => _tuning.Mask;
+
+    /// <summary>
+    /// Picks up a change, if there has been one, without disturbing anything carried between
+    /// frames.
+    ///
+    /// <para>The common case is a pointer comparison: nothing has changed, the source hands back
+    /// the same record instance, and this returns immediately. Rasterising a mask is the only
+    /// expensive part, and only the region list decides it - so a threshold change on a camera
+    /// with a zone does not rebuild the zone.</para>
+    /// </summary>
+    private Tuning Refresh()
+    {
+        var current = _tuning;
+        var next = _source();
+        if (ReferenceEquals(next, current.Options)) return current;
+
+        var mask = SameRegions(next.IgnoreRegions, current.Options.IgnoreRegions)
+                   && next.Width == current.Options.Width
+                   && next.Height == current.Options.Height
+            ? current.Mask
+            : Mask.Build(next.IgnoreRegions, next.Width, next.Height);
+
+        var tuning = new Tuning(next, mask);
+        _tuning = tuning;
+        return tuning;
+    }
+
+    private static bool SameRegions(IReadOnlyList<MotionRegion>? a, IReadOnlyList<MotionRegion>? b)
+    {
+        if ((a is null || a.Count == 0) && (b is null || b.Count == 0)) return true;
+        if (a is null || b is null || a.Count != b.Count) return false;
+        return !a.Where((r, i) => !r.Equals(b[i])).Any();
+    }
 
     public double LastScore { get; private set; }
 
@@ -79,6 +143,13 @@ public sealed class FrameDifferencer(PixelMotionOptions options)
     public DiffResult Push(ReadOnlySpan<byte> frame)
     {
         Seen++;
+
+        // Taken once, at the top, and used for the whole of this frame. Everything below reads
+        // `options` and `mask` from it, so a change arriving mid-frame lands on the next one
+        // whole rather than on this one in pieces.
+        var tuning = Refresh();
+        var options = tuning.Options;
+        var mask = tuning.Mask;
 
         if (_previous is null || _previous.Length != frame.Length)
         {
@@ -99,11 +170,11 @@ public sealed class FrameDifferencer(PixelMotionOptions options)
 
         var threshold = options.PixelThreshold;
         var changed = 0;
-        var masked = _mask.Any && _mask.Width * _mask.Height == frame.Length;
+        var masked = mask.Any && mask.Width * mask.Height == frame.Length;
 
         for (var i = 0; i < frame.Length; i++)
         {
-            if (masked && !_mask.Watch(i)) continue;
+            if (masked && !mask.Watch(i)) continue;
 
             var d = frame[i] - _previous[i];
             if (d < 0) d = -d;
@@ -117,7 +188,7 @@ public sealed class FrameDifferencer(PixelMotionOptions options)
         // being watched. With no zone configured the two are identical and nothing below
         // behaves any differently than it did before zones existed.
         var score = (double)changed / frame.Length;
-        var watched = masked ? _mask.WatchedPixels : frame.Length;
+        var watched = masked ? mask.WatchedPixels : frame.Length;
         var coverage = watched > 0 ? (double)changed / watched : 0;
 
         LastScore = score;
@@ -126,7 +197,7 @@ public sealed class FrameDifferencer(PixelMotionOptions options)
         // than a subject could be - see PartialLightingArea for why that floor is the whole
         // safety argument.
         var shape = score >= options.PartialLightingArea
-            ? Measure(frame, _previous, threshold, masked ? _mask : null)
+            ? Measure(frame, _previous, threshold, masked ? mask : null)
             : ChangeShape.None;
 
         frame.CopyTo(_previous);

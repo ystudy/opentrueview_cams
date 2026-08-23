@@ -56,29 +56,51 @@ public static class LiveTunable
     public static readonly IReadOnlyDictionary<string, SettingEffect> Keys =
         new Dictionary<string, SettingEffect>(StringComparer.OrdinalIgnoreCase)
         {
+            // NOT-YET-LIVE, and marked NeedsRestart deliberately.
+            //
+            // Several keys below are live in *kind* - they are numbers consulted per frame or per
+            // sweep, exactly like the two that are live - and are still marked NeedsRestart
+            // because nothing applies them yet. That is the honest answer while it is true:
+            // saying Live would tell a site no restart was needed and leave the setting silently
+            // never in force, which is a worse failure than the restart it saves.
+            //
+            // LiveSettings.Applies is the other half. It lists what is really applied, and the
+            // self-test asserts the two sets are identical - so moving a key into Live without
+            // wiring it fails, and wiring one without moving it fails too. Each key marked
+            // NOT-YET-LIVE below is a candidate, in rough order of value.
+
             // -- site-wide ------------------------------------------------------------------
 
-            // Read by the retention loop each sweep once it reads through the holder. Nothing
-            // per-frame depends on them, which makes these the cheapest members of the live set.
-            ["storage.retentiondays"] = SettingEffect.Live,
-            ["storage.continuousretentiondays"] = SettingEffect.Live,
-            ["storage.minfreegb"] = SettingEffect.Live,
+            // NOT-YET-LIVE. Read once per retention sweep, with no per-frame state behind them,
+            // which makes these the cheapest of the remaining candidates. The sweep loop closes
+            // over the config it was started with (RunCommand), so they need it reading through
+            // a holder instead.
+            ["storage.retentiondays"] = SettingEffect.NeedsRestart,
+            ["storage.continuousretentiondays"] = SettingEffect.NeedsRestart,
+            ["storage.minfreegb"] = SettingEffect.NeedsRestart,
 
             // Open file handles into a tree, and every recorder resolves its directory per clip
             // and per segment from it. Moving it under a running recorder is a different feature.
             ["storage.root"] = SettingEffect.NeedsRestart,
 
-            // Read when a clip opens, so they apply to the next one rather than to any clip that
-            // is already running - see ClipRecorder, where all clip state is mutated on the frame
-            // loop for the same reason.
-            ["defaults.preroll"] = SettingEffect.Live,
-            ["defaults.postroll"] = SettingEffect.Live,
-            ["defaults.mergewindow"] = SettingEffect.Live,
-            ["defaults.maxclipminutes"] = SettingEffect.Live,
+            // NOT-YET-LIVE, except the pre-roll, which is genuinely restart-only.
+            //
+            // PreRollBuffer is constructed once with a window taken from the pre-roll, and evicts
+            // anything older. Raising the pre-roll under a running recorder would therefore ask
+            // for frames the buffer had already thrown away and quietly hand back a shorter clip
+            // than the setting says - the reassuring direction, which is the one that must never
+            // happen to evidence. It needs the buffer resized, not a value swapped.
+            //
+            // The other three are read when a clip opens, so they would apply to the next clip
+            // rather than to one already running.
+            ["defaults.preroll"] = SettingEffect.NeedsRestart,
+            ["defaults.postroll"] = SettingEffect.NeedsRestart,
+            ["defaults.mergewindow"] = SettingEffect.NeedsRestart,
+            ["defaults.maxclipminutes"] = SettingEffect.NeedsRestart,
 
-            // Read per frame in the continuous recorder's rotation test, so a change lands at the
-            // next rotation.
-            ["defaults.segmentminutes"] = SettingEffect.Live,
+            // NOT-YET-LIVE. Read per frame in the continuous recorder's rotation test, so a
+            // change would land at the next rotation.
+            ["defaults.segmentminutes"] = SettingEffect.NeedsRestart,
 
             // Decides whether the substream tier is written at all, which is a pipeline rather
             // than a number.
@@ -86,24 +108,33 @@ public static class LiveTunable
 
             // -- per camera -----------------------------------------------------------------
 
-            ["preroll"] = SettingEffect.Live,
-            ["postroll"] = SettingEffect.Live,
-            ["mergewindow"] = SettingEffect.Live,
-            ["maxclipminutes"] = SettingEffect.Live,
-            ["segmentminutes"] = SettingEffect.Live,
+            // The per-camera twins of the site defaults above, and the same story: the pre-roll
+            // is restart-only because of the buffer it sizes, and the rest are NOT-YET-LIVE.
+            ["preroll"] = SettingEffect.NeedsRestart,
+            ["postroll"] = SettingEffect.NeedsRestart,
+            ["mergewindow"] = SettingEffect.NeedsRestart,
+            ["maxclipminutes"] = SettingEffect.NeedsRestart,
+            ["segmentminutes"] = SettingEffect.NeedsRestart,
 
-            // A number compared against every frame's score, and a mask rasterised from a list of
-            // rectangles. The mask is rebuilt in place; the differencer is never reconstructed,
-            // because it carries the reference frame and the warm-up count between frames.
+            // LIVE, and the two that matter most: they are what somebody changes, looks at, and
+            // changes again. A number compared against every frame's score, and a mask rasterised
+            // from a list of rectangles. The mask is rebuilt only when the regions actually
+            // differ, and the differencer is never reconstructed - it carries the reference frame,
+            // the warm-up count and a half-made lighting decision between frames, so replacing it
+            // would blind the camera at the exact moment somebody is watching to see whether the
+            // change worked.
             ["motionthreshold"] = SettingEffect.Live,
             ["motionignore"] = SettingEffect.Live,
 
-            // Starts or stops a subprocess, and the gate consults SubjectWindow per trigger.
-            ["aimode"] = SettingEffect.Live,
+            // NOT-YET-LIVE, and the hardest of the candidates: it starts or stops a subprocess
+            // rather than swapping a value, so it is a lifecycle change wearing a setting's
+            // clothes. Worth doing after the cheap ones.
+            ["aimode"] = SettingEffect.NeedsRestart,
 
-            // Matched per event, against events that are already arriving.
-            ["objectclasses"] = SettingEffect.Live,
-            ["triggertopics"] = SettingEffect.Live,
+            // NOT-YET-LIVE. Matched per event, against events already arriving, but reached
+            // through the clip options record.
+            ["objectclasses"] = SettingEffect.NeedsRestart,
+            ["triggertopics"] = SettingEffect.NeedsRestart,
 
             // Which detectors exist for this camera at all - an event pump, a pixel differencer,
             // or both - so it is a process tree rather than a decision.

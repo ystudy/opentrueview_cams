@@ -1097,8 +1097,12 @@ public static class SelfTest
             LiveTunable.IsLive("motionThreshold"));
         Check("a detection zone is live - it is one mask, rebuilt in place",
             LiveTunable.IsLive("motionIgnore"));
-        Check("aiMode is live - it starts or stops a subprocess",
-            LiveTunable.IsLive("aiMode"));
+        // Not yet, and the check says so rather than aspiring. aiMode starts or stops a
+        // subprocess rather than swapping a value - a lifecycle change wearing a setting's
+        // clothes - so it is the hardest of the remaining candidates and stays restart-only
+        // until something applies it. The pair of checks below is what forces that to stay true.
+        Check("aiMode is not yet live, and is honestly reported as needing a restart",
+            LiveTunable.EffectOf("aiMode") == SettingEffect.NeedsRestart);
 
         // Each of these would be a lie in the dangerous direction: a site told no restart was
         // needed, and a setting silently never in force.
@@ -1116,6 +1120,63 @@ public static class SelfTest
         // Unsure must round towards the restart, never away from it.
         Check("an unclassified key is assumed to need a restart",
             LiveTunable.EffectOf("something-nobody-has-classified") == SettingEffect.NeedsRestart);
+
+        // The join between what the table advertises and what the recorder can actually do.
+        // Advertised-but-not-applied is the dangerous direction - a site told no restart was
+        // needed, and a setting that silently never took effect - and applied-but-not-advertised
+        // means a change that lands while the tool tells somebody to restart for it.
+        var advertised = LiveTunable.Keys.Where(k => k.Value == SettingEffect.Live)
+                                         .Select(k => k.Key)
+                                         .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var advertisedNotApplied = advertised.Except(LiveSettings.Applies, StringComparer.OrdinalIgnoreCase).ToList();
+        var appliedNotAdvertised = LiveSettings.Applies.Except(advertised, StringComparer.OrdinalIgnoreCase).ToList();
+
+        Check("every setting advertised as live is one something actually applies",
+            advertisedNotApplied.Count == 0,
+            advertisedNotApplied.Count == 0 ? null : string.Join(", ", advertisedNotApplied));
+
+        Check("and nothing is applied live while the tool asks for a restart",
+            appliedNotAdvertised.Count == 0,
+            appliedNotAdvertised.Count == 0 ? null : string.Join(", ", appliedNotAdvertised));
+
+        // Applying is a merge, not a swap: the fields that are not live must survive it. This is
+        // what stops a site that edited storage.root and then nudged a threshold finding its
+        // recorder writing somewhere else mid-run.
+        var running = new PixelMotionOptions
+        {
+            AreaThreshold = 0.0025, Width = 160, Height = 90, Fps = 4,
+            IgnoreRegions = [new MotionRegion(0.5, 0.5, 0.25, 0.25)]
+        };
+        var live = new LiveSettings(running);
+
+        // A freshly computed record that differs in a live field AND in fields that must not move.
+        var incoming = running with { AreaThreshold = 0.01, Width = 320, Height = 180, Fps = 12 };
+        var applied = live.Apply(incoming);
+
+        Check("a live field is adopted", Math.Abs(live.Motion.AreaThreshold - 0.01) < 1e-9, applied.Count.ToString());
+        Check("the analysis geometry is not, because a running decoder is using it",
+            live.Motion is { Width: 160, Height: 90, Fps: 4 });
+        Check("and the zone is left alone when only the threshold moved",
+            live.Motion.IgnoreRegions.Count == 1);
+
+        Check("applying the same settings twice reports no change the second time",
+            live.Apply(incoming).Count == 0 && live.Applied == 1);
+
+        // The differencer must pick a change up without losing what it carries between frames -
+        // the reference frame and the warm-up count. Rebuilding it would reset both, and the
+        // camera would be blind for a warm-up at the exact moment somebody is watching.
+        var source = live;
+        var differ = new FrameDifferencer(() => source.Motion);
+        var grey = new byte[160 * 90];
+        for (var i = 0; i < 12; i++) differ.Push(grey);
+        var seenBefore = differ.Seen;
+
+        source.Apply(running with { AreaThreshold = 0.2 });
+        differ.Push(grey);
+
+        Check("a threshold change does not reset the differencer's warm-up or reference frame",
+            differ.Seen == seenBefore + 1, $"{seenBefore} -> {differ.Seen}");
     }
 
     private static void ConfigSurvivesARoundTrip()
