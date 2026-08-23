@@ -1093,8 +1093,24 @@ the first time. See the rename section at the top.
 
 ## Where things stand — read this first
 
-Last updated **2026-08-23**. Everything below this section is the accumulated detail; this is the
-state of play.
+Last updated **2026-08-23, end of the fourth session that day**. Everything below this section is
+the accumulated detail; this is the state of play.
+
+**Two commits this session, and the second was not planned.** `aiMode` became live per camera,
+which finished item 0 and means **nothing on the next-step list is code any more**. Then the site
+asked a one-line question about a number in this file — *"469 GB/day? are you saying that True View
+is putting that much on the drive?"* — and the answer was that the number was six times too big and
+had been for two days. Both are written up at the top of the sections below.
+
+**The thing a fresh session most needs to know: six commits are in `master` and none of them is
+running.** The installed build is from 08:39 this morning. Deploying is
+[`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console, dry run first, and
+it cost six seconds of not recording the last time it ran — but it stops the recorder, so it is the
+site's call and was deliberately left.
+
+**The second thing: distrust any storage figure in this file dated 2026-08-21 or 2026-08-22.**
+Soak-era figures (2026-08-19/20) are sound. See "The storage rate was measured against a clock that
+had stopped" for which is which and why.
 
 ### If you read nothing else: this volume fills in about two weeks, and the three figures below were wrong
 
@@ -1200,6 +1216,13 @@ that is the site's call rather than a build's.
   for the substream tier's pause floor - two readers of one setting, and only one of them through
   the holder. `LiveTunable.Applied` cannot catch that shape, because it asks whether *something*
   applies a key rather than whether everything that reads it does.
+- **And then the biggest correction in this file: the storage rate was six times too big**, and
+  had been since the recording model changed on 2026-08-21. It divided by a clock derived from the
+  substream tier, which this site stopped keeping that day, so every figure after it was the whole
+  archive over the twelve hours of the August soak - growing daily, and written down three times
+  as a worsening trend. **The site writes about 80 GB/day and has ~20 days of headroom, not 3.4.**
+  Found by the site asking whether the number included Blue Iris. See "The storage rate was
+  measured against a clock that had stopped".
 - **Both surfaces stopped saying "in force now" about changes that are not.** A retention clock is
   live and waits up to half an hour for the next sweep; a clip timing waits for the open clip to
   close. When a live key lands is in the same table as what it does, and both surfaces read it.
@@ -1314,10 +1337,14 @@ The first two look identical on disk and could not be more different.
   recorder without stopping it - and `cam-17`'s object tier went into force with the same restart.
   The previous install is kept beside it at `C:\Program Files\OpenTrueView.previous`, which is the
   way back and is safe to delete once nobody wants one.
-  **It is not the newest build.** Four commits later the same day added the clip timings, the
-  segment length, the trigger filter and a fix to a free-space floor that was reading a stale
-  value - all committed, none of it running. `git log` against the install is the honest check;
-  the heartbeat cannot tell these builds apart, because `LiveTunables` is true of both.
+  **It is not the newest build, and six commits now separate them.** Later the same day came the
+  clip timings, the segment length, the trigger filter, a fix to a free-space floor that was
+  reading a stale value, `aiMode` becoming live per camera, and the storage-rate correction - all
+  committed, none of it running. `git log` against the install is the honest check; the heartbeat
+  cannot tell the first four apart from the installed one, because `LiveTunables` is true of both.
+  **`aiMode` is the exception and it is a useful one**: the installed heartbeat has no
+  `CanClassify` field, so both surfaces correctly answer that key with "restart it" on this site
+  until a deploy - the older-recorder rule doing its job on the newest key.
 - **It comes back after a reboot, with nobody logged in - and this host was rebooted on
   2026-08-22 to prove it.** The **boot** entry is installed at the site's instruction: a scheduled
   task with a start-up trigger, principal `SYSTEM`, running
@@ -1860,10 +1887,10 @@ and kept struck through so a fresh session does not re-raise them.**
 
 **If you read only three things:**
 
-1. **Five commits are in the repository and none of them is running.** The installed build is the
+1. **Six commits are in the repository and none of them is running.** The installed build is the
    08:39 one from this morning. Everything the sessions after it built - the clip timings, the
-   segment length, the trigger filter, the free-space floor no longer being stale, and `aiMode` -
-   is in `master` and is not recording anything. Deploying is
+   segment length, the trigger filter, the free-space floor no longer being stale, `aiMode`, and
+   the storage-rate fix - is in `master` and is not recording anything. Deploying is
    [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console, dry run first,
    and it cost six seconds of not recording the last time it ran. **That is the site's call, not a
    build's**, which is why it was left.
@@ -1878,7 +1905,17 @@ and kept struck through so a fresh session does not re-raise them.**
 
 Those meet at retention: a clock can now be lowered without restarting the recorder, so the policy
 in item 1 can be tightened, watched for a day and put back with the property recorded throughout -
-but only once the build carrying that is actually on this machine, which it was as of 08:39.
+and that half *is* on this machine, as of 08:39.
+
+**Where a fresh session should start.** Nothing here is urgent enough to do before reading, which
+is itself new:
+
+1. **Ask the site whether to deploy.** Six commits, one elevated command, six seconds of not
+   recording. Everything else on this list is more useful afterwards than before.
+2. **Re-run `retention --drill`** at the real rate. Its inputs were the broken figure, so every
+   number it produced moves out by roughly four, and item 1 is a decision waiting on it.
+3. **Then the backlog**, where the site's eight items from this morning are still unprioritised -
+   and the paragraph above them explains how they overlap, which is worth reading before picking.
 
 **0. Live adjustment without restarting the recorder — asked for 2026-08-22, and DONE as of
 2026-08-23. The threshold, the detection zone, all three retention clocks, the three clip timings,
