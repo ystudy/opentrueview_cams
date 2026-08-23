@@ -1229,8 +1229,11 @@ wrong there: the drill was modelling a substream tier this site stopped keeping 
 that is the tier the space pass sacrifices first. All three are written up at the top of the
 sections below.
 
-**The thing a fresh session most needs to know: twelve commits are in `master` and none of them is
-running.** The installed build is from 08:39 this morning. Deploying is
+**The thing a fresh session most needs to know: `master` is a dozen-odd commits ahead of what is
+running, and none of them is.** The installed build is the 08:39 one from 2026-08-23, committed as
+`2c5dfa4` - so **`git log --oneline 2c5dfa4..HEAD` is the honest count** rather than a number in
+this file, which has now been wrong three times and went stale once in the act of being written
+down. Deploying is
 [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console, dry run first, and
 it cost six seconds of not recording the last time it ran — but it stops the recorder, so it is the
 site's call and was deliberately left.
@@ -2044,8 +2047,9 @@ and kept struck through so a fresh session does not re-raise them.**
 
 **If you read only three things:**
 
-1. **Twelve commits are in the repository and none of them is running**, six of them touching
-   code. The installed build is the 08:39 one from this morning, and everything built since - the
+1. **A dozen-odd commits are in the repository and none of them is running** - about half of them
+   touching code; `git log --oneline 2c5dfa4..HEAD` is the count that cannot go stale.
+   The installed build is the 08:39 one from this morning, and everything built since - the
    clip timings, the segment length, the trigger filter, the free-space floor no longer being
    stale, `aiMode`, the storage-rate fix and the drill fix - is in `master` and is not recording
    anything. Deploying is [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated
@@ -2070,7 +2074,7 @@ and that half *is* on this machine, as of 08:39.
 **Where a fresh session should start.** Nothing here is urgent enough to do before reading, which
 is itself new:
 
-1. **Ask the site whether to deploy.** Twelve commits, six of them touching code; one elevated
+1. **Ask the site whether to deploy.** A dozen-odd commits (`git log 2c5dfa4..HEAD`), one elevated
    command, six seconds of not recording. Everything else on this list is more useful afterwards
    than before.
 2. ~~**Re-run `retention --drill`** at the real rate.~~ **Done 2026-08-23, and the rate was the
