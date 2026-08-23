@@ -285,6 +285,55 @@ OpenTrueView prints **decimal** GB (`/1e9`) and Windows, PowerShell and File Exp
 239.3 of the second. The free-space floor `storage.minFreeGb` is decimal too, so a 20 GB floor is
 18.6 GiB as Explorer would show it.
 
+## The deploy of 2026-08-23 at 15:47
+
+**Sixteen commits went onto this site at the site's instruction, and cost six seconds of not
+recording.** [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) did it, dry run first, and the
+recorder stopped **cleanly in two seconds** of those six - a stop file, never a kill, so any open
+clip closed and was indexed.
+
+```
+  before   pid 3448,  started 08:39, install 08:12, 14/14 armed and detecting
+  after    pid 19220, started 15:47, install 15:45, 14/14 armed and detecting
+  cert     6F:9C:96:77:...:59:2E   unchanged, so nobody re-trusts anything
+```
+
+**Verified by looking rather than by reading the script's summary**, which is the rule this file
+has followed for every deploy:
+
+| | |
+|---|---|
+| the new build | `OpenTrueView.Probe.dll` and `.Web.dll` both stamped **15:45** |
+| the recorder | pid 19220, **14 armed, 14 detecting** |
+| **`CanClassify`** | **present on all fourteen** - the field the old heartbeat did not have, and the whole reason `aiMode` had to answer "restart it" on this site until now |
+| recording | **6 clips across 4 cameras** in the first 80 seconds |
+| the two clips with no sidecar | **both written to within the last 2 seconds** - open, not lost, which is what an in-progress clip is |
+| the web app | serving, and it **read the account store** rather than offering to create a first administrator |
+| `/theme.css`, `/theme.js` | **200 and public** on the live app, while `/settings.html` still 302s |
+| the drill, from the installed build | *"no camera keeps its substream, so there is no expendable tier"* - the fix is in force |
+
+**One thing the deploy confirmed by starting at all.** `Auth.UnreachableLoginAssets` - the
+start-up refusal written earlier the same day - ran against the real install and passed. A web app
+that came up is a web app whose sign-in page can fetch everything it links.
+
+### And the failure before it was the good kind
+
+The first attempt was pasted with a stray backslash on the end, so PowerShell read `-Apply\` as a
+parameter that does not exist and the script **refused at parameter binding**. Nothing stopped,
+nothing copied, recorder still pid 3448.
+
+That is the shape the whole script is built around and it is worth recording as a success rather
+than as a typo: **everything checkable is checked before the recorder stops**, so a bad
+invocation, a staged build that fails its own self-test, an unreadable boot entry or FFmpeg not
+resolving for SYSTEM all abort with the property still being recorded. The command was re-issued
+with `-Apply` **before** `-Staging`, so a stray trailing character lands on the end of a quoted
+path - where `...otv-stage\` is still a valid directory - instead of corrupting a switch.
+
+**And the FFmpeg check answered differently when run elevated, correctly.** Unelevated it named
+the user-profile copy and added *"a service would run a different copy"*; from the elevated console
+it resolved `C:\Program Files\FFmpeg\bin\ffmpeg.exe` directly and that line is absent. Two true
+answers about two different accounts, which is exactly what `FfmpegProbe` exists to tell apart.
+
 ## One palette, in one file - and the sign-in page nearly shipped unstyled
 
 Built 2026-08-23. `wwwroot/theme.css`, which is **the first stylesheet this site has ever had** -
@@ -1389,14 +1438,18 @@ wrong there: the drill was modelling a substream tier this site stopped keeping 
 that is the tier the space pass sacrifices first. All three are written up at the top of the
 sections below.
 
-**The thing a fresh session most needs to know: `master` is a dozen-odd commits ahead of what is
-running, and none of them is.** The installed build is the 08:39 one from 2026-08-23, committed as
-`2c5dfa4` - so **`git log --oneline 2c5dfa4..HEAD` is the honest count** rather than a number in
-this file, which has now been wrong three times and went stale once in the act of being written
-down. Deploying is
-[`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console, dry run first, and
-it cost six seconds of not recording the last time it ran — but it stops the recorder, so it is the
-site's call and was deliberately left.
+~~**The thing a fresh session most needs to know: `master` is a dozen-odd commits ahead of what is
+running, and none of them is.**~~ **Deployed 2026-08-23 at 15:47, at the site's instruction, and
+everything below is now in force.** Sixteen commits went in - the clip timings, the segment
+length, the trigger filter, the stale free-space floor, `aiMode` per camera, the storage-rate fix,
+the drill fix and the theme work. **Six seconds of not recording**, measured by the script that did
+it, and the recorder stopped cleanly in two of those.
+
+The install is now the **15:45 publish**; the deployed commit for the *next* session to measure
+against is `1d5acb6`, so **`git log --oneline 1d5acb6..HEAD` is the honest count** rather than a
+number in this file - which was wrong three times and went stale once in the act of being written
+down. Deploying is [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console,
+dry run first. It stops the recorder, so it stays the site's call.
 
 **The second thing: distrust any storage figure in this file dated 2026-08-21 or 2026-08-22.**
 Soak-era figures (2026-08-19/20) are sound. See "The storage rate was measured against a clock that
@@ -1561,6 +1614,11 @@ that is the site's call rather than a build's.
   Recorded rather than changed, because that is how the running site looks and it is the site's
   call. The guard from the commit before caught `theme.js` missing from the allowlist on its
   first real outing.
+- **And then all sixteen commits were deployed, at 15:47, for six seconds of not recording.** The
+  site is running what this file describes for the first time since 08:39, and the heartbeat
+  carries `CanClassify` on all fourteen cameras - so `aiMode` is answerable per camera here rather
+  than always needing a restart. Verified from the new heartbeat, the footage tree and the live
+  pages rather than from the script's own summary. See "The deploy of 2026-08-23 at 15:47".
 - **Both surfaces stopped saying "in force now" about changes that are not.** A retention clock is
   live and waits up to half an hour for the next sweep; a clip timing waits for the open clip to
   close. When a live key lands is in the same table as what it does, and both surfaces read it.
@@ -2227,14 +2285,14 @@ and kept struck through so a fresh session does not re-raise them.**
 
 **If you read only three things:**
 
-1. **A dozen-odd commits are in the repository and none of them is running** - about half of them
-   touching code; `git log --oneline 2c5dfa4..HEAD` is the count that cannot go stale.
-   The installed build is the 08:39 one from this morning, and everything built since - the
-   clip timings, the segment length, the trigger filter, the free-space floor no longer being
-   stale, `aiMode`, the storage-rate fix and the drill fix - is in `master` and is not recording
-   anything. Deploying is [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated
-   console, dry run first, and it cost six seconds of not recording the last time it ran. **That
-   is the site's call, not a build's**, which is why it was left.
+1. ~~**A dozen-odd commits are in the repository and none of them is running.**~~ **Deployed
+   2026-08-23 at 15:47, and everything this file describes is in force** - the clip timings, the
+   segment length, the trigger filter, the free-space floor no longer being stale, `aiMode` per
+   camera, the storage-rate fix, the drill fix and the theme work. **Six seconds of not
+   recording.** The heartbeat carries `CanClassify` on all fourteen cameras now, which is what
+   makes `aiMode` answerable per camera on this site instead of always "restart it". The next
+   session measures against `1d5acb6`: `git log --oneline 1d5acb6..HEAD`. See "The deploy of
+   2026-08-23 at 15:47".
 2. **This site writes about 96 GB/day per 24h of recording, and 14 days of clips fit the volume
    against a 30-day policy** - item 1. The 469.2 GB/day this file carried until 2026-08-23 was
    wrong by six times: the rate divided by a clock derived from the substream tier, which this site
@@ -2254,9 +2312,9 @@ and that half *is* on this machine, as of 08:39.
 **Where a fresh session should start.** Nothing here is urgent enough to do before reading, which
 is itself new:
 
-1. **Ask the site whether to deploy.** A dozen-odd commits (`git log 2c5dfa4..HEAD`), one elevated
-   command, six seconds of not recording. Everything else on this list is more useful afterwards
-   than before.
+1. ~~**Ask the site whether to deploy.**~~ **Done 2026-08-23 at 15:47** - sixteen commits, six
+   seconds of not recording, verified from the new heartbeat rather than from the copy. The site
+   is running what this file describes. See "The deploy of 2026-08-23 at 15:47".
 2. ~~**Re-run `retention --drill`** at the real rate.~~ **Done 2026-08-23, and the rate was the
    smaller half of what was wrong with it** - the drill was also writing a substream tier this
    site stopped keeping on 2026-08-21, which is the tier the space pass sheds first. The honest
