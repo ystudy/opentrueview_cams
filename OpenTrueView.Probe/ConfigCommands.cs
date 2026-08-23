@@ -161,6 +161,7 @@ public static class ConfigCommands
 
         config.Save();
         Console.WriteLine($"\nSaved to {OpenTrueViewConfig.ResolvePath()}");
+        WarnIfTheBootEntryCouldNotOpenThem(config, added.Id);
         return 0;
     }
 
@@ -195,6 +196,7 @@ public static class ConfigCommands
         Console.WriteLine($"{hits.Count} candidate(s). Probing each over ONVIF...\n");
 
         var ok = 0;
+        var addedIds = new List<string>();
         var failed = new List<string>();
 
         foreach (var hit in hits)
@@ -204,7 +206,11 @@ public static class ConfigCommands
 
             try
             {
-                if (await ProbeAndBuildAsync(config, address, u, p, flags, ct) is not null) ok++;
+                if (await ProbeAndBuildAsync(config, address, u, p, flags, ct) is { } built)
+                {
+                    ok++;
+                    addedIds.Add(built.Id);
+                }
                 else failed.Add($"{address} (no usable stream)");
             }
             catch (Exception ex)
@@ -226,7 +232,40 @@ public static class ConfigCommands
                               "  config add <ip> <user> <pass>");
 
         Console.WriteLine($"\nSaved to {OpenTrueViewConfig.ResolvePath()}. Review with 'config list', then 'config check'.");
+
+        // Once for the whole sweep, not once per camera. See WarnIfTheBootEntryCouldNotOpenThem.
+        WarnIfTheBootEntryCouldNotOpenThem(config, addedIds.ToArray());
         return 0;
+    }
+
+
+    /// <summary>
+    /// Says so when a password has just been written in a scope the recorder's own start-up entry
+    /// could not read.
+    ///
+    /// <para>Every path that writes one calls this, because writing one is the moment the answer
+    /// can change - see <see cref="Autostart.PasswordScopeWarning"/> for why the question is asked
+    /// here rather than left to whoever next runs <c>autostart</c>.</para>
+    ///
+    /// <para>Takes a list rather than a camera so that <c>add-subnet</c> says it <b>once</b>.
+    /// Fourteen copies of the same six-line warning is the crying-wolf shape this file already
+    /// rejects elsewhere, and the remedy for fourteen cameras is one command rather than fourteen.</para>
+    ///
+    /// <para>Rendered by <see cref="AutostartCommand"/>'s own renderer rather than by a second
+    /// copy of it here: the message mixes paragraphs with a command that must survive intact, and
+    /// the rule about which of those may be re-wrapped is exactly the sort of thing that is right
+    /// in both copies until it is not.</para>
+    /// </summary>
+    private static void WarnIfTheBootEntryCouldNotOpenThem(OpenTrueViewConfig config, params string[] ids)
+    {
+        var userScoped = Autostart.UserScopedAmong(config, ids);
+
+        var warning = Autostart.PasswordScopeWarning(
+            userScoped,
+            Autostart.OtherScopes(config, ids),
+            Autostart.BootEntryHere());
+
+        if (warning is not null) Console.WriteLine($"\n{AutostartCommand.Marked("!", warning)}\n");
     }
 
     /// <summary>
@@ -707,6 +746,7 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         config.Save();
 
         Console.WriteLine($"Updated {cam.Id}: password {secret.Describe()}");
+        WarnIfTheBootEntryCouldNotOpenThem(config, cam.Id);
         return 0;
     }
 

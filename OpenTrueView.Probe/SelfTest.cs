@@ -162,6 +162,7 @@ public static class SelfTest
         Console.WriteLine("\n== Coming back after a reboot ==\n");
 
         AutostartRefusesAnInstallThatWouldRecordNothing();
+        AStartUpEntryArmedOverNothingIsAnEntryOverNothing();
         FfmpegIsCheckedRatherThanAssumed();
 
         Console.WriteLine("\n== The object tier ==\n");
@@ -5654,6 +5655,195 @@ public static class SelfTest
         Check("and an install is not",
             !Autostart.LooksLikeBuildOutput(@"C:\Program Files\OpenTrueView\OpenTrueView.Probe.exe")
             && !Autostart.LooksLikeBuildOutput("/opt/opentrueview/OpenTrueView.Probe"));
+    }
+
+    /// <summary>
+    /// The hole that arming a start-up entry on an empty site leaves behind, from both ends.
+    ///
+    /// <para><see cref="Autostart.Blockers"/> asks whether SYSTEM could open this fleet's camera
+    /// passwords, of the fleet that exists when somebody installs. A first install is the one
+    /// state where that question has no answer, so the entry is armed correctly over nothing - and
+    /// every camera added afterwards defaults to the exact password scope it would have refused.
+    /// Two fixes, pinned apart because they fail differently: the install refuses over an empty
+    /// fleet, and writing a password asks the question again.</para>
+    /// </summary>
+    private static void AStartUpEntryArmedOverNothingIsAnEntryOverNothing()
+    {
+        const string live = @"C:\ProgramData\OpenTrueView\opentrueview.json";
+
+        // ------------------------------------------------------ the install half
+
+        Check("a start-up entry is refused on a site with no cameras yet",
+            Autostart.Blockers([], atLogon: false, live, live, fleetIsEmpty: true).Count == 1);
+
+        Check("and it says to add the cameras first rather than naming a password to move",
+            Autostart.Blockers([], atLogon: false, live, live, fleetIsEmpty: true)[0]
+                .Contains("Add the cameras first"));
+
+        // At log on the account that will read those secrets is the account that will write them,
+        // so there is nothing an empty fleet could later become that is wrong.
+        Check("an empty site installs at log on, where there is nothing to be wrong about",
+            Autostart.Blockers([], atLogon: true, live, live, fleetIsEmpty: true).Count == 0);
+
+        Check("and the web entry is not refused over a fleet it does not read",
+            Autostart.Blockers([], atLogon: false, live, live,
+                atAConsole: true, Autostart.Role.Web, fleetIsEmpty: true).Count == 0);
+
+        Check("a site that has cameras is not refused for having none",
+            Autostart.Blockers([], atLogon: false, live, live, fleetIsEmpty: false).Count == 0);
+
+        // ---------------------------------------------- what the entry is, as far as we can see
+
+        Check("an entry armed at start-up is read as one",
+            Autostart.BootEntryOf(new AutostartReport { Armed = true, AtBoot = true })
+            == Autostart.BootEntry.Yes);
+
+        Check("an entry that waits for a logon is not",
+            Autostart.BootEntryOf(new AutostartReport { Armed = true, AtBoot = false })
+            == Autostart.BootEntry.No);
+
+        Check("a start-up entry that is switched off is not armed, so it is not one either",
+            Autostart.BootEntryOf(new AutostartReport { Armed = false, AtBoot = true })
+            == Autostart.BootEntry.No);
+
+        // The same rule the report itself follows: refused is not absent. Reading it as No here
+        // would make the warning below silent on exactly the host it was written for.
+        Check("an entry this account may not read settles nothing, rather than settling No",
+            Autostart.BootEntryOf(new AutostartReport { Installed = true, Unreadable = true })
+            == Autostart.BootEntry.CannotTell);
+
+        // ------------------------------------------------------------------ the warning half
+
+        string[] none = [];
+        string[] machineScoped = ["dpapi-machine", "dpapi-machine", "plain"];
+        string[] userScopedFleet = ["dpapi-user", "dpapi-user"];
+
+        Check("a user-scoped password on a site whose recorder starts at boot is warned about",
+            Autostart.PasswordScopeWarning(["cam-28"], machineScoped, Autostart.BootEntry.Yes)
+                is not null);
+
+        Check("and it names the camera rather than counting it",
+            Autostart.PasswordScopeWarning(["cam-28"], machineScoped, Autostart.BootEntry.Yes)!
+                .Contains("cam-28"));
+
+        Check("and the remedy is the one that does not make anybody retype a password",
+            Autostart.PasswordScopeWarning(["cam-28"], machineScoped, Autostart.BootEntry.Yes)!
+                .Contains("config passwd cam-28 --rescope machine --apply"));
+
+        // A subnet add is the one time this fires with a list in it, and fourteen commands is not
+        // the remedy for fourteen cameras.
+        Check("several cameras get one command rather than one command each",
+            Autostart.PasswordScopeWarning(["cam-1", "cam-2"], machineScoped, Autostart.BootEntry.Yes)!
+                .Contains("config passwd all --rescope machine --apply"));
+
+        Check("and a whole fleet is described as the grey light it would produce",
+            Autostart.PasswordScopeWarning(["cam-1", "cam-2"], none, Autostart.BootEntry.Yes)!
+                .Contains("stays grey"));
+
+        Check("nothing user-scoped, nothing to say",
+            Autostart.PasswordScopeWarning([], machineScoped, Autostart.BootEntry.Yes) is null);
+
+        // No entry is a certainty rather than an unknown, so this is the safe silence and not the
+        // dangerous one.
+        Check("a site with no start-up entry is not warned about a scope that suits it",
+            Autostart.PasswordScopeWarning(["cam-28"], machineScoped, Autostart.BootEntry.No) is null);
+
+        // The inference, which is what makes this useful from an ordinary console: a task created
+        // elevated cannot be queried by one, which is the normal state of this very host.
+        Check("an unreadable entry plus a fleet held at machine scope is enough to warn",
+            Autostart.PasswordScopeWarning(["cam-28"], machineScoped, Autostart.BootEntry.CannotTell)
+                is not null);
+
+        Check("and it says it could not read the entry rather than asserting there is one",
+            Autostart.PasswordScopeWarning(["cam-28"], machineScoped, Autostart.BootEntry.CannotTell)!
+                .Contains("cannot read the entry"));
+
+        // The crying-wolf direction. A site that never chose machine scope has shown no sign of a
+        // boot entry, and warning on every add for ever is how a warning stops being read.
+        Check("an unreadable entry on a site that never chose machine scope stays quiet",
+            Autostart.PasswordScopeWarning(["cam-28"], userScopedFleet, Autostart.BootEntry.CannotTell)
+                is null);
+
+        Check("and so does one on a site with no other cameras at all",
+            Autostart.PasswordScopeWarning(["cam-28"], none, Autostart.BootEntry.CannotTell) is null);
+
+        // Both surfaces, one judgement - only the remedy differs. The same split as Blockers.
+        Check("a browser is told which tick-box, not which command",
+            Autostart.PasswordScopeWarning(["cam-28"], machineScoped, Autostart.BootEntry.Yes, atAConsole: false)
+                is { } web && web.Contains("service account") && !web.Contains("config passwd"));
+
+        StillReachedFromTheCommandThatWritesAPassword();
+    }
+
+    /// <summary>
+    /// The other half, and the half that would pass every check above while being useless: a
+    /// judgement nothing calls.
+    ///
+    /// <para>Driven through the real command against a scratch site, with the boot entry's answer
+    /// supplied rather than read - see <c>Autostart.PretendBootEntry</c>, which exists because a
+    /// check that reads this host's own Task Scheduler passes or fails for reasons that have
+    /// nothing to do with the code. Off Windows there is no such thing as a user-scoped secret at
+    /// all, so the same check asserts the stronger fact instead: the warning is unreachable there
+    /// by construction.</para>
+    /// </summary>
+    private static void StillReachedFromTheCommandThatWritesAPassword()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Check("and the command that writes one still reaches it - off Windows, by there being no such scope",
+                Secret.Protect("x", machineScope: false, _ => { }) is null);
+            return;
+        }
+
+        var scratch = Path.Combine(Path.GetTempPath(), "otv-scope-" + Guid.NewGuid().ToString("N"));
+        var previous = Environment.GetEnvironmentVariable("OPENTRUEVIEW_CONFIG");
+        var stdout = Console.Out;
+        var captured = new StringWriter();
+
+        try
+        {
+            Directory.CreateDirectory(scratch);
+            Environment.SetEnvironmentVariable("OPENTRUEVIEW_CONFIG", Path.Combine(scratch, "opentrueview.json"));
+            Autostart.PretendBootEntry = Autostart.BootEntry.Yes;
+
+            new OpenTrueViewConfig
+            {
+                Storage = new StorageOptions { Root = Path.Combine(scratch, "footage") },
+                Cameras =
+                [
+                    new CameraConfig { Id = "cam-28", Name = "SCRATCH", Host = "192.0.2.28" }
+                ]
+            }.Save();
+
+            Console.SetOut(captured);
+            var exit = ConfigCommands.RunAsync(["config", "passwd", "cam-28", "hunter2"], CancellationToken.None)
+                                     .GetAwaiter().GetResult();
+            Console.SetOut(stdout);
+
+            var said = captured.ToString();
+
+            Check("and the command that writes one still reaches it, which is the wiring that could go missing",
+                exit == 0 && said.Contains("cam-28 --rescope machine --apply"),
+                exit == 0 ? "wrote the password and said nothing about it" : $"exit {exit}");
+
+            // The other direction, through the same entry point: --machine is the scope a boot
+            // entry can read, so writing one must say nothing at all.
+            captured = new StringWriter();
+            Console.SetOut(captured);
+            ConfigCommands.RunAsync(["config", "passwd", "cam-28", "hunter2", "--machine"], CancellationToken.None)
+                          .GetAwaiter().GetResult();
+            Console.SetOut(stdout);
+
+            Check("and writing one a start-up entry can read says nothing at all",
+                !captured.ToString().Contains("--rescope machine"));
+        }
+        finally
+        {
+            Console.SetOut(stdout);
+            Autostart.PretendBootEntry = null;
+            Environment.SetEnvironmentVariable("OPENTRUEVIEW_CONFIG", previous);
+            try { Directory.Delete(scratch, recursive: true); } catch { /* best effort */ }
+        }
     }
 
     // ---------------------------------------------------------------- the object tier

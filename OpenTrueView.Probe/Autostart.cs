@@ -33,6 +33,16 @@ public sealed record AutostartReport
     /// <summary>There is an entry <b>and</b> it is switched on. A disabled task is not autostart.</summary>
     public bool Armed { get; init; }
 
+    /// <summary>
+    /// It fires <b>at start-up</b> rather than waiting for somebody to log on - which on Windows
+    /// means it runs as SYSTEM, before any user profile exists.
+    ///
+    /// <para>Its own field rather than something read back out of <see cref="Trigger"/>, which is
+    /// prose meant for a person and says "when MPMS-CAM\Camera logs on" - a judgement that matched
+    /// on that string would be a judgement that changes when somebody improves the wording.</para>
+    /// </summary>
+    public bool AtBoot { get; init; }
+
     /// <summary>The account it would run as, as the manager spells it.</summary>
     public string? RunsAs { get; init; }
 
@@ -227,6 +237,160 @@ public static class Autostart
             .Select(c => c.Id)
             .ToList();
 
+    // --------------------------------------------- the same question, asked when a password moves
+
+    /// <summary>How far the account asking can see whether a start-up entry is armed on this host.</summary>
+    public enum BootEntry
+    {
+        /// <summary>Nothing brings the recorder back at boot - no entry, or one that waits for a logon.</summary>
+        No,
+
+        /// <summary>There is one, it is switched on, and it fires at start-up as SYSTEM.</summary>
+        Yes,
+
+        /// <summary>
+        /// There is an entry and this account cannot read it, which is <b>not</b> the same as
+        /// <see cref="No"/>. See <see cref="AutostartReport.Unreadable"/> - on this host that is
+        /// the ordinary state of an ordinary console, not a fault.
+        /// </summary>
+        CannotTell
+    }
+
+    public static BootEntry BootEntryOf(AutostartReport report) =>
+        report.Unreadable ? BootEntry.CannotTell
+        : report is { Armed: true, AtBoot: true } ? BootEntry.Yes
+        : BootEntry.No;
+
+    /// <summary>
+    /// What <see cref="BootEntryHere"/> answers, when something has to decide for it.
+    ///
+    /// <para>Only the self-test sets this, and it sets it back. It exists because the check worth
+    /// having about the warning below is that it is still <b>reached</b> from the paths that write
+    /// a password - and a check that reads this host's real Task Scheduler answers one way on a
+    /// machine with a boot entry and another on a machine without one, which is a check that
+    /// passes or fails for reasons that have nothing to do with the code.</para>
+    /// </summary>
+    internal static BootEntry? PretendBootEntry;
+
+    /// <summary>
+    /// The recorder's own entry, read now. One <c>schtasks</c> call, which is affordable on a path
+    /// that has just probed a camera over the network or prompted for a password.
+    /// </summary>
+    public static BootEntry BootEntryHere()
+    {
+        if (PretendBootEntry is { } pretend) return pretend;
+
+        try { return BootEntryOf(Report(Role.Recorder)); }
+        catch { return BootEntry.CannotTell; }
+    }
+
+    /// <summary>
+    /// A camera whose password has just been written user-scoped, on a site whose recorder starts
+    /// at boot as SYSTEM - which cannot open one.
+    ///
+    /// <para><b>This is a hole in a guard rather than a missing guard, and the shape is worth
+    /// keeping.</b> <see cref="Blockers"/> refuses to arm a start-up entry over cameras SYSTEM
+    /// cannot read, and it asks that of the fleet that exists <i>at the moment somebody
+    /// installs</i>. Arm it on a site with no cameras yet - which is precisely what a first
+    /// install is - and there is nothing to refuse over, so the entry is created honestly and
+    /// correctly. Every camera added afterwards defaults to a user-scoped password the entry
+    /// cannot use, and nothing anywhere says so: the recorder comes up, skips that camera, and
+    /// reports the rest as armed. A working-looking site with one camera that never records.</para>
+    ///
+    /// <para>So the question is asked again at the only other moment its answer can change: when
+    /// a password is written. Same inversion as <c>Auth.UnreachableLoginAssets</c> and
+    /// <c>Auth.UndecidedEndpoints</c> - when correctness depends on somebody remembering to
+    /// re-run a check, run it at the point of change instead.</para>
+    ///
+    /// <para><b>Why "cannot tell" is neither silence nor the full warning.</b> A task created from
+    /// an elevated console cannot be queried by an ordinary one, and that is the state this host
+    /// is in - so the console where somebody types <c>config add</c> usually cannot see the entry
+    /// it is about to undermine. Warning anyway, on every add, for ever, is the crying-wolf
+    /// direction this project already rejects for the retention warning. What settles it without
+    /// Task Scheduler is <b>the rest of the fleet</b>: a site holding other camera passwords at
+    /// machine scope has made that choice deliberately, and the only reason to make it is an
+    /// entry that runs as SYSTEM.</para>
+    ///
+    /// <para>An empty password stored in the clear and a vault variable both open for SYSTEM, so
+    /// only <c>dpapi-user</c> is ever a problem - which is also why a fleet of Reolinks carries no
+    /// signal either way and the inference above is a fallback rather than the answer.</para>
+    /// </summary>
+    /// <param name="userScoped">The cameras just written whose password is bound to one account.</param>
+    /// <param name="otherEnc">How every <i>other</i> enabled camera is held, to infer from.</param>
+    /// <param name="boot">What the asking account can see of the recorder's start-up entry.</param>
+    /// <param name="atAConsole">
+    /// Only the remedy changes, never the judgement - the same split <see cref="Blockers"/> makes,
+    /// and for the same reason.
+    /// </param>
+    public static string? PasswordScopeWarning(
+        IReadOnlyList<string> userScoped,
+        IReadOnlyList<string> otherEnc,
+        BootEntry boot,
+        bool atAConsole = true)
+    {
+        if (userScoped.Count == 0) return null;
+
+        var certain = boot == BootEntry.Yes;
+        var inferred = boot == BootEntry.CannotTell && otherEnc.Any(e => e == "dpapi-machine");
+
+        if (!certain && !inferred) return null;
+
+        var one = userScoped.Count == 1;
+
+        var opening = certain
+            ? "The recorder here starts at boot, so it runs as SYSTEM."
+            : "This site holds its other camera passwords at machine scope, which is only ever " +
+              "done for a recorder that starts at boot as SYSTEM, and this console cannot read " +
+              "the entry to be certain either way.";
+
+        // 'all' rather than a list of commands, because the one time this fires with several
+        // cameras in it is a subnet add, and a site that has just added a subnet is a site whose
+        // whole fleet wants the same answer. --rescope leaves alone anything it should.
+        var command = one
+            ? $"    config passwd {userScoped[0]} --rescope machine --apply"
+            : "    config passwd all --rescope machine --apply";
+
+        var remedy = atAConsole
+            ? "Move them without retyping anything:\n\n" +
+              command + "\n\n" +
+              "That is a real widening - a machine-scoped secret opens for anything running on " +
+              "this host - and it is the trade the boot entry already cost every other camera here."
+            : "Re-enter each of them with \"service account\" ticked. That is a real widening - a " +
+              "machine-scoped secret opens for anything running on this host - and it is the " +
+              "trade the boot entry already cost every other camera here.";
+
+        return
+            $"{opening} These were just stored so that only the account that saved them can open " +
+            "them, and SYSTEM is not that account:\n\n" +
+            $"{Listed(userScoped)}\n\n" +
+            (one
+                ? "After the next restart the recorder would skip this one camera and go on " +
+                  "reporting the others as armed - a site that looks like it is working, with a " +
+                  "camera that never records."
+                : "After the next restart the recorder would skip every one of them. If that is " +
+                  "the whole fleet it writes no heartbeat at all, and the light stays grey exactly " +
+                  "as if nothing had been installed.") + "\n\n" +
+            remedy;
+    }
+
+    /// <summary>
+    /// The <c>enc</c> of every enabled camera except the ones just written, for
+    /// <see cref="PasswordScopeWarning"/> to infer from.
+    /// </summary>
+    public static List<string> OtherScopes(OpenTrueViewConfig config, IReadOnlyList<string> exceptIds) =>
+        config.Cameras
+            .Where(c => c.Enabled && !exceptIds.Contains(c.Id, StringComparer.OrdinalIgnoreCase))
+            .Select(c => c.Password.Enc)
+            .ToList();
+
+    /// <summary>Of the cameras just written, the ones a start-up entry could not open.</summary>
+    public static List<string> UserScopedAmong(OpenTrueViewConfig config, IReadOnlyList<string> ids) =>
+        config.Cameras
+            .Where(c => c.Enabled
+                        && ids.Contains(c.Id, StringComparer.OrdinalIgnoreCase)
+                        && c.Password.Enc == "dpapi-user")
+            .Select(c => c.Id)
+            .ToList();
     /// <summary>
     /// Everything that would make an install a lie, in the order somebody should read them.
     ///
@@ -254,7 +418,8 @@ public static class Autostart
         Role? role = null,
         IReadOnlyList<string>? unreadableBySystem = null,
         bool? ffmpegForAService = null,
-        IReadOnlyList<string>? pixelOnlyCameras = null)
+        IReadOnlyList<string>? pixelOnlyCameras = null,
+        bool fleetIsEmpty = false)
     {
         var blockers = new List<string>();
 
@@ -338,6 +503,32 @@ public static class Autostart
                       "machine-scoped secret opens for anything running here. Or choose " +
                       "\"When I log on\" instead, which keeps the narrower scope and costs a " +
                       "logon."));
+
+        // The one state in which the refusal above cannot fire - and a first install is exactly
+        // that state, which is how an installer would arm an entry over a precondition nobody has
+        // created yet. Every camera added afterwards takes a user-scoped password by default, the
+        // entry silently cannot open it, and the check that exists to catch that has already run
+        // and passed. Adding the cameras first is not an inconvenience: it is what makes the
+        // refusal above able to do its job at all.
+        //
+        // At log on there is nothing to be wrong about, because the account that will read those
+        // secrets is the account that will write them.
+        if (!atLogon && (role ?? Role.Recorder) == Role.Recorder && fleetIsEmpty)
+            blockers.Add(
+                "There are no cameras configured yet, so there is nothing for a start-up entry " +
+                "to record and nothing to check it against.\n\n" +
+                "A start-up entry runs as SYSTEM, and the one thing that can make it useless is a " +
+                "camera password only its own account can open. That is checked here - against " +
+                "the cameras that exist. On an empty site the check passes because there is " +
+                "nothing to fail, and every camera added afterwards defaults to exactly the " +
+                "password scope it would have refused.\n\n" +
+                (atAConsole
+                    ? "Add the cameras first, then arm it:\n\n" +
+                      "    config add <host>            (or config add-subnet 192.168.20)\n" +
+                      "    autostart --install\n\n" +
+                      "It will then either arm, or tell you which passwords to move first."
+                    : "Add the cameras first, then choose \"As a service, at boot\" again. It " +
+                      "will then either arm, or say which passwords have to move first."));
 
         // Second, because it aims a correct install at the wrong property.
         if (!PathsEqual(configInForce, configTheEntryWouldUse))
@@ -474,6 +665,7 @@ public static class Autostart
                 Manager = "windows-task",
                 Installed = true,
                 Armed = enabled && (boot is not null || logon is not null),
+                AtBoot = enabled && boot is not null,
                 RunsAs = user,
                 Trigger = boot is not null ? "at start-up"
                         : logon is not null ? $"when {user} logs on"
@@ -635,6 +827,7 @@ public static class Autostart
             Manager = "systemd",
             Installed = known,
             Armed = armed,
+            AtBoot = armed,
             Trigger = armed ? "at start-up" : null,
             Command = $"{role.UnitName} - {state ?? "not installed"}, currently {active ?? "unknown"}"
         };

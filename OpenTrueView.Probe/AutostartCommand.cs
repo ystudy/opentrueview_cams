@@ -254,7 +254,8 @@ public static class AutostartCommand
             role,
             Autostart.WebSecretsSystemCannotRead(),
             Ffmpeg.Probe().ForAService,
-            Ffmpeg.CamerasThatWouldRecordNothing(config));
+            Ffmpeg.CamerasThatWouldRecordNothing(config),
+            fleetIsEmpty: !config.Cameras.Any(c => c.Enabled));
 
         if (blockers.Count > 0)
         {
@@ -346,7 +347,7 @@ public static class AutostartCommand
     /// there on purpose, around a command or a list, and re-flowing those is how a copied command
     /// stops working. One that has none is a paragraph and should look like one.</para>
     /// </summary>
-    private static string Marked(string marker, string text)
+    internal static string Marked(string marker, string text)
     {
         var body = Block(text, indent: "     ");
         return $"  {marker}  " + body[5..];
@@ -365,7 +366,7 @@ public static class AutostartCommand
     /// because the web app renders the same string into a <c>pre-wrap</c> block, where the blank
     /// lines are the paragraphs and the indents are the code. One text, two renderings.</para>
     /// </summary>
-    private static string Block(string text, string indent = "  ")
+    internal static string Block(string text, string indent = "  ")
     {
         var chunks = text.Replace("\r\n", "\n").Split("\n\n");
 
@@ -379,7 +380,7 @@ public static class AutostartCommand
     /// Word-wraps a paragraph written as one long string, at the width the rest of this tool
     /// uses. For prose only - see <see cref="Wrap"/> for why the two are separate.
     /// </summary>
-    private static string Para(string text, string indent = "  ", int width = 78)
+    internal static string Para(string text, string indent = "  ", int width = 78)
     {
         var lines = new List<string>();
         var line = new System.Text.StringBuilder();
