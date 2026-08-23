@@ -900,7 +900,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **567 of 567** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **585 of 585** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `opentrueview` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `OpenTrueView.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -1034,7 +1034,8 @@ correctly on screen.
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| Self-test | **567 checks, all passing** — `dotnet run -- selftest` |
+| **Tuning without a restart** | **the motion threshold and the detection zone change under a running recorder — `config set` asks it to pick them up and it says what it applied. Everything else still needs a restart and says so honestly; see item 0** |
+| Self-test | **585 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -1138,18 +1139,56 @@ left of it is a model, which is the site's to fetch, and a measurement. Item 3 i
 measurement and is now the most valuable thing on the list by a distance; everything else belongs
 to the site or to somebody at the property.
 
-**What is actually next, in the order that makes sense. Items 1, 2 and 6 belong to the site;
-item 3 is a measurement; and the only code left open is 5. Items 4, 7, 8 and 9 are done and kept
-struck through so a fresh session does not re-raise them:**
+**What is actually next, in the order that makes sense. Item 0 is the code that is part-built and
+has an ordered remainder; items 1, 2 and 6 belong to the site; item 3 is a measurement. Items 4,
+7, 8 and 9 are done and kept struck through so a fresh session does not re-raise them.**
 
-**0. Live adjustment without restarting the recorder — asked for 2026-08-22, designed, not built.
-It is the next thing to build and it jumps this list, because every other tuning item on it
-(items 1, 2 and 3 all end in "change a threshold or a zone and see what happens") is slower than
-it needs to be while each change costs a restart.** The design, the two buckets of settings and
-the five ways it goes quietly wrong are in "Next build: changing a setting without restarting the
-recorder" at the top of this file. Start with `LiveTunable.Keys` and its self-test, not with the
-plumbing: the hard part is being sure which settings may be applied live, and never letting the
-recorder, `config set` and the settings page disagree about that.
+**If you read only two things: item 0's remainder is the buildable work, and item 1 is the
+urgent one — this site is writing 384.7 GB/day and the volume fills in about 4.2 days.** Those
+two meet: retention is the first thing on item 0's list precisely because item 1 is the reason
+somebody will want to change a retention clock without stopping the recording.
+
+**0. Live adjustment without restarting the recorder — asked for 2026-08-22. The threshold and
+the detection zone are live; the rest is not, and the code says so rather than promising.** The
+tuning loop items 1, 2 and 3 all depend on — change a threshold or a zone, look, change again —
+no longer costs a restart. See "Changing a setting without restarting the recorder" at the top of
+this file for what was built, how it was measured, and the sixth trap (the pre-roll buffer) that
+the design missed.
+
+   **What is left, in the order a fresh session should take it.** Each is the same pattern as the
+   two that are done, and the pattern is now established, so these are wiring rather than design:
+
+   1. **Retention — `storage.retentionDays`, `continuousRetentionDays`, `minFreeGb`.** The
+      cheapest by a distance: no per-frame state, read once per sweep. The sweep loop closes over
+      the config it was started with (`RunCommand.cs`, the `Retention.Sweep(config)` call), so it
+      needs a holder rather than that capture. **Do this one first** — it is also the one this
+      site most needs, given item 1 below.
+   2. **The clip timings — post-roll, merge window, max clip.** Read when a clip opens, so they
+      apply to the next clip and never change the rules under one already running. **Not
+      pre-roll**, which is restart-only for a real reason written up at the top.
+   3. **Segment length**, read per frame in the continuous recorder's rotation test.
+   4. **Object classes and trigger topics**, matched per event.
+   5. **`aiMode`** last: it starts or stops a subprocess rather than swapping a value, so it is a
+      lifecycle change wearing a setting's clothes.
+
+   **The rule that keeps this honest, and the only thing that can really go wrong:** a key stays
+   `NeedsRestart` in `LiveTunable` until something actually applies it, and `LiveSettings.Applies`
+   lists what does. The self-test asserts the two sets are identical, so moving a key without
+   wiring it fails and wiring one without moving it fails. Do not "tidy" that by moving keys ahead
+   of the code — advertising a setting as live while nothing applies it tells a site no restart
+   was needed and leaves the setting silently never in force, which is worse than the restart it
+   saves.
+
+   **Still unbuilt on the page side, and this is the loose end most worth closing.** Checked
+   rather than assumed: neither `CamWatch.Web/Program.cs` nor `settings.html` mentions
+   `LiveTunable` at all. The page has its own hard-coded warning — `settings.html`, the
+   `j.staleRecorder` branch, *"Saved, but the recorder is running and still using the settings it
+   started with"* — driven by a single server-side flag rather than by what the key does. So
+   **drawing a detection zone on the page still tells somebody to restart for something that is
+   now instant**, which is the exact drift the one table exists to prevent, still live on the
+   third surface. It wants `staleRecorder` replaced by the per-key effect in the save response,
+   and the CLI's four-way message reproduced there: silent for `NotTheRecorder`, "picked up" for
+   a live key when the heartbeat says `LiveTunables`, and the restart warning otherwise.
 
 1. **Decide the storage policy, and it got twice as urgent on 2026-08-22.** Measured again after
    the rename migration, from a full day of the site's own recording:
@@ -4446,7 +4485,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`OpenTrueView.Probe` — builds clean, **567 self-test checks pass**, and has now run twelve hours
+`OpenTrueView.Probe` — builds clean, **585 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -4532,7 +4571,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    567 checks + pre-roll accuracy table
+dotnet run -- selftest                    585 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -4740,6 +4779,20 @@ argv, which is world-readable in the process list.
   silence and an empty ignore list changes nothing. Owns the two denominators that keep a zone
   from quietly changing the threshold's meaning or breaking dusk suppression - see "Detection
   zones", which is the one part of this worth reading before touching it.
+- `LiveTunable.cs` - what each setting does to a *running* recorder: live, needs-a-restart, or
+  nothing the recorder reads. **One table, and it is the vocabulary rather than an annotation on
+  it** - both `config set` switches consult it before dispatching, so a case added to either is
+  unreachable until this says what the key does. That makes one direction of drift structural
+  instead of a rule somebody has to remember. The third bucket exists because without it the
+  honest answer gets rounded up to yes: renaming a camera used to tell somebody to restart the
+  recorder that records their property.
+- `LiveSettings.cs` - the per-camera holder the recorder reads through, on the `Plan` rather than
+  on a recorder because recorders are replaced on every reconnect and a camera that dropped would
+  otherwise revert to the settings it started the day with. **`Apply` is a merge, not a swap**:
+  it overwrites only the live fields of the record in use, so "nothing but live settings is
+  applied" is a property of the code rather than a rule. `Applies` lists what it really handles
+  and the self-test asserts that equals `LiveTunable`'s live set, which is what stops a setting
+  being advertised as instant while nothing applies it.
 - `MotionMap.cs` - where the change is rather than how much of it there was, and the instrument
   the zone is aimed with. Folds the changed pixels onto a coarse grid, suggests a rectangle, and
   replays the frames it saw through the **real** `FrameDifferencer` to say what ignoring it would
