@@ -1295,6 +1295,12 @@ fleet keeps no substream. **There is nothing expendable to lose: from day 15 the
 day folder of motion clips, every day, and that is the evidence.** See "And the same trap was in
 the retention drill, one layer along".
 
+**And the decision now has two priced options rather than an open question.** Measured the same
+day: on this volume as it stands the written 30-day policy is fiction from day 15, and 14 days is
+the honest number. **Retire Blue Iris (~2.0 TB on `V:\VideoStor`) and the 30-day policy fits
+outright** - 3,011 GB at steady state, **439 GB still free, and the space pass never fires at all**.
+That is a stronger result than "close to fitting", and it is item 1.
+
 **The per-camera split is unchanged in shape and is still where the answer is**: `cam-25` 19.6%,
 `cam-26` 15.8%, `cam-23` 14.7%, `cam-21` 11.1%. The detectors are firing hard, and that half was
 never in doubt - `triggers --days 1`:
@@ -2185,11 +2191,38 @@ sixth trap (the pre-roll buffer) that the design missed.
    **14 days of clips fit this volume today with nothing deleted early**, against a 30-day policy
    written down - so the gap is a factor of two rather than the factor of four this item assumed,
    and half of that improvement is the old `fits` line having reserved ~270 GB for a tier nothing
-   writes. **Retiring Blue Iris (2.0 TB on `V:`) would close the rest of it comfortably.**
+   writes.
 
    **What is worse than it looked, and is the reason this is still item 1:** when this volume
    fills, there is nothing expendable to shed. The old answer lost a safety net first; the real
    one deletes a day folder of motion clips - the evidence - on day 15 and every day after.
+
+   ### So the decision is now two priced options rather than an open question
+
+   Both measured with `retention --drill` on 2026-08-23, at this fleet's own 96.9 GB/day:
+
+   ```
+     keep Blue Iris     1466 GB free   fills day 15, settles at 15 days of clips
+                                       -> the written 30-day policy is fiction from day 15 on,
+                                          and what it deletes early is evidence
+                                       -> lower storage.retentionDays to 14 and it is honest
+
+     retire Blue Iris   ~3450 GB free  "The policy fits: 3011 GB held at steady state,
+                                        439 GB still free"
+                                       -> 31 clip days, the space pass NEVER fires,
+                                          nothing deleted early, no policy change needed
+   ```
+
+   **Retiring Blue Iris makes the written policy fit outright**, with 439 GB to spare - which is a
+   stronger result than this item has ever been able to state, and it is not "close to fitting", it
+   is the space pass never running at all. Blue Iris holds ~2.0 TB on `V:\VideoStor` and is kept
+   deliberately as a development reference; that was the right call while OpenTrueView was being
+   built and it is now the whole of the storage problem.
+
+   **Lowering the clock costs no restart** (item 0), so the reversible half can be done today:
+   `config set storage.retentionDays 14` makes the written policy match what actually happens, and
+   it can be put back the moment the space is there. Both are the site's call, and neither is
+   applied here.
 2. **Four cameras want work. `.25` and `.20` now have detection zones; `.26` and `.23` do not.**
    Read the rest of this item as history - it is the reasoning that led to the zones, and the
    threshold figure in it is superseded twice over.
