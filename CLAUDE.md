@@ -1229,7 +1229,7 @@ wrong there: the drill was modelling a substream tier this site stopped keeping 
 that is the tier the space pass sacrifices first. All three are written up at the top of the
 sections below.
 
-**The thing a fresh session most needs to know: seven commits are in `master` and none of them is
+**The thing a fresh session most needs to know: twelve commits are in `master` and none of them is
 running.** The installed build is from 08:39 this morning. Deploying is
 [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console, dry run first, and
 it cost six seconds of not recording the last time it ran — but it stops the recorder, so it is the
@@ -2044,13 +2044,13 @@ and kept struck through so a fresh session does not re-raise them.**
 
 **If you read only three things:**
 
-1. **Seven commits are in the repository and none of them is running.** The installed build is the
-   08:39 one from this morning. Everything the sessions after it built - the clip timings, the
-   segment length, the trigger filter, the free-space floor no longer being stale, `aiMode`, the
-   storage-rate fix and the drill fix - is in `master` and is not recording anything. Deploying is
-   [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console, dry run first,
-   and it cost six seconds of not recording the last time it ran. **That is the site's call, not a
-   build's**, which is why it was left.
+1. **Twelve commits are in the repository and none of them is running**, six of them touching
+   code. The installed build is the 08:39 one from this morning, and everything built since - the
+   clip timings, the segment length, the trigger filter, the free-space floor no longer being
+   stale, `aiMode`, the storage-rate fix and the drill fix - is in `master` and is not recording
+   anything. Deploying is [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated
+   console, dry run first, and it cost six seconds of not recording the last time it ran. **That
+   is the site's call, not a build's**, which is why it was left.
 2. **This site writes about 96 GB/day per 24h of recording, and 14 days of clips fit the volume
    against a 30-day policy** - item 1. The 469.2 GB/day this file carried until 2026-08-23 was
    wrong by six times: the rate divided by a clock derived from the substream tier, which this site
@@ -2070,8 +2070,9 @@ and that half *is* on this machine, as of 08:39.
 **Where a fresh session should start.** Nothing here is urgent enough to do before reading, which
 is itself new:
 
-1. **Ask the site whether to deploy.** Seven commits, one elevated command, six seconds of not
-   recording. Everything else on this list is more useful afterwards than before.
+1. **Ask the site whether to deploy.** Twelve commits, six of them touching code; one elevated
+   command, six seconds of not recording. Everything else on this list is more useful afterwards
+   than before.
 2. ~~**Re-run `retention --drill`** at the real rate.~~ **Done 2026-08-23, and the rate was the
    smaller half of what was wrong with it** - the drill was also writing a substream tier this
    site stopped keeping on 2026-08-21, which is the tier the space pass sheds first. The honest
