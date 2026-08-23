@@ -1047,6 +1047,10 @@ The first two look identical on disk and could not be more different.
   recorder without stopping it - and `cam-17`'s object tier went into force with the same restart.
   The previous install is kept beside it at `C:\Program Files\OpenTrueView.previous`, which is the
   way back and is safe to delete once nobody wants one.
+  **It is not the newest build.** Four commits later the same day added the clip timings, the
+  segment length, the trigger filter and a fix to a free-space floor that was reading a stale
+  value - all committed, none of it running. `git log` against the install is the honest check;
+  the heartbeat cannot tell these builds apart, because `LiveTunables` is true of both.
 - **It comes back after a reboot, with nobody logged in - and this host was rebooted on
   2026-08-22 to prove it.** The **boot** entry is installed at the site's instruction: a scheduled
   task with a start-up trigger, principal `SYSTEM`, running
@@ -1583,23 +1587,42 @@ uninstaller. Seven of the eight are code and one is a decision about how much of
 are at the top of the backlog, unprioritised. Item 3 is still a night's measurement and is still
 the most valuable *measurement* on the list.
 
-**What is actually next, in the order that makes sense. Item 0 is the code that is part-built and
-has an ordered remainder; items 1, 2 and 6 belong to the site; item 3 is a measurement. Items 4,
-7, 8 and 9 are done and kept struck through so a fresh session does not re-raise them.**
+**What is actually next, in the order that makes sense. Item 0 is now a decision rather than a
+build; items 1, 2 and 6 belong to the site; item 3 is a measurement. Items 4, 7, 8 and 9 are done
+and kept struck through so a fresh session does not re-raise them.**
 
-**If you read only two things: item 0's remainder is the buildable work, and item 1 is the
-urgent one — this site is writing 384.7 GB/day and the volume fills in about 4.2 days.** Those
-two meet: retention is the first thing on item 0's list precisely because item 1 is the reason
-somebody will want to change a retention clock without stopping the recording.
+**If you read only three things:**
+
+1. **Four commits are in the repository and none of them is running.** The installed build is the
+   08:39 one from this morning. Everything the session after it built - the clip timings, the
+   segment length, the trigger filter, and the free-space floor no longer being stale - is in
+   `master` and is not recording anything. Deploying is
+   [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console, dry run first,
+   and it cost six seconds of not recording the last time it ran. **That is the site's call, not a
+   build's**, which is why it was left.
+2. **This site is writing 469.2 GB/day and the volume fills in about 3.4 days** - item 1, and it
+   has got worse on every one of the three days it has been measured.
+3. **Item 0's code is finished.** What is left of it is `aiMode`, which is a decision about the
+   table's vocabulary rather than wiring - see item 0. The next *buildable* things are in the
+   backlog, where the eight items the site asked for on 2026-08-23 are still unprioritised.
+
+Those meet at retention: a clock can now be lowered without restarting the recorder, so the policy
+in item 1 can be tightened, watched for a day and put back with the property recorded throughout -
+but only once the build carrying that is actually on this machine, which it was as of 08:39.
 
 **0. Live adjustment without restarting the recorder — asked for 2026-08-22. The threshold, the
 detection zone, all three retention clocks and, since 2026-08-23, the three clip timings and the
 segment length are live on both surfaces, and since the same day so is the trigger filter.
-`aiMode` is not, and the code says so rather than promising.** The tuning loop items 1, 2 and 3 all depend on — change a
-threshold or a zone, look, change again — no longer costs a restart, and neither does lowering a
-retention clock on a volume that is filling, or shortening the tail on every clip. See "Changing a
-setting without restarting the recorder" at the top of this file for what was built, how it was
-measured, and the sixth trap (the pre-roll buffer) that the design missed.
+`aiMode` is not, and the code says so rather than promising.** The tuning loop items 1, 2 and 3 all
+depend on — change a threshold or a zone, look, change again — no longer costs a restart, and
+neither does lowering a retention clock on a volume that is filling, or shortening the tail on
+every clip. See "Changing a setting without restarting the recorder" at the top of this file for
+what was built, how it was measured, and the sixth trap (the pre-roll buffer) that the design
+missed.
+
+   **Everything below the threshold and the zone is in the repository and not on this machine.**
+   The installed build is the 08:39 one, which carries the threshold, the zone and the retention
+   clocks. The clip timings, the segment length and the trigger filter are committed and undeployed.
 
    **The page reads the table now, which was the loose end.** It had a single boolean,
    `staleRecorder`, so it advised a restart for every recording setting — including the detection
