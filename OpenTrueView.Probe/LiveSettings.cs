@@ -4,17 +4,22 @@ namespace OpenTrueView.Probe;
 /// The settings a running recorder can be told about, held so that everything reading them sees a
 /// change without anything being rebuilt.
 ///
-/// <para><b>It holds the detection knobs and nothing else, on purpose.</b> The threshold and the
-/// detection zone are the settings somebody changes, looks at the result, and changes again -
-/// which is the whole reason restarting was a hassle. This is the per-camera holder;
-/// <see cref="LiveRetention"/> is the site-wide one, and the split is not tidiness - a camera's
-/// settings belong to a plan that outlives its recorders, and the retention policy belongs to one
-/// sweep loop for the whole fleet. The clip timings and the segment length are the same *kind* of
-/// setting and will come here the same way, but they are reached through options records built
-/// with callbacks in them, so wiring them is a restructure rather than a line. <see cref="Applies"/>
-/// is what keeps that honest: until a key is really applied it stays
-/// <see cref="SettingEffect.NeedsRestart"/> in <see cref="LiveTunable"/>, and the self-test fails
-/// if <see cref="LiveTunable.Applied"/> and the live set ever disagree.</para>
+/// <para><b>The per-camera holder</b>; <see cref="LiveRetention"/> is the site-wide one, and the
+/// split is not tidiness - a camera's settings belong to a plan that outlives its recorders, and
+/// the retention policy belongs to one sweep loop for the whole fleet. It holds two things: the
+/// detection knobs, which are what somebody changes, looks at, and changes again, and the clip
+/// timings, which decide when a clip closes. The segment length is the same *kind* of setting and
+/// is not here yet. <see cref="Applies"/> is what keeps that honest: until a key is really applied
+/// it stays <see cref="SettingEffect.NeedsRestart"/> in <see cref="LiveTunable"/>, and the
+/// self-test fails if <see cref="LiveTunable.Applied"/> and the live set ever disagree.</para>
+///
+/// <para><b>The two halves are held differently, and the difference is worth reading before
+/// adding a third.</b> The clip timings are a record of their own, carrying nothing but the three
+/// live fields, because the options record a clip recorder is using is assembled per recorder -
+/// with the directory and the classifier bolted on - and thrown away when that recorder is
+/// replaced, so there is nothing durable to merge into. The detection settings are merged instead,
+/// for the reason below. Both arrangements reach the same guarantee by different routes: nothing
+/// that is not live can be applied.</para>
 ///
 /// <para><b>Why a merge rather than a swap.</b> <see cref="PixelMotionOptions"/> mixes settings
 /// that may change under a running recorder with ones that may not: the threshold may, the
@@ -29,12 +34,24 @@ namespace OpenTrueView.Probe;
 /// sees the old value or the new one and never a half-applied mixture - the same guarantee as
 /// applying between access units, without a queue or a scheduling hop to get wrong.</para>
 /// </summary>
-public sealed class LiveSettings(PixelMotionOptions motion)
+public sealed class LiveSettings(PixelMotionOptions motion, ClipTimings clip)
 {
     private volatile PixelMotionOptions _motion = motion;
+    private volatile ClipTimings _clip = clip;
 
     /// <summary>What the pixel differencer should decide with, as of now.</summary>
     public PixelMotionOptions Motion => _motion;
+
+    /// <summary>
+    /// What the <b>next</b> clip should be opened under, as of now.
+    ///
+    /// <para>Next rather than current, and that is a rule rather than an implementation detail:
+    /// the post-roll and the merge window decide when an open file stops being written, so
+    /// applying them to a clip already running would move its end after the fact.
+    /// <see cref="ClipRecorder"/> reads this once, when it opens a clip, and uses that answer for
+    /// the whole of it.</para>
+    /// </summary>
+    public ClipTimings Clip => _clip;
 
     /// <summary>How many changes this camera has been told about. For the log and for the tests.</summary>
     public int Applied { get; private set; }
@@ -50,7 +67,15 @@ public sealed class LiveSettings(PixelMotionOptions motion)
     /// </summary>
     public static readonly IReadOnlySet<string> Applies = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "motionthreshold", "motionignore"
+        "motionthreshold", "motionignore",
+
+        // Both spellings of each clip timing, because a camera's effective value resolves camera
+        // override -> site default -> built-in, and Apply is handed whatever ClipOptionsFor made
+        // of all three. Changing only the site default moves every camera with no override of its
+        // own, so advertising one spelling as live and not the other would be right for part of
+        // this fleet and silently wrong for the rest.
+        "postroll", "mergewindow", "maxclipminutes",
+        "defaults.postroll", "defaults.mergewindow", "defaults.maxclipminutes"
     };
 
     /// <summary>
@@ -58,7 +83,7 @@ public sealed class LiveSettings(PixelMotionOptions motion)
     /// recorder can say so. An empty list means this camera's settings did not move, which is
     /// worth reporting too - it is the difference between "applied" and "nothing here was for me".
     /// </summary>
-    public IReadOnlyList<string> Apply(PixelMotionOptions next)
+    public IReadOnlyList<string> Apply(PixelMotionOptions next, ClipTimings nextClip)
     {
         var current = _motion;
         var changed = new List<string>();
@@ -68,6 +93,9 @@ public sealed class LiveSettings(PixelMotionOptions motion)
 
         if (!SameRegions(current.IgnoreRegions, next.IgnoreRegions))
             changed.Add($"motionIgnore {Regions(current.IgnoreRegions)} -> {Regions(next.IgnoreRegions)}");
+
+        var clipMoved = ClipChanges(_clip, nextClip);
+        changed.AddRange(clipMoved);
 
         if (changed.Count == 0) return [];
 
@@ -79,8 +107,40 @@ public sealed class LiveSettings(PixelMotionOptions motion)
             IgnoreRegions = next.IgnoreRegions
         };
 
+        // Wholesale, because there is nothing in a ClipTimings that is not live - which is the
+        // whole reason it is a record of its own. See the class remarks.
+        if (clipMoved.Count > 0) _clip = nextClip;
+
         Applied++;
         return changed;
+    }
+
+    /// <summary>
+    /// What moved between two sets of clip timings, said in a way that admits when it lands.
+    ///
+    /// <para>Every line says "from the next clip", because that is the honest answer and because
+    /// somebody who has just lowered the post-roll and is watching a ten-minute merged clip run on
+    /// would otherwise reasonably conclude the change had not been picked up. Same reason
+    /// <see cref="LiveRetention"/> says when the next sweep is due.</para>
+    /// </summary>
+    private static List<string> ClipChanges(ClipTimings current, ClipTimings next)
+    {
+        var changed = new List<string>();
+
+        if (current.PostRoll != next.PostRoll)
+            changed.Add(Moved("postRoll", current.PostRoll.TotalSeconds, next.PostRoll.TotalSeconds, "s"));
+
+        if (current.MergeWindow != next.MergeWindow)
+            changed.Add(Moved("mergeWindow", current.MergeWindow.TotalSeconds, next.MergeWindow.TotalSeconds, "s"));
+
+        if (current.MaxClipLength != next.MaxClipLength)
+            changed.Add(Moved("maxClipMinutes", current.MaxClipLength.TotalMinutes, next.MaxClipLength.TotalMinutes, "m"));
+
+        return changed;
+
+        static string Moved(string what, double from, double to, string unit) =>
+            $"{what} {from:0.#}{unit} -> {to:0.#}{unit} - from the next clip; one already open " +
+            "closes under the timings it opened with";
     }
 
     private static bool SameRegions(IReadOnlyList<MotionRegion>? a, IReadOnlyList<MotionRegion>? b)

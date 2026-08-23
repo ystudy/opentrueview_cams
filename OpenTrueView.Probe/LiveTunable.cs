@@ -85,20 +85,22 @@ public static class LiveTunable
             // and per segment from it. Moving it under a running recorder is a different feature.
             ["storage.root"] = SettingEffect.NeedsRestart,
 
-            // NOT-YET-LIVE, except the pre-roll, which is genuinely restart-only.
-            //
-            // PreRollBuffer is constructed once with a window taken from the pre-roll, and evicts
-            // anything older. Raising the pre-roll under a running recorder would therefore ask
-            // for frames the buffer had already thrown away and quietly hand back a shorter clip
-            // than the setting says - the reassuring direction, which is the one that must never
+            // The pre-roll is genuinely restart-only, and is the trap this design missed first
+            // time round. PreRollBuffer is constructed once with a window taken from it and
+            // evicts anything older, so raising it under a running recorder would ask for frames
+            // the buffer had already thrown away and hand back a shorter clip than the setting
+            // says - quietly, in the reassuring direction, which is the one that must never
             // happen to evidence. It needs the buffer resized, not a value swapped.
-            //
-            // The other three are read when a clip opens, so they would apply to the next clip
-            // rather than to one already running.
             ["defaults.preroll"] = SettingEffect.NeedsRestart,
-            ["defaults.postroll"] = SettingEffect.NeedsRestart,
-            ["defaults.mergewindow"] = SettingEffect.NeedsRestart,
-            ["defaults.maxclipminutes"] = SettingEffect.NeedsRestart,
+
+            // LIVE, and the three of them together decide when a clip stops being written. They
+            // are latched when a clip opens and used for the whole of it, so a change lands on
+            // the next clip and never moves the end of a file already being recorded. The reload
+            // says exactly that rather than "in force now", because on a camera in the middle of
+            // a ten-minute merge those are different claims.
+            ["defaults.postroll"] = SettingEffect.Live,
+            ["defaults.mergewindow"] = SettingEffect.Live,
+            ["defaults.maxclipminutes"] = SettingEffect.Live,
 
             // NOT-YET-LIVE. Read per frame in the continuous recorder's rotation test, so a
             // change would land at the next rotation.
@@ -110,12 +112,16 @@ public static class LiveTunable
 
             // -- per camera -----------------------------------------------------------------
 
-            // The per-camera twins of the site defaults above, and the same story: the pre-roll
-            // is restart-only because of the buffer it sizes, and the rest are NOT-YET-LIVE.
+            // The per-camera twins of the site defaults above, and the same story throughout: the
+            // pre-roll is restart-only because of the buffer it sizes, the other three are live
+            // from the next clip. Both spellings have to move together - a camera's effective
+            // value resolves camera override -> site default -> built-in, so a site that changed
+            // only the default and was told to restart would be restarting for nothing, and one
+            // told the opposite would be worse off still.
             ["preroll"] = SettingEffect.NeedsRestart,
-            ["postroll"] = SettingEffect.NeedsRestart,
-            ["mergewindow"] = SettingEffect.NeedsRestart,
-            ["maxclipminutes"] = SettingEffect.NeedsRestart,
+            ["postroll"] = SettingEffect.Live,
+            ["mergewindow"] = SettingEffect.Live,
+            ["maxclipminutes"] = SettingEffect.Live,
             ["segmentminutes"] = SettingEffect.NeedsRestart,
 
             // LIVE, and the two that matter most: they are what somebody changes, looks at, and
@@ -185,6 +191,49 @@ public static class LiveTunable
     public static IReadOnlySet<string> Applied =>
         new HashSet<string>(
             LiveSettings.Applies.Concat(LiveRetention.Applies), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// When a live setting really takes effect, for the ones where that is not straight away.
+    ///
+    /// <para><b>Live and instant are not the same claim</b>, and until this existed both surfaces
+    /// made the second one on the strength of the first: the settings page said "In force now" for
+    /// a retention clock that will not be swept against for half an hour. That is the shape this
+    /// whole feature exists to avoid, one step in - a site told a change had landed, watching
+    /// nothing happen, and reasonably concluding the feature is broken. The recorder's own log has
+    /// always said when; there was no way for anything else to.</para>
+    ///
+    /// <para>A key absent from here takes effect on the next frame, which is as near to now as an
+    /// NVR has. The self-test asserts every key named here is one the table calls
+    /// <see cref="SettingEffect.Live"/>, because a delay written against a setting that needs a
+    /// restart is a sentence nobody will ever see and nobody will ever fix.</para>
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, string> Delays =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            // Half an hour at worst, and deliberately so: lowering a clock deletes everything
+            // already past the new cutoff, so waking the sweep on a save would have a settings
+            // form destroying evidence seconds after a click with no dry run in front of it.
+            ["storage.retentiondays"] = "at the next retention sweep, within half an hour",
+            ["storage.continuousretentiondays"] = "at the next retention sweep, within half an hour",
+            ["storage.minfreegb"] = "at the next retention sweep, within half an hour",
+
+            // A clip must not end under different rules than it began, so these are latched when
+            // one opens. On a camera in the middle of a ten-minute merge that is a real wait.
+            ["defaults.postroll"] = "from the next clip",
+            ["defaults.mergewindow"] = "from the next clip",
+            ["defaults.maxclipminutes"] = "from the next clip",
+            ["postroll"] = "from the next clip",
+            ["mergewindow"] = "from the next clip",
+            ["maxclipminutes"] = "from the next clip"
+        };
+
+    /// <summary>Every key that lands later than the next frame, for the self-test to check.</summary>
+    public static IReadOnlyCollection<string> Delayed => Delays.Keys.ToList();
+
+    /// <summary>
+    /// When a change to <paramref name="key"/> is really acted on, or null for the next frame.
+    /// </summary>
+    public static string? LandsWhen(string key) => Delays.GetValueOrDefault(key);
 
     /// <summary>
     /// What changing <paramref name="key"/> does to a running recorder.

@@ -1033,8 +1033,17 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
             if (notice.ShouldReload)
             {
                 RecorderControl.RequestReload();
+
+                // When it lands is part of what was asked, not a footnote. A retention clock is
+                // in force and will not be swept against for half an hour; a clip timing waits
+                // for the open clip to close. Saying only "picked up" invites somebody to watch
+                // for a change that is correctly not going to happen yet.
+                var when = notice.Lands.Count == 0
+                    ? "No restart needed"
+                    : "No restart needed; it takes effect " + string.Join(" and ", notice.Lands);
+
                 Console.WriteLine($"\n  The running recorder (pid {notice.Pid}) has been asked to pick this up.\n" +
-                                  "  No restart needed; it says what it applied in its own log.");
+                                  $"  {when}. It says what it applied in its own log.");
                 return;
             }
 

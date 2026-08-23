@@ -1677,10 +1677,19 @@ function recorderNotes(rec) {
   if (!rec) return [];
   const out = [];
 
-  if (rec.pickedUp && rec.pickedUp.length)
-    out.push(msg('ok', `In force now: the running recorder (pid ${esc(rec.pid)}) has been asked ` +
-                       `to pick up ${keys(rec.pickedUp)}, without a restart. It says what it ` +
-                       `applied in its own log.`));
+  // "In force now" is only said when it is true of every key in the list. A retention clock is
+  // live and is not swept against for half an hour, and a clip timing waits for the clip that is
+  // open to close - so the headline comes from the server, which asks the one table per key,
+  // rather than from this page assuming live means instant.
+  if (rec.pickedUp && rec.pickedUp.length) {
+    const lands = rec.lands && rec.lands.length ? rec.lands.join(' and ') : null;
+
+    out.push(msg('ok', (lands ? `Picked up: the running recorder` : `In force now: the running recorder`) +
+                       ` (pid ${esc(rec.pid)}) has been asked to pick up ${keys(rec.pickedUp)}, ` +
+                       `without a restart. ` +
+                       (lands ? `It takes effect ${esc(lands)}. ` : '') +
+                       `It says what it applied in its own log.`));
+  }
 
   if (rec.needRestart && rec.needRestart.length)
     out.push(msg('warn', `Saved, but not yet in force: ${keys(rec.needRestart)} ` +

@@ -44,7 +44,11 @@ public static class RecorderState
                 pid = notice.Pid,
                 pickedUp = notice.PickedUp,
                 needRestart = notice.NeedRestart,
-                older = notice.OlderRecorder
+                older = notice.OlderRecorder,
+
+                // Empty means every picked-up key is in force now, which is the only thing that
+                // makes the page safe to say so. See LiveNotice.Lands.
+                lands = notice.Lands
             };
         }
         catch

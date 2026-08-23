@@ -1,5 +1,31 @@
 namespace OpenTrueView.Probe;
 
+/// <summary>
+/// The clip timings a clip is opened under, and the only part of <see cref="ClipOptions"/> a
+/// running recorder can be told about.
+///
+/// <para><b>Why these three travel on their own</b>, rather than the holder keeping a whole
+/// <see cref="ClipOptions"/> and merging into it the way <see cref="LiveSettings.Apply"/> merges
+/// a <see cref="PixelMotionOptions"/>. The record the recorder is using is not the record the
+/// config computes: <c>SuperviseClipsAsync</c> bolts <see cref="ClipOptions.DirectoryFor"/> and
+/// <see cref="ClipOptions.Subject"/> onto it, per recorder, and recorders are replaced on every
+/// reconnect - so a holder built at plan time has nothing to merge into and a holder built at
+/// recorder time would be thrown away with it. Carrying only the live fields makes "nothing but
+/// live settings is applied" true by construction rather than by a merge somebody has to keep
+/// correct: there is nothing else in here to apply.
+/// </para>
+///
+/// <para><b>Not the pre-roll</b>, which is the one clip timing that cannot be live at all.
+/// <see cref="PreRollBuffer"/> is constructed once with a window taken from it and evicts
+/// anything older, so raising it under a running recorder would ask for frames the buffer had
+/// already thrown away and hand back a shorter clip than the setting says - quietly, in the
+/// reassuring direction, which is the one that must never happen to evidence.</para>
+/// </summary>
+/// <param name="PostRoll">How long to keep recording after the last motion event.</param>
+/// <param name="MergeWindow">Extra grace on top of it during which the file stays open.</param>
+/// <param name="MaxClipLength">The cap that stops a stuck sensor filling the disk.</param>
+public sealed record ClipTimings(TimeSpan PostRoll, TimeSpan MergeWindow, TimeSpan MaxClipLength);
+
 public sealed record ClipOptions
 {
     /// <summary>
@@ -10,17 +36,17 @@ public sealed record ClipOptions
     public bool RecordAudio { get; init; }
 
     /// <summary>How far back from the trigger a clip should reach.</summary>
-    public TimeSpan PreRoll { get; init; } = TimeSpan.FromSeconds(10);
+    public TimeSpan PreRoll { get; init; } = TimeSpan.FromSeconds(RecordingDefaults.PreRollSeconds);
 
     /// <summary>How long to keep recording after the last motion event.</summary>
-    public TimeSpan PostRoll { get; init; } = TimeSpan.FromSeconds(10);
+    public TimeSpan PostRoll { get; init; } = TimeSpan.FromSeconds(RecordingDefaults.PostRollSeconds);
 
     /// <summary>
     /// Extra grace on top of the post-roll during which the file stays open. Motion that
     /// resumes inside this window continues the same clip instead of starting a new one.
     /// Without it, one person pacing a lot produces twenty-odd useless clips.
     /// </summary>
-    public TimeSpan MergeWindow { get; init; } = TimeSpan.FromSeconds(20);
+    public TimeSpan MergeWindow { get; init; } = TimeSpan.FromSeconds(RecordingDefaults.MergeWindowSeconds);
 
     /// <summary>
     /// If set, only events whose camera-reported object class matches will trigger a clip.
@@ -53,7 +79,13 @@ public sealed record ClipOptions
     }
 
     /// <summary>Guards against a stuck sensor recording until the disk fills.</summary>
-    public TimeSpan MaxClipLength { get; init; } = TimeSpan.FromMinutes(10);
+    public TimeSpan MaxClipLength { get; init; } = TimeSpan.FromMinutes(RecordingDefaults.MaxClipMinutes);
+
+    /// <summary>
+    /// The three timings a running recorder can be told about, on their own. See
+    /// <see cref="ClipTimings"/> for why they travel apart from the rest of this record.
+    /// </summary>
+    public ClipTimings Timings => new(PostRoll, MergeWindow, MaxClipLength);
 
     /// <summary>
     /// What the outside classifier makes of the scene right now, if this site has one and this
@@ -115,12 +147,21 @@ public sealed record ClipResult(string Path, DateTimeOffset Started, int Frames,
 /// frame loop decides what that means. That keeps the pre-roll extraction free of races with
 /// frames still arriving.
 /// </summary>
+/// <param name="options">
+/// What this recorder starts with, and everything about it that cannot change under a running
+/// recorder - the pre-roll that sized the buffer, the audio track, where the files go.
+/// </param>
+/// <param name="live">
+/// The settings this camera may be told about while it is running, or null for a caller that
+/// has none - <c>watch</c>, and the self-test. See <see cref="LiveSettings"/>.
+/// </param>
 public sealed class ClipRecorder(
     Uri rtspUrl,
     string? eventsUrl,
     string user,
     string pass,
-    ClipOptions options)
+    ClipOptions options,
+    LiveSettings? live = null)
 {
     private readonly object _gate = new();
     private DateTimeOffset? _pendingTrigger;
@@ -560,6 +601,13 @@ public sealed class ClipRecorder(
         DateTimeOffset clipStart = default;
         DateTimeOffset clipTrigger = default;
         DateTimeOffset closeAt = default;
+
+        // Latched when a clip opens and used for the whole of it. A clip must not end under
+        // different rules than it began: post-roll and merge decide the closing time, so reading
+        // them per frame would move the end of a file already being written - and the max length
+        // is the same shape one step further out. Applying to the next clip is what "live" means
+        // here, and the reload says so.
+        var timings = options.Timings;
         string? trigger = null;
         string? subject = null;
         var clipFrames = 0;
@@ -625,6 +673,11 @@ public sealed class ClipRecorder(
                     var preRoll = buffer.Since(triggeredAt - options.PreRoll);
                     if (preRoll.Count == 0) continue;   // nothing decodable yet
 
+                    // The one point at which a live change is picked up. Not the pre-roll above:
+                    // that is bounded by a buffer sized at start-up, which is why it is the one
+                    // clip timing that is honestly restart-only.
+                    timings = live?.Clip ?? options.Timings;
+
                     var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
                     var suffix = cls is null ? "" : "-" + Sanitise(cls);
                     path = Path.Combine(options.ResolveDirectory(preRoll[0].Utc),
@@ -681,7 +734,7 @@ public sealed class ClipRecorder(
                 // ---- feed an open clip -------------------------------------------
                 if (writer is null) continue;
 
-                closeAt = lastMotion + options.PostRoll + options.MergeWindow;
+                closeAt = lastMotion + timings.PostRoll + timings.MergeWindow;
 
                 // Skip anything the pre-roll already covered.
                 if (haveLastWritten && frame.RtpTimestamp == lastWritten) continue;
@@ -709,7 +762,7 @@ public sealed class ClipRecorder(
                 lastWritten = frame.RtpTimestamp;
                 haveLastWritten = true;
 
-                var tooLong = DateTimeOffset.UtcNow - clipStart > options.MaxClipLength;
+                var tooLong = DateTimeOffset.UtcNow - clipStart > timings.MaxClipLength;
 
                 // ---- close it ----------------------------------------------------
                 if (DateTimeOffset.UtcNow < closeAt && !tooLong) continue;

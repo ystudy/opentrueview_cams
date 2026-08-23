@@ -1153,11 +1153,12 @@ public static class SelfTest
             AreaThreshold = 0.0025, Width = 160, Height = 90, Fps = 4,
             IgnoreRegions = [new MotionRegion(0.5, 0.5, 0.25, 0.25)]
         };
-        var live = new LiveSettings(running);
+        var timings = new ClipTimings(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20), TimeSpan.FromMinutes(10));
+        var live = new LiveSettings(running, timings);
 
         // A freshly computed record that differs in a live field AND in fields that must not move.
         var incoming = running with { AreaThreshold = 0.01, Width = 320, Height = 180, Fps = 12 };
-        var applied = live.Apply(incoming);
+        var applied = live.Apply(incoming, timings);
 
         Check("a live field is adopted", Math.Abs(live.Motion.AreaThreshold - 0.01) < 1e-9, applied.Count.ToString());
         Check("the analysis geometry is not, because a running decoder is using it",
@@ -1166,7 +1167,9 @@ public static class SelfTest
             live.Motion.IgnoreRegions.Count == 1);
 
         Check("applying the same settings twice reports no change the second time",
-            live.Apply(incoming).Count == 0 && live.Applied == 1);
+            live.Apply(incoming, timings).Count == 0 && live.Applied == 1);
+
+        ClipTimingsLandOnTheNextClip(live, incoming, timings);
 
         // The differencer must pick a change up without losing what it carries between frames -
         // the reference frame and the warm-up count. Rebuilding it would reset both, and the
@@ -1177,7 +1180,7 @@ public static class SelfTest
         for (var i = 0; i < 12; i++) differ.Push(grey);
         var seenBefore = differ.Seen;
 
-        source.Apply(running with { AreaThreshold = 0.2 });
+        source.Apply(running with { AreaThreshold = 0.2 }, source.Clip);
         differ.Push(grey);
 
         Check("a threshold change does not reset the differencer's warm-up or reference frame",
@@ -1185,6 +1188,75 @@ public static class SelfTest
 
         LiveRetentionAppliesTheClocksAndNothingElse();
         ASaveIsJudgedByWhatItMoved();
+    }
+
+    /// <summary>
+    /// The clip timings: what may change under a running recorder, what may not, and what the
+    /// site is told about when it lands.
+    /// </summary>
+    private static void ClipTimingsLandOnTheNextClip(
+        LiveSettings live, PixelMotionOptions motion, ClipTimings before)
+    {
+        // Both spellings, because a camera's effective value resolves camera override -> site
+        // default -> built-in. One live and the other not would be right for part of a fleet and
+        // silently wrong for the rest.
+        foreach (var key in new[] { "postRoll", "mergeWindow", "maxClipMinutes" })
+        {
+            Check($"{key} is live on a camera - it is read when a clip opens", LiveTunable.IsLive(key));
+            Check($"defaults.{key} is live too, or half this fleet would be told the wrong thing",
+                LiveTunable.IsLive("defaults." + key));
+        }
+
+        // The trap this design missed first time round, and the one check here that guards a
+        // failure nobody would see: PreRollBuffer is sized once and evicts anything older, so a
+        // raised pre-roll would hand back a SHORTER clip than the setting says. Quietly, in the
+        // reassuring direction.
+        Check("the pre-roll is not live, on either spelling - the buffer would have to be resized",
+            !LiveTunable.IsLive("preRoll") && !LiveTunable.IsLive("defaults.preRoll"));
+
+        Check("and it is not one of the timings the holder can carry at all",
+            typeof(ClipTimings).GetProperty("PreRoll") is null);
+
+        // A change is adopted, and says which clip it will be true of. "In force now" would be a
+        // lie on a camera in the middle of a ten-minute merge.
+        var after = before with { PostRoll = TimeSpan.FromSeconds(30) };
+        var said = live.Apply(motion, after);
+
+        Check("a clip timing is adopted", live.Clip.PostRoll == TimeSpan.FromSeconds(30));
+        Check("and the change says it lands on the next clip, not on one already open",
+            said.Any(w => w.Contains("postRoll") && w.Contains("next clip")),
+            string.Join("; ", said));
+
+        Check("the timings that did not move are left alone",
+            live.Clip.MergeWindow == before.MergeWindow && live.Clip.MaxClipLength == before.MaxClipLength);
+
+        Check("applying the same timings twice reports no change the second time",
+            live.Apply(motion, after).Count == 0);
+
+        // The one place the three are named together, so ClipOptions and the holder cannot come
+        // to disagree about which number is which.
+        var options = new ClipOptions
+        {
+            PostRoll = TimeSpan.FromSeconds(7),
+            MergeWindow = TimeSpan.FromSeconds(11),
+            MaxClipLength = TimeSpan.FromMinutes(3)
+        };
+
+        Check("ClipOptions hands out its own three timings and not somebody else's",
+            options.Timings == new ClipTimings(TimeSpan.FromSeconds(7), TimeSpan.FromSeconds(11), TimeSpan.FromMinutes(3)));
+
+        // A fourth copy of the built-in numbers, and the fourth is the one 'watch' prints. The
+        // seed and the fallback already have to agree; this is the same rule one record further
+        // out, and re-introducing the drift on purpose makes it fail.
+        var built = new ClipOptions();
+
+        Check("what ClipOptions falls back to is what RecordingDefaults says",
+            built.PreRoll == TimeSpan.FromSeconds(RecordingDefaults.PreRollSeconds)
+            && built.PostRoll == TimeSpan.FromSeconds(RecordingDefaults.PostRollSeconds)
+            && built.MergeWindow == TimeSpan.FromSeconds(RecordingDefaults.MergeWindowSeconds)
+            && built.MaxClipLength == TimeSpan.FromMinutes(RecordingDefaults.MaxClipMinutes),
+            $"pre {built.PreRoll.TotalSeconds:0} post {built.PostRoll.TotalSeconds:0} " +
+            $"merge {built.MergeWindow.TotalSeconds:0} max {built.MaxClipLength.TotalMinutes:0}");
     }
 
     /// <summary>
@@ -1205,6 +1277,12 @@ public static class SelfTest
         var stale = beat with { At = DateTimeOffset.UtcNow.AddMinutes(-5) };
         var now = DateTimeOffset.UtcNow;
 
+        // A delay written against a key that needs a restart is a sentence nobody will ever see,
+        // so it would sit there being wrong for ever.
+        var strayDelay = LiveTunable.Delayed.Where(k => !LiveTunable.IsLive(k)).ToList();
+        Check("every setting with a stated delay is one that is actually live",
+            strayDelay.Count == 0, strayDelay.Count == 0 ? null : string.Join(", ", strayDelay));
+
         var live = LiveNotice.For(["motionIgnore"], beat, now);
         Check("a live key on a recorder that can adopt it is picked up, not restarted for",
             live is { ShouldReload: true, OlderRecorder: false } && live.NeedRestart.Count == 0);
@@ -1215,6 +1293,28 @@ public static class SelfTest
         Check("the same key on an older recorder needs a restart, and says why",
             older is { ShouldReload: false, OlderRecorder: true }
             && older.NeedRestart.SequenceEqual(["motionIgnore"]));
+
+        // A threshold is compared against the next frame, so there is nothing to qualify - which
+        // is what lets a surface say "in force now" and mean it.
+        Check("a change that lands at once carries no delay to explain", live.Lands.Count == 0);
+
+        // The two that do not, and the reason this exists: both were being reported as in force
+        // now, which is true of neither.
+        Check("a retention clock says it waits for the next sweep",
+            LiveNotice.For(["storage.retentionDays"], beat, now).Lands is [var sweep]
+            && sweep.Contains("sweep"));
+
+        Check("a clip timing says it waits for the next clip",
+            LiveNotice.For(["postRoll"], beat, now).Lands is [var clip] && clip.Contains("next clip"));
+
+        // Three keys of one save that share a delay say it once, not three times.
+        Check("keys that land at the same moment say so once",
+            LiveNotice.For(["postRoll", "mergeWindow", "maxClipMinutes"], beat, now).Lands.Count == 1);
+
+        // An older recorder was told nothing, so there is nothing waiting to happen either -
+        // saying when a change lands would be the same confident lie in a smaller font.
+        Check("an older recorder is promised no delayed change either",
+            LiveNotice.For(["postRoll"], old, now).Lands.Count == 0);
 
         var mixed = LiveNotice.For(["motionThreshold", "recordAudio"], beat, now);
         Check("a save that moved both gets both answers, not the safer one",

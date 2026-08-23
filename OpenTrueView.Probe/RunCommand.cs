@@ -76,7 +76,12 @@ public static class RunCommand
             // and half-applying that here would be the worst of both.
             if (config.Find(plan.Cam.Id) is not { } cam) continue;
 
-            var changes = plan.Settings.Apply(config.PixelMotionFor(cam));
+            // The clip timings arrive through ClipOptionsFor with an empty directory, because the
+            // holder wants the three numbers and nothing else - where the files go is resolved
+            // per clip from the root this run started with, and is not ours to move.
+            var changes = plan.Settings.Apply(
+                config.PixelMotionFor(cam), config.ClipOptionsFor(cam, "").Timings);
+
             if (changes.Count == 0) continue;
 
             touched++;
@@ -129,7 +134,8 @@ public static class RunCommand
         /// would otherwise silently revert to the settings it started the day with, which is a
         /// change nobody made and nothing would report.</para>
         /// </summary>
-        public LiveSettings Settings { get; } = Live_ ?? new LiveSettings(new PixelMotionOptions());
+        public LiveSettings Settings { get; } =
+            Live_ ?? new LiveSettings(new PixelMotionOptions(), new ClipOptions().Timings);
     }
 
     /// <summary>
@@ -341,7 +347,8 @@ public static class RunCommand
 
             plans.Add(new Plan(cam, pass, clips, substream, keepSubstream,
                                onvifMotion, pixelMotion, new MotionBus(), audit, aiMode, subjects,
-                               new LiveSettings(config.PixelMotionFor(cam))));
+                               new LiveSettings(config.PixelMotionFor(cam),
+                                                config.ClipOptionsFor(cam, "").Timings)));
         }
 
         return plans;
@@ -593,7 +600,7 @@ public static class RunCommand
             var recorder = new ClipRecorder(
                 new Uri(cam.Record!.Uri),
                 plan.OnvifMotion ? cam.EventsUrl : null,
-                cam.Username, plan.Pass, options);
+                cam.Username, plan.Pass, options, plan.Settings);
 
             recorder.Log += log;
 

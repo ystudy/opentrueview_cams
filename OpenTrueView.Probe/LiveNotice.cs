@@ -29,14 +29,25 @@ namespace OpenTrueView.Probe;
 /// <see cref="NeedRestart"/> as well, because from the site's point of view that is what they
 /// are - this flag only exists so the message can say why.
 /// </param>
+/// <param name="Lands">
+/// When the picked-up keys are really acted on, where that is later than the next frame - the
+/// phrases <see cref="LiveTunable.LandsWhen"/> gives, deduplicated because several keys of one
+/// save usually share one.
+///
+/// <para>Empty means every one of them is in force now, which is what makes it safe for a surface
+/// to say so. It was not safe before: both surfaces said "in force now" about a retention clock
+/// that will not be swept against for half an hour, and would have said it about a clip timing
+/// that lands whenever the current clip closes.</para>
+/// </param>
 public sealed record LiveNotice(
     int Pid,
     IReadOnlyList<string> PickedUp,
     IReadOnlyList<string> NeedRestart,
-    bool OlderRecorder)
+    bool OlderRecorder,
+    IReadOnlyList<string> Lands)
 {
     /// <summary>Nothing worth saying: no recorder, or nothing it reads was touched.</summary>
-    public static readonly LiveNotice Nothing = new(0, [], [], false);
+    public static readonly LiveNotice Nothing = new(0, [], [], false, []);
 
     public bool Silent => PickedUp.Count == 0 && NeedRestart.Count == 0;
 
@@ -73,8 +84,13 @@ public sealed record LiveNotice(
         // and saying they had been picked up, on the strength of the build doing the telling
         // rather than the build doing the recording, would be a confident lie about a running NVR.
         if (live.Count > 0 && !beat.LiveTunables)
-            return new LiveNotice(beat.Pid, [], [.. live, .. restart], true);
+            return new LiveNotice(beat.Pid, [], [.. live, .. restart], true, []);
 
-        return new LiveNotice(beat.Pid, live, restart, false);
+        var lands = live.Select(LiveTunable.LandsWhen)
+                        .OfType<string>()
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+        return new LiveNotice(beat.Pid, live, restart, false, lands);
     }
 }
