@@ -285,6 +285,84 @@ OpenTrueView prints **decimal** GB (`/1e9`) and Windows, PowerShell and File Exp
 239.3 of the second. The free-space floor `storage.minFreeGb` is decimal too, so a 20 GB floor is
 18.6 GiB as Explorer would show it.
 
+## One palette, in one file - and the sign-in page nearly shipped unstyled
+
+Built 2026-08-23. `wwwroot/theme.css`, which is **the first stylesheet this site has ever had** -
+until now it was twelve files and not one of them was a `.css`.
+
+**Twenty-four copies became one.** Seven pages each carried the same dozen tokens three times over
+(light, the `prefers-color-scheme` media query, the forced `data-theme="dark"` attribute), and
+`session.js` carried three more of `--live`. Every page's `*{box-sizing}` and `[hidden]` rule went
+with them.
+
+**They had not drifted, and that is the whole reason to do it now rather than later.** Measured
+before touching anything: every light palette byte-identical except `--tile`, which the five pages
+with video tiles carry and `login` and `settings` do not - a real difference. The only other
+variation was the *comment* above `[hidden]`, which said the same thing three ways. This file's
+oldest lesson is that a value written down twice eventually disagrees with itself invisibly,
+because each copy is right where it is read; twenty-one copies is that risk times seven, and
+themes would have multiplied it again.
+
+```
+  eight files      -11,397 bytes
+  theme.css         +5,590   (most of it the comment explaining why it exists)
+  net                -5,807
+```
+
+### The trap, which would have been invisible
+
+**`login.html` is public and `theme.css` was not.** The static-file gate answers an unauthenticated
+request with a **302 to the sign-in page**, so the sign-in page would have linked a stylesheet,
+been handed HTML, and **discarded it in silence** - no console error, no failed request, just the
+first page anybody sees of this system rendering with no palette, no layout and the browser's
+default fonts. Indistinguishable from a page nobody had styled yet.
+
+Caught before it shipped by asking what the gate would do with the new file rather than by loading
+a page while already signed in - which is the only way it *could* have been caught, since a signed-in
+browser gets the CSS perfectly well.
+
+### So the guarantee is inverted, the way the endpoint check already was
+
+`Auth.IsPublic` gained `/theme.css` with its reason, and that would have been enough for today and
+nothing for the next asset. So `Auth.UnreachableLoginAssets` scans `login.html` for the same-origin
+`.css` and `.js` it pulls and **refuses to start** if the gate would not serve one:
+
+```
+  OpenTrueView.Web refuses to start: login.html needs these and the gate would not serve
+  them to a caller who has not signed in.
+
+    /theme.css
+
+  A gated stylesheet is a 302 to the sign-in page, which the browser throws away in silence -
+  the result is a sign-in page with no palette and nothing in the console.
+```
+
+Same reasoning as `UndecidedEndpoints`, which was written after an allowlist pass missed
+`/api/volumes`: **when correctness depends on remembering to add something to a list, check for
+the absence instead.** Verified by removing `/theme.css` from the allowlist on purpose and watching
+the app refuse to start, then putting it back.
+
+### Verified by driving all seven pages, not by reading the diff
+
+Against a scratch config with a throwaway administrator, so the live site was untouched:
+
+| | |
+|---|---|
+| all seven pages | link `theme.css`, and carry **no** leftover `:root`, dark block or `[hidden]` |
+| `/theme.css` unauthenticated | **200, `text/css`** - while `/settings.html`, `/index.html` and `/session.js` still 302 |
+| the sign-in page | every token resolving, in dark, from the media query |
+| the settings page | **14 camera cards, all fourteen ids, the real names, 335 inputs** - its documented tripwire |
+| the wall | 14 tiles, tile background `#0A0E12` = `--tile` |
+| machine.html | Start recording filled `#45C077` = **`--live`**, Stop outlined in `--refused` - the token that moved out of `session.js`, still driving the button that depends on it |
+| `[hidden]` | an element with its own `display:flex` marked hidden computes to `display:none` |
+| the three theme states | forcing `light` on a dark-preferring machine flips every token *including* `--live`; forcing `dark` holds; removing the attribute returns to the OS |
+
+**And a warning of my own, found the way this file already warns about.** `WebRootPath` is
+nullable and I passed it straight in - CS8604, on a project whose bar is zero. **The incremental
+build reported `0 Warning(s)`**; only a clean rebuild surfaced it, which is the same shape as the
+session that checked a build with a grep for `error` and hid five. Delete `obj/` before believing
+a warning count.
+
 ## And the same trap was in the retention drill, one layer along
 
 **Found 2026-08-23 while doing the obvious next thing** - the handover said to re-run
@@ -1383,6 +1461,16 @@ that is the site's call rather than a build's.
   against day 9 and 7. The old `fits` line was also reserving ~270 GB for a tier nothing writes.
   **669 checks**, and re-introducing the old fixture behaviour on purpose fails two of them. See
   "And the same trap was in the retention drill, one layer along".
+- **And that made item 1 answerable rather than only better informed**: measured both ways, the
+  written 30-day policy is fiction on this volume from day 15, and **retiring Blue Iris makes it
+  fit outright** - 3,011 GB at steady state, 439 GB spare, and the space pass never firing.
+- **The first stylesheet this site has ever had.** `wwwroot/theme.css`: the palette was written
+  down **twenty-one times** across seven pages, plus three more copies of `--live` in
+  `session.js`, and they had not drifted - which is exactly when to make it one thing. It is the
+  prerequisite both the themes item and the settings-page breakup were waiting on. It also nearly
+  shipped with the sign-in page unstyled, because a gated stylesheet is a 302 the browser discards
+  in silence; `Auth.UnreachableLoginAssets` now refuses to start rather than leaving that to be
+  remembered. See "One palette, in one file".
 - **Both surfaces stopped saying "in force now" about changes that are not.** A retention clock is
   live and waits up to half an hour for the next sweep; a clip timing waits for the open clip to
   close. When a live key lands is in the same table as what it does, and both surfaces read it.
@@ -1868,8 +1956,9 @@ twenty-six after it are the day that followed.
 
 **Two projects, under git on `master`, local only with no remote.** `OpenTrueView.Probe` is the
 recorder and its CLI (**72 files, ~29,500 lines** — counted 2026-08-22; the "60 files, ~21,900"
-that stood here was two sessions stale). `OpenTrueView.Web` is **11 files, eight pages and four shared
-scripts, ~12,200 lines**. Plus [`deploy/systemd/`](deploy/systemd/README.md), four unit files and
+that stood here was two sessions stale). `OpenTrueView.Web` is **11 files, eight pages, four shared
+scripts and one stylesheet, ~12,200 lines** - `theme.css` being the first `.css` this site
+has had, as of 2026-08-23. Plus [`deploy/systemd/`](deploy/systemd/README.md), four unit files and
 an install guide, and [`deploy/onnx/`](deploy/onnx/README.md), a reference detector and its guide —
 **neither of which has ever been executed here**, for the same reason in both cases. And
 [`deploy/migrate-to-opentrueview.ps1`](deploy/migrate-to-opentrueview.ps1), which moves an
@@ -2515,6 +2604,8 @@ question is what found both:
 | taking the fact a design had named, and asking what it actually decides | **`Watching` is nearly the right fact and not the right one** - a site that configures a detector mid-run has the substream open and still cannot start the tier, so both surfaces would have said "in force now" about nothing at all |
 | the site asking whether 469 GB/day included Blue Iris | **it was Open True View alone and it was six times too big** - the rate divides by a clock derived from the substream tier, and this site stopped keeping the substream two days earlier, so every figure since was the whole archive divided by the twelve hours of the August soak. Written into this file three times and read as a worsening trend |
 | re-running the retention drill at the corrected rate, as the handover said to | **the rate was the smaller half of what was wrong with it** - the drill wrote a substream tier for every camera every day whatever the config said, and that is the tier the space pass sheds first. It was modelling a squeeze that costs a safety net, on a fleet with no safety net to lose. Same trap as the storage rate, one layer along: *a fixture that always supplies the tier being divided by - or sacrificed - cannot find out what happens when it is gone* |
+| asking what the auth gate would do with a newly shared stylesheet | **the sign-in page would have rendered unstyled and said nothing** - a gated stylesheet is a 302 to the sign-in page, and a browser handed HTML where it asked for CSS discards it in silence. Invisible to anybody already signed in, which is everybody who would have tested it |
+| a clean rebuild, after an incremental one said `0 Warning(s)` | **a CS8604 of my own** on a project whose bar is zero - `WebRootPath` is nullable. The same shape as the session that checked a build with a grep for `error` and hid five |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -2799,6 +2890,13 @@ things constrain it rather than the choice being free:
   silently means nothing on a page that never defined it - `.save`, `.ghost`, `.note` and `.alarm`
   have each done that here. Count the cards after the change; do not read the diff and assume.
 
+**The CSS half of the overlap with item 6 is done**, as of 2026-08-23: the palette is in
+`wwwroot/theme.css` rather than in this page's `<style>` block, so breaking the page up no longer
+means deciding what happens to twenty-one copies of a dozen tokens. What is still in this page's
+own block is what is genuinely this page's - its layout, its cards, its dialogs - which is the
+part a tab scheme has to reorganise anyway. **The count to run afterwards is 14 cards and ~335
+inputs**, which is what it renders today.
+
 #### 4. A sortable live wall
 
 **The order already exists and there must not be a second one.** `config order` moves entries in
@@ -2872,21 +2970,24 @@ already follow the operating system's preference **and** already honour a forced
 A manual light/dark switch is therefore an attribute, a `localStorage` key and a control in the
 menu bar, next to the recorder light.
 
-**What is actually in the way is that the palette is written down twenty-one times.** Seven pages
-carry their own `<style>` block, and each block states the same dozen tokens three times over -
-once for light, once for the media query, once for the forced-dark attribute. There is **no `.css`
-file in `wwwroot` at all**; the site is twelve files and not one of them is a stylesheet. Adding
-themes multiplies twenty-one by the number of themes, on a project whose own hardest-won lesson is
-that **a value written down twice will eventually disagree with itself, invisibly, because each
-copy is right where it is read** - which is exactly how the built-in post-roll came to be 30 in one
-table and 10 in another.
+~~**What is actually in the way is that the palette is written down twenty-one times.**~~ **Done
+2026-08-23: it is written down once, in `wwwroot/theme.css`.** Until then seven pages carried their
+own `<style>` block, each stating the same dozen tokens three times over - light, the media query,
+the forced-dark attribute - plus three more copies of `--live` in `session.js`, and there was **no
+`.css` file in `wwwroot` at all**. Adding themes would have multiplied twenty-one by the number of
+themes, on a project whose hardest-won lesson is that **a value written down twice will eventually
+disagree with itself, invisibly, because each copy is right where it is read**.
 
-**Measured today rather than assumed: they have not drifted.** Every page's light palette is
-byte-identical except `--tile`, which the five pages with video tiles carry and `login` and
-`settings` do not - a real difference rather than a mistake. So this is the pleasant version of
-the problem: make it one thing *before* it has drifted, not after. A shared stylesheet costs one
-request that the existing `no-cache, must-revalidate` plus ETag answers as a 304 with no body, and
-the whole site is 296 KB on a LAN.
+**They had not drifted, which is the only reason this was a tidy-up rather than a bug hunt** -
+every light palette byte-identical except `--tile`, which the five pages with video tiles carry and
+`login` and `settings` do not, a real difference rather than a mistake. The pleasant version of the
+problem, fixed before it became the other one. See "One palette, in one file" below for what it
+cost and the trap it nearly shipped with.
+
+**So the switch really is nearly free now**, and it is what remains of this item: an attribute, a
+`localStorage` key, and a control in the menu bar. The three theme states are proved working from
+the one file - forcing `data-theme="light"` on a machine whose OS prefers dark flips every token
+including `--live`, and removing it goes back to the OS.
 
 Four things a theme feature has to get right here, and the first is the one with teeth:
 
@@ -2900,8 +3001,9 @@ Four things a theme feature has to get right here, and the first is the one with
   are read at a glance off colour, and the menu-bar light is deliberately green / grey / amber with
   **no red anywhere in it**. A theme that flattens amber into orange-ish or drops `--live` for
   something prettier takes the distinction with it - and "not detecting" cost this site six cameras
-  for six hours before it could be said at all. `--live` is defined in `session.js`, in all three
-  theme states, which makes it a twenty-second copy of the same problem.
+  for six hours before it could be said at all. `--live` used to be defined in `session.js`, in all
+  three theme states; it is in `theme.css` with the rest of the palette now, and `theme.css` says
+  in those words that all four states must stay separable in any theme added to it.
 - **Contrast is a requirement, not a palette.** A high-contrast theme means measured ratios - 4.5:1
   for body text, 3:1 for large text and interface edges - and it has to hold on the pages where
   text sits over video and thumbnails, which is where the current palettes are least tested. It is
@@ -6691,8 +6793,12 @@ all eight pages now instead of two.
 leaving the browser to guess - roughly a tenth of the file's age. With the navigation living in
 one shared script and the pages no longer carrying their own, a browser holding yesterday's copy
 of that file rendered **every page with no menu at all**. `no-cache, must-revalidate` now: the
-ETag makes the answer a 304 with no body, measured at 0 bytes, and the whole site is twelve files
-and 296 KB on a LAN.
+ETag makes the answer a 304 with no body, measured at 0 bytes, and the whole site is thirteen
+files and about 300 KB on a LAN.
+
+**It applies to every static file rather than to a list of extensions**, which is what made
+`theme.css` correct on the day it was added without anybody having to think about it - the same
+reason the `[hidden]` rule guards the absence rather than naming the offenders.
 
 ## Network notes
 

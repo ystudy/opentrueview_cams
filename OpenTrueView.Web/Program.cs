@@ -164,8 +164,12 @@ app.UseDefaultFiles();
 // A site that looks broken is a worse outcome than any amount of revalidation traffic.
 //
 // "no-cache" does not mean do not cache - it means cache it, then ask before using it. The ETag
-// is already there, so the usual answer is a 304 with no body. The whole site is twelve files and
-// 296 KB, on a LAN, for a handful of people, so that costs nothing worth measuring.
+// is already there, so the usual answer is a 304 with no body. The whole site is thirteen files
+// and about 300 KB, on a LAN, for a handful of people, so that costs nothing worth measuring.
+//
+// This applies to every static file rather than to a list of extensions, which is what made
+// theme.css correct on the day it was added without anybody having to remember it - the same
+// reason the [hidden] rule guards the absence rather than naming the offenders.
 //
 // The alternative - fingerprinted filenames - needs a build step this project does not have, and
 // would put the version of each script into every page that references it: eight places to
@@ -1764,6 +1768,22 @@ if (OpenTrueView.Web.Auth.UndecidedEndpoints(((IEndpointRouteBuilder)app).DataSo
     foreach (var route in undecided) Console.Error.WriteLine($"  {route}");
     Console.Error.WriteLine("\nGive each one .RequireAuthorization(Auth.Viewer|Operator|Admin), or " +
                             ".AllowAnonymous() if it is genuinely public.\n");
+    return 1;
+}
+
+// The same inversion for the one page that has to work before anybody has signed in. A stylesheet
+// behind the gate is answered with a redirect to the sign-in page, which a browser discards
+// without a word - so this fails at start-up rather than as an unstyled page nobody can explain.
+if (OpenTrueView.Web.Auth.UnreachableLoginAssets(app.Environment.WebRootPath)
+    is { Count: > 0 } unreachable)
+{
+    Console.Error.WriteLine("\nOpenTrueView.Web refuses to start: login.html needs these and the " +
+                            "gate would not serve them to a caller who has not signed in.\n");
+    foreach (var asset in unreachable) Console.Error.WriteLine($"  {asset}");
+    Console.Error.WriteLine("\nA gated stylesheet is a 302 to the sign-in page, which the browser " +
+                            "throws away in silence -\nthe result is a sign-in page with no palette " +
+                            "and nothing in the console. Add each one to\nAuth.IsPublic, with the " +
+                            "reason, or stop login.html depending on it.\n");
     return 1;
 }
 

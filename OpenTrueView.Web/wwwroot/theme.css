@@ -1,0 +1,97 @@
+/*
+  The palette, and the two rules every page needs before any of its own.
+
+  WHY THIS FILE EXISTS. Until 2026-08-23 there was no .css file in this site at all: seven pages
+  each carried their own <style> block, and each block stated the same dozen tokens three times
+  over - once for light, once for the prefers-color-scheme media query, once for the forced-dark
+  attribute. Twenty-one copies of one palette, plus three more of --live in session.js.
+
+  They had NOT drifted, which is the only reason this was a tidy-up rather than a bug hunt: every
+  page's light palette was byte-identical except --tile, which the five pages with video tiles
+  carry and settings and login do not. That is the pleasant version of the problem and it is
+  exactly when to fix it. This project's hardest-won lesson is that a value written down twice
+  will eventually disagree with itself, invisibly, because each copy is right where it is read -
+  which is how the built-in post-roll came to be 30 in one table and 10 in another, differing by
+  twenty seconds of 4K on the end of every clip, for months, with nothing able to see it.
+
+  Twenty-one copies is that risk times seven, and adding themes multiplies it again by the number
+  of themes. So: one file, linked before each page's own <style> so the page can still override
+  anything it needs to.
+
+  WHAT MUST NOT MOVE INTO HERE. Anything a page genuinely differs on. body{} is per page because
+  the line-height is not the same on all of them (settings runs 1.55, the rest 1.5), and a shared
+  rule that is right for six pages and wrong for one is worse than seven honest copies.
+
+  THE FOUR RECORDING STATES ARE LOAD-BEARING, not decoration. REC / watching / not detecting /
+  not recording are read at a glance off colour, and the menu-bar light is deliberately green,
+  grey and amber with NO RED anywhere in it - red there would mean something nobody chose, and a
+  site that has decided not to record is not an error. A theme that flattens --signal and --live
+  towards each other, or drops one, takes a distinction with it that cost this site six cameras
+  for six hours before it could be said at all. Keep all four separable in any theme added here.
+
+  AND A THEME MAY NEVER TOUCH THE PICTURE. No tint, filter, scanline or curve over video, and
+  nothing that changes what a recorded pixel looks like. This is an evidence viewer: it already
+  refuses to interpolate a magnified frame past 3x because inventing detail is the one thing it
+  must not do, and greening the footage is that same fault in a nicer coat. Chrome only.
+
+  The fonts are deliberately still <link>ed per page rather than @imported here: @import is
+  render-blocking and fetched serially, so it would be slower than the parallel preconnect the
+  pages already do. They are also this site's one external dependency - fine on a host with
+  egress, and worth knowing about on an isolated network.
+*/
+
+:root {
+  --ground:#EDF0F3; --surface:#FFFFFF; --surface-2:#F5F7F9;
+  --ink:#101922; --ink-2:#34434F; --muted:#5A6A77;
+  --line:#D3DAE0; --line-soft:#E4E9ED;
+  --signal:#B4720C; --signal-bg:#FBF0DC;
+  --confirmed:#0B6E78; --confirmed-bg:#DDEFF1;
+  --refused:#9E3B26; --refused-bg:#F7E4DF;
+  --tile:#1A2229; --focus:#0B6E78;
+
+  /* The recorder light in the menu bar. Green because the convention for it is old enough and
+     strong enough to be worth honouring - a green light means the thing is running. Deliberately
+     not --confirmed, which means "this check passed" and appears many times on every page: that
+     would make the one element on the bar that changes by itself the same colour as everything
+     that never does. It lived in session.js until 2026-08-23, in all three theme states, which
+     made it three more copies of the problem this file exists to end. */
+  --live:#1E7A45;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ground:#0F151A; --surface:#182128; --surface-2:#1E2931;
+    --ink:#E2E9EE; --ink-2:#BAC7D1; --muted:#8B9BA8;
+    --line:#2C3A45; --line-soft:#232F38;
+    --signal:#E5A33C; --signal-bg:#3A2B12;
+    --confirmed:#3FB5C0; --confirmed-bg:#0F3238;
+    --refused:#DC7357; --refused-bg:#3A1F17;
+    --tile:#0A0E12; --focus:#3FB5C0;
+    --live:#45C077;
+  }
+}
+
+/* The forced theme, which wins over the media query in both directions. Nothing writes
+   data-theme yet - there is no control in any page or in session.js - so today this block is
+   dormant and the pages simply follow the operating system. It is what a light/dark switch
+   would drive, and it has been on every page since they were written. */
+:root[data-theme="dark"] {
+  --ground:#0F151A; --surface:#182128; --surface-2:#1E2931;
+  --ink:#E2E9EE; --ink-2:#BAC7D1; --muted:#8B9BA8;
+  --line:#2C3A45; --line-soft:#232F38;
+  --signal:#E5A33C; --signal-bg:#3A2B12;
+  --confirmed:#3FB5C0; --confirmed-bg:#0F3238;
+  --refused:#DC7357; --refused-bg:#3A1F17;
+  --tile:#0A0E12; --focus:#3FB5C0;
+  --live:#45C077;
+}
+
+*{box-sizing:border-box}
+
+/* Makes the hidden attribute actually hide. A class that sets its own display beats the UA
+   stylesheet's [hidden], so an element the script has correctly marked hidden stays on screen -
+   which is how the live wall came to caption fourteen working pictures "no picture" and the
+   archive came to caption loaded thumbnails "no preview". Guarding the absence rather than
+   listing the offenders, because the list is what gets forgotten: it was on two pages of eight
+   when it was first written down, and the two it was missing from were the two that broke. */
+[hidden]{display:none !important}

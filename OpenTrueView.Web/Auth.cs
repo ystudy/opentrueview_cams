@@ -138,9 +138,16 @@ public static class Auth
     /// <summary>
     /// Everything that is reachable without signing in. Short on purpose, and every entry is here
     /// for a stated reason rather than because a page happened to need it.
+    ///
+    /// <para><c>theme.css</c> is the palette, and it has to be here because <c>login.html</c> is:
+    /// a gated stylesheet is answered with a 302 to the sign-in page, which a browser will not
+    /// apply as CSS, so the sign-in page would render with no palette, no fonts and no layout and
+    /// nothing anywhere would report an error. It gives away a dozen colours - strictly less than
+    /// the page linking it already does.</para>
     /// </summary>
     private static bool IsPublic(PathString path) =>
         path.StartsWithSegments("/login.html") ||       // the sign-in page itself
+        path.StartsWithSegments("/theme.css") ||        // ...which cannot be styled without it
         path.StartsWithSegments("/api/session") ||      // sign in, sign out, and "who am I"
         path.StartsWithSegments("/api/setup") ||        // first run, and only from this machine
         path.StartsWithSegments("/favicon.ico");
@@ -265,6 +272,56 @@ public static class Auth
         return undecided.Distinct().OrderBy(p => p, StringComparer.Ordinal).ToList();
     }
 
+    /// <summary>
+    /// Every same-origin stylesheet and script the sign-in page links, which the gate refuses to
+    /// serve to somebody who has not signed in - so the page that exists to let them sign in comes
+    /// up unstyled and nothing anywhere reports an error.
+    ///
+    /// <para><b>Why this is a check and not a comment.</b> A gated stylesheet is not a 403, it is a
+    /// <b>302 to the sign-in page</b>, and a browser handed HTML where it asked for CSS discards it
+    /// silently - no console error, no failed request, just a page with no palette, no layout and
+    /// the browser's default fonts. That is indistinguishable from a page somebody has not styled
+    /// yet, and it is the first thing anyone sees of this system.</para>
+    ///
+    /// <para>It nearly happened the day <c>theme.css</c> was extracted: seven pages moved to a
+    /// shared stylesheet and one of the seven was the sign-in page. So this inverts the guarantee
+    /// the same way <see cref="UndecidedEndpoints"/> does - instead of remembering to add each new
+    /// public asset to <c>IsPublic</c>, check that nothing login.html depends on is missing from
+    /// it. Fonts and anything else off-origin are not our gate's business and are skipped.</para>
+    /// </summary>
+    /// <param name="webRoot">
+    /// Nullable because <c>WebRootPath</c> is: a missing web root is its own refusal a few lines
+    /// earlier in start-up - the one that stops this app binding a port and serving 404 for every
+    /// page - so there is nothing for this check to say about it that has not already been said.
+    /// </param>
+    public static List<string> UnreachableLoginAssets(string? webRoot)
+    {
+        if (string.IsNullOrEmpty(webRoot)) return [];
+
+        var login = Path.Combine(webRoot, "login.html");
+        if (!File.Exists(login)) return [];
+
+        var html = File.ReadAllText(login);
+        var missing = new List<string>();
+
+        // Deliberately a blunt scan for same-origin hrefs and srcs rather than an HTML parse: the
+        // question is only "which absolute paths does this page pull", and a dependency this misses
+        // is a dependency that was written in some way nobody else here writes one.
+        foreach (System.Text.RegularExpressions.Match m in
+                 System.Text.RegularExpressions.Regex.Matches(html, """(?:href|src)\s*=\s*"(/[^"]*)"?"""))
+        {
+            var path = m.Groups[1].Value;
+
+            // Only the assets the browser must fetch to render the page. A link to another page is
+            // a place to go, not something login.html needs in order to be legible.
+            if (!path.EndsWith(".css", StringComparison.OrdinalIgnoreCase) &&
+                !path.EndsWith(".js", StringComparison.OrdinalIgnoreCase)) continue;
+
+            if (!IsPublic(new PathString(path))) missing.Add(path);
+        }
+
+        return missing.Distinct().OrderBy(p => p, StringComparer.Ordinal).ToList();
+    }
 }
 
 /// <summary>

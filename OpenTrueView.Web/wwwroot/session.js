@@ -58,17 +58,10 @@
   // appear and then vanish. Which of these survive is decided in paint(), once the role is known.
   const css = document.createElement('style');
   css.textContent = `
-    /* The one colour the palette did not have, added here rather than hardcoded at the point of
-       use so it follows the theme like everything else.
-
-       The palette is teal-based and has no green: --confirmed means "this check passed" and is on
-       every page many times over. Recording is not a check result, it is a live state, and the
-       convention for it is old enough and strong enough to be worth honouring - a green light
-       means the thing is running. Reusing --confirmed would also have made the one element on the
-       bar that changes by itself the same colour as everything that never does. */
-    :root{--live:#1E7A45}
-    @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--live:#45C077}}
-    :root[data-theme="dark"]{--live:#45C077}
+    /* --live is in /theme.css with the rest of the palette, as of 2026-08-23. It was defined
+       here, in all three theme states, which made it three more copies of the twenty-one this
+       site already had - and it is a palette colour rather than a fact about the bar, even
+       though the bar is the only thing that uses it today. */
 
     [data-needs]{display:none !important}
 
