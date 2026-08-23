@@ -11,73 +11,99 @@ Two deliverables:
 2. **Web viewer** — ASP.NET Core. Live wall of all cameras on substreams, click-to-expand
    to main stream, plus a browsable clip archive.
 
-## STOP: the code is Open True View and this site's installation is still CamWatch
+## The rename to Open True View, done on both halves 2026-08-22
 
-**Renamed 2026-08-22 at the site's instruction. The repository is done and committed; the running
-installation is not, and until somebody runs one script the two disagree about where everything
-lives.** Kept above the outage below because a fresh session that starts a renamed build against
-this host will get the quietest failure this project has.
+**CamWatch became Open True View, and this site was migrated onto it the same evening. Nothing
+here is outstanding.** Kept at the top because the *one string that must never be renamed* is
+below, and because a fresh session will otherwise wonder why several paths still say CamWatch.
 
-### What a fresh session must not do
-
-**Do not start a build from this repository against the live site expecting it to work.** A
-renamed build resolves `C:\ProgramData\OpenTrueView\opentrueview.json`, finds nothing, concludes
-the site is new, and offers to create a first administrator on a site that already has one. The
-live install is still:
+The migration ran at **17:07** and cost about **90 seconds of not recording**. Verified afterwards
+by looking rather than by reading the script's own summary:
 
 ```
-  C:\Program Files\CamWatch      the two running processes, an older build
-  C:\ProgramData\CamWatch        camwatch.json, users.json, web-cert.pfx, events.jsonl
-  V:\CamWatch                    the footage, ~99 GB
-  "CamWatch recorder"            scheduled task, SYSTEM, start-up trigger
-  "CamWatch web"                 scheduled task, SYSTEM, start-up trigger
-
-  /opt/camwatch                  and the WSL install, likewise not migrated
-  /etc/camwatch                  its config, and the `camwatch` service user
+  recorder            pid 16908, 14/14 armed, 14/14 DETECTING
+  web app             serving, setupAvailable false - it read the accounts, not an empty store
+  certificate         6F:9C:96:77:...:59:2E - unchanged, so nobody re-trusts anything
+  footage             14 camera folders, 4,589 clips, 2,032 continuous segments
+  sidecars lost       ZERO - the clean stop closed and indexed every open clip
+  fleet               14/14 reachable and consistent
+  old paths           C:\Program Files\CamWatch, C:\ProgramData\CamWatch, V:\CamWatch all gone
 ```
 
-**Three paths deliberately do NOT move and are not part of any migration**, because renaming them
-would either falsify history or break something outside this product:
+**`Detecting` is the line worth reading.** The build that was running until 17:07 predated the
+FFmpeg fix and could not report that field at all, which is why this file said the live heartbeat
+did not carry it. It does now, and all fourteen cameras - including the six pixel-only ones that
+went blind for six hours earlier the same day - report `detecting: true`. That is the first time
+this site has been able to *say* the thing the outage below cost it.
+
+**The clean stop is worth believing rather than assuming.** Three clips had no sidecar immediately
+afterwards and none of them was a loss: they were opened by the *new* recorder at 17:07-17:08 and
+were still being written. An in-progress clip has no sidecar by design. The eleven historical ones
+this file already records are still eleven.
+
+### Where things are now
+
+```
+  C:\Program Files\OpenTrueView    the install, both processes, SYSTEM
+  C:\ProgramData\OpenTrueView      opentrueview.json and its five backups, users.json,
+                                   web-cert.pfx, events.jsonl, clocks.jsonl, decode.json
+  V:\OpenTrueView                  the footage
+  "OpenTrueView recorder"          scheduled task, SYSTEM, start-up trigger
+  "OpenTrueView web"               scheduled task, SYSTEM, start-up trigger
+```
+
+**The boot triggers have not fired yet.** `schtasks /run` proved both entries exist and start
+working processes, and the event log carries both `autostart-changed` entries - but *at boot,
+as SYSTEM, with nobody logged in* is only ever settled by rebooting, exactly as it was the first
+time. Everything else about them is measured.
+
+**`autostart` will say `CANNOT TELL` from an ordinary console**, for both entries, because they
+were created elevated and a standard token cannot query them. That is correct and is not a fault.
+**Do not read "access denied" as "not installed."**
+
+### Four things deliberately kept the old name
+
+Renaming any of them would either falsify history or break something outside this product. This
+table exists so nobody "finishes the rename" later.
 
 | | |
 |---|---|
-| `C:\CamWatch-AI` | the site's own Python, ONNX runtime and model. Outside the product, chosen by the site, and **named by absolute path in the live config's detector command** - renaming the directory without editing that command silently switches the object tier off |
-| `C:\CamWatch` | the intermediate install directory from 2026-08-22, deleted the same day. It is in the git history under that name and was never called anything else |
-| `Secret.DpapiEntropy` | key material - see below |
+| **`Secret.DpapiEntropy`** | **key material, not a name - see the next section. Self-test check 567 pins it** |
+| `C:\CamWatch-AI` | the site's own Python, ONNX runtime and model. Outside the product, chosen by the site, and **named by absolute path in the live config's detector command** - renaming the directory without editing that command switches the object tier off silently. Verified still working after the migration |
+| `C:\CamWatch` | an intermediate install directory from 2026-08-22, deleted the same day. It is in git history under that name and was never called anything else |
+| the repo folder | `C:\Users\Camera\Desktop\CODE\CamWatch`. Renaming it changes the key this project's Claude Code memory and session history are filed under - a real cost for a cosmetic gain |
 
-### The migration is one script, and it is a dry run until told otherwise
+**The WSL install was not migrated either** - it is still `/opt/camwatch`, `/etc/camwatch` and the
+`camwatch` service user, while `deploy/systemd/` and the Linux paths in this file describe
+`/opt/opentrueview`. Nothing depends on it, and it is a `mv` and four unit files whenever somebody
+wants it. Read the Linux paths here as the target rather than as the state.
+
+### The script, if this is ever done again
+
+[`deploy/migrate-to-opentrueview.ps1`](deploy/migrate-to-opentrueview.ps1) is kept rather than
+deleted, because any other CamWatch install faces the same move and because it documents the
+ordering. **PowerShell's execution policy blocks it by default on a client SKU** - `LocalMachine`
+is `Undefined`, which means `Restricted` - so it needs a per-process bypass rather than a change
+to the machine's policy:
 
 ```
-  (elevated)
-  dotnet publish OpenTrueView.Probe -c Release -o <staging>
-  dotnet publish OpenTrueView.Web   -c Release -o <staging>
-  deploy\migrate-to-opentrueview.ps1 -Staging <staging>            # preview
-  deploy\migrate-to-opentrueview.ps1 -Staging <staging> -Apply     # act
+    (elevated)
+    powershell.exe -NoProfile -ExecutionPolicy Bypass ^
+      -File "...\deploy\migrate-to-opentrueview.ps1" ^
+      -Staging "...\OpenTrueView-staging" [-Apply]
 ```
 
-It is one ordered script rather than steps in a document because **the ordering is the whole
-difficulty**: the config, the footage, the binaries and the two boot entries all name each other,
-and a site left half-moved records nothing while looking installed. Five things in it are
-deliberate:
+Five things in it are deliberate and are the reasons it worked first time:
 
 - **Everything checkable is checked before the recorder stops**, so a site that cannot be migrated
   never stops recording in order to find that out.
-- **The recorder is stopped with a stop file, never killed.** A clip can be ten minutes long and
-  its sidecar — which records where the trigger fell inside the file — is written when the clip
-  closes. A hard stop during the last install move left seven clips with no index entry.
+- **The recorder is stopped with a stop file, never killed.** It took 2 seconds.
 - **It copies a staged build that has already been self-tested** rather than publishing inside the
-  elevated step. Same reasoning as the move to Program Files: the one step that cannot easily be
-  undone should not also be the step that introduces a fresh build nobody has looked at.
-- **The footage move is a same-volume rename**, so ~99 GB moves as a metadata operation and every
-  clip id, sidecar, thumbnail and legal-hold marker moves intact. Clip ids are relative to the
-  root, so none of them change. The script refuses if the two paths are on different volumes.
-- **It verifies with `Detecting`, not `Watching`.** Armed is not detecting — see the outage below.
-
-**It also deploys the pending build.** The processes running now predate the FFmpeg fix, which is
-why the live heartbeat carries no `Detecting` field. Migrating finally lands that work, so
-afterwards the heartbeat, the wall's fourth state and the amber menu-bar light all become live.
-Checked before writing this: FFmpeg **is** resolvable for a service on this host, and
-`config check` from the renamed build reports **14/14 cameras reachable and consistent**.
+  elevated step - so the one hard-to-undo step introduces no build nobody has looked at.
+- **The footage move is a same-volume rename**, so ~99 GB and every sidecar, thumbnail and
+  legal-hold marker moved instantly and no clip id changed.
+- **It verifies with `Detecting`, not `Watching`**, and only removes the old install once every
+  check has passed - so a failure leaves the way back in place.
 
 ### The one string in this codebase that must never be renamed
 
@@ -298,11 +324,12 @@ read settles nothing. A test that only asserted the happy path would have re-cre
 `opentrueview.json` is untouched, every verification ran against a scratch config with its own footage
 root, and the only footage this session wrote is one `cam-26` clip in the scratchpad.
 
-**What is not yet done: the running processes are still the old build.** The fix to the outage was
-environmental and needed no new code, so `C:\Program Files\OpenTrueView` still holds the binaries from
-before this work — which means the live heartbeat does not yet carry `Detecting`, and the pages
-correctly show nothing new. Deploying needs an elevated console with both processes stopped, per
-"Where it is installed".
+~~**What is not yet done: the running processes are still the old build.**~~ **Closed 2026-08-22 at
+17:07**, as a side effect of the rename migration rather than as a deployment of its own — that
+script stops both processes and installs a fresh publish, which is exactly what this wanted. The
+live heartbeat now carries `Detecting`, and it reads **14 of 14** — including all six of the
+cameras this section is about. The wall's fourth state and the amber menu-bar light are live for
+the first time. See the rename section at the top.
 
 ## Where things stand — read this first
 
@@ -772,8 +799,9 @@ scripts, ~12,200 lines**. Plus [`deploy/systemd/`](deploy/systemd/README.md), fo
 an install guide, and [`deploy/onnx/`](deploy/onnx/README.md), a reference detector and its guide —
 **neither of which has ever been executed here**, for the same reason in both cases. And
 [`deploy/migrate-to-opentrueview.ps1`](deploy/migrate-to-opentrueview.ps1), which moves an
-installed CamWatch site onto the new name — **dry-run previewed here and not yet applied**; see
-the STOP section at the top of this file.
+installed CamWatch site onto the new name — **run against this host on 2026-08-22 and kept**, both
+because another install would face the same move and because it documents the ordering. Unlike the
+other two directories under `deploy/`, this one has actually been executed.
 **Zero NuGet dependencies**, and worth keeping that way — the
 authentication, export, HTTPS, the whole Linux port and now the object tier all held that line,
 using `Rfc2898DeriveBytes`, ASP.NET's own cookie scheme, `CertificateRequest`,
@@ -933,11 +961,24 @@ to the site or to somebody at the property.
 item 3 is a measurement; and the only code left open is 5. Items 4, 7, 8 and 9 are done and kept
 struck through so a fresh session does not re-raise them:**
 
-1. **Decide the storage policy, and the drill has now priced it in days.** The site writes
-   **180-196 GB/day** - `config check` measured 196.4 over 12.1h of recording on 2026-08-21 - and
-   holds 30 days of clips, which wants 5.4 TB against 1.7 TB free. **That figure predates the two
-   detection zones and neither is reflected in it**, since the recorder has not run since they
-   were applied; item 3 is what will say what they were worth.
+1. **Decide the storage policy, and it got twice as urgent on 2026-08-22.** Measured again after
+   the rename migration, from a full day of the site's own recording:
+
+   ```
+     2026-08-21   196.4 GB/day   fills in about 8.7 days
+     2026-08-22   384.7 GB/day   fills in about 4.2 days      193.9 GB on disk now
+   ```
+
+   **The rate nearly doubled and nothing about the rename touched recording.** The likely cause is
+   already written down two items below: `cam-20` lost its detection zone at some point, so the
+   public road beyond the fence is triggering it again, and this is the first full day measured
+   with that zone gone. `cam-25` is still the heaviest single camera at 20.3%. This wants
+   confirming with `triggers` and `motion --map` before anything is changed, but **at 384 GB/day a
+   30-day clip policy is not a decision that can wait for the overnight run** - the volume fills
+   inside a working week.
+
+   The older reasoning, still sound: the site writes **180-196 GB/day** on the 2026-08-21
+   measurement and holds 30 days of clips, which wants 5.4 TB against 1.7 TB free.
    `retention --drill` runs the real policy against backdated folders rather than arguing it from
    arithmetic: **the volume fills on day nine**, the space pass takes over, and the policy in
    force becomes **11 days of clips and 1 day of continuous**. Retiring Blue Iris does not fix
@@ -2008,12 +2049,11 @@ Pre-roll RAM is a non-issue: 16 cameras × 20s × 6 Mbps ≈ 229 MB.
 
 ## Paths
 
-**Every path in this section is the name after the rename, and this site has not been migrated
-yet.** On disk right now the three that matter are still `C:\Program Files\CamWatch`,
-`C:\ProgramData\CamWatch` and `V:\CamWatch`, and two scheduled tasks still carry the old names.
-`deploy\migrate-to-opentrueview.ps1` is what makes the table below true; until it has been run,
-read every `OpenTrueView` in a path here as the target rather than as the state. See the STOP
-section at the top.
+**The Windows paths below are live as written, since the rename migration ran on 2026-08-22.** Two
+exceptions to read as the target rather than as the state: **the Linux paths**, because the WSL
+install was not migrated and is still `/opt/camwatch` and `/etc/camwatch`; and **the source
+folder**, which is deliberately still called `CamWatch`. `C:\CamWatch-AI` is not a mistake either —
+see the rename section at the top for why those three keep the old name.
 
 **Running it.** `OpenTrueView.slnx` at the repo root means `dotnet build` works from there. But
 `dotnet run` still needs to know *which* project, so either `cd` into one or use `--project`:
