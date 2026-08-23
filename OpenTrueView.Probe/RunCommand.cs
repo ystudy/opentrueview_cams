@@ -39,7 +39,8 @@ public static class RunCommand
     /// here - which is the ordinary case and what a site with no detector always is.
     /// </param>
     /// <summary>
-    /// Re-reads the config and hands each camera the settings it is allowed to adopt.
+    /// Re-reads the config and hands each camera - and the retention policy - the settings they
+    /// are allowed to adopt.
     ///
     /// <para><b>Only the live ones, and only through <see cref="LiveSettings.Apply"/>.</b> The
     /// whole config is loaded here - there is no cheaper way to read one field out of a JSON file
@@ -50,7 +51,7 @@ public static class RunCommand
     /// <para>It says what changed, per camera, because a live change with no evidence it landed
     /// is worse than a restart somebody can see. A reload that changed nothing says so too.</para>
     /// </summary>
-    private static void ApplyLiveSettings(List<Plan> plans)
+    private static void ApplyLiveSettings(List<Plan> plans, LiveRetention retention)
     {
         OpenTrueViewConfig config;
         try
@@ -62,7 +63,7 @@ public static class RunCommand
             // A config that will not parse leaves every running value exactly as it is. Failing
             // towards "keep recording with what we have" is the only safe direction here: a zone
             // that quietly became empty is a camera that stopped ignoring a palm tree.
-            Console.WriteLine($"\nreload: the config could not be read ({ex.Message}) - nothing changed");
+            Say($"the config could not be read ({ex.Message}) - nothing changed");
             return;
         }
 
@@ -80,12 +81,35 @@ public static class RunCommand
 
             touched++;
             foreach (var what in changes)
-                Console.WriteLine($"{plan.Cam.Id}  live   {what}");
+                Say($"{plan.Cam.Id}  live   {what}");
         }
 
-        Console.WriteLine(touched == 0
+        // Site-wide, and said separately because it is not about a camera: there is one sweep
+        // loop for the whole fleet. Only the three clocks are adopted - LiveRetention keeps the
+        // root this run opened its files against.
+        var policy = retention.Apply(config.Storage);
+
+        foreach (var what in policy)
+            Say($"retention  live   {what}");
+
+        // A clock that is in force and will not be acted on for half an hour is a change somebody
+        // would reasonably conclude had not landed, so say when it will be.
+        if (policy.Count > 0 && retention.NextSweepIn(SweepInterval, DateTimeOffset.Now) is { } due)
+            Say($"retention  live   in force; the next sweep is due {due}");
+
+        var applied = new List<string>();
+        if (touched > 0) applied.Add($"{touched} camera(s)");
+        if (policy.Count > 0) applied.Add("the retention policy");
+
+        Say(applied.Count == 0
             ? "reload: nothing that can be applied without a restart had changed"
-            : $"reload: applied to {touched} camera(s) without restarting anything");
+            : $"reload: applied to {string.Join(" and ", applied)} without restarting anything");
+        return;
+
+        // Stamped like every other line this process writes. It matters more here than it looks:
+        // a reload says when the next sweep is due, and "in about 29 minutes" is only an answer
+        // beside the moment it was said.
+        static void Say(string line) => Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {line}");
     }
 
     private sealed record Plan(
@@ -205,9 +229,15 @@ public static class RunCommand
                 tasks.Add(SuperviseContinuousAsync(config, plan, tally, width, life.Token));
         }
 
-        tasks.Add(SweepLoopAsync(config, life.Token));
+        // The retention policy this run is sweeping to, held rather than captured. Site-wide
+        // because the sweep is, and built from the config this run started with - so the root it
+        // expires against stays the root the recorders are writing into, whatever the file says
+        // later. See LiveRetention.
+        var retention = new LiveRetention(config.Storage);
+
+        tasks.Add(SweepLoopAsync(config, retention, life.Token));
         tasks.Add(AuditLoopAsync(plans, width, life.Token));
-        tasks.Add(HeartbeatLoopAsync(plans, life));
+        tasks.Add(HeartbeatLoopAsync(plans, retention, life));
 
         await Task.WhenAll(tasks);
 
@@ -798,7 +828,8 @@ public static class RunCommand
     /// a minute later - and left behind by a crash, which is exactly when going stale is the
     /// right behaviour.</para>
     /// </summary>
-    private static async Task HeartbeatLoopAsync(List<Plan> plans, CancellationTokenSource life)
+    private static async Task HeartbeatLoopAsync(
+        List<Plan> plans, LiveRetention retention, CancellationTokenSource life)
     {
         var ct = life.Token;
         var started = DateTimeOffset.Now;
@@ -842,7 +873,7 @@ public static class RunCommand
                     if (RecorderControl.ReloadRequested())
                     {
                         RecorderControl.ClearReload();
-                        ApplyLiveSettings(plans);
+                        ApplyLiveSettings(plans, retention);
                     }
 
                     if (RecorderControl.StopRequested())
@@ -1008,23 +1039,32 @@ public static class RunCommand
         }
     }
 
-    private static async Task SweepLoopAsync(OpenTrueViewConfig config, CancellationToken ct)
+    private static async Task SweepLoopAsync(
+        OpenTrueViewConfig config, LiveRetention retention, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
+            // The policy is read through the holder every pass rather than taken from the config
+            // this loop was handed, and that is the whole of what makes the three clocks live. It
+            // arrives as the whole storage block so the sweep goes on reading the type it always
+            // read - and the root in it is the one this run started with, because LiveRetention
+            // never adopts a new one.
+            var live = config with { Storage = retention.Storage };
+            retention.LastSweep = DateTimeOffset.Now;
+
             try
             {
-                var result = Retention.Sweep(config);
+                var result = Retention.Sweep(live);
 
                 foreach (var note in result.Notes)
                     Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] retention  {note}");
 
-                if (Retention.FreeBytes(config.Storage.Root) is { } free)
+                if (Retention.FreeBytes(live.Storage.Root) is { } free)
                 {
                     var freeGb = free / 1024.0 / 1024 / 1024;
-                    if (freeGb < config.Storage.MinFreeGb * 1.5)
+                    if (freeGb < live.Storage.MinFreeGb * 1.5)
                         Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] retention  {freeGb:0.0} GB free, " +
-                                          $"floor is {config.Storage.MinFreeGb} GB");
+                                          $"floor is {live.Storage.MinFreeGb} GB");
                 }
             }
             catch (Exception ex)

@@ -1290,18 +1290,39 @@ app.MapPost("/api/storage", (StorageUpdate update, HttpContext http) =>
             $"continuous {config.Storage.ContinuousRetentionDays} -> {update.ContinuousRetentionDays} days, " +
             $"free floor {config.Storage.MinFreeGb} -> {update.MinFreeGb} GB");
 
-    return Results.Ok(new { saved = true, path = check.Path, warnings = check.Warnings });
+    // The three clocks are live and the root is not, so what to say depends entirely on which of
+    // them moved. This endpoint used to say nothing at all about the recorder, which was wrong in
+    // both directions at once: silent about a root change that needs a restart, and silent about
+    // clocks the running recorder will now adopt.
+    return Results.Ok(new
+    {
+        saved = true,
+        path = check.Path,
+        warnings = check.Warnings,
+        recorder = OpenTrueView.Web.RecorderState.Notice(
+            SettingChanges.Between(config.Storage, updated.Storage))
+    });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 app.MapPost("/api/defaults", (RecordingOverrides defaults) =>
 {
-    var config = OpenTrueViewConfig.Load() with { Defaults = defaults };
+    var stored = OpenTrueViewConfig.Load();
+    var config = stored with { Defaults = defaults };
 
     var problems = config.Validate();
     if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
 
     config.Save();
-    return Results.Ok(new { saved = true });
+
+    // None of these is live yet - the clip timings are read when a clip opens and nothing applies
+    // them mid-run - so this will say "restart" for now. It says it through the table rather than
+    // in its own words, so the day post-roll becomes live this page changes with it.
+    return Results.Ok(new
+    {
+        saved = true,
+        recorder = OpenTrueView.Web.RecorderState.Notice(
+            SettingChanges.Between(stored.Defaults, defaults, "defaults."))
+    });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
@@ -1399,13 +1420,20 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
 
     config.Save();
 
-    // Saved is not the same as in force. The recorder reads the config once, at start-up, and
-    // never again - so a running recorder is still using whatever it was told when it started.
-    // Every recording setting on this page has always had that property and nothing has ever
-    // said so; it became worth saying with detection zones, which are the first setting somebody
-    // will change, look at the result, and change again. Silently showing them the old behaviour
-    // and letting them conclude the zone does not work is the wrong way round.
-    return Results.Ok(new { saved = true, staleRecorder = OpenTrueView.Web.RecorderState.Running() });
+    // Saved is not the same as in force - and which of those two a save is depends on what it
+    // moved, not on this page. A card posts fifteen fields at once, so the answer comes from
+    // diffing what was stored against what is being stored and asking the one table about each
+    // key: the threshold and the zone are picked up by the running recorder, the profile and the
+    // audio track are not, and a rename is neither.
+    //
+    // It was a single boolean until now, true whenever any recorder was running, which meant this
+    // page told somebody to restart for a detection zone that had already taken effect - the very
+    // drift LiveTunable exists to prevent, on the one surface that had never read it.
+    return Results.Ok(new
+    {
+        saved = true,
+        recorder = OpenTrueView.Web.RecorderState.Notice(SettingChanges.Between(cam, updated))
+    });
 
     static string[]? Clean(string[]? values)
     {
@@ -1525,7 +1553,16 @@ app.MapPost("/api/cameras/{id}/password", (string id, PasswordUpdate update, Htt
     // event that could carry one, and this is the endpoint where that has to stay true.
     EventLog.Write(EventLog.CameraPasswordSet, OpenTrueView.Web.Auth.ActorOf(http), cam.Id, secret.Describe());
 
-    return Results.Ok(new { saved = true, held = secret.Describe(), warnings });
+    // A password is decrypted once, when the run builds its plans, so a new one is not in force
+    // until the recorder is restarted - and this endpoint has never said so. It goes in as a key
+    // the table does not know, which is exactly how an unclassified change should be answered.
+    return Results.Ok(new
+    {
+        saved = true,
+        held = secret.Describe(),
+        warnings,
+        recorder = OpenTrueView.Web.RecorderState.Notice(["password"])
+    });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 /// Probes a host and adds it. One field an installer already knows - an IP - and everything else
@@ -1577,10 +1614,16 @@ app.MapPost("/api/cameras", async (CameraAdd add, HttpContext http, Cancellation
         (result.Updated ? "re-probed and refreshed in place" : $"added as {cam.Name}") +
         $" at {cam.Host}; record {cam.Record?.Summary}, view {cam.View?.Summary}");
 
+    // A camera added while a recorder is running is not recorded until it is restarted, and
+    // nothing here has ever said so - which is the same silence as the rest of this page had, on
+    // the one change where it means a camera that looks configured and is watching nothing. The
+    // id goes in as the key, because the table does not know it (so it rounds to a restart) and
+    // because "cam-33 needs the recorder restarted" is what a person wants to read.
     return Results.Ok(new
     {
         saved = true,
         result.Updated,
+        recorder = OpenTrueView.Web.RecorderState.Notice([cam.Id]),
         camera = new
         {
             cam.Id,

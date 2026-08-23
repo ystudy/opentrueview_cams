@@ -58,26 +58,28 @@ public static class LiveTunable
         {
             // NOT-YET-LIVE, and marked NeedsRestart deliberately.
             //
-            // Several keys below are live in *kind* - they are numbers consulted per frame or per
-            // sweep, exactly like the two that are live - and are still marked NeedsRestart
-            // because nothing applies them yet. That is the honest answer while it is true:
-            // saying Live would tell a site no restart was needed and leave the setting silently
-            // never in force, which is a worse failure than the restart it saves.
+            // Several keys below are live in *kind* - they are numbers consulted per frame, per
+            // clip or per sweep, exactly like the ones that are live - and are still marked
+            // NeedsRestart because nothing applies them yet. That is the honest answer while it
+            // is true: saying Live would tell a site no restart was needed and leave the setting
+            // silently never in force, which is a worse failure than the restart it saves.
             //
-            // LiveSettings.Applies is the other half. It lists what is really applied, and the
+            // Applied, below, is the other half. It lists what is really applied, and the
             // self-test asserts the two sets are identical - so moving a key into Live without
             // wiring it fails, and wiring one without moving it fails too. Each key marked
             // NOT-YET-LIVE below is a candidate, in rough order of value.
 
             // -- site-wide ------------------------------------------------------------------
 
-            // NOT-YET-LIVE. Read once per retention sweep, with no per-frame state behind them,
-            // which makes these the cheapest of the remaining candidates. The sweep loop closes
-            // over the config it was started with (RunCommand), so they need it reading through
-            // a holder instead.
-            ["storage.retentiondays"] = SettingEffect.NeedsRestart,
-            ["storage.continuousretentiondays"] = SettingEffect.NeedsRestart,
-            ["storage.minfreegb"] = SettingEffect.NeedsRestart,
+            // LIVE. Read once per sweep with no per-frame state behind them, which made these the
+            // cheapest of the candidates and the most wanted: this site fills its volume in days,
+            // so a retention clock is exactly the thing somebody needs to change without stopping
+            // the recording. LiveRetention holds them and the sweep loop reads through it.
+            //
+            // Acted on at the next sweep rather than at once, deliberately - see LiveRetention.
+            ["storage.retentiondays"] = SettingEffect.Live,
+            ["storage.continuousretentiondays"] = SettingEffect.Live,
+            ["storage.minfreegb"] = SettingEffect.Live,
 
             // Open file handles into a tree, and every recorder resolves its directory per clip
             // and per segment from it. Moving it under a running recorder is a different feature.
@@ -164,6 +166,25 @@ public static class LiveTunable
             ["clockmanual"] = SettingEffect.NotTheRecorder,
             ["clockreadonly"] = SettingEffect.NotTheRecorder
         };
+
+    /// <summary>
+    /// Every key something in a running recorder really applies, composed from the holders that
+    /// apply them.
+    ///
+    /// <para>The self-test asserts this is exactly the set <see cref="Keys"/> calls
+    /// <see cref="SettingEffect.Live"/>, which is what stops a key being advertised as live while
+    /// nothing applies it - a site told no restart was needed, and a setting that silently never
+    /// took effect.</para>
+    ///
+    /// <para><b>The composition is here rather than in the test</b>, and that placement is the
+    /// point: a holder left out of a union that lives in a test is a hole nobody sees until it
+    /// matters, whereas the one edit that moves a key into <see cref="Keys"/> is made in this
+    /// file, three lines from the list of who applies it. Adding a fourth holder without naming
+    /// it here fails the moment its key is marked live.</para>
+    /// </summary>
+    public static IReadOnlySet<string> Applied =>
+        new HashSet<string>(
+            LiveSettings.Applies.Concat(LiveRetention.Applies), StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// What changing <paramref name="key"/> does to a running recorder.

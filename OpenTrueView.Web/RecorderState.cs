@@ -3,32 +3,54 @@ using OpenTrueView.Probe;
 namespace OpenTrueView.Web;
 
 /// <summary>
-/// Whether a recorder is running right now, for the one purpose of telling somebody that a
-/// setting they just saved is not yet the setting being recorded with.
+/// What a save just did to the recorder that is running, in the shape a page can render.
 ///
-/// <para>Kept apart from the machine panel's own reading because it answers a narrower question
-/// and must answer it the cautious way round: <b>unsure counts as not running</b>. A page that
-/// wrongly says "restart the recorder" sends somebody to interrupt recording for no reason,
-/// which on an NVR is a worse outcome than a page that stays quiet.</para>
+/// <para><b>The judgement is <see cref="LiveNotice"/>'s and is shared with <c>config set</c>.</b>
+/// This class is the adapter: it reads the heartbeat, asks for the reload, and turns the verdict
+/// into JSON. It used to be a single boolean - <c>staleRecorder</c>, true whenever a recorder was
+/// running - which meant the page advised a restart for every recording setting, including the
+/// detection zone and the retention clocks, which are now instant. One table is no use if only
+/// the console reads it.</para>
+///
+/// <para><b>Unsure counts as not running</b>, which <see cref="LiveNotice"/> enforces: no
+/// heartbeat, a stale one, or a file that will not parse all mean the page says nothing. Sending
+/// somebody to interrupt recording for no reason is the worse mistake on an NVR.</para>
 /// </summary>
 public static class RecorderState
 {
     /// <summary>
-    /// The same sixty seconds <c>RecorderHeartbeat</c> treats as stale everywhere else. A
-    /// second definition of "alive" would eventually disagree with the REC light.
+    /// Judges a save and asks the recorder to adopt whatever it can, returning what to tell the
+    /// person who made it - or <c>null</c> when there is nothing worth saying.
     /// </summary>
-    private static readonly TimeSpan Stale = TimeSpan.FromSeconds(60);
-
-    public static bool Running()
+    /// <param name="changed">
+    /// The keys this save moved, from <see cref="SettingChanges"/>. Computing them from the diff
+    /// rather than from which form was posted is the point: most saves move one field of the
+    /// fifteen on a card, and warning about the other fourteen is how the page came to advise a
+    /// restart for something instant.
+    /// </param>
+    public static object? Notice(IReadOnlyList<string> changed)
     {
         try
         {
-            return RecorderHeartbeat.Read() is { } beat
-                   && beat.Age(DateTimeOffset.UtcNow) < Stale;
+            var notice = LiveNotice.For(changed, RecorderHeartbeat.Read(), DateTimeOffset.UtcNow);
+            if (notice.Silent) return null;
+
+            // The one side effect, kept out of the judgement so it happens exactly where it can
+            // be seen: a file beside the config, which the recorder notices within a second.
+            if (notice.ShouldReload) RecorderControl.RequestReload();
+
+            return new
+            {
+                pid = notice.Pid,
+                pickedUp = notice.PickedUp,
+                needRestart = notice.NeedRestart,
+                older = notice.OlderRecorder
+            };
         }
         catch
         {
-            return false;
+            // A liveness hint must never be the thing that fails a save.
+            return null;
         }
     }
 }

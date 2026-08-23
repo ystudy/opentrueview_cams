@@ -1129,8 +1129,13 @@ public static class SelfTest
                                          .Select(k => k.Key)
                                          .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var advertisedNotApplied = advertised.Except(LiveSettings.Applies, StringComparer.OrdinalIgnoreCase).ToList();
-        var appliedNotAdvertised = LiveSettings.Applies.Except(advertised, StringComparer.OrdinalIgnoreCase).ToList();
+        // Against the aggregate rather than against one holder: there are two now - the
+        // per-camera one and the site-wide retention one - and a union assembled here in the test
+        // would be a place to forget the third.
+        var applies = LiveTunable.Applied;
+
+        var advertisedNotApplied = advertised.Except(applies, StringComparer.OrdinalIgnoreCase).ToList();
+        var appliedNotAdvertised = applies.Except(advertised, StringComparer.OrdinalIgnoreCase).ToList();
 
         Check("every setting advertised as live is one something actually applies",
             advertisedNotApplied.Count == 0,
@@ -1177,6 +1182,175 @@ public static class SelfTest
 
         Check("a threshold change does not reset the differencer's warm-up or reference frame",
             differ.Seen == seenBefore + 1, $"{seenBefore} -> {differ.Seen}");
+
+        LiveRetentionAppliesTheClocksAndNothingElse();
+        ASaveIsJudgedByWhatItMoved();
+    }
+
+    /// <summary>
+    /// The site-wide half. The sharp one is the root: it arrives in the same record as the three
+    /// clocks and must never be adopted, or the sweep would expire one tree while the recorders
+    /// wrote into another - and nothing would look wrong until somebody went looking for last
+    /// month.
+    /// </summary>
+    /// <summary>
+    /// What a save is told about the running recorder, which is now decided per key rather than
+    /// by which form was posted. Both halves are pinned: the diff that says what moved, and the
+    /// judgement that says what to do about it.
+    /// </summary>
+    private static void ASaveIsJudgedByWhatItMoved()
+    {
+        var beat = new Heartbeat { Pid = 4242, At = DateTimeOffset.UtcNow, LiveTunables = true };
+        var old = beat with { LiveTunables = false };
+        var stale = beat with { At = DateTimeOffset.UtcNow.AddMinutes(-5) };
+        var now = DateTimeOffset.UtcNow;
+
+        var live = LiveNotice.For(["motionIgnore"], beat, now);
+        Check("a live key on a recorder that can adopt it is picked up, not restarted for",
+            live is { ShouldReload: true, OlderRecorder: false } && live.NeedRestart.Count == 0);
+
+        // The dangerous direction: saying it had been picked up on the strength of the build doing
+        // the telling rather than the build doing the recording.
+        var older = LiveNotice.For(["motionIgnore"], old, now);
+        Check("the same key on an older recorder needs a restart, and says why",
+            older is { ShouldReload: false, OlderRecorder: true }
+            && older.NeedRestart.SequenceEqual(["motionIgnore"]));
+
+        var mixed = LiveNotice.For(["motionThreshold", "recordAudio"], beat, now);
+        Check("a save that moved both gets both answers, not the safer one",
+            mixed.PickedUp.SequenceEqual(["motionThreshold"])
+            && mixed.NeedRestart.SequenceEqual(["recordAudio"])
+            && mixed.ShouldReload);
+
+        Check("a key nobody has classified is answered with a restart",
+            LiveNotice.For([SettingChanges.Unclassified], beat, now).NeedRestart.Count == 1);
+
+        // The branch that stops a rename advising somebody to restart their NVR.
+        Check("renaming a camera is said nothing about at all",
+            LiveNotice.For(["name"], beat, now).Silent);
+
+        // Unsure counts as not running, in both of the ways it can be unsure.
+        Check("no recorder means silence", LiveNotice.For(["recordAudio"], null, now).Silent);
+        Check("and so does a heartbeat that has gone stale",
+            LiveNotice.For(["recordAudio"], stale, now).Silent);
+
+        // ---- what moved -------------------------------------------------------------------
+
+        var camera = new CameraConfig
+        {
+            Id = "cam-22", Name = "Loading dock", Host = "192.168.20.22",
+            Username = "admin", Password = Secret.Plain("")
+        };
+
+        Check("a save that changed nothing is a save nothing is said about",
+            SettingChanges.Between(camera, camera).Count == 0);
+
+        Check("and one that moved one field names that field and no other",
+            SettingChanges.Between(camera, camera with { Name = "FRONT ENTRY" })
+                .SequenceEqual(["name"]));
+
+        // The catch-all. A profile is not a config-set key, so nothing above names it - and a
+        // camera that has been re-probed onto a different stream is exactly the case where
+        // saying nothing would be worst.
+        Check("a field no key covers is still reported, under a name that means 'restart'",
+            SettingChanges.Between(camera, camera with { Record = new ProfileRef { Uri = "rtsp://x/1" } })
+                .SequenceEqual([SettingChanges.Unclassified]));
+
+        // Every key the table describes has to be reachable from a diff, or a page would save it
+        // and say nothing. This is the check that fails when a key is added to the table and not
+        // to SettingChanges - the silent hole, and the only one of these faults that never shows.
+        var everything = new List<string>();
+
+        everything.AddRange(SettingChanges.Between(camera, camera with
+        {
+            Name = "other", Host = "192.168.20.23", Username = "root", Enabled = false,
+            ClockManual = true, ClockReadOnly = true,
+            ObjectClasses = ["Human"], TriggerTopics = ["Motion"],
+            Tuning = new RecordingOverrides
+            {
+                PreRollSeconds = 1, PostRollSeconds = 2, MergeWindowSeconds = 3,
+                MaxClipMinutes = 4, SegmentMinutes = 5, Continuous = true, RecordAudio = true,
+                MotionMode = "pixel", MotionThreshold = 0.5,
+                MotionIgnore = [new MotionRegion(0, 0, 0.1, 0.1)], AiMode = "observe"
+            }
+        }));
+
+        everything.AddRange(SettingChanges.Between(
+            RecordingDefaults.Block,
+            RecordingDefaults.Block with
+            {
+                PreRollSeconds = 99, PostRollSeconds = 98, MergeWindowSeconds = 97,
+                MaxClipMinutes = 96, SegmentMinutes = 95, Continuous = true
+            },
+            "defaults."));
+
+        everything.AddRange(SettingChanges.Between(
+            new StorageOptions(),
+            new StorageOptions
+            {
+                Root = @"W:\elsewhere", RetentionDays = 9, ContinuousRetentionDays = 8, MinFreeGb = 7
+            }));
+
+        var unreachable = LiveTunable.Keys.Keys
+            .Where(k => !everything.Contains(k, StringComparer.OrdinalIgnoreCase))
+            .ToList();
+
+        Check("every key the table describes is one a save can report having moved",
+            unreachable.Count == 0,
+            unreachable.Count == 0 ? null : string.Join(", ", unreachable));
+    }
+
+    private static void LiveRetentionAppliesTheClocksAndNothingElse()
+    {
+        Check("the clip retention clock is live",
+            LiveTunable.IsLive("storage.retentionDays"));
+        Check("the substream retention clock is live",
+            LiveTunable.IsLive("storage.continuousRetentionDays"));
+        Check("the free-space floor is live",
+            LiveTunable.IsLive("storage.minFreeGb"));
+
+        var running = new StorageOptions
+        {
+            Root = @"V:\OpenTrueView", RetentionDays = 30, ContinuousRetentionDays = 14, MinFreeGb = 20
+        };
+        var live = new LiveRetention(running);
+
+        // A file that has had its clocks lowered AND its root moved - which is exactly what a site
+        // sizing itself down would do in one edit.
+        var changed = live.Apply(new StorageOptions
+        {
+            Root = @"W:\OpenTrueView", RetentionDays = 11, ContinuousRetentionDays = 1, MinFreeGb = 40
+        });
+
+        Check("the three clocks are adopted",
+            live.Storage is { RetentionDays: 11, ContinuousRetentionDays: 1, MinFreeGb: 40 },
+            string.Join("; ", changed));
+
+        Check("the footage root is NOT, whatever the file now says",
+            live.Storage.Root == @"V:\OpenTrueView", live.Storage.Root);
+
+        // Lowering a clock does not take effect from now on: the next sweep deletes what is
+        // already past it. Somebody reading three numbers move should be told that in words.
+        Check("lowering a clock says what the next sweep will delete",
+            changed.Any(c => c.Contains("deletes clips footage between 11 and 30 days old")),
+            string.Join("; ", changed));
+
+        Check("raising one does not, because nothing is deleted by it",
+            !live.Apply(running with { Root = @"V:\OpenTrueView", RetentionDays = 60 })
+                  .Any(c => c.Contains("deletes")));
+
+        Check("applying the same policy twice reports no change the second time",
+            live.Apply(live.Storage).Count == 0 && live.Applied == 2);
+
+        // The sweep runs on a half-hour timer, so "it is in force" is not by itself evidence that
+        // anything will happen. A holder that has never swept says nothing rather than guessing.
+        var now = DateTimeOffset.Parse("2026-08-22T14:00:00Z");
+        Check("a policy change cannot say when the sweep is due before one has run",
+            live.NextSweepIn(TimeSpan.FromMinutes(30), now) is null);
+
+        live.LastSweep = now.AddMinutes(-10);
+        Check("and says how long until it is acted on once one has",
+            live.NextSweepIn(TimeSpan.FromMinutes(30), now) == "in about 20 minute(s)");
     }
 
     private static void ConfigSurvivesARoundTrip()

@@ -1451,6 +1451,10 @@ async function addCamera() {
     // than folded away into a success tick.
     for (const n of body.notes || []) lines.push(msg('warn', esc(n)));
 
+    // And whether the running recorder will actually record it, which until now it did not say -
+    // a camera added mid-run is armed by nothing until a restart.
+    lines.push(...recorderNotes(body.recorder));
+
     msgs.innerHTML = lines.join('');
     state.textContent = '';
 
@@ -1489,6 +1493,11 @@ async function savePassword(d) {
     field.value = '';
     d.querySelector('[data-held]').textContent = body.held;
     state.textContent = (body.warnings || []).length ? body.warnings.join('; ') : 'saved';
+
+    // A password is read once, when the run builds its plans, so a new one is not in force until
+    // the recorder restarts. This panel had never said so - and it is the one save on the card
+    // where believing otherwise means a camera quietly not being recorded after the next reconnect.
+    d.querySelector('[data-msgs]').innerHTML = recorderNotes(body.recorder).join('');
   } catch {
     state.textContent = 'could not reach the service';
   }
@@ -1608,6 +1617,14 @@ async function saveCamera(d) {
     // this file: it looked configured and did nothing.
     aiMode: f('aiMode').value,
 
+    // And it had happened a second time, three lines away, to the one setting on this card with a
+    // legal exposure behind it. The Record audio box rendered from the stored value and was never
+    // sent, and the endpoint reads an absent audio field as false - so ticking it did nothing, and
+    // every unrelated save of a card, a rename included, silently switched audio off on a camera
+    // that had it on. Found 2026-08-22 by saving a card and reading back what the server said had
+    // changed, which is the same way the aiMode one was found.
+    recordAudio: f('recordAudio').checked,
+
     // Comma-separated because a topic override is a list of fragments to match, and an empty
     // field means "use the built-in classification" rather than "trigger on nothing".
     triggerTopics: list(f('triggerTopics')),
@@ -1634,13 +1651,12 @@ async function post(url, body, msgEl, stateEl) {
 
   const notes = (j.warnings || []).map(w => `<div class="msg warn">${esc(w)}</div>`);
 
-  // Saved is not the same as in force: the recorder reads the config at start-up and never
-  // again. Left unsaid, somebody adjusts a detection zone, watches the recorder carry on
-  // exactly as before, and concludes the zone does not work.
-  if (j.staleRecorder)
-    notes.push('<div class="msg warn">Saved, but the recorder is running and still using the ' +
-               'settings it started with. Restart it from <a href="/machine.html">machine</a> ' +
-               'for this to take effect.</div>');
+  // Saved is not the same as in force, and which of the two a save is depends on what it moved.
+  // The server decides that per key from the one table - LiveTunable, the same table 'config set'
+  // reads - so this page renders an answer rather than making one. It said "restart" for every
+  // recording setting until 2026-08-22, including the detection zone and the retention clocks,
+  // which a running recorder now picks up in about a second.
+  notes.push(...recorderNotes(j.recorder));
 
   msgEl.innerHTML = notes.join('');
   stateEl.textContent = 'Saved.';
@@ -1649,6 +1665,34 @@ async function post(url, body, msgEl, stateEl) {
 }
 
 const msg = (kind, html) => '<div class="msg ' + kind + '">' + html + '</div>';
+
+// Setting names as the CLI spells them, so somebody reading a message here and typing it at a
+// console is typing the same word. Escaped like anything else that came off the wire.
+const keys = xs => xs.map(k => '<b>' + esc(k) + '</b>').join(', ');
+
+/// What a save did to the running recorder, in words. One function because three panels and the
+/// password field all ask the same question and must not answer it three different ways - which
+/// is the page-side of the argument for there being one table behind it.
+function recorderNotes(rec) {
+  if (!rec) return [];
+  const out = [];
+
+  if (rec.pickedUp && rec.pickedUp.length)
+    out.push(msg('ok', `In force now: the running recorder (pid ${esc(rec.pid)}) has been asked ` +
+                       `to pick up ${keys(rec.pickedUp)}, without a restart. It says what it ` +
+                       `applied in its own log.`));
+
+  if (rec.needRestart && rec.needRestart.length)
+    out.push(msg('warn', `Saved, but not yet in force: ${keys(rec.needRestart)} ` +
+                         `${rec.needRestart.length === 1 ? 'needs' : 'need'} the recorder ` +
+                         `restarted. It is running (pid ${esc(rec.pid)}) and still using the ` +
+                         `settings it started with` +
+                         (rec.older ? ', and it is an older build that cannot be told about a ' +
+                                      'change while it runs' : '') +
+                         `. Restart it from <a href="/machine.html">machine</a>.`));
+
+  return out;
+}
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c =>

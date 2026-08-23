@@ -1017,31 +1017,32 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
     {
         try
         {
-            // Nothing a running recorder reads, so there is nothing to restart for. This branch
-            // is the whole reason the third bucket exists: before it, renaming a camera told
-            // somebody to restart the recorder that records their property.
-            if (key is not null && LiveTunable.EffectOf(key) == SettingEffect.NotTheRecorder) return;
+            // The judgement - which of the four things to say - is LiveNotice's, shared with the
+            // settings page so the two surfaces cannot come to disagree about what a save did.
+            // Only the wording is here, because the remedies differ: a console says "restart it",
+            // a browser links to the panel that would.
+            //
+            // A null key is 'config reset', which moves several at once. It goes in as one
+            // unclassified key rather than as nothing, so it rounds to the cautious answer
+            // instead of to silence.
+            var notice = LiveNotice.For(
+                [key ?? SettingChanges.Unclassified], RecorderHeartbeat.Read(), DateTimeOffset.UtcNow);
 
-            if (RecorderHeartbeat.Read() is not { } beat) return;
-            if (beat.Age(DateTimeOffset.UtcNow) >= TimeSpan.FromSeconds(60)) return;
+            if (notice.Silent) return;
 
-            // Live, and the recorder that is actually running is one that can adopt it. Both
-            // halves matter: an older recorder ignores the request entirely, and saying it had
-            // been picked up on the strength of *this* build rather than that one would be a
-            // confident lie about a running NVR.
-            if (key is not null && LiveTunable.IsLive(key) && beat.LiveTunables)
+            if (notice.ShouldReload)
             {
                 RecorderControl.RequestReload();
-                Console.WriteLine($"\n  The running recorder (pid {beat.Pid}) has been asked to pick this up.\n" +
+                Console.WriteLine($"\n  The running recorder (pid {notice.Pid}) has been asked to pick this up.\n" +
                                   "  No restart needed; it says what it applied in its own log.");
                 return;
             }
 
-            var why = key is not null && LiveTunable.IsLive(key)
+            var why = notice.OlderRecorder
                 ? "    started with, and it is an older build that cannot be told about this one."
                 : "    started with. Restart it for this to take effect.";
 
-            Console.WriteLine($"\n  ! A recorder is running (pid {beat.Pid}) and is still using the settings it\n{why}");
+            Console.WriteLine($"\n  ! A recorder is running (pid {notice.Pid}) and is still using the settings it\n{why}");
         }
         catch { /* a liveness hint must never be the thing that fails a save */ }
     }

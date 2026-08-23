@@ -175,10 +175,19 @@ the machine panel would have read `undefined%` and still rendered.
 
 ## Changing a setting without restarting the recorder
 
-**Designed and half built, 2026-08-22. The threshold and the detection zone are live now; the
-rest of the live-in-kind settings are not yet, and say so.** The site asked for it after being
-told that saving a detection zone does nothing until the recorder is restarted: *"having to
-restart when a config is changed is a hassle. is it possible to be a live adjustment?"*
+**Built over two sessions, 2026-08-22. Live now: the motion threshold, the detection zone and all
+three retention clocks - from the command line and from the settings page alike. The clip timings
+are not, and say so.** The site asked for it after being told that saving a detection zone does
+nothing until the recorder is restarted: *"having to restart when a config is changed is a hassle.
+is it possible to be a live adjustment?"*
+
+**None of it is in force on this site's own recorder yet, and the tool says so rather than
+pretending.** The installed build at `C:\Program Files\OpenTrueView` predates all of this - its
+heartbeat carries no `LiveTunables` field at all - so both surfaces correctly answer a live key
+with *"it is an older build that cannot be told about this one"*. That is the whole reason the
+field exists: saying a change had been picked up on the strength of the build doing the telling
+rather than the build doing the recording would be a confident lie about a running NVR. It becomes
+true at the next deploy, and nothing about the live config or the live footage has been touched.
 
 ### What is live now, measured on the real recorder
 
@@ -195,12 +204,87 @@ untouched by the change. The detector's `analysing 160x90 grey at 4 fps` start-u
 **exactly twice in the whole run**, which is the proof that nothing was restarted: a rebuilt
 detector prints it again. Clean shutdown, 270 frames written and 270 decoded, sidecar written.
 
+### And the retention clocks, proved by what the sweep deleted rather than by the log line
+
+The log line is the thing most likely to be right while the behaviour is wrong, and on a
+half-hour timer it is also the thing somebody would believe. So the check was a **forty-minute run
+against a scratch config and a scratch footage root**, with two backdated day folders put there
+first - one 20 days old, one 38 - and cam-26 recording throughout:
+
+```
+  19:27:13   sweep 1    1 day-folder(s) past the 30-day clip retention      <- the 38-day one
+  19:39      set to 12 days, from the settings page and from config set
+  19:57:13   sweep 2    1 day-folder(s) past the 12-day clip retention      <- the 20-day one
+```
+
+**Nothing was restarted between those two lines**, and the second sweep expired a folder the first
+had deliberately kept. That is the behaviour, not the report of it. cam-26 recorded two clips
+across the run - one opened at 19:45 with **10.4s of pre-roll**, which is the same evidence the
+threshold work relied on: the reloads did not disturb the pre-roll buffer.
+
+The reload says what it did, when, and when it will be acted on - because a clock that is in force
+and will not be swept against for half an hour is a change somebody would reasonably conclude had
+not landed:
+
+```
+  [19:39:44] retention  live   clips retention 30 -> 10 days - the next sweep deletes clips
+                               footage between 10 and 30 days old
+  [19:39:44] retention  live   substream retention 14 -> 5 days - the next sweep deletes
+                               substream footage between 5 and 14 days old
+  [19:39:44] retention  live   in force; the next sweep is due in about 29 minute(s)
+  [19:39:44] reload: applied to the retention policy without restarting anything
+```
+
+**Lowering a clock says what the next sweep will delete and raising one does not**, because a
+warning that fires on the safe direction too is a warning nobody reads - the same rule the
+retention reset button on the settings page already follows.
+
+**Waking the sweep on a save was considered and rejected.** Lowering a clock does not take effect
+from now on; it deletes everything already past the new cutoff, and on this site the space pass is
+fighting over that footage daily. A settings form that deleted evidence seconds after a click,
+with no dry run in front of it, is not the same thing as `retention` at a console showing the whole
+plan first. The sweep keeps its own timer and the reload says how long the wait is.
+
+### And the settings page reads the table now, which was the loose end
+
+It had one boolean, `staleRecorder`, true whenever any recorder was running - so it told somebody
+to restart for a detection zone that had already taken effect. The verdict is per key now, from
+the same table, and a save can honestly report both halves at once:
+
+```
+  a zone            In force now: the running recorder (pid 14452) has been asked to pick up
+                    motionIgnore, without a restart.
+  audio             Saved, but not yet in force: recordAudio needs the recorder restarted.
+  a threshold and
+  audio together    both messages, which the old boolean could not say
+  a rename          nothing at all
+```
+
+**A card posts fifteen fields at once, so the table alone was not enough.** What to say is decided
+by diffing the stored record against the one replacing it - `SettingChanges` - and then asking the
+table about each key that really moved. Warning about the other fourteen is how the page got here.
+
+Two panels that had never said anything at all now do: **the retention panel**, whose clocks are
+live, and **the password field**, whose value is read once when the run builds its plans and is
+therefore not in force until a restart. So is **adding a camera**, which until now looked
+configured and was watched by nothing until somebody restarted the recorder.
+
+**Deliberately still silent: removing a camera and reordering the fleet.** A removal leaves the
+running recorder recording a camera that is no longer configured, which is worth saying and is a
+different sentence from the four above - it is not "not yet in force", it is "still in force".
+
 **How the pieces fit.** `LiveTunable` is the one table of what each setting does; `LiveSettings`
 is the per-camera holder, on the `Plan` rather than on a recorder because recorders are replaced
 on every reconnect and a camera that dropped would otherwise revert to the settings it started the
-day with. `FrameDifferencer` *pulls* from it once per frame rather than being pushed to, which
-gets reconnects right for free. The trigger is `recorder.reload` beside the config - the shape
-`recorder.stop` already has - and `config set` drops it and says so.
+day with; `LiveRetention` is the site-wide one, because there is one sweep loop for the whole
+fleet. `FrameDifferencer` *pulls* from its holder once per frame rather than being pushed to,
+which gets reconnects right for free, and the sweep pulls from its holder once per pass. The
+trigger is `recorder.reload` beside the config - the shape `recorder.stop` already has - and
+`config set`, the camera cards, the retention panel and the password field all drop it and say so.
+
+**One reload, however many edits.** Two `config set` calls a second apart produced a single
+reload carrying both changes, because the file is a request to re-read rather than a queue of
+edits. That is the right shape and worth knowing before somebody reads the log and counts.
 
 ### The sixth trap, which the design missed
 
@@ -213,20 +297,28 @@ a value swapped, so it is restart-only and the table says why.
 
 ### What is deliberately NOT live yet, and how that is kept honest
 
-The clip timings, the segment length, the object classes, the trigger topics, the retention clocks
-and `aiMode` are all live *in kind* and are all still marked `NeedsRestart`, because nothing
-applies them yet. Saying otherwise would tell a site no restart was needed and leave a setting
-silently never in force - a worse failure than the restart it saves.
+The clip timings, the segment length, the object classes, the trigger topics and `aiMode` are all
+live *in kind* and are all still marked `NeedsRestart`, because nothing applies them yet. Saying
+otherwise would tell a site no restart was needed and leave a setting silently never in force - a
+worse failure than the restart it saves.
 
-**`LiveSettings.Applies` is what stops that being a promise.** It lists what is really applied,
-and the self-test asserts it is exactly the set the table calls `Live`. So moving a key into
-`Live` without wiring it fails, and wiring one without moving it fails too. Each candidate is
-marked `NOT-YET-LIVE` in the table with what it would take.
+**`LiveTunable.Applied` is what stops that being a promise.** It is composed from the holders that
+do the applying - `LiveSettings.Applies` and `LiveRetention.Applies` - and the self-test asserts it
+is exactly the set the table calls `Live`. So moving a key into `Live` without wiring it fails, and
+wiring one without moving it fails too. Each candidate is marked `NOT-YET-LIVE` in the table with
+what it would take.
+
+**The composition is in `LiveTunable` rather than in the self-test, and that placement is the
+point.** A union assembled in a test is a place to forget the third holder; the one edit that marks
+a key live is made in that file, three lines from the list of who applies it.
 
 ### The rest of this section is the design as written before any of it was built
 
 It is kept because the five traps below are still the reasons the code looks as it does, and
-because items 2 to 5 of "what to build" are still outstanding.
+because the clip timings, the segment length, the topics and `aiMode` are still outstanding. Items
+1, 3, 4 and 5 of "what to build" are done - the table, the holders, the control file and the diff,
+and both surfaces consulting the table - and item 2 is done for detection and for retention and
+not for the clip timings.
 
 **Read the last subsection first if you are short of time.** The hard part is not applying a
 change; it is being certain which settings may be applied and which may not, and never letting
@@ -267,12 +359,13 @@ decision made against it:
 | `storage.root` | open file handles into a tree |
 | adding or removing a camera, passwords | a whole recorder to stand up or tear down |
 
-**Correction to what was said out loud while answering: retention is NOT live today.** The sweep
-loop calls `Retention.Sweep(config)` with the config captured at start-up
-(`RunCommand.cs:939` against `:93`), so a retention change needs a restart exactly like the rest.
-It belongs in the live bucket and is the *easiest* member of it - the sweep runs on a timer with
-no per-frame state behind it - but it has to be moved there deliberately rather than assumed to be
-there already.
+~~**Correction to what was said out loud while answering: retention is NOT live today.**~~ **It is
+now** - built 2026-08-22 as `LiveRetention`, and the paragraph below was right about why it was
+the easiest member of the live bucket. What it was correcting was the assumption that a thing
+which *could* be live already was: the sweep loop closed over the config captured at start-up, so
+until the holder existed a retention change needed a restart exactly like the rest, however
+obviously live in kind it looked. That is the same assumption `LiveTunable.Applied` now makes
+impossible to write down.
 
 ### The seam
 
@@ -325,13 +418,19 @@ see.
 
 ### What to build, in order
 
-1. `LiveTunable.Keys` - the one table, plus the self-test that every `config set` key is in
-   exactly one bucket.
-2. The holder, and `ClipRecorder` / `FrameDifferencer` / the retention loop reading through it.
-3. The control file, the diff, and a log line per changed field.
-4. `config set` and the settings page consult the table: no restart warning for a live key,
-   the existing warning for the rest.
-5. Retention moved into the live bucket, since it is the cheapest and is currently mis-described.
+1. ~~`LiveTunable.Keys` - the one table, plus the self-test that every `config set` key is in
+   exactly one bucket.~~ **Done.**
+2. ~~The holder, and `ClipRecorder` / `FrameDifferencer` / the retention loop reading through
+   it.~~ **Done except `ClipRecorder`**, which is the whole of what is left: it captures a
+   `ClipOptions` record at construction and wants the holder or a `Func<ClipOptions>` in its
+   place. There are two holders rather than one, split per camera and per site.
+3. ~~The control file, the diff, and a log line per changed field.~~ **Done**, and the log line is
+   stamped like everything else the recorder writes.
+4. ~~`config set` and the settings page consult the table.~~ **Done on both**, and the page needed
+   more than the table: a save posts a whole card, so what to say is decided by diffing the stored
+   record against the one replacing it - `SettingChanges` - and then asking the table per key.
+5. ~~Retention moved into the live bucket, since it is the cheapest and is currently
+   mis-described.~~ **Done**, and it was.
 
 ### How to know it works
 
@@ -900,7 +999,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **585 of 585** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **606 of 606** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `opentrueview` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `OpenTrueView.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -1034,8 +1133,8 @@ correctly on screen.
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| **Tuning without a restart** | **the motion threshold and the detection zone change under a running recorder — `config set` asks it to pick them up and it says what it applied. Everything else still needs a restart and says so honestly; see item 0** |
-| Self-test | **585 checks, all passing** — `dotnet run -- selftest` |
+| **Tuning without a restart** | **the motion threshold, the detection zone and all three retention clocks change under a running recorder — from `config set` *and* from the settings page, which now says which keys were picked up and which still want a restart, per key, off the one table. Everything else needs a restart and says so honestly; see item 0** |
+| Self-test | **606 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -1148,47 +1247,47 @@ urgent one — this site is writing 384.7 GB/day and the volume fills in about 4
 two meet: retention is the first thing on item 0's list precisely because item 1 is the reason
 somebody will want to change a retention clock without stopping the recording.
 
-**0. Live adjustment without restarting the recorder — asked for 2026-08-22. The threshold and
-the detection zone are live; the rest is not, and the code says so rather than promising.** The
-tuning loop items 1, 2 and 3 all depend on — change a threshold or a zone, look, change again —
-no longer costs a restart. See "Changing a setting without restarting the recorder" at the top of
-this file for what was built, how it was measured, and the sixth trap (the pre-roll buffer) that
-the design missed.
+**0. Live adjustment without restarting the recorder — asked for 2026-08-22. The threshold, the
+detection zone and all three retention clocks are live, on both surfaces; the clip timings are
+not, and the code says so rather than promising.** The tuning loop items 1, 2 and 3 all depend
+on — change a threshold or a zone, look, change again — no longer costs a restart, and neither
+does lowering a retention clock on a volume that is filling. See "Changing a setting without
+restarting the recorder" at the top of this file for what was built, how it was measured, and the
+sixth trap (the pre-roll buffer) that the design missed.
+
+   **The page reads the table now, which was the loose end.** It had a single boolean,
+   `staleRecorder`, so it advised a restart for every recording setting — including the detection
+   zone, which is instant. It is per key from the same table `config set` reads, computed by
+   diffing the stored record against the one replacing it, and it says both halves of a mixed save
+   at once. Two holes closed with it, both of which had never said anything at all: the retention
+   panel, and the password field.
 
    **What is left, in the order a fresh session should take it.** Each is the same pattern as the
-   two that are done, and the pattern is now established, so these are wiring rather than design:
+   three that are done, and the pattern is now established, so these are wiring rather than design:
 
-   1. **Retention — `storage.retentionDays`, `continuousRetentionDays`, `minFreeGb`.** The
-      cheapest by a distance: no per-frame state, read once per sweep. The sweep loop closes over
-      the config it was started with (`RunCommand.cs`, the `Retention.Sweep(config)` call), so it
-      needs a holder rather than that capture. **Do this one first** — it is also the one this
-      site most needs, given item 1 below.
-   2. **The clip timings — post-roll, merge window, max clip.** Read when a clip opens, so they
+   1. **The clip timings — post-roll, merge window, max clip.** Read when a clip opens, so they
       apply to the next clip and never change the rules under one already running. **Not
-      pre-roll**, which is restart-only for a real reason written up at the top.
-   3. **Segment length**, read per frame in the continuous recorder's rotation test.
-   4. **Object classes and trigger topics**, matched per event.
-   5. **`aiMode`** last: it starts or stops a subprocess rather than swapping a value, so it is a
+      pre-roll**, which is restart-only for a real reason written up at the top. This is the
+      awkward one and it is why it was left: `ClipRecorder` captures a `ClipOptions` record at
+      construction, so it wants the holder or a `Func<ClipOptions>` in place of the value.
+   2. **Segment length**, read per frame in the continuous recorder's rotation test.
+   3. **Object classes and trigger topics**, matched per event.
+   4. **`aiMode`** last: it starts or stops a subprocess rather than swapping a value, so it is a
       lifecycle change wearing a setting's clothes.
 
    **The rule that keeps this honest, and the only thing that can really go wrong:** a key stays
-   `NeedsRestart` in `LiveTunable` until something actually applies it, and `LiveSettings.Applies`
-   lists what does. The self-test asserts the two sets are identical, so moving a key without
-   wiring it fails and wiring one without moving it fails. Do not "tidy" that by moving keys ahead
-   of the code — advertising a setting as live while nothing applies it tells a site no restart
-   was needed and leaves the setting silently never in force, which is worse than the restart it
-   saves.
+   `NeedsRestart` in `LiveTunable` until something actually applies it, and `LiveTunable.Applied` —
+   composed from the holders that do the applying — lists what does. The self-test asserts the two
+   sets are identical, so moving a key without wiring it fails and wiring one without moving it
+   fails. Do not "tidy" that by moving keys ahead of the code — advertising a setting as live while
+   nothing applies it tells a site no restart was needed and leaves the setting silently never in
+   force, which is worse than the restart it saves.
 
-   **Still unbuilt on the page side, and this is the loose end most worth closing.** Checked
-   rather than assumed: neither `CamWatch.Web/Program.cs` nor `settings.html` mentions
-   `LiveTunable` at all. The page has its own hard-coded warning — `settings.html`, the
-   `j.staleRecorder` branch, *"Saved, but the recorder is running and still using the settings it
-   started with"* — driven by a single server-side flag rather than by what the key does. So
-   **drawing a detection zone on the page still tells somebody to restart for something that is
-   now instant**, which is the exact drift the one table exists to prevent, still live on the
-   third surface. It wants `staleRecorder` replaced by the per-key effect in the save response,
-   and the CLI's four-way message reproduced there: silent for `NotTheRecorder`, "picked up" for
-   a live key when the heartbeat says `LiveTunables`, and the restart warning otherwise.
+   **And a fourth holder is a three-line edit rather than a design**, which is the useful thing to
+   know before starting item 1: declare its own `Applies`, name it in `LiveTunable.Applied`, and
+   apply it from `ApplyLiveSettings`. The composition lives in `LiveTunable` rather than in the
+   test on purpose — the one edit that marks a key live is made in that file, three lines from the
+   list of who applies it.
 
 1. **Decide the storage policy, and it got twice as urgent on 2026-08-22.** Measured again after
    the rename migration, from a full day of the site's own recording:
@@ -1205,6 +1304,11 @@ the design missed.
    confirming with `triggers` and `motion --map` before anything is changed, but **at 384 GB/day a
    30-day clip policy is not a decision that can wait for the overnight run** - the volume fills
    inside a working week.
+
+   **Changing a retention clock no longer costs a restart**, as of 2026-08-22 - see item 0. It
+   applies at the next sweep, within half an hour, and the recorder says when that is. That
+   removes the last practical reason to put this decision off: it can be lowered, watched for a
+   day and raised again without the property stopping being recorded for any of it.
 
    The older reasoning, still sound: the site writes **180-196 GB/day** on the 2026-08-21
    measurement and holds 30 days of clips, which wants 5.4 TB against 1.7 TB free.
@@ -1494,6 +1598,7 @@ question is what found both:
 | reading the machine PATH before writing it | `setx /M PATH "%PATH%;..."` would merge the **user** PATH into it and flatten every `%SystemRoot%` |
 | making the recorder light amber | it decided start-from-stop off the **colour**, so a blind-but-running recorder would have offered to start a second one |
 | printing where FFmpeg is next to a verdict about the recorder | **two copies, and it named the one the recorder never runs** |
+| saving a camera card and reading back what the server said had changed | **the Record audio box was never sent** - so ticking it did nothing, and every unrelated save of that card silently switched audio off. The same fault as the `aiMode` select, three lines from the comment warning about it |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -3696,8 +3801,13 @@ section, which is what running a real model found.
 - ~~**What it costs on this fleet.**~~ **Measured: 15% of one core and 78 MB per camera** at
   2 fps, which is about 19x the pixel differencer and roughly 2.1 cores across all fourteen.
 - **Whether a gate is worth having here at all.** Still open, still what `observe` is for, and
-  still a week of sidecars rather than an afternoon. **No camera on this site is switched on**;
-  that is the site's call and it is one command.
+  still a week of sidecars rather than an afternoon. ~~**No camera on this site is switched
+  on**~~ - **`cam-17` OFFICE 1 was put on `observe` by the site at 19:57 on 2026-08-22**, through
+  the settings page, and it is the first camera on this property to use the object tier. Read off
+  the live config rather than told: `config show cam-17` is the authority.
+  **It is saved and not yet in force** - `aiMode` needs a restart and the running recorder is
+  still the 17:07 process - so the week of sidecars starts whenever that recorder is next
+  restarted, and the CPU cost above (15% of one core) starts then too.
 
 ### And then a real model was installed and run, which changed one of the decisions above
 
@@ -3845,8 +3955,9 @@ Match detectors on their **command line**, not on the interpreter's path.
 
 **The detector is configured on the live site** as of 2026-08-22, backed up first as
 `opentrueview.json.backup-20260822-112424`. The diff is **one added `ai` block and nothing removed**,
-and **no camera is using it** - so the running recorder is untouched and nothing about what this
-property records has changed. `config ai --try` works against the live fleet:
+and **no camera was using it** - so the running recorder was untouched and nothing about what this
+property records changed. *(That held until 19:57 the same evening, when the site put `cam-17` on
+`observe`. See the item above.)* `config ai --try` works against the live fleet:
 
 ```
 cam-22  GARAGE 2      * car 0.62 at 0.24,0.00 0.13x0.10
@@ -4485,7 +4596,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`OpenTrueView.Probe` — builds clean, **585 self-test checks pass**, and has now run twelve hours
+`OpenTrueView.Probe` — builds clean, **606 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -4494,7 +4605,9 @@ dotnet run -- config init [--local]        create opentrueview.json
 dotnet run -- config add <host> [u] [p]    probe a camera and add it  [--name] [--id] [--machine]
 dotnet run -- config add-subnet 192.168.20 scan a /24 and add everything that answers
 dotnet run -- config list | show <cam>     what is configured
-dotnet run -- config set <key> <value>     site setting; three words for a per-camera one
+dotnet run -- config set <key> <value>     site setting; three words for a per-camera one.
+                                           A running recorder is asked to pick up the settings
+                                           that can be, and told about the ones that cannot
 dotnet run -- config set <cam> motionIgnore "x,y,w,h[;...]"
                                            parts of the picture pixel detection leaves alone.
                                            Aim it with 'motion <cam> --map'; '-' clears it
@@ -4571,7 +4684,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    585 checks + pre-roll accuracy table
+dotnet run -- selftest                    606 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -4791,8 +4904,26 @@ argv, which is world-readable in the process list.
   otherwise revert to the settings it started the day with. **`Apply` is a merge, not a swap**:
   it overwrites only the live fields of the record in use, so "nothing but live settings is
   applied" is a property of the code rather than a rule. `Applies` lists what it really handles
-  and the self-test asserts that equals `LiveTunable`'s live set, which is what stops a setting
-  being advertised as instant while nothing applies it.
+  and it is half of `LiveTunable.Applied`, which the self-test asserts equals the table's live
+  set - what stops a setting being advertised as instant while nothing applies it.
+- `LiveRetention.cs` - the site-wide holder, because the sweep is site-wide: one loop for the
+  whole fleet, so one object rather than one per camera. Hands back a whole `StorageOptions` so
+  the sweep reads the type it always read, and **merges rather than swaps** for a sharper reason
+  than its per-camera twin - the footage root arrives in the same record and must never be
+  adopted, or the sweep would expire one tree while the recorders wrote into another. Acts at the
+  next sweep rather than at once, deliberately, and records when that was so the reload can say
+  how long the wait is.
+- `LiveNotice.cs` - what to say to somebody who has just saved something, given what they moved
+  and what is running. **The judgement, and none of the wording**: `config set` and the settings
+  page both call it, and the remedies differ - a console says "restart it", a browser links to
+  the panel that would. Pure, so the self-test drives every combination without a recorder, and
+  the one side effect - dropping `recorder.reload` - stays with each caller where it can be seen.
+- `SettingChanges.cs` - what a save actually moved, in the table's vocabulary, by diffing the
+  stored record against the one replacing it. A card posts fifteen fields at once, and warning
+  about the fourteen that did not move is how the page came to advise a restart for a zone that
+  was already in force. **Every diff ends in a catch-all**: the named comparisons are normalised
+  away and the rest of the record is compared wholesale, so a field added next year is reported
+  under a name the table does not know - which resolves to needing a restart.
 - `MotionMap.cs` - where the change is rather than how much of it there was, and the instrument
   the zone is aimed with. Folds the changed pixels onto a coarse grid, suggests a rectangle, and
   replays the frames it saw through the **real** `FrameDifferencer` to say what ignoring it would
