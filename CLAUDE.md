@@ -1081,7 +1081,12 @@ an install guide, and [`deploy/onnx/`](deploy/onnx/README.md), a reference detec
 [`deploy/migrate-to-opentrueview.ps1`](deploy/migrate-to-opentrueview.ps1), which moves an
 installed CamWatch site onto the new name — **run against this host on 2026-08-22 and kept**, both
 because another install would face the same move and because it documents the ordering. Unlike the
-other two directories under `deploy/`, this one has actually been executed.
+other two directories under `deploy/`, this one has actually been executed. And
+[`deploy/deploy-build.ps1`](deploy/deploy-build.ps1), written 2026-08-23, which is the ordinary
+version of the same thing: replace the installed build with a staged one, keeping the old install
+beside it. **Its dry run has been exercised and its `-Apply` path has not** - the account this
+project is developed from cannot elevate, so the deploy itself is the site's to run, and that
+caveat is the same one `deploy/systemd/` and `deploy/onnx/` carried until somebody ran them.
 **Zero NuGet dependencies**, and worth keeping that way — the
 authentication, export, HTTPS, the whole Linux port and now the object tier all held that line,
 using `Rfc2898DeriveBytes`, ASP.NET's own cookie scheme, `CertificateRequest`,
@@ -1635,6 +1640,30 @@ since 2026-08-22, and they should be started from there rather than with `dotnet
 rebuilds on every invocation and only resolves from the repository root. Deploying a change to
 them needs **an elevated console**, which is the price of the install being somewhere this
 account cannot write:
+
+**Do it with [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) rather than by hand**, written
+2026-08-23 for exactly this and dry-run by default. Publish both projects into a staging folder
+from an ordinary console first, then run one elevated command:
+
+```
+dotnet publish OpenTrueView.Probe -c Release -o <staging>
+dotnet publish OpenTrueView.Web   -c Release -o <staging>
+
+    (elevated)
+    powershell.exe -NoProfile -ExecutionPolicy Bypass ^
+      -File "...\deploy\deploy-build.ps1" -Staging "<staging>" [-Apply]
+```
+
+It exists because the by-hand version is six commands typed while the property is not being
+recorded, and because the ordering is the difficult part rather than the copying. It self-tests
+the staged build **before** it stops anything, keeps the old install at
+`C:\Program Files\OpenTrueView.previous` so there is a way back, stops the recorder with a
+`recorder.stop` file and waits for the heartbeat to go, mirrors the staged build in, restarts both
+through their scheduled tasks, and then **verifies by reading the new heartbeat** - `LiveTunables`,
+the armed count, the detecting count, and whether the web app read the account store rather than
+offering to create a first administrator. It says how many seconds the property was not recorded.
+
+The by-hand equivalent, if the script is ever not the answer:
 
 ```
 dotnet publish OpenTrueView.Probe -c Release -o "C:\Program Files\OpenTrueView"
