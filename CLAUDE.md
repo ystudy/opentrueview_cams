@@ -1510,18 +1510,21 @@ the first time. See the rename section at the top.
 
 ## Where things stand — read this first
 
-Last updated **2026-08-23, end of the fifth session that day**. Everything below this section is
-the accumulated detail; this is the state of play.
+Last updated **2026-08-23, end of the sixth session that day** — the one that deployed. Everything
+below this section is the accumulated detail; this is the state of play.
 
-**Three commits this session, and none of the last two was planned.** `aiMode` became live per
-camera, which finished item 0 and means **nothing on the next-step list is code any more**. Then
-the site asked a one-line question about a number in this file — *"469 GB/day? are you saying that
-True View is putting that much on the drive?"* — and the answer was that the number was six times
-too big and had been for two days. **Then re-running the retention drill against the corrected rate
-found the same fault a second time, in a second place**, and it was the larger half of what was
-wrong there: the drill was modelling a substream tier this site stopped keeping on 2026-08-21, and
-that is the tier the space pass sacrifices first. All three are written up at the top of the
-sections below.
+**The site is running what this file describes, and the storage decision is half made.** That is
+new: for most of this week `master` ran ahead of the install and the storage numbers were wrong.
+Both are now settled.
+
+**What this session did, in order.** It began with the handover's own instruction - re-run
+`retention --drill` at the corrected rate - and **the rate turned out to be the smaller half of
+what was wrong with it**: the drill wrote a substream tier for every camera every day whatever the
+config said, and that is the tier the space pass sheds first. Same trap as the storage rate, one
+layer along. Then, with the drill honest, **item 1 became two priced options** rather than an open
+question. Then the CSS was made one thing before it drifted, and a **theme switch** built on it.
+Then the site said *deploy*, and then *set retention to 14 days* - and setting it found that
+**`config set` had never recorded a retention change at all.**
 
 ~~**The thing a fresh session most needs to know: `master` is a dozen-odd commits ahead of what is
 running, and none of them is.**~~ **Deployed 2026-08-23 at 15:47, at the site's instruction, and
@@ -1530,11 +1533,17 @@ length, the trigger filter, the stale free-space floor, `aiMode` per camera, the
 the drill fix and the theme work. **Six seconds of not recording**, measured by the script that did
 it, and the recorder stopped cleanly in two of those.
 
-The install is now the **15:45 publish**; the deployed commit for the *next* session to measure
-against is `1d5acb6`, so **`git log --oneline 1d5acb6..HEAD` is the honest count** rather than a
-number in this file - which was wrong three times and went stale once in the act of being written
-down. Deploying is [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console,
-dry run first. It stops the recorder, so it stays the site's call.
+The install is the **15:45 publish**, staged from **`1d5acb6`** - so **`git log --oneline
+1d5acb6..HEAD` is the honest count** of what is not running, rather than a number in this file,
+which was wrong three times and went stale once in the act of being written down. Deploying is
+[`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console, dry run first. It
+stops the recorder, so it stays the site's call.
+
+**One code commit is already undeployed, and it is worth knowing which.** `d8d1604` makes
+`config set` record a retention change in the event log. The **running** build does not, so a clock
+changed from the console right now still leaves no trace - the **settings page does log it**, and
+that path is running, so there is a working way to make the change recorded. Not urgent, and not
+worth six seconds of not recording on its own; fold it into the next deploy.
 
 **The second thing: distrust any storage figure in this file dated 2026-08-21 or 2026-08-22.**
 Soak-era figures (2026-08-19/20) are sound. See "The storage rate was measured against a clock that
@@ -1723,6 +1732,10 @@ that is the site's call rather than a build's.
   is pieces, and a first install is somebody following prose.
 - **A real fault fixed**: the Record audio box on the camera card was never sent, so ticking it did
   nothing and every unrelated save of that card silently switched audio off.
+- **And the day ended with the site running all of it.** Deployed at 15:47 for six seconds of not
+  recording; clip retention set to 14 days at 16:10, which deletes nothing today; and one code
+  commit (`d8d1604`, the retention-logging fix) left committed and undeployed on purpose, because
+  it is not worth stopping the recorder for on its own.
 
 ### The recording model changed on 2026-08-21, and everything below predates it
 
@@ -2392,27 +2405,56 @@ and kept struck through so a fresh session does not re-raise them.**
 3. **When this volume fills there is nothing expendable to shed, and that is new information.**
    The drill had been modelling a substream tier for every camera every day whatever the config
    said - the tier the space pass sacrifices first - so it reported a squeeze costing a safety net.
-   This fleet keeps none, so the sweep deletes a day folder of motion clips instead. Item 0 is
-   finished and nothing on the next-step list is code; the next *buildable* things are the site's
-   eight backlog items, still unprioritised.
+   This fleet keeps none, so the sweep deletes a day folder of motion clips instead. **Clip
+   retention was therefore set to 14 days at 16:10**, which deletes nothing today and makes the
+   written policy one the disk can honour. **Retiring Blue Iris is the open half** and would make
+   the original 30 days fit outright.
 
-Those meet at retention: a clock can now be lowered without restarting the recorder, so the policy
-in item 1 can be tightened, watched for a day and put back with the property recorded throughout -
-and that half *is* on this machine, as of 08:39.
+The state of the site in one block, as of the end of 2026-08-23:
 
-**Where a fresh session should start.** Nothing here is urgent enough to do before reading, which
-is itself new:
+```
+  install     C:\Program Files\OpenTrueView, the 15:45 publish (commit 1d5acb6)
+  recorder    pid 19220, started 15:47, LiveTunables true
+              14 armed, 14 detecting, 14 reporting CanClassify
+  web app     serving on 127.0.0.1:5087, reading the real account store
+  policy      clips 14 days, substream 14, free floor 20 GB
+  footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording
+  rollback    C:\Program Files\OpenTrueView.previous - the 08:39 build, safe to delete
+  certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
+```
+
+**Where a fresh session should start.** Nothing is urgent and nothing is broken, which is the first
+time that has been true here. The three that were on this list are all closed:
 
 1. ~~**Ask the site whether to deploy.**~~ **Done 2026-08-23 at 15:47** - sixteen commits, six
-   seconds of not recording, verified from the new heartbeat rather than from the copy. The site
-   is running what this file describes. See "The deploy of 2026-08-23 at 15:47".
-2. ~~**Re-run `retention --drill`** at the real rate.~~ **Done 2026-08-23, and the rate was the
-   smaller half of what was wrong with it** - the drill was also writing a substream tier this
-   site stopped keeping on 2026-08-21, which is the tier the space pass sheds first. The honest
-   answer is **day 15 and 15 days of clips, with 14 days fitting**, against day 9 and 7. See "And
-   the same trap was in the retention drill, one layer along".
-3. **Then the backlog**, where the site's eight items from this morning are still unprioritised -
-   and the paragraph above them explains how they overlap, which is worth reading before picking.
+   seconds of not recording, verified from the new heartbeat rather than from the copy.
+2. ~~**Re-run `retention --drill`** at the real rate.~~ **Done, and the rate was the smaller half
+   of what was wrong with it** - the drill was also writing a substream tier this site stopped
+   keeping on 2026-08-21, which is the tier the space pass sheds first. **Day 15 and 15 days of
+   clips, with 14 days fitting**, against day 9 and 7.
+3. ~~**Then the backlog.**~~ **Started**: the CSS is one file and the theme switch is built, which
+   was most of item 6 and the prerequisite for item 3.
+
+**So a fresh session picks its own starting point. In rough order of value:**
+
+- **The backlog**, where seven of the site's eight items are untouched and unprioritised. Read the
+  paragraph above them first - they overlap three ways, and two of the overlaps have now been paid
+  off by the CSS work. **The installer/updater/uninstaller family is the one with the most already
+  written down about it**, because `deploy-build.ps1` has now been run twice and its ordering is
+  the design.
+- **The overnight run (next-step 3)**, which is still the most valuable *measurement* on the list
+  and now has more to confirm than ever: seven changes a short test cannot see, plus a week of
+  `cam-17` sidecars that `observe` exists to produce, plus the first real check of whether 14 days
+  of retention behaves as the drill predicts.
+- **`cam-24`, `cam-17`, `cam-20`** - next-step 2. `cam-24` is the busiest camera on the fleet and
+  is triggered by its own detector, which is a camera-side setting rather than one of ours.
+
+**And two things that are the site's rather than a build's**, neither blocking:
+
+- **Retiring Blue Iris**, which would let clip retention go back to 30 days and fit with 439 GB
+  spare. It holds ~2.0 TB on `V:\VideoStor` and is kept deliberately as a development reference.
+- **Deleting `C:\Program Files\OpenTrueView.previous`** once the 15:47 deploy has been lived with.
+  It is the way back and costs 2.8 MB.
 
 **0. Live adjustment without restarting the recorder — asked for 2026-08-22, and DONE as of
 2026-08-23. The threshold, the detection zone, all three retention clocks, the three clip timings,
