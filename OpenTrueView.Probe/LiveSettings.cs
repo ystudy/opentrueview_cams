@@ -34,10 +34,11 @@ namespace OpenTrueView.Probe;
 /// sees the old value or the new one and never a half-applied mixture - the same guarantee as
 /// applying between access units, without a queue or a scheduling hop to get wrong.</para>
 /// </summary>
-public sealed class LiveSettings(PixelMotionOptions motion, ClipTimings clip)
+public sealed class LiveSettings(PixelMotionOptions motion, ClipTimings clip, ContinuousTimings segment)
 {
     private volatile PixelMotionOptions _motion = motion;
     private volatile ClipTimings _clip = clip;
+    private volatile ContinuousTimings _segment = segment;
 
     /// <summary>What the pixel differencer should decide with, as of now.</summary>
     public PixelMotionOptions Motion => _motion;
@@ -52,6 +53,13 @@ public sealed class LiveSettings(PixelMotionOptions motion, ClipTimings clip)
     /// the whole of it.</para>
     /// </summary>
     public ClipTimings Clip => _clip;
+
+    /// <summary>
+    /// What the <b>next</b> substream segment should be opened under, as of now. Next for the
+    /// same reason <see cref="Clip"/> is: a file rotates on the length it began with, or its
+    /// length is neither the old setting nor the new one.
+    /// </summary>
+    public ContinuousTimings Segment => _segment;
 
     /// <summary>How many changes this camera has been told about. For the log and for the tests.</summary>
     public int Applied { get; private set; }
@@ -75,7 +83,10 @@ public sealed class LiveSettings(PixelMotionOptions motion, ClipTimings clip)
         // own, so advertising one spelling as live and not the other would be right for part of
         // this fleet and silently wrong for the rest.
         "postroll", "mergewindow", "maxclipminutes",
-        "defaults.postroll", "defaults.mergewindow", "defaults.maxclipminutes"
+        "defaults.postroll", "defaults.mergewindow", "defaults.maxclipminutes",
+
+        // The substream tier's own, and both spellings for the same reason.
+        "segmentminutes", "defaults.segmentminutes"
     };
 
     /// <summary>
@@ -83,7 +94,8 @@ public sealed class LiveSettings(PixelMotionOptions motion, ClipTimings clip)
     /// recorder can say so. An empty list means this camera's settings did not move, which is
     /// worth reporting too - it is the difference between "applied" and "nothing here was for me".
     /// </summary>
-    public IReadOnlyList<string> Apply(PixelMotionOptions next, ClipTimings nextClip)
+    public IReadOnlyList<string> Apply(
+        PixelMotionOptions next, ClipTimings nextClip, ContinuousTimings nextSegment)
     {
         var current = _motion;
         var changed = new List<string>();
@@ -96,6 +108,13 @@ public sealed class LiveSettings(PixelMotionOptions motion, ClipTimings clip)
 
         var clipMoved = ClipChanges(_clip, nextClip);
         changed.AddRange(clipMoved);
+
+        var segmentMoved = _segment.SegmentLength != nextSegment.SegmentLength;
+
+        if (segmentMoved)
+            changed.Add($"segmentMinutes {_segment.SegmentLength.TotalMinutes:0.#}m -> " +
+                        $"{nextSegment.SegmentLength.TotalMinutes:0.#}m - from the next segment; " +
+                        "one already open rotates on the length it began with");
 
         if (changed.Count == 0) return [];
 
@@ -110,6 +129,7 @@ public sealed class LiveSettings(PixelMotionOptions motion, ClipTimings clip)
         // Wholesale, because there is nothing in a ClipTimings that is not live - which is the
         // whole reason it is a record of its own. See the class remarks.
         if (clipMoved.Count > 0) _clip = nextClip;
+        if (segmentMoved) _segment = nextSegment;
 
         Applied++;
         return changed;

@@ -80,7 +80,9 @@ public static class RunCommand
             // holder wants the three numbers and nothing else - where the files go is resolved
             // per clip from the root this run started with, and is not ours to move.
             var changes = plan.Settings.Apply(
-                config.PixelMotionFor(cam), config.ClipOptionsFor(cam, "").Timings);
+                config.PixelMotionFor(cam),
+                config.ClipOptionsFor(cam, "").Timings,
+                config.ContinuousOptionsFor(cam, "").Timings);
 
             if (changes.Count == 0) continue;
 
@@ -134,8 +136,8 @@ public static class RunCommand
         /// would otherwise silently revert to the settings it started the day with, which is a
         /// change nobody made and nothing would report.</para>
         /// </summary>
-        public LiveSettings Settings { get; } =
-            Live_ ?? new LiveSettings(new PixelMotionOptions(), new ClipOptions().Timings);
+        public LiveSettings Settings { get; } = Live_ ?? new LiveSettings(
+            new PixelMotionOptions(), new ClipOptions().Timings, new ContinuousOptions().Timings);
     }
 
     /// <summary>
@@ -224,6 +226,16 @@ public static class RunCommand
 
         var tasks = new List<Task>();
 
+        // The retention policy this run is sweeping to, held rather than captured. Site-wide
+        // because the sweep is, and built from the config this run started with - so the root it
+        // expires against stays the root the recorders are writing into, whatever the file says
+        // later. See LiveRetention.
+        //
+        // Built before the supervisors rather than after, because the sweep is not its only
+        // reader: the free-space floor in it is what pauses the substream tier, and that half was
+        // reading the value this run started with while the half that deletes read the holder.
+        var retention = new LiveRetention(config.Storage);
+
         foreach (var plan in plans)
         {
             var tally = totals[plan.Cam.Id];
@@ -232,14 +244,8 @@ public static class RunCommand
                 tasks.Add(SuperviseClipsAsync(config, plan, tally, width, life.Token));
 
             if (plan.Substream)
-                tasks.Add(SuperviseContinuousAsync(config, plan, tally, width, life.Token));
+                tasks.Add(SuperviseContinuousAsync(config, plan, tally, retention, width, life.Token));
         }
-
-        // The retention policy this run is sweeping to, held rather than captured. Site-wide
-        // because the sweep is, and built from the config this run started with - so the root it
-        // expires against stays the root the recorders are writing into, whatever the file says
-        // later. See LiveRetention.
-        var retention = new LiveRetention(config.Storage);
 
         tasks.Add(SweepLoopAsync(config, retention, life.Token));
         tasks.Add(AuditLoopAsync(plans, width, life.Token));
@@ -348,7 +354,8 @@ public static class RunCommand
             plans.Add(new Plan(cam, pass, clips, substream, keepSubstream,
                                onvifMotion, pixelMotion, new MotionBus(), audit, aiMode, subjects,
                                new LiveSettings(config.PixelMotionFor(cam),
-                                                config.ClipOptionsFor(cam, "").Timings)));
+                                                config.ClipOptionsFor(cam, "").Timings,
+                                                config.ContinuousOptionsFor(cam, "").Timings)));
         }
 
         return plans;
@@ -652,7 +659,8 @@ public static class RunCommand
     }
 
     private static async Task SuperviseContinuousAsync(
-        OpenTrueViewConfig config, Plan plan, Tally tally, int width, CancellationToken ct)
+        OpenTrueViewConfig config, Plan plan, Tally tally, LiveRetention retention,
+        int width, CancellationToken ct)
     {
         var cam = plan.Cam;
 
@@ -663,7 +671,8 @@ public static class RunCommand
                 DirectoryFor = when => config.ContinuousDirectoryFor(cam, when.ToLocalTime().Date)
             };
 
-            var recorder = new ContinuousRecorder(new Uri(cam.View!.Uri), cam.Username, plan.Pass, options);
+            var recorder = new ContinuousRecorder(
+                new Uri(cam.View!.Uri), cam.Username, plan.Pass, options, plan.Settings, retention);
             recorder.Log += log;
 
             // The substream is pulled once and used twice: written to disk, and watched for

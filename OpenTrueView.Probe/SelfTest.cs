@@ -1154,11 +1154,12 @@ public static class SelfTest
             IgnoreRegions = [new MotionRegion(0.5, 0.5, 0.25, 0.25)]
         };
         var timings = new ClipTimings(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20), TimeSpan.FromMinutes(10));
-        var live = new LiveSettings(running, timings);
+        var seg = new ContinuousTimings(TimeSpan.FromMinutes(5));
+        var live = new LiveSettings(running, timings, seg);
 
         // A freshly computed record that differs in a live field AND in fields that must not move.
         var incoming = running with { AreaThreshold = 0.01, Width = 320, Height = 180, Fps = 12 };
-        var applied = live.Apply(incoming, timings);
+        var applied = live.Apply(incoming, timings, seg);
 
         Check("a live field is adopted", Math.Abs(live.Motion.AreaThreshold - 0.01) < 1e-9, applied.Count.ToString());
         Check("the analysis geometry is not, because a running decoder is using it",
@@ -1167,9 +1168,9 @@ public static class SelfTest
             live.Motion.IgnoreRegions.Count == 1);
 
         Check("applying the same settings twice reports no change the second time",
-            live.Apply(incoming, timings).Count == 0 && live.Applied == 1);
+            live.Apply(incoming, timings, seg).Count == 0 && live.Applied == 1);
 
-        ClipTimingsLandOnTheNextClip(live, incoming, timings);
+        ClipTimingsLandOnTheNextClip(live, incoming, timings, seg);
 
         // The differencer must pick a change up without losing what it carries between frames -
         // the reference frame and the warm-up count. Rebuilding it would reset both, and the
@@ -1180,7 +1181,7 @@ public static class SelfTest
         for (var i = 0; i < 12; i++) differ.Push(grey);
         var seenBefore = differ.Seen;
 
-        source.Apply(running with { AreaThreshold = 0.2 }, source.Clip);
+        source.Apply(running with { AreaThreshold = 0.2 }, source.Clip, source.Segment);
         differ.Push(grey);
 
         Check("a threshold change does not reset the differencer's warm-up or reference frame",
@@ -1195,7 +1196,7 @@ public static class SelfTest
     /// site is told about when it lands.
     /// </summary>
     private static void ClipTimingsLandOnTheNextClip(
-        LiveSettings live, PixelMotionOptions motion, ClipTimings before)
+        LiveSettings live, PixelMotionOptions motion, ClipTimings before, ContinuousTimings segment)
     {
         // Both spellings, because a camera's effective value resolves camera override -> site
         // default -> built-in. One live and the other not would be right for part of a fleet and
@@ -1220,7 +1221,7 @@ public static class SelfTest
         // A change is adopted, and says which clip it will be true of. "In force now" would be a
         // lie on a camera in the middle of a ten-minute merge.
         var after = before with { PostRoll = TimeSpan.FromSeconds(30) };
-        var said = live.Apply(motion, after);
+        var said = live.Apply(motion, after, segment);
 
         Check("a clip timing is adopted", live.Clip.PostRoll == TimeSpan.FromSeconds(30));
         Check("and the change says it lands on the next clip, not on one already open",
@@ -1231,7 +1232,24 @@ public static class SelfTest
             live.Clip.MergeWindow == before.MergeWindow && live.Clip.MaxClipLength == before.MaxClipLength);
 
         Check("applying the same timings twice reports no change the second time",
-            live.Apply(motion, after).Count == 0);
+            live.Apply(motion, after, segment).Count == 0);
+
+        // The substream tier's own, and the same rule: a segment rotates on the length it began
+        // with, or its length is neither the old setting nor the new one.
+        Check("segmentMinutes is live on both spellings",
+            LiveTunable.IsLive("segmentMinutes") && LiveTunable.IsLive("defaults.segmentMinutes"));
+
+        var longer = segment with { SegmentLength = TimeSpan.FromMinutes(2) };
+        var saidSeg = live.Apply(motion, after, longer);
+
+        Check("a segment length is adopted", live.Segment.SegmentLength == TimeSpan.FromMinutes(2));
+        Check("and says it lands on the next segment, not on one already being written",
+            saidSeg.Any(w => w.Contains("segmentMinutes") && w.Contains("next segment")),
+            string.Join("; ", saidSeg));
+
+        Check("keeping the substream is not live - it decides whether the tier exists at all",
+            LiveTunable.EffectOf("continuous") == SettingEffect.NeedsRestart
+            && LiveTunable.EffectOf("defaults.continuous") == SettingEffect.NeedsRestart);
 
         // The one place the three are named together, so ClipOptions and the holder cannot come
         // to disagree about which number is which.

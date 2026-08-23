@@ -1,5 +1,25 @@
 namespace OpenTrueView.Probe;
 
+/// <summary>
+/// The part of <see cref="ContinuousOptions"/> a running recorder can be told about - the same
+/// arrangement, and for the same reason, as <see cref="ClipTimings"/> on the clip tier: the
+/// options record a continuous recorder is using is assembled per recorder, with the directory
+/// bolted on, and thrown away when that recorder is replaced, so there is nothing durable for a
+/// holder to merge into. Carrying only the live field makes "nothing but live settings is
+/// applied" true by construction.
+///
+/// <para>One field for now, and a record rather than a bare <see cref="TimeSpan"/> so that the
+/// holder can swap it in a single assignment - a struct cannot be volatile - and so that the
+/// second live thing about this tier has somewhere to go.</para>
+///
+/// <para><b>Not <see cref="ContinuousOptions.Keep"/></b>, which looks live in kind because it is
+/// read per frame and is not: whether the substream is written decides, with the motion mode,
+/// whether the substream is opened at all, so it is a pipeline rather than a decision made
+/// against one.</para>
+/// </summary>
+/// <param name="SegmentLength">How long each file covers, read at the rotation test.</param>
+public sealed record ContinuousTimings(TimeSpan SegmentLength);
+
 public sealed record ContinuousOptions
 {
     /// <summary>
@@ -8,7 +28,14 @@ public sealed record ContinuousOptions
     /// minute of footage drags a much larger file off disk. Five minutes is the compromise:
     /// 288 files per camera per day, about 20 MB each at typical substream bitrates.
     /// </summary>
-    public TimeSpan SegmentLength { get; init; } = TimeSpan.FromMinutes(5);
+    public TimeSpan SegmentLength { get; init; } = TimeSpan.FromMinutes(RecordingDefaults.SegmentMinutes);
+
+    /// <summary>
+    /// The part of this record a running recorder can be told about. See
+    /// <see cref="ContinuousTimings"/>, and <see cref="ClipOptions.Timings"/> for the same idea
+    /// on the other tier.
+    /// </summary>
+    public ContinuousTimings Timings => new(SegmentLength);
 
     /// <summary>
     /// Whether the substream is written to disk at all, as opposed to only being watched.
@@ -80,7 +107,29 @@ public sealed record ContinuousSegment(string Path, DateTimeOffset Started, Time
 /// Each segment is a standalone fMP4 with its own init segment, so any one of them plays on
 /// its own and a truncated one still plays up to its last complete fragment.
 /// </summary>
-public sealed class ContinuousRecorder(Uri rtspUrl, string user, string pass, ContinuousOptions options)
+/// <param name="options">
+/// What this recorder starts with, and everything about it that cannot change while it runs.
+/// </param>
+/// <param name="live">
+/// The per-camera settings it may be told about, or null for a caller that has none.
+/// </param>
+/// <param name="space">
+/// The site-wide retention policy, read through for the free-space floor rather than captured.
+///
+/// <para>The floor is <c>storage.minFreeGb</c>, which has been advertised as live since the
+/// retention clocks were - and it has two consumers, not one. The sweep reads it through
+/// <see cref="LiveRetention"/> and this tier is the other: it is the thing that stops writing
+/// when the floor is crossed. Reading it from the record this recorder was built with meant the
+/// setting was live for the half that deletes and stale for the half that stops, which is the
+/// worse half to be wrong about on a volume that fills in days.</para>
+/// </param>
+public sealed class ContinuousRecorder(
+    Uri rtspUrl,
+    string user,
+    string pass,
+    ContinuousOptions options,
+    LiveSettings? live = null,
+    LiveRetention? space = null)
 {
     private static readonly TimeSpan SpaceCheckInterval = TimeSpan.FromSeconds(30);
 
@@ -158,6 +207,9 @@ public sealed class ContinuousRecorder(Uri rtspUrl, string user, string pass, Co
         var gop = new List<EncodedFrame>();
 
         DateTimeOffset segmentStart = default;
+
+        // Latched when a segment opens and used until it closes. See where it is assigned.
+        var segment = options.Timings;
         var segmentFrames = 0;
         long segmentBytes = 0;
 
@@ -217,7 +269,7 @@ public sealed class ContinuousRecorder(Uri rtspUrl, string user, string pass, Co
                     {
                         if (gop.Count > 0) { writer.WriteFragment(gop); gop.Clear(); }
 
-                        if (frame.Utc - segmentStart >= options.SegmentLength)
+                        if (frame.Utc - segmentStart >= segment.SegmentLength)
                         {
                             Close(ref writer, ref file, ref path, gop, segmentStart, lastFrameUtc, segmentFrames, segmentBytes);
                             segmentFrames = 0;
@@ -228,6 +280,14 @@ public sealed class ContinuousRecorder(Uri rtspUrl, string user, string pass, Co
                     if (writer is null)
                     {
                         segmentStart = frame.Utc;
+
+                        // The one point at which a live change is picked up, so a file rotates on
+                        // the length it began with. Reading it at the test instead would cut the
+                        // open segment short the moment somebody lowered it, and stretch it the
+                        // moment they raised it - a file whose length is neither the old setting
+                        // nor the new one.
+                        segment = live?.Segment ?? options.Timings;
+
                         path = Path.Combine(options.ResolveDirectory(segmentStart),
                             $"cont-{segmentStart.ToLocalTime():yyyyMMdd-HHmmss}.mp4");
 
@@ -308,10 +368,16 @@ public sealed class ContinuousRecorder(Uri rtspUrl, string user, string pass, Co
 
     private bool IsBelowFloor()
     {
-        if (options.MinFreeBytes <= 0) return false;
+        // Through the holder where there is one, so a floor raised or lowered while this runs is
+        // acted on at the next check rather than at the next restart. See the constructor.
+        var floor = space is null
+            ? options.MinFreeBytes
+            : space.Storage.MinFreeGb * 1024L * 1024 * 1024;
+
+        if (floor <= 0) return false;
 
         // An unreadable volume must not silently stop the safety net; if free space cannot be
         // determined, keep recording and let the retention sweep complain.
-        return Retention.FreeBytes(options.OutputDirectory) is { } free && free < options.MinFreeBytes;
+        return Retention.FreeBytes(options.OutputDirectory) is { } free && free < floor;
     }
 }

@@ -271,6 +271,51 @@ was untouched. Both clips decode with zero errors and both carry a sidecar. Noth
 installation was touched - `opentrueview.json` unchanged, and the site's own recorder (pid 3448)
 ran throughout.
 
+### And the segment length, which came with a hole in a setting that was already live
+
+Item 2, built the same day and much the easier of the two - one number read at the continuous
+recorder's rotation test, latched when a segment opens for exactly the reason the clip timings
+are: a file rotates on the length it began with, or its length is neither the old setting nor the
+new one. `ContinuousTimings` is `ClipTimings` again on the other tier.
+
+Measured on `cam-25` with the substream kept, halving the length halfway through a segment:
+
+```
+  11:10:33   segment 1 opened     2m
+  11:11:16   segmentMinutes 2m -> 1m   "from the next segment; one already open rotates on
+                                        the length it began with"
+  11:12:37   segment 1 wrote      2.1m   <- the length it began with
+  11:13:41   segment 2 wrote      1.1m
+  11:14:45   segment 3 wrote      1.1m
+  11:15:49   segment 4 wrote      1.1m
+```
+
+The tenth of a minute over is the ordinary keyframe rounding - a segment can only rotate on a
+keyframe and this camera's substream GOP is 2.5s. Five segments, all decoding with no errors, and
+one `analysing 160x90 grey at 4 fps` line in the run.
+
+**`ContinuousOptions.Keep` is deliberately still restart-only**, and it is the one that looks live
+in kind and is not: it is read per frame, but whether the substream is *written* decides, together
+with the motion mode, whether the substream is opened at all. A pipeline rather than a decision
+made against one.
+
+### The hole it found: a live setting with two consumers, one of them stale
+
+**`storage.minFreeGb` has been advertised as live since the retention clocks were, and it has two
+readers.** The sweep reads it through `LiveRetention` - that is the half that deletes. The other is
+the free-space floor that **pauses the substream tier**, and that was reading the value this run
+started with, because `ContinuousOptions` is built once per recorder from the config the run
+loaded.
+
+So the setting was live for the half that deletes and stale for the half that stops - and that is
+the worse half to be wrong about on a volume that fills in days. The continuous recorder reads the
+floor through the holder now.
+
+**It is a different shape of hole from the one `LiveTunable.Applied` guards**, which is worth
+saying because that guard passed throughout: `Applied` asks whether *something* applies a key, and
+the answer was yes. It cannot ask whether **everything that reads the key** applies it. The rule to
+carry: when a key moves into the live bucket, grep for every reader of the value, not for one.
+
 ### Live and instant are not the same claim, and both surfaces were making the second one
 
 Found while doing the above, and it was already wrong before it: the settings page said **"In
@@ -386,7 +431,7 @@ a value swapped, so it is restart-only and the table says why.
 
 ### What is deliberately NOT live yet, and how that is kept honest
 
-The segment length, the object classes, the trigger topics and `aiMode` are all live *in kind* and
+The object classes, the trigger topics and `aiMode` are all live *in kind* and
 are all still marked `NeedsRestart`, because nothing applies them yet. Saying otherwise would tell
 a site no restart was needed and leave a setting silently never in force - a worse failure than the
 restart it saves. (The clip timings were on this list until 2026-08-23 and are now live; the
@@ -405,10 +450,10 @@ a key live is made in that file, three lines from the list of who applies it.
 ### The rest of this section is the design as written before any of it was built
 
 It is kept because the five traps below are still the reasons the code looks as it does, and
-because the segment length, the topics and `aiMode` are still outstanding. Items 1, 3, 4 and 5 of
+because the topics, the object classes and `aiMode` are still outstanding. Items 1, 3, 4 and 5 of
 "what to build" are done - the table, the holders, the control file and the diff, and both surfaces
 consulting the table - and item 2 is done for detection, for retention and, since 2026-08-23, for
-the clip timings.
+the clip timings and the segment length.
 
 **Read the last subsection first if you are short of time.** The hard part is not applying a
 change; it is being certain which settings may be applied and which may not, and never letting
@@ -753,11 +798,16 @@ that is the site's call rather than a build's.
   detection zone, the settings page stopped guessing and reads the one table per key, and the
   build went onto this site at 08:39 - **six seconds of not recording**. The live heartbeat carries
   `LiveTunables: true`. See "Changing a setting without restarting the recorder".
-- **And then the clip timings joined them**, which was item 1 of what was left: post-roll, merge
-  window and max clip length are live on both spellings, latched when a clip opens so one already
-  being written closes under the rules it began with. Proved by *when a clip closed* rather than by
-  the log line. **Not yet deployed to this site** - the build is in the repository and the running
-  install is the 08:39 one.
+- **And then the clip timings and the segment length joined them**, which was items 1 and 2 of
+  what was left: post-roll, merge window, max clip length and the substream segment length are
+  live on both spellings, each latched when its file opens so one already being written closes
+  under the rules it began with. Proved by *when a clip closed* and *how long a segment ran*
+  rather than by the log line. **Not yet deployed to this site** - the build is in the repository
+  and the running install is the 08:39 one.
+- **And that found a real hole**: `storage.minFreeGb` was live for the retention sweep and stale
+  for the substream tier's pause floor - two readers of one setting, and only one of them through
+  the holder. `LiveTunable.Applied` cannot catch that shape, because it asks whether *something*
+  applies a key rather than whether everything that reads it does.
 - **Both surfaces stopped saying "in force now" about changes that are not.** A retention clock is
   live and waits up to half an hour for the next sweep; a clip timing waits for the open clip to
   close. When a live key lands is in the same table as what it does, and both surfaces read it.
@@ -1160,7 +1210,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **626 of 626** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **630 of 630** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `opentrueview` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `OpenTrueView.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -1299,8 +1349,8 @@ correctly on screen.
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
-| **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks and all three clip timings change under a running recorder — from `config set` *and* from the settings page, which says which keys were picked up, which still want a restart, and *when* a picked-up one lands, per key, off the one table. Everything else needs a restart and says so honestly; see item 0** |
-| Self-test | **626 checks, all passing** — `dotnet run -- selftest` |
+| **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings and the substream segment length change under a running recorder — from `config set` *and* from the settings page, which says which keys were picked up, which still want a restart, and *when* a picked-up one lands, per key, off the one table. Everything else needs a restart and says so honestly; see item 0** |
+| Self-test | **630 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -1418,9 +1468,9 @@ two meet: retention is the first thing on item 0's list precisely because item 1
 somebody will want to change a retention clock without stopping the recording.
 
 **0. Live adjustment without restarting the recorder — asked for 2026-08-22. The threshold, the
-detection zone, all three retention clocks and, since 2026-08-23, the three clip timings are live
-on both surfaces. The segment length, the topics, the object classes and `aiMode` are not, and the
-code says so rather than promising.** The tuning loop items 1, 2 and 3 all depend on — change a
+detection zone, all three retention clocks and, since 2026-08-23, the three clip timings and the
+segment length are live on both surfaces. The topics, the object classes and `aiMode` are not, and
+the code says so rather than promising.** The tuning loop items 1, 2 and 3 all depend on — change a
 threshold or a zone, look, change again — no longer costs a restart, and neither does lowering a
 retention clock on a volume that is filling, or shortening the tail on every clip. See "Changing a
 setting without restarting the recorder" at the top of this file for what was built, how it was
@@ -1440,10 +1490,9 @@ measured, and the sixth trap (the pre-roll buffer) that the design missed.
       was the awkward one as expected — see "And the clip timings" at the top. The shape worth
       copying for what is left: a record of only the live fields, latched when a clip opens, and a
       message that says *when* it lands rather than claiming it is in force now.
-   2. **Segment length**, read per frame in the continuous recorder's rotation test. The next one,
-      and the easiest of the four: it is one number in `ContinuousOptions`, read at the rotation
-      test rather than baked into a stream, so it wants a second `ClipTimings`-shaped record on the
-      same holder. Latch it at segment open for the same reason the clip timings are latched.
+   2. ~~**Segment length**, read per frame in the continuous recorder's rotation test.~~ **Done
+      2026-08-23**, and it found that `storage.minFreeGb` had two consumers and only one of them
+      read the holder - see "the hole it found" at the top of this file.
    3. **Object classes and trigger topics**, matched per event. Read on the *event* task rather
       than the frame loop, which is the one thing here that is not the established pattern — they
       are consulted in `Consider`, not in the frame loop where all clip state is mutated. Reading a
@@ -1788,6 +1837,7 @@ question is what found both:
 | saving a camera card and reading back what the server said had changed | **the Record audio box was never sent** - so ticking it did nothing, and every unrelated save of that card silently switched audio off. The same fault as the `aiMode` select, three lines from the comment warning about it |
 | making one more setting live and reading what the page then said about it | **both surfaces said "In force now" about a retention clock that will not be swept against for half an hour** - live and instant taken as one claim, and already wrong before the clip timings arrived |
 | writing down where a clip timing's built-in value comes from | **a fourth copy of the post-roll**, in `ClipOptions`' own initialisers - agreeing with the other three today, which is the only state that copy is ever in until it is not |
+| making the segment length live and looking for who else reads the free-space floor | **`storage.minFreeGb` was live for the sweep and stale for the tier it pauses** - one setting, two readers, and the guard that exists for exactly this asks a question one step too narrow |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -5161,7 +5211,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`OpenTrueView.Probe` — builds clean, **626 self-test checks pass**, and has now run twelve hours
+`OpenTrueView.Probe` — builds clean, **630 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -5249,7 +5299,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    626 checks + pre-roll accuracy table
+dotnet run -- selftest                    630 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -5483,7 +5533,9 @@ argv, which is world-readable in the process list.
   and it is half of `LiveTunable.Applied`, which the self-test asserts equals the table's live
   set - what stops a setting being advertised as instant while nothing applies it.
 - `LiveRetention.cs` - the site-wide holder, because the sweep is site-wide: one loop for the
-  whole fleet, so one object rather than one per camera. Hands back a whole `StorageOptions` so
+  whole fleet, so one object rather than one per camera. **The sweep is not its only
+  reader**, as of 2026-08-23: the free-space floor in it is what pauses the substream tier, and the
+  continuous recorder reads it through here rather than from the record it was built with. Hands back a whole `StorageOptions` so
   the sweep reads the type it always read, and **merges rather than swaps** for a sharper reason
   than its per-camera twin - the footage root arrives in the same record and must never be
   adopted, or the sweep would expire one tree while the recorders wrote into another. Acts at the

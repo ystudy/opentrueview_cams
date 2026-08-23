@@ -102,9 +102,10 @@ public static class LiveTunable
             ["defaults.mergewindow"] = SettingEffect.Live,
             ["defaults.maxclipminutes"] = SettingEffect.Live,
 
-            // NOT-YET-LIVE. Read per frame in the continuous recorder's rotation test, so a
-            // change would land at the next rotation.
-            ["defaults.segmentminutes"] = SettingEffect.NeedsRestart,
+            // LIVE, and latched when a segment opens for the same reason the clip timings are:
+            // a file rotates on the length it began with, or its length is neither the old
+            // setting nor the new one.
+            ["defaults.segmentminutes"] = SettingEffect.Live,
 
             // Decides whether the substream tier is written at all, which is a pipeline rather
             // than a number.
@@ -122,7 +123,7 @@ public static class LiveTunable
             ["postroll"] = SettingEffect.Live,
             ["mergewindow"] = SettingEffect.Live,
             ["maxclipminutes"] = SettingEffect.Live,
-            ["segmentminutes"] = SettingEffect.NeedsRestart,
+            ["segmentminutes"] = SettingEffect.Live,
 
             // LIVE, and the two that matter most: they are what somebody changes, looks at, and
             // changes again. A number compared against every frame's score, and a mask rasterised
@@ -224,7 +225,11 @@ public static class LiveTunable
             ["defaults.maxclipminutes"] = "from the next clip",
             ["postroll"] = "from the next clip",
             ["mergewindow"] = "from the next clip",
-            ["maxclipminutes"] = "from the next clip"
+            ["maxclipminutes"] = "from the next clip",
+
+            // Up to a whole segment on a quiet camera, which on the default is five minutes.
+            ["defaults.segmentminutes"] = "from the next substream segment",
+            ["segmentminutes"] = "from the next substream segment"
         };
 
     /// <summary>Every key that lands later than the next frame, for the self-test to check.</summary>
