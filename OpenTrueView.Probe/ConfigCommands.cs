@@ -921,6 +921,12 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
     {
         OpenTrueViewConfig updated;
 
+        // The table is the vocabulary, not just an annotation on it. Checking it here means a
+        // case added to the switch below is unreachable until LiveTunable knows what that key
+        // does to a running recorder - which is the only way three surfaces stay in step without
+        // somebody remembering to keep them there. See LiveTunable.
+        if (!LiveTunable.Keys.ContainsKey(key)) return UnknownKey(key);
+
         switch (key.ToLowerInvariant())
         {
             case "storage.root":
@@ -982,6 +988,12 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
             Console.WriteLine("Remember the GOP: a clip can only start on a keyframe, so the real reach back " +
                               "is this plus up to one GOP.");
 
+        // The site path never said this, which is the mirror of the per-camera path saying it
+        // about everything: 'config set defaults.postroll' changes the floor under every clip on
+        // the fleet and reported nothing at all about the recorder already running. Both faults
+        // came from placing the warning by hand instead of deriving it.
+        NoteIfRecording(key);
+
         return 0;
     }
 
@@ -997,10 +1009,19 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
     /// Unsure counts as not running - sending somebody to interrupt recording for no reason is
     /// the worse mistake on an NVR.
     /// </summary>
-    private static void NoteIfRecording()
+    /// <param name="key">
+    /// The setting that changed, or <c>null</c> when several changed at once - which is what
+    /// <c>config reset</c> does, and there the honest answer is the cautious one.
+    /// </param>
+    internal static void NoteIfRecording(string? key = null)
     {
         try
         {
+            // Nothing a running recorder reads, so there is nothing to restart for. This branch
+            // is the whole reason the third bucket exists: before it, renaming a camera told
+            // somebody to restart the recorder that records their property.
+            if (key is not null && LiveTunable.EffectOf(key) == SettingEffect.NotTheRecorder) return;
+
             if (RecorderHeartbeat.Read() is not { } beat) return;
             if (beat.Age(DateTimeOffset.UtcNow) >= TimeSpan.FromSeconds(60)) return;
 
@@ -1008,6 +1029,19 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                               "    started with. Restart it for this to take effect.");
         }
         catch { /* a liveness hint must never be the thing that fails a save */ }
+    }
+
+    /// <summary>
+    /// One spelling of "that is not a setting", used by both the site and the per-camera path.
+    ///
+    /// <para>It lists the keys from <see cref="LiveTunable.Keys"/> rather than from a sentence
+    /// somebody maintains, so the list cannot come to disagree with what is actually accepted.</para>
+    /// </summary>
+    private static int UnknownKey(string key)
+    {
+        Console.Error.WriteLine($"Unknown setting '{key}'.");
+        Console.Error.WriteLine("  settings: " + string.Join(", ", LiveTunable.Keys.Keys.OrderBy(k => k)));
+        return 2;
     }
 
     private static int SetCamera(OpenTrueViewConfig config, CameraConfig cam, string key, string value)
@@ -1018,6 +1052,10 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         // "-" clears an override and returns the camera to the site default. Without it there
         // is no way back short of hand-editing the file.
         var clear = value == "-" || value.Equals("default", StringComparison.OrdinalIgnoreCase);
+
+        // As in SetSite: the table is the vocabulary. A case below is unreachable until
+        // LiveTunable says what it does to a running recorder.
+        if (!LiveTunable.Keys.ContainsKey(key)) return UnknownKey(key);
 
         switch (key.ToLowerInvariant())
         {
@@ -1095,7 +1133,7 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
                 Replace(config, updated);
                 config.Save();
-                NoteIfRecording();
+                NoteIfRecording(key);
                 return 0;
             }
 
@@ -1178,7 +1216,7 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
         Console.WriteLine($"{cam.Id}: {key} = {(clear ? "(site default)" : value)}");
 
-        NoteIfRecording();
+        NoteIfRecording(key);
 
         if (key.Equals("objectClasses", StringComparison.OrdinalIgnoreCase) && !clear)
             Console.WriteLine("Camera-side classification is uneven across this fleet - treat it as a cheap " +

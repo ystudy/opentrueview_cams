@@ -82,6 +82,7 @@ public static class SelfTest
         OverridesBeatDefaultsAndDefaultsBeatNothing();
         SecretsRoundTrip();
         OneListIsTheOrderEverySurfaceShows();
+        EverySettingSaysWhatItDoesToARunningRecorder();
 
         Console.WriteLine("\n== Camera clocks ==\n");
 
@@ -960,6 +961,161 @@ public static class SelfTest
         Check("but an untested detector is said plainly after a long quiet spell",
             finding?.Verdict == TriggerVerdict.NothingMoved);
         Check("and a still scene never condemns the camera", !audit.PixelTriggersClips);
+    }
+
+    /// <summary>
+    /// Every setting says what it does to a running recorder, and every setting it says that
+    /// about is one <c>config set</c> really accepts.
+    ///
+    /// <para><b>Why this is driven rather than inspected.</b> The same fact - can a running
+    /// recorder be told about this, or must it be restarted - is needed by the recorder, by
+    /// <c>config set</c> and by the settings page. Three copies of one fact is exactly the shape
+    /// that let the built-in post-roll be 30 in one table and 10 in another for months, each copy
+    /// right where it was read. So there is one table, and <c>config set</c> consults it as its
+    /// vocabulary: a case added to either switch is unreachable until the table knows the key.</para>
+    ///
+    /// <para>That gate makes one direction structural. This check covers the other one, which it
+    /// cannot: a key sitting in the table with no case behind it would pass the gate and then
+    /// fall out of the switch as "unknown", and nothing but actually running it would notice.</para>
+    /// </summary>
+    private static void EverySettingSaysWhatItDoesToARunningRecorder()
+    {
+        // A plausible value per key. Doubles as a validation pass: every one of these has to
+        // survive Validate() as well as be recognised.
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["storage.root"] = Path.Combine(Path.GetTempPath(), "otv-selftest-root"),
+            ["storage.retentiondays"] = "30",
+            ["storage.continuousretentiondays"] = "14",
+            ["storage.minfreegb"] = "20",
+            ["defaults.preroll"] = "10",
+            ["defaults.postroll"] = "10",
+            ["defaults.mergewindow"] = "20",
+            ["defaults.maxclipminutes"] = "10",
+            ["defaults.continuous"] = "false",
+            ["defaults.segmentminutes"] = "5",
+            ["name"] = "Loading dock",
+            ["host"] = "192.168.20.22",
+            ["username"] = "admin",
+            ["enabled"] = "true",
+            ["preroll"] = "10",
+            ["postroll"] = "10",
+            ["mergewindow"] = "20",
+            ["maxclipminutes"] = "10",
+            ["segmentminutes"] = "5",
+            ["continuous"] = "false",
+            ["recordaudio"] = "false",
+            ["motionmode"] = "pixel",
+            ["motionthreshold"] = "0.0025",
+            ["motionignore"] = "0.5,0.5,0.25,0.25",
+            ["aimode"] = "off",
+            ["objectclasses"] = "Human",
+            ["triggertopics"] = "auto",
+            ["clockmanual"] = "true",
+            ["clockreadonly"] = "false"
+        };
+
+        var missing = LiveTunable.Keys.Keys.Where(k => !values.ContainsKey(k)).ToList();
+        Check("every settable key has a value to try in this check", missing.Count == 0,
+            missing.Count == 0 ? null : string.Join(", ", missing));
+
+        var path = Path.Combine(Path.GetTempPath(), $"opentrueview-selftest-{Guid.NewGuid():N}.json");
+        var previous = Environment.GetEnvironmentVariable("OPENTRUEVIEW_CONFIG");
+        var stdout = Console.Out;
+        var stderr = Console.Error;
+
+        try
+        {
+            new OpenTrueViewConfig
+            {
+                Storage = new StorageOptions { Root = Path.Combine(Path.GetTempPath(), "otv-selftest-root") },
+                Cameras =
+                {
+                    new CameraConfig
+                    {
+                        Id = "cam-22", Name = "Loading dock", Host = "192.168.20.22",
+                        Username = "admin", Password = Secret.Plain(""),
+                        Record = new ProfileRef { Uri = "rtsp://x/1", Codec = "H265", Width = 3840, Height = 2160, Fps = 6, GovLength = 16 },
+                        View = new ProfileRef { Uri = "rtsp://x/2", Codec = "H265", Width = 640, Height = 360, Fps = 6, GovLength = 6 }
+                    }
+                }
+            }.Save(path);
+
+            Environment.SetEnvironmentVariable("OPENTRUEVIEW_CONFIG", path);
+
+            // config set talks to a person; this check is not that person.
+            Console.SetOut(TextWriter.Null);
+            Console.SetError(TextWriter.Null);
+
+            var refused = new List<string>();
+            foreach (var (key, effect) in LiveTunable.Keys)
+            {
+                if (!values.TryGetValue(key, out var value)) continue;
+
+                // Site keys carry their section in the name; everything else is per camera.
+                var args = key.Contains('.')
+                    ? new[] { "config", "set", key, value }
+                    : ["config", "set", "cam-22", key, value];
+
+                int code;
+                try { code = ConfigCommands.RunAsync(args, CancellationToken.None).GetAwaiter().GetResult(); }
+                catch (Exception ex) { code = -1; refused.Add($"{key} threw {ex.GetType().Name}"); continue; }
+
+                if (code != 0) refused.Add($"{key} ({effect}) returned {code}");
+            }
+
+            Console.SetOut(stdout);
+            Console.SetError(stderr);
+
+            Check("every key the table describes is one config set really accepts",
+                refused.Count == 0, refused.Count == 0 ? null : string.Join("; ", refused));
+
+            // The gate itself, from the other side.
+            Console.SetOut(TextWriter.Null);
+            Console.SetError(TextWriter.Null);
+            var unknownSite = ConfigCommands.RunAsync(["config", "set", "storage.nosuchthing", "1"], CancellationToken.None)
+                .GetAwaiter().GetResult();
+            var unknownCam = ConfigCommands.RunAsync(["config", "set", "cam-22", "nosuchthing", "1"], CancellationToken.None)
+                .GetAwaiter().GetResult();
+            Console.SetOut(stdout);
+            Console.SetError(stderr);
+
+            Check("a key the table does not know is refused rather than guessed at",
+                unknownSite == 2 && unknownCam == 2, $"site {unknownSite}, camera {unknownCam}");
+        }
+        finally
+        {
+            Console.SetOut(stdout);
+            Console.SetError(stderr);
+            Environment.SetEnvironmentVariable("OPENTRUEVIEW_CONFIG", previous);
+            try { File.Delete(path); } catch { }
+        }
+
+        // The judgement calls, pinned individually. These are the ones where being wrong is
+        // expensive in a direction nothing else would catch.
+        Check("a threshold is live - it is a number compared per frame",
+            LiveTunable.IsLive("motionThreshold"));
+        Check("a detection zone is live - it is one mask, rebuilt in place",
+            LiveTunable.IsLive("motionIgnore"));
+        Check("aiMode is live - it starts or stops a subprocess",
+            LiveTunable.IsLive("aiMode"));
+
+        // Each of these would be a lie in the dangerous direction: a site told no restart was
+        // needed, and a setting silently never in force.
+        Check("recording audio needs a restart - it is a second RTP track",
+            LiveTunable.EffectOf("recordAudio") == SettingEffect.NeedsRestart);
+        Check("the motion mode needs a restart - it changes which detectors exist",
+            LiveTunable.EffectOf("motionMode") == SettingEffect.NeedsRestart);
+        Check("the footage root needs a restart - open handles into a tree",
+            LiveTunable.EffectOf("storage.root") == SettingEffect.NeedsRestart);
+
+        // The bucket that stops a rename telling somebody to restart their NVR.
+        Check("a camera's name is nothing a running recorder reads",
+            LiveTunable.EffectOf("name") == SettingEffect.NotTheRecorder);
+
+        // Unsure must round towards the restart, never away from it.
+        Check("an unclassified key is assumed to need a restart",
+            LiveTunable.EffectOf("something-nobody-has-classified") == SettingEffect.NeedsRestart);
     }
 
     private static void ConfigSurvivesARoundTrip()

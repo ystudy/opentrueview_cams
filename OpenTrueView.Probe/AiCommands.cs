@@ -168,7 +168,10 @@ public static class AiCommands
         Console.WriteLine("\n  And nothing has checked that it works. That is 'config ai --check', or");
         Console.WriteLine("  'config ai --try <camera>' for a real picture.\n");
 
-        NoteIfRecording();
+        // The detector command itself, which running detectors were started with - so the
+        // cautious no-key form. One implementation, in ConfigCommands; this file had a second
+        // copy of it, which is how two statements of one fact start to drift.
+        ConfigCommands.NoteIfRecording();
         return 0;
     }
 
@@ -197,7 +200,10 @@ public static class AiCommands
                               "  they resolve to off - and it means putting one back does not mean setting them\n" +
                               "  all again. 'config ai' lists them.");
 
-        NoteIfRecording();
+        // The detector command itself, which running detectors were started with - so the
+        // cautious no-key form. One implementation, in ConfigCommands; this file had a second
+        // copy of it, which is how two statements of one fact start to drift.
+        ConfigCommands.NoteIfRecording();
         return 0;
     }
 
@@ -631,23 +637,6 @@ public static class AiCommands
     }
 
     // ------------------------------------------------------------------ odds and ends
-
-    /// <summary>
-    /// Unsure counts as not running, the same way it does everywhere else here: sending somebody
-    /// to interrupt recording for no reason is the worse mistake on an NVR.
-    /// </summary>
-    private static void NoteIfRecording()
-    {
-        try
-        {
-            if (RecorderHeartbeat.Read() is not { } beat) return;
-            if (beat.Age(DateTimeOffset.UtcNow) >= TimeSpan.FromSeconds(60)) return;
-
-            Console.WriteLine($"\n  ! A recorder is running (pid {beat.Pid}) and is still using the settings it");
-            Console.WriteLine("    started with. Restart it for this to take effect.");
-        }
-        catch { /* the note is a courtesy; it must never be the reason a save reports failure */ }
-    }
 
     private static double Dbl(string value) =>
         double.TryParse(value, System.Globalization.NumberStyles.Float,
