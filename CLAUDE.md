@@ -173,6 +173,139 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## Next build: changing a setting without restarting the recorder
+
+**Designed 2026-08-22, not built.** The site asked for it after being told that saving a detection
+zone does nothing until the recorder is restarted: *"having to restart when a config is changed is
+a hassle. is it possible to be a live adjustment?"* It is, for exactly the settings that make it a
+hassle, and this section is the design plus the five ways it can go quietly wrong.
+
+**Read the last subsection first if you are short of time.** The hard part is not applying a
+change; it is being certain which settings may be applied and which may not, and never letting
+those two lists disagree.
+
+### Why load-once was right, and what actually changes
+
+`RunCommand` reads the config once (`RunCommand.cs:93`) and never again. That is correct and stays
+correct: re-reading the whole file mid-run would mean **re-deriving a camera's record and view
+profile while a clip is open**, which is the failure this project has spent two sessions avoiding
+in other forms. Nothing here proposes a config reload.
+
+What changes is narrower: a small, named set of *decision inputs* becomes readable-through rather
+than captured-by-value. They are already plain records consulted per frame and per trigger, and
+none of them is baked into an RTSP session.
+
+### The two buckets, and one correction
+
+**Live-adjustable** - all of these are numbers or small structures the detection and clip logic
+consults every frame or every trigger:
+
+| | where it is read |
+|---|---|
+| `motionThreshold` | `FrameDifferencer` compares it per frame (`options.AreaThreshold`) |
+| `motionIgnore` (detection zones) | one `Mask`, rebuilt from the region list |
+| `aiMode` off / observe / gate | starts or stops a subprocess; the gate consults `SubjectWindow` |
+| pre-roll, post-roll, merge window, max clip | read when a clip opens, so they apply to the *next* one |
+| object classes, trigger topics | matched per event |
+
+**Restart-required**, because each defines the shape of a stream or a process tree rather than a
+decision made against it:
+
+| | why |
+|---|---|
+| record / view profile | a different stream: DESCRIBE, SETUP, PLAY |
+| `recordAudio` | a second RTP track, so likewise |
+| keeping the substream, `motionMode` | changes which pipelines exist at all |
+| `storage.root` | open file handles into a tree |
+| adding or removing a camera, passwords | a whole recorder to stand up or tear down |
+
+**Correction to what was said out loud while answering: retention is NOT live today.** The sweep
+loop calls `Retention.Sweep(config)` with the config captured at start-up
+(`RunCommand.cs:939` against `:93`), so a retention change needs a restart exactly like the rest.
+It belongs in the live bucket and is the *easiest* member of it - the sweep runs on a timer with
+no per-frame state behind it - but it has to be moved there deliberately rather than assumed to be
+there already.
+
+### The seam
+
+One mutable holder per camera, carried by `Plan`, read through by everything that currently
+captures a value:
+
+- `ClipRecorder` takes the holder (or a `Func<ClipOptions>`) instead of the `ClipOptions` record
+  it captures today at `ClipRecorder.cs:123`.
+- `FrameDifferencer` reads `options` through the holder, and `_mask` stops being `readonly`.
+- The retention loop asks the holder each pass instead of closing over `config`.
+
+**Applying happens on the frame loop**, between access units - the same place all clip state is
+already mutated, and for the same reason that rule exists. A change applied from a watcher thread
+could land midway through assembling a frame or extracting pre-roll.
+
+**The trigger is an explicit signal, not a `FileSystemWatcher` on the config.** A file watcher
+says "something in this file changed", which invites re-reading everything and re-deriving
+profiles - the one thing that must not happen. A control file beside the config, the same shape as
+`recorder.stop`, says "re-read and apply the live-adjustable subset". `config set` and the
+settings page both drop it. The recorder loads the config, extracts **only** the allowlisted
+subset, diffs it against what it is using, applies the difference, and **logs each field that
+changed** - because a live change with no evidence it landed is worse than a restart somebody can
+see.
+
+### Five ways this goes quietly wrong
+
+1. **Rebuilding `FrameDifferencer` to change a threshold blinds the camera.** It carries
+   `_previous`, `_warmup`, `_held` and `_before` between frames (`FrameDifferencer.cs:61-64`). A
+   new instance restarts the warm-up, discards the reference frame, and drops any half-made
+   lighting decision. **Mutate in place and rebuild only the `Mask`** - and only when the region
+   list actually differs, or every save costs a mask rebuild.
+2. **A clip must not end under different rules than it began.** Pre-roll, post-roll and merge are
+   read when a clip opens; applying them to an open clip would change its closing time mid-flight.
+   Apply to the next clip and say so.
+3. **The two lists will drift.** The recorder's allowlist, `config set`'s restart warning and the
+   settings page's warning are three statements of the same fact, and this file already records
+   what happens when a default is written down twice: they disagree, invisibly, because each is
+   right where it is read. **One table, `LiveTunable.Keys`, consulted by all three**, and the
+   self-test asserts every key `config set` accepts appears in exactly one bucket. A key silently
+   in neither is the real failure - it would warn about a restart that is not needed, or worse,
+   not warn about one that is.
+4. **Failing towards "applied" is the dangerous direction.** An unparseable or unknown key must
+   leave the running value alone and say so, never fall back to a default - a zone that quietly
+   became empty is a camera that stopped ignoring a palm tree, and nothing about the picture would
+   look wrong.
+5. **The heartbeat should say what the recorder is actually using.** Today the settings page
+   warns "a recorder is running and is still using the settings it started with" by comparing
+   nothing - it fires on any recording setting. Once some settings are live, that warning has to
+   become specific or it will cry wolf on the very changes this feature makes instant.
+
+### What to build, in order
+
+1. `LiveTunable.Keys` - the one table, plus the self-test that every `config set` key is in
+   exactly one bucket.
+2. The holder, and `ClipRecorder` / `FrameDifferencer` / the retention loop reading through it.
+3. The control file, the diff, and a log line per changed field.
+4. `config set` and the settings page consult the table: no restart warning for a live key,
+   the existing warning for the rest.
+5. Retention moved into the live bucket, since it is the cheapest and is currently mis-described.
+
+### How to know it works
+
+Not by reading the log line, which is the thing most likely to be right while the behaviour is
+wrong. **Run the real recorder against a scratch config and a scratch footage root**, then:
+
+- change `motionThreshold` mid-run and watch the trigger rate change **without** the
+  `analysing 160x90 grey at N fps` line reappearing, which is what a restarted detector looks
+  like;
+- assert `FrameDifferencer.Seen` keeps climbing across the change rather than resetting - that is
+  the warm-up trap, and it is invisible from the outside;
+- apply a zone to `cam-25` mid-run and confirm its motion events fall the way the three-minute
+  test already recorded (181 to 35) with no restart;
+- confirm a **restart-required** key still warns, and still needs one.
+
+### What must never become live
+
+The record and view profiles, and anything that reopens a stream. The whole two-tier design rests
+on a camera's chosen profile being **pinned at config time and not recomputed**, and the standing
+rule this file has paid for four times is that a camera silently changing which stream it records
+is the class of failure that only surfaces when somebody needs the footage.
+
 ## The six-camera outage of 2026-08-22, fixed the same day — and what it cost to make it sayable
 
 **Found at about 14:30, fixed at 15:02, and the durable half built after it. Nothing here is
@@ -960,6 +1093,15 @@ to the site or to somebody at the property.
 **What is actually next, in the order that makes sense. Items 1, 2 and 6 belong to the site;
 item 3 is a measurement; and the only code left open is 5. Items 4, 7, 8 and 9 are done and kept
 struck through so a fresh session does not re-raise them:**
+
+**0. Live adjustment without restarting the recorder — asked for 2026-08-22, designed, not built.
+It is the next thing to build and it jumps this list, because every other tuning item on it
+(items 1, 2 and 3 all end in "change a threshold or a zone and see what happens") is slower than
+it needs to be while each change costs a restart.** The design, the two buckets of settings and
+the five ways it goes quietly wrong are in "Next build: changing a setting without restarting the
+recorder" at the top of this file. Start with `LiveTunable.Keys` and its self-test, not with the
+plumbing: the hard part is being sure which settings may be applied live, and never letting the
+recorder, `config set` and the settings page disagree about that.
 
 1. **Decide the storage policy, and it got twice as urgent on 2026-08-22.** Measured again after
    the rename migration, from a full day of the site's own recording:
@@ -4028,6 +4170,14 @@ Collection is opt-in - the recorder walks these same pixels fourteen times over 
 no use for a heatmap.
 
 ### Saved is not the same as in force, and nothing had ever said so
+
+**Being narrowed, 2026-08-22.** The site asked for live adjustment after meeting this warning, and
+it is the next thing to build - see "Next build: changing a setting without restarting the
+recorder" at the top. The paragraph below stays true of the settings that define a *stream*, and
+stops being true of thresholds, detection zones, `aiMode`, the clip timings and retention. **The
+warning itself then becomes the problem**: it fires on any recording setting because it compares
+nothing, so once some settings are instant it would be crying wolf on exactly the ones this
+feature fixes.
 
 The recorder loads `opentrueview.json` once, at start-up, and never again. That is right - re-reading
 it mid-run would mean re-deriving a camera's profile while a clip is open - but it means every
