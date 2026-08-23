@@ -148,6 +148,7 @@ public static class Auth
     private static bool IsPublic(PathString path) =>
         path.StartsWithSegments("/login.html") ||       // the sign-in page itself
         path.StartsWithSegments("/theme.css") ||        // ...which cannot be styled without it
+        path.StartsWithSegments("/theme.js") ||         // ...or honour a chosen theme without this
         path.StartsWithSegments("/api/session") ||      // sign in, sign out, and "who am I"
         path.StartsWithSegments("/api/setup") ||        // first run, and only from this machine
         path.StartsWithSegments("/favicon.ico");

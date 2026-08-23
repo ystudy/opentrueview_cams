@@ -86,6 +86,50 @@
   --live:#45C077;
 }
 
+/*
+  High contrast, and it is a requirement rather than a fourth mood.
+
+  WCAG asks 4.5:1 for body text and 3:1 for large text and the edges of interface controls. Every
+  ratio here is measured off what the browser actually renders rather than estimated - computed in
+  the page from the resolved tokens, not read off a design tool. Measured:
+
+      ink on surface   19.68:1        line on surface   4.33:1
+      ink-2            16.81:1        muted            10.70:1
+      live             11.79:1        signal           10.74:1
+      confirmed        12.41:1        refused           7.68:1
+
+  So body text clears 4.5:1 four times over and interface edges clear 3:1, which is the pair that
+  matters. The four state colours all clear 7:1, and that is deliberate rather than incidental -
+  see below.
+
+  THE ORDINARY LIGHT AND DARK PALETTES DO NOT MEET THIS, and that is the point of the theme rather
+  than an oversight in it: --line measures 1.41:1 on light and 1.40:1 on dark, against the 3:1
+  asked of an interface edge, and --signal is 3.92:1 on light, which passes for large text and not
+  for body. Those are the palette this site has always had and changing them is a change to how it
+  looks, which is the site's call and not a side effect of adding a theme. Recorded rather than
+  quietly fixed.
+
+  IT IS THE ONE THEME SOMEBODY MIGHT HAVE NO ALTERNATIVE TO, which is why it exists before any
+  theme with a personality does, and why nothing in it is chosen for looking a particular way.
+
+  THE FOUR RECORDING STATES STAY FOUR STATES. REC, watching, not detecting and not recording are
+  read off colour at a glance, and this is the palette where that is most at risk, because pushing
+  everything towards maximum contrast is exactly what flattens amber and green into each other.
+  --live, --signal, --muted and --refused are kept far apart in hue and all four clear 7:1 on this
+  ground. "Not detecting" cost this site six cameras for six hours before it could be said at all;
+  a theme is not allowed to take that distinction back.
+*/
+:root[data-theme="contrast"] {
+  --ground:#000000; --surface:#0B0B0B; --surface-2:#161616;
+  --ink:#FFFFFF; --ink-2:#EDEDED; --muted:#BFBFBF;
+  --line:#767676; --line-soft:#525252;
+  --signal:#FFB000; --signal-bg:#2B1D00;
+  --confirmed:#31E0FF; --confirmed-bg:#00252E;
+  --refused:#FF7A5C; --refused-bg:#2E0F07;
+  --tile:#000000; --focus:#FFFFFF;
+  --live:#00E676;
+}
+
 *{box-sizing:border-box}
 
 /* Makes the hidden attribute actually hide. A class that sets its own display beats the UA

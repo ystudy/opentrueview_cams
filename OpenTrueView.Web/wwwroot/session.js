@@ -83,6 +83,31 @@
     .otv-bar .otv-links .otv-here{background:var(--confirmed);color:#fff;font-weight:600}
     .otv-bar .otv-gap{flex:1 1 auto}
 
+    /* The theme control. Sized and coloured off the same tokens as everything else on the bar, so
+       it follows whichever theme it just selected - including the one it is being used to leave.
+       The label is hidden on a narrow bar rather than the control, because a bare select with no
+       accessible name is the half nobody can use. */
+    .otv-theme{display:inline-flex;align-items:center;gap:.35rem;white-space:nowrap}
+    .otv-theme-label{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:.72rem;
+            letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+    .otv-theme select{font:inherit;font-size:.72rem;letter-spacing:.04em;
+            padding:.22rem 1.4rem .22rem .5rem;border:1px solid var(--line);border-radius:999px;
+            background:transparent;color:var(--muted);cursor:pointer;
+            -webkit-appearance:none;appearance:none;
+            /* The arrow is drawn rather than left to the platform, because a native select arrow
+               is painted in the operating system's colours and would be the one thing on the bar
+               that ignores the theme. currentColor keeps it with the text. */
+            background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),
+                             linear-gradient(135deg,currentColor 50%,transparent 50%);
+            background-position:right .72rem center,right .5rem center;
+            background-size:.28rem .28rem,.28rem .28rem;background-repeat:no-repeat}
+    .otv-theme select:hover{color:var(--ink)}
+    .otv-theme select:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+    /* The list itself is drawn by the platform, and on a dark theme an unstyled popup renders
+       dark-on-dark in some browsers. Setting both ends is the only part of it that is ours. */
+    .otv-theme option{background:var(--surface);color:var(--ink)}
+    @media (max-width:760px){.otv-theme-label{display:none}}
+
     .otv-who{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:.72rem;letter-spacing:.04em;
             text-transform:uppercase;opacity:.85;white-space:nowrap;color:var(--muted)}
     .otv-who a{color:inherit}
@@ -305,11 +330,64 @@
           : `<a href="${p.href}"${needs}>${esc(p.label)}</a>`;
       }).join('') +
       `</span><span class="otv-gap"></span>` +
+      themeControl() +
       `<button class="otv-rec" type="button" data-state="off" data-can="0" hidden>` +
       `<span class="otv-dot"></span><span class="otv-rec-text">Recorder</span></button>`;
 
     document.body.prepend(nav);
     nav.querySelector('.otv-rec').addEventListener('click', toggleRecorder);
+    wireTheme(nav);
+  }
+
+  // ---------------------------------------------------------------- the theme control
+
+  /// A preference about looking, so it lives in this browser and never on the account: it needs no
+  /// schema, it matches how the wall already remembers which codecs this machine cannot decode,
+  /// and a person at a different screen wants a different answer. Per browser first, and not both.
+  ///
+  /// A <select> rather than a button that cycles, because four choices cycled is three wrong
+  /// answers on the way to the one wanted, and because a select says what the options are without
+  /// anybody having to try them.
+  ///
+  /// **It is left out entirely when theme.js has not loaded** rather than rendered inert. The
+  /// sign-in page loads theme.js and not this file, so the two are independent by design, and a
+  /// control that silently does nothing is how a page teaches somebody it is broken.
+  function themeControl() {
+    if (!window.OTVTheme) return '';
+
+    const current = window.OTVTheme.get();
+
+    const options = window.OTVTheme.choices.map(c =>
+      `<option value="${esc(c)}"${c === current ? ' selected' : ''}>` +
+      `${esc(window.OTVTheme.labels[c] || c)}</option>`).join('');
+
+    return `<label class="otv-theme"><span class="otv-theme-label">Theme</span>` +
+           `<select aria-label="Theme">${options}</select></label>`;
+  }
+
+  function wireTheme(nav) {
+    const select = nav.querySelector('.otv-theme select');
+    if (!select || !window.OTVTheme) return;
+
+    select.addEventListener('change', () => window.OTVTheme.set(select.value));
+
+    // Follow a change this control did not make - another tab, or anything else that calls set().
+    // The attribute on <html> is the truth; this only keeps the selection honest about it.
+    window.addEventListener('otv:theme', e => {
+      if (e.detail && e.detail.theme && select.value !== e.detail.theme) select.value = e.detail.theme;
+    });
+
+    // A second tab is a different window with the same storage, so its select is stale the moment
+    // this one changes. The storage event fires only in the *other* tabs, which is exactly right.
+    window.addEventListener('storage', e => {
+      if (e.key !== 'otv:theme') return;
+
+      const now = window.OTVTheme.get();
+      if (select.value !== now) select.value = now;
+
+      // The other tab wrote the value; this tab still has to act on it.
+      window.OTVTheme.set(now);
+    });
   }
 
   // ---------------------------------------------------------------- the recorder light

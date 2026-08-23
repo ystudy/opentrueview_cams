@@ -1780,10 +1780,12 @@ if (OpenTrueView.Web.Auth.UnreachableLoginAssets(app.Environment.WebRootPath)
     Console.Error.WriteLine("\nOpenTrueView.Web refuses to start: login.html needs these and the " +
                             "gate would not serve them to a caller who has not signed in.\n");
     foreach (var asset in unreachable) Console.Error.WriteLine($"  {asset}");
-    Console.Error.WriteLine("\nA gated stylesheet is a 302 to the sign-in page, which the browser " +
-                            "throws away in silence -\nthe result is a sign-in page with no palette " +
-                            "and nothing in the console. Add each one to\nAuth.IsPublic, with the " +
-                            "reason, or stop login.html depending on it.\n");
+    Console.Error.WriteLine("\nA gated asset is a 302 to the sign-in page, and a browser handed " +
+                            "HTML where it asked for CSS or\nJavaScript discards it without a word " +
+                            "- so the result is a sign-in page with no palette,\nor one that " +
+                            "ignores the theme somebody chose, and nothing in the console either " +
+                            "way.\nAdd each one to Auth.IsPublic, with the reason, or stop " +
+                            "login.html depending on it.\n");
     return 1;
 }
 

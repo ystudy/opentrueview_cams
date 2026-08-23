@@ -363,6 +363,88 @@ build reported `0 Warning(s)`**; only a clean rebuild surfaced it, which is the 
 session that checked a build with a grep for `error` and hid five. Delete `obj/` before believing
 a warning count.
 
+### And then the switch, which the palette work was the prerequisite for
+
+Built straight after, and it is the rest of backlog item 6. A `<select>` in the menu bar -
+**System, Light, Dark, High contrast** - with the choice in `localStorage`, per browser and never
+on the account: a preference about looking needs no schema, matches how the wall already remembers
+which codecs this machine cannot decode, and a person at a different screen wants a different
+answer. Per browser first, and not both.
+
+**`theme.js` is a separate file from `session.js`, and the reason is the sign-in page.** It has to
+run in `<head>` or the stored theme is applied *after* the body paints - a visible flash of the
+other theme on every page load, worst for exactly the person who set the preference. And
+`login.html` deliberately loads no session chrome but still has to honour the choice, so the
+bootstrap is the one piece both need. It is about a kilobyte, sets one attribute, and **contains no
+colour at all** - putting one there would recreate the duplication `theme.css` was extracted to end.
+
+**The sign-in page therefore honours the theme and does not offer the control**, which is correct
+rather than an omission: it has no bar to put one in, and giving it session chrome to hold a
+`<select>` would undo the thing that makes it the sign-in page.
+
+**`system` is the absence of the attribute rather than a value of it**, so it is the behaviour
+every page had before there was a control. `OTVTheme.resolved()` answers the different question -
+what is actually on screen - because `system` is a choice and `dark` is a fact, and anything
+reasoning about the colours needs the second.
+
+### The guard written one commit earlier caught this one
+
+`theme.js` was added to seven pages and **not** to `Auth.IsPublic`, deliberately, to see what would
+happen. The app refused to start and named it:
+
+```
+  OpenTrueView.Web refuses to start: login.html needs these and the gate would not serve
+  them to a caller who has not signed in.
+
+    /theme.js
+```
+
+That is the whole argument for inverting a guarantee rather than writing it down, and it happened
+on the guard's first real outing - the very next asset the sign-in page acquired. The message was
+widened from "a gated stylesheet" to "a gated asset", since it now catches both.
+
+### Contrast is measured, not asserted
+
+The ratios were computed in the page from the resolved tokens - not estimated, and not read off a
+design tool - by walking each theme and applying the WCAG relative-luminance formula to what the
+browser actually rendered:
+
+```
+                    light    dark   contrast     wanted
+  ink on surface    17.73   13.31     19.68      4.5 body text
+  muted              5.58    5.71     10.70      4.5
+  line               1.41    1.40      4.33      3.0 interface edges
+  live               5.35    7.04     11.79
+  signal             3.92    7.49     10.74
+  confirmed          5.97    6.67     12.41
+  refused            6.76    5.15      7.68
+```
+
+**The high-contrast theme clears both bars everywhere.** Its four state colours all clear 7:1 and
+are kept far apart in hue, which is deliberate and is the thing most at risk in this palette:
+pushing everything towards maximum contrast is exactly what flattens amber and green into each
+other, and "not detecting" cost this site six cameras for six hours before it could be said at all.
+
+**And the measurement found two things about the palette this site has always had**, which is the
+half worth keeping: **`--line` is 1.41:1 on light and 1.40:1 on dark**, against the 3:1 asked of an
+interface edge, and **`--signal` is 3.92:1 on light**, which passes for large text and not for body.
+Both are recorded rather than quietly fixed - changing them changes how the running site looks on
+every page, which is the site's call and not a side effect of adding a theme. It is also the
+sharpest possible argument for why the contrast theme is a requirement rather than a fourth mood.
+
+### Verified by driving it
+
+| | |
+|---|---|
+| the control | four options, on all six chrome pages, absent from the sign-in page |
+| choosing High contrast | `data-theme="contrast"`, ground `#000000`, Save button `#31E0FF` |
+| **across a full page load** | the attribute is already set when the page arrives - applied in `<head>`, so no flash - and the select still reads `contrast` |
+| the sign-in page, signed out | honours it: black ground, white text, button `#31E0FF`, and **no bar and no control** |
+| junk in storage | falls back to `system` rather than leaving the page themeless |
+| `set()` with an unknown theme | refused, and the attribute is left exactly as it was |
+| `system` | removes the attribute and resolves to the OS preference |
+| storage unavailable | every access is guarded; the page renders on the behaviour it always had |
+
 ## And the same trap was in the retention drill, one layer along
 
 **Found 2026-08-23 while doing the obvious next thing** - the handover said to re-run
@@ -1471,6 +1553,14 @@ that is the site's call rather than a build's.
   shipped with the sign-in page unstyled, because a gated stylesheet is a 302 the browser discards
   in silence; `Auth.UnreachableLoginAssets` now refuses to start rather than leaving that to be
   remembered. See "One palette, in one file".
+- **And then the theme switch on top of it**, which is most of backlog item 6: **System / Light /
+  Dark / High contrast** in the menu bar, per browser in `localStorage`, applied in `<head>` by
+  `theme.js` so there is no flash and the sign-in page honours it too. **The contrast theme is
+  measured** - 19.68:1 body text, 4.33:1 edges - and measuring it found that the ordinary light
+  and dark palettes sit at **1.4:1 on `--line`**, against the 3:1 asked of an interface edge.
+  Recorded rather than changed, because that is how the running site looks and it is the site's
+  call. The guard from the commit before caught `theme.js` missing from the allowlist on its
+  first real outing.
 - **Both surfaces stopped saying "in force now" about changes that are not.** A retention clock is
   live and waits up to half an hour for the next sweep; a clip timing waits for the open clip to
   close. When a live key lands is in the same table as what it does, and both surfaces read it.
@@ -1957,8 +2047,9 @@ twenty-six after it are the day that followed.
 **Two projects, under git on `master`, local only with no remote.** `OpenTrueView.Probe` is the
 recorder and its CLI (**72 files, ~29,500 lines** — counted 2026-08-22; the "60 files, ~21,900"
 that stood here was two sessions stale). `OpenTrueView.Web` is **11 files, eight pages, four shared
-scripts and one stylesheet, ~12,200 lines** - `theme.css` being the first `.css` this site
-has had, as of 2026-08-23. Plus [`deploy/systemd/`](deploy/systemd/README.md), four unit files and
+scripts and one stylesheet, ~12,200 lines** - `theme.css` being the first `.css` this site has
+ever had, extracted 2026-08-23, and `theme.js` the bootstrap that applies a chosen theme before
+the page paints. Plus [`deploy/systemd/`](deploy/systemd/README.md), four unit files and
 an install guide, and [`deploy/onnx/`](deploy/onnx/README.md), a reference detector and its guide —
 **neither of which has ever been executed here**, for the same reason in both cases. And
 [`deploy/migrate-to-opentrueview.ps1`](deploy/migrate-to-opentrueview.ps1), which moves an
@@ -2605,6 +2696,8 @@ question is what found both:
 | the site asking whether 469 GB/day included Blue Iris | **it was Open True View alone and it was six times too big** - the rate divides by a clock derived from the substream tier, and this site stopped keeping the substream two days earlier, so every figure since was the whole archive divided by the twelve hours of the August soak. Written into this file three times and read as a worsening trend |
 | re-running the retention drill at the corrected rate, as the handover said to | **the rate was the smaller half of what was wrong with it** - the drill wrote a substream tier for every camera every day whatever the config said, and that is the tier the space pass sheds first. It was modelling a squeeze that costs a safety net, on a fleet with no safety net to lose. Same trap as the storage rate, one layer along: *a fixture that always supplies the tier being divided by - or sacrificed - cannot find out what happens when it is gone* |
 | asking what the auth gate would do with a newly shared stylesheet | **the sign-in page would have rendered unstyled and said nothing** - a gated stylesheet is a 302 to the sign-in page, and a browser handed HTML where it asked for CSS discards it in silence. Invisible to anybody already signed in, which is everybody who would have tested it |
+| adding `theme.js` and leaving it out of the allowlist on purpose | **the guard written one commit earlier caught it**, on the first asset the sign-in page acquired after it existed - which is the argument for inverting a guarantee rather than writing it down |
+| computing the contrast ratios instead of asserting them | **`--line` is 1.4:1 on both the light and dark palettes**, against the 3:1 asked of an interface edge, and `--signal` is 3.92:1 on light. Pre-existing, recorded rather than quietly changed, and the sharpest argument for why a contrast theme is a requirement and not a fourth mood |
 | a clean rebuild, after an incremental one said `0 Warning(s)` | **a CS8604 of my own** on a project whose bar is zero - `WebRootPath` is nullable. The same shape as the session that checked a build with a grep for `error` and hid five |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
@@ -2984,10 +3077,17 @@ every light palette byte-identical except `--tile`, which the five pages with vi
 problem, fixed before it became the other one. See "One palette, in one file" below for what it
 cost and the trap it nearly shipped with.
 
-**So the switch really is nearly free now**, and it is what remains of this item: an attribute, a
-`localStorage` key, and a control in the menu bar. The three theme states are proved working from
-the one file - forcing `data-theme="light"` on a machine whose OS prefers dark flips every token
-including `--live`, and removing it goes back to the OS.
+~~**So the switch really is nearly free now**~~ **- and it was built the same day.** A `<select>`
+in the menu bar with **System / Light / Dark / High contrast**, the choice in `localStorage` per
+browser, and `theme.js` applying it in `<head>` so there is no flash and the sign-in page honours
+it too. **The high-contrast theme is measured rather than asserted** - 19.68:1 body text, 4.33:1
+interface edges - and measuring it found that the ordinary light and dark palettes do not meet the
+3:1 asked of an edge. See "And then the switch" above.
+
+**What is left of this item is the fun one**, which was asked for as *room for something with
+character - techy, sci-fi*. Nothing structural is in the way now: it is one more
+`:root[data-theme="..."]` block in `theme.css` and one more entry in `CHOICES` in `theme.js`. The
+constraints below are what it has to respect, and the first is absolute.
 
 Four things a theme feature has to get right here, and the first is the one with teeth:
 
@@ -6627,6 +6727,13 @@ contains; and `wwwroot/zoom.js` is wheel-to-zoom and drag-to-pan over a picture,
 wall's expanded viewer and the review page so the same wheel does the same thing in both — and so
 the *consequence* can differ, which is the point: on the wall it pulls the main stream, on review
 it says which tier has the detail.
+
+**Plus `wwwroot/theme.css` and `wwwroot/theme.js`, added 2026-08-23** — the palette, and the
+kilobyte that decides which of its blocks wins. Both are loaded in `<head>` by all seven pages,
+and both are in `Auth.IsPublic` because the sign-in page is: a gated asset is a 302 the browser
+discards in silence. `theme.js` runs before the body paints so a chosen theme does not arrive as a
+flash, which is also why it is not part of `session.js` — that loads at the end of the body, and
+the sign-in page deliberately does not load it at all.
 
 ## Finding a moment in the archive, and taking a piece of it
 
