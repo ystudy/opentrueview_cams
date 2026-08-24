@@ -2045,8 +2045,24 @@ the first time. See the rename section at the top.
 
 ## Where things stand — read this first
 
-Last updated **2026-08-23, end of the seventh session that day** — the one that built an installer.
-Everything below this section is the accumulated detail; this is the state of play.
+Last updated **2026-08-23, end of the eighth session that day** — the one that started the update
+path and found the install had known which build it is all along. Everything below this section is
+the accumulated detail; this is the state of play.
+
+**What the eighth session did.** It took the remaining member of the installer family, backlog item
+2, and started at the only place an updater can start: *what is installed*. That question turned
+out to have been answered on disk since the first publish — the SDK stamps the source commit into
+every build, and nothing had ever read it, while every session re-derived that hash by hand into
+prose where this file records it **wrong three times**. So the stamp is surfaced, the half that
+stops it lying is added (a build made over uncommitted edits reports a clean commit it does not
+contain), the recorder states its own build in the heartbeat because both live processes run as
+SYSTEM and cannot be asked from outside, and the deploy now says what is changing and checks that
+the recorder which came back is the build just installed.
+
+**And putting that line on `machine` found that `machine` could not see the recorder.** A live
+fault, pre-existing, confirmed against the installed build: one unguarded property, three guarded
+ones around it, and a catch reading "access denied" as "it exited". See the two sections at the top
+of this file. **724 checks**, up from 701.
 
 **The site is running what this file describes, and the storage decision is half made.** That is
 new: for most of this week `master` ran ahead of the install and the storage numbers were wrong.
@@ -2085,8 +2101,23 @@ which was wrong three times and went stale once in the act of being written down
 [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console, dry run first. It
 stops the recorder, so it stays the site's call.
 
-**Two code commits are now undeployed, and it is worth knowing which and why one of them matters
-more than it did.**
+**Five code commits are now undeployed. Three arrived in the eighth session and one of those is a
+live defect on this site rather than a new feature.**
+
+- **`7962b5b`** fixes `machine` being unable to see the recorder or the web app at all. It is the
+  one to read first, because **the installed build has this fault right now**: run `machine` at a
+  console today and it reports one process — the CLI that asked — and *"OpenTrueView is 1% of this
+  host"*, while the recorder it is not counting holds 376 MB and 37 threads. `TotalProcessorTime`
+  is refused for another account's process, and both live processes have run as SYSTEM since
+  2026-08-22. **`/machine.html` is probably unaffected** because the web app runs as SYSTEM itself,
+  which would explain why nobody noticed — that is reasoned and **not measured**, and reading the
+  live page settles it in one look.
+- **`68f5154`** makes every build say which commit it came from, and **`dadaf93`** makes the deploy
+  say what is changing and verify that the recorder which came back is the build just installed.
+  Until they are deployed this site's recorder cannot state its build, so `machine` correctly
+  answers *"it predates that field"* — the older-recorder rule doing its job on the newest field.
+
+**And the two the previous session left, unchanged.**
 
 - **`d8d1604`** makes `config set` record a storage or retention change in the event log. The
   **running** build does not — and that stopped being merely untidy this session: the `-Data` bug
@@ -2101,7 +2132,10 @@ more than it did.**
   console stores a `dpapi-user` password in silence, and that camera would never record after a
   reboot.
 
-Neither is worth six seconds of not recording on its own; fold both into the next deploy.
+None of the five is worth six seconds of not recording on its own; fold them into the next deploy.
+**The first one it is worth doing is the deploy that installs `68f5154`**, because after it every
+later deploy can prove its own restart took — and `dadaf93` will print the commits going in rather
+than leaving them to be counted by hand.
 
 **The third thing: distrust any storage figure in this file dated 2026-08-21 or 2026-08-22.**
 Soak-era figures (2026-08-19/20) are sound. See "The storage rate was measured against a clock that
@@ -2301,6 +2335,21 @@ that is the site's call rather than a build's.
   scripts rather than reading them found two more, one of which moved this site's own footage root
   for seventy seconds and left the audit trail with one wrong line. See "An installer and an
   uninstaller" near the top.
+- **And then an eighth session started the update path and found the answer already on disk.** The
+  first thing an updater must know is what is installed, and **the SDK has been stamping the source
+  commit into every publish since the first one** - the installed binaries carry `1d5acb6`, exactly
+  what this file says, while every session re-derived that hash by hand into prose where it was
+  **wrong three times**. Surfaced, plus the half that stops it lying: a build made over uncommitted
+  edits now says so, because Source Link records `HEAD` and nothing about the working tree. The
+  recorder states its build in the heartbeat - the only way to ask on a site whose processes run as
+  SYSTEM - and the deploy lists the commits going in and checks that the recorder which came back
+  is the build just installed.
+- **And putting that line on the machine panel found the panel could not see the recorder.** A live
+  fault on this install, pre-existing and confirmed against the installed build: `TotalProcessorTime`
+  is refused for another account's process and was the unguarded first line of `Measure`, with three
+  guarded neighbours around it, so both SYSTEM-owned processes were swallowed by a catch that reads
+  "access denied" as "it exited". `machine` reported **OpenTrueView at 1% of this host** while
+  measuring only the CLI that asked. **724 checks**, up from 701.
 
 ### The recording model changed on 2026-08-21, and everything below predates it
 
@@ -2996,6 +3045,8 @@ The state of the site in one block, as of the end of 2026-08-23:
 
 ```
   install     C:\Program Files\OpenTrueView, the 15:45 publish (commit 1d5acb6)
+              read off the binaries rather than off this file - the SDK stamps it into
+              ProductVersion, and `machine` prints it
   recorder    pid 19220, started 15:47, LiveTunables true
               14 armed, 14 detecting, 14 reporting CanClassify
   web app     serving on 127.0.0.1:5087, reading the real account store
@@ -3003,13 +3054,22 @@ The state of the site in one block, as of the end of 2026-08-23:
   footage     V:\OpenTrueView, oldest 2026-08-19, 283.8 GB, ~96 GB/day per 24h of recording
   rollback    C:\Program Files\OpenTrueView.previous - the 08:39 build, safe to delete
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
-  undeployed  d8d1604 (config set records a storage change) and 4d0c66a (config add and
-              config passwd warn about a scope the boot entry cannot read)
+  undeployed  dadaf93 (the deploy says what is changing, and verifies its own restart took)
+              7962b5b (machine could not see the recorder or the web app AT ALL - live fault)
+              68f5154 (every build says which commit it came from)
+              d8d1604 (config set records a storage change)
+              4d0c66a (config add and config passwd warn about a scope the boot entry
+                       cannot read)
+  selftest    724 checks, all passing
 ```
 
-**Where a fresh session should start.** Nothing is urgent and nothing is broken. The three items
-that were on this list before the deploy are all closed, and so are the two backlog items the last
-handover pointed at:
+**Where a fresh session should start.** Nothing is urgent. **One thing is now broken on the live
+install and is fixed in the repository**: `machine` at a console cannot see the recorder or the web
+app, and reports OpenTrueView's cost measured over nothing but the CLI that asked. It costs no
+footage and misleads anybody sizing this host, and it goes away with the next deploy.
+
+The three items that were on this list before the deploy are all closed, and so are the two backlog
+items the handover before last pointed at:
 
 1. ~~**Ask the site whether to deploy.**~~ **Done 2026-08-23 at 15:47** - sixteen commits, six
    seconds of not recording, verified from the new heartbeat rather than from the copy.
@@ -3022,16 +3082,21 @@ handover pointed at:
 
 **So a fresh session picks its own starting point. In rough order of value:**
 
-- **The next deploy**, which now carries two commits rather than one and has a reason it did not
-  have this morning: `4d0c66a` is the warning that stops a camera added from the console getting a
-  password this site's boot entry cannot read. Still not worth six seconds of not recording on its
-  own; worth folding in the next time anything else goes.
-- **The backlog**, where **six of the site's eight items are untouched**. Read the paragraph above
-  them first - they overlap three ways, and two of the three overlaps have now been paid off (the
-  CSS is one file, and `install.ps1`/`uninstall.ps1` exist). **The update path, item 2, is the
-  obvious next one of the family**: it shares the pre-flight, the stop-and-start ordering and the
-  rule that everything checkable is checked before the recorder stops, and all three of those are
-  now written down in three scripts that have been run.
+- **The next deploy**, which now carries five commits and has a better reason than it did: one of
+  them repairs a panel that is wrong on this install today, and another means every deploy after it
+  can prove its own restart took. `deploy-build.ps1` will now print the commits going in, so the
+  decision is made against a list rather than against a number in this file. It stops the recorder,
+  so it stays the site's call.
+- **The rest of the update path, item 2**, which is now a much smaller item than it was. *What is
+  installed* and *what is changing* are answered; **what is not** is a release channel, code
+  signing, and the three modes the site asked for - and the honest first question is where an
+  update would come **from**, since this repository has no remote. That is a decision to put to the
+  site before any of it is built: an updater with no signed source to fetch from is a scheduled
+  task with write access to `C:\Program Files` running as SYSTEM, which is a liability rather than
+  a feature.
+- **The backlog otherwise**, where **five of the site's eight items are untouched**. Read the
+  paragraph above them first - they overlap three ways, and two of the three overlaps have now been
+  paid off (the CSS is one file, and `install.ps1`/`uninstall.ps1` exist).
 - **The overnight run (next-step 3)**, which is still the most valuable *measurement* on the list
   and now has more to confirm than ever: seven changes a short test cannot see, plus a week of
   `cam-17` sidecars that `observe` exists to produce, plus the first real check of whether 14 days
@@ -3520,7 +3585,10 @@ the **update path** as the remaining member of that family, and it is a much eas
 was: the pre-flight, the stop-and-start ordering, the "everything checkable before the recorder
 stops" rule and the verify-by-heartbeat ending now exist in **four** scripts under `deploy/` that
 have all been run here, rather than in a paragraph. Most of the CSS overlap has been paid off too.
-**Six left.**
+
+**And the update path was started on 2026-08-23**, which closes the two questions that had to come
+before any of it: what is installed, and what would change. What remains of it is a decision about
+where an update comes from rather than code — see item 2. **Five and a half left.**
 
 **The phone app is the one with a design already decided**, and it is not a narrower wall: a list
 of camera icons, one camera at a time, and the camera picked is what defines every clip and every
@@ -3753,7 +3821,22 @@ Four things this project already knows that shape it:
 - **A hold from a phone is `POST /api/clips/hold` and is already operator-only**, and it already
   records who placed it. Nothing new is needed there beyond authentication.
 
-#### 2. An update path: automatic, ask the owner, or never
+#### 2. An update path: automatic, ask the owner, or never  -  STARTED 2026-08-23
+
+**The two questions an updater has to answer before it can do anything are now answered**, and they
+were the ones nothing could answer: *what is installed* and *what would change*. Every build states
+the commit it came from, the recorder states its own in the heartbeat, and `deploy-build.ps1` reads
+both off the files and lists the commits going in. See "The install has always known which build it
+is" near the top of this file.
+
+**What is left is the part that needs a decision rather than code, and it should be put to the site
+first: where would an update come from?** This repository is local with no remote, there is no
+release channel and no code signing, and this entry already says signature verification "is not a
+nicety on that path, it is the whole of its safety". An updater built before that is answered is a
+scheduled task running as SYSTEM with write access to `C:\Program Files` and nothing trustworthy to
+fetch — which is a liability wearing a feature's clothes, and is exactly the shape this file keeps
+recording. **The three modes are the easy half.**
+
 
 **Three modes as asked, and the default has to be one of the last two.** An NVR that updates
 itself unattended at four in the morning is the failure this file keeps meeting in other forms -
