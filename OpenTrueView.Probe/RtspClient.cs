@@ -69,9 +69,6 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
 
     public int KeepalivesSent { get; private set; }
 
-    /// <summary>The SSRC this session locked onto, once media has started arriving.</summary>
-    public uint? Source => _sources.TryGetValue(0, out var s) ? s : null;
-
     /// <summary>Which interleaved channel each SETUP media section ended up on.</summary>
     public Dictionary<SdpMedia, int> Interleaved { get; } = [];
 

@@ -137,7 +137,8 @@ public sealed class LiveStreamHub(ILogger<LiveStreamHub> log)
 }
 
 /// <summary>
-/// Raised when this camera can never be played in a browser - as opposed to the ordinary case of
+/// Raised when retrying cannot help: a camera that can never be played in a browser, or a stored
+/// password that will not open until somebody re-enters it - as opposed to the ordinary case of
 /// a session that failed and will probably work on the next try. The distinction reaches the page,
 /// which retries one and not the other.
 /// </summary>
@@ -259,8 +260,12 @@ internal sealed class CameraStream(CameraConfig cam, ILogger log)
     private async Task SessionAsync(CancellationToken ct)
     {
         // Revealed per session and never held: the same rule the rest of the app follows.
+        //
+        // Fatal, not retried: a password that will not decrypt does not start decrypting on the
+        // next backoff, so retrying is a websocket accept, a config load and a DPAPI attempt per
+        // tile per backoff, forever - and the page's stills layer already covers the camera.
         var pass = cam.Password.Reveal(w => log.LogWarning("live {Camera}: {Warning}", cam.Id, w))
-            ?? throw new InvalidOperationException("This camera's password could not be read; re-enter it.");
+            ?? throw new LiveUnsupportedException("This camera's password could not be read; re-enter it.");
 
         using var client = new RtspClient(new Uri(cam.View!.Uri), cam.Username, pass);
         await client.ConnectAsync(ct);
@@ -376,9 +381,6 @@ internal sealed class CameraStream(CameraConfig cam, ILogger log)
         buffer.SetLength(0);        // also rewinds Position, since it is past the new length
         return bytes;
     }
-
-    private static bool Says(string? codec, string what) =>
-        codec?.Contains(what, StringComparison.OrdinalIgnoreCase) == true;
 
     /// <summary>
     /// The RFC 6381 codec string MSE needs. Guessing it wrong is not a soft failure:

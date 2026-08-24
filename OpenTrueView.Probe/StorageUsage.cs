@@ -326,13 +326,12 @@ public static class StorageUsage
     }
 
     /// <summary>
-    /// A file that vanished between the listing and the measurement is not an error: retention
-    /// deletes, and the recorder rotates, while this is walking.
-    /// </summary>
-    /// <summary>
     /// Size and last write in one stat. They are read together because the walk cannot afford two
     /// passes over tens of thousands of files, and because a file that vanished between them would
     /// otherwise contribute bytes to one answer and nothing to the other.
+    ///
+    /// <para>A file that vanished between the listing and the measurement is not an error:
+    /// retention deletes, and the recorder rotates, while this is walking.</para>
     /// </summary>
     private static (long Length, DateTime? Written) Stat(string path)
     {

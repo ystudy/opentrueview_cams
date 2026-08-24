@@ -239,10 +239,12 @@ app.Map("/api/cameras/{id}/live", async (
 
     // Refused after the upgrade rather than before it, so the page hears *why* on the socket it
     // already has and can fall back to stills with an explanation instead of a blank tile.
+    // Supports() asks only whether the camera has a substream at all - the codec refusal it once
+    // asked about was deleted when HEVC turned out to play, so the message must not claim it.
     if (!OpenTrueView.Web.LiveStreamHub.Supports(cam))
     {
         await OpenTrueView.Web.LiveStreamHub.CloseAsync(socket,
-            $"{cam.View?.Codec ?? "This camera"} cannot be decoded by the browser; showing stills.",
+            "This camera has no substream configured; showing stills.",
             fatal: true);
         return Results.Empty;
     }

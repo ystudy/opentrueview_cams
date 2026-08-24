@@ -152,9 +152,11 @@ public sealed record RecordingOverrides
 
     /// <summary>
     /// Whether to keep the substream continuously as well as cutting motion clips off the
-    /// main stream. On by default: motion-only recording always eventually loses the one
-    /// incident that mattered. Off is a legitimate choice on a storage-constrained site, but
-    /// it should be a choice somebody made, not something that happened.
+    /// main stream. <b>Off by default since the recording model was settled on 2026-08-21</b> -
+    /// the substream is 352x240 on six of these cameras, insurance rather than evidence - and
+    /// it is a per-camera switch rather than a deletion, because motion-only recording can lose
+    /// the one incident no detector fired on. Detection is unaffected either way: the substream
+    /// is pulled and watched regardless, and only the writing is in question.
     /// </summary>
     public bool? Continuous { get; init; }
 
@@ -468,6 +470,13 @@ public sealed record OpenTrueViewConfig
     };
 
     /// <summary>
+    /// Whether this camera's audio is recorded. Defaults to <b>false</b> and takes no site-wide
+    /// default at all: a per-camera decision with a legal consequence should have to be made per
+    /// camera, and a site default is exactly how one gets made once and inherited fourteen times.
+    /// </summary>
+    public bool AudioEnabledFor(CameraConfig cam) => cam.Tuning?.RecordAudio ?? RecordingDefaults.RecordAudio;
+
+    /// <summary>
     /// Whether this camera <b>keeps</b> its substream, as opposed to only watching it for motion.
     ///
     /// <para><b>Off by default since the recording model was settled.</b> The substream is 352x240
@@ -476,13 +485,6 @@ public sealed record OpenTrueViewConfig
     /// have to switch it off fourteen times. Detection is unaffected either way: the substream is
     /// pulled and watched regardless, and only the writing is in question.</para>
     /// </summary>
-    /// <summary>
-    /// Whether this camera's audio is recorded. Defaults to <b>false</b> and takes no site-wide
-    /// default at all: a per-camera decision with a legal consequence should have to be made per
-    /// camera, and a site default is exactly how one gets made once and inherited fourteen times.
-    /// </summary>
-    public bool AudioEnabledFor(CameraConfig cam) => cam.Tuning?.RecordAudio ?? RecordingDefaults.RecordAudio;
-
     public bool ContinuousEnabledFor(CameraConfig cam) =>
         cam.Tuning?.Continuous ?? Defaults.Continuous ?? RecordingDefaults.Continuous;
 

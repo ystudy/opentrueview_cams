@@ -108,6 +108,16 @@ two frozen-snapshot checks — and the self-test is **765 checks**, up from 759,
 
 ## B. Truth drifts — docs/comments that no longer match the code
 
+**All eight resolved 2026-08-24, same session as section A's fixes.** T1 went the code-fix way
+(the password check now throws the fatal-marked exception) and was **driven rather than read**: a
+camera with a corrupted password blob on a scratch site produced exactly two log lines and one
+session attempt over 40 seconds of the wall being open, where the old code retried forever. T5's
+promised status-line clause was wired (the comment argued for it) and shows on the live wall as
+"no recorder is running" — but T5's bonus claim about `<\b>`/`<\i>` escapes **did not reproduce**:
+at commit `822c6ae` itself, lines 676-679 already read `</b>`/`</i>`, so that half is refuted, not
+fixed. T2/T3/T4/T8 are prose corrections; T6/T7 are deletions plus the reworded no-substream
+refusal. Both projects rebuild clean from scratch at zero warnings; 765/765.
+
 - **T1. Unreadable camera password is not fatal on the wall** — `LiveStream.cs:234` marks only
   `LiveUnsupportedException` fatal; the password path (line 263) throws plain
   `InvalidOperationException`, so tiles retry a password that will never open, forever.

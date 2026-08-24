@@ -520,7 +520,8 @@ camera was ever recording. **The log line is the only thing left**, which is as 
 criterion as anything this log carries.
 
 Both halves are read off the code rather than assumed: `Retention.cs:208` checks `config.Cameras`
-and never `Enabled`, and `RunCommand.cs:224` is the only place `Enabled` gates anything.
+and never `Enabled`, and `RunCommand.cs:224` is the only place `Enabled` gates what is recorded
+(display and autostart-judgement code filter on it too, which changes no recording decision).
 
 ### And the console had a second fault four lines away
 
@@ -5824,8 +5825,10 @@ Two things found while building it, both of which would have gone unnoticed:
 **1. Cameras ignore the profile on a snapshot request.** Hikvision `.22` returns the same
 3840x2160, 1.4 MB JPEG for `?Profile_1` and `?Profile_2` — asking for the substream's snapshot
 gets the main stream's resolution anyway. Fourteen of those once a second is ~19 MB/s pulled off
-the camera VLAN to draw a page of thumbnails. Fixed by caching each camera's snapshot for 900 ms
-(so several viewers, a fast refresh and an open expanded view share one fetch) and scaling to
+the camera VLAN to draw a page of thumbnails. Fixed by caching each camera's snapshot for its own
+polling interval - twice its measured service time, clamped 200 ms to 5 s, per variant, so several
+viewers, a fast refresh and an open expanded view share one fetch *(the "900 ms" this paragraph
+used to quote predates per-camera pacing)* - and scaling to
 480 px with FFmpeg as a subprocess. **Measured: 1,400 KB → 13 KB per tile, a 100x reduction**,
 with all 14 cameras live at 1 fps.
 
@@ -8550,7 +8553,8 @@ one implementation of everything, never two:
   space, so a rectangle drawn on it would cover the wrong part of the scene with nothing looking
   wrong. Pulls the substream over `RtspClient` and applies the same aspect-breaking stretch the
   detector does.
-- `SnapshotProxy.cs` — the stills path: per-camera pacing, a 900 ms cache, FFmpeg downscaling as
+- `SnapshotProxy.cs` — the stills path: per-camera pacing, a cache the length of each variant's
+  own polling interval, FFmpeg downscaling as
   a subprocess, and snapshot URIs resolved at runtime so `.17`'s plaintext password never
   reaches disk.
 - `LiveStream.cs` — the video path: one RTSP session per camera fanned out to N WebSocket

@@ -71,10 +71,10 @@
   }
 }
 
-/* The forced theme, which wins over the media query in both directions. Nothing writes
-   data-theme yet - there is no control in any page or in session.js - so today this block is
-   dormant and the pages simply follow the operating system. It is what a light/dark switch
-   would drive, and it has been on every page since they were written. */
+/* The forced theme, which wins over the media query in both directions. theme.js writes
+   data-theme in <head> from the choice stored in localStorage - the <select> in session.js's
+   menu bar is what sets it - and the absence of the attribute is what "System" means, so the
+   pages follow the operating system until somebody chooses. */
 :root[data-theme="dark"] {
   --ground:#0F151A; --surface:#182128; --surface-2:#1E2931;
   --ink:#E2E9EE; --ink-2:#BAC7D1; --muted:#8B9BA8;

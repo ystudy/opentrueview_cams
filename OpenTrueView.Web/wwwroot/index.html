@@ -230,7 +230,7 @@ let cameras = [], rate = 1000, tiles = new Map(), zoomTimer = null, zoomCam = nu
 /// would therefore sweep every disabled camera to the end of the fleet as a side effect of
 /// dragging one tile - invisible on this site, where all fourteen are enabled, and a silent
 /// fleet-wide reorder on one that has any. See arrangeOrder().
-let fleet = [], recordingTimer = null;
+let fleet = [], recordingTimer = null, recorderStopped = false;
 
 async function boot() {
   let s;
@@ -676,7 +676,10 @@ function updateStatus() {
   $('#status').innerHTML = `<b>${live.length}</b> live` +
     (video ? ` · <b>${video}</b> video` : '') +
     (down ? ` · <i>${down}</i> not answering` : '') +
-    (rate === 0 ? ' · paused' : ` · ${fps.toFixed(1)} snapshots/sec across the wall`);
+    (rate === 0 ? ' · paused' : ` · ${fps.toFixed(1)} snapshots/sec across the wall`) +
+    // The short version the tile-corner comment promises: one clause naming why every corner
+    // is amber, rather than a banner saying it a fifteenth time in the largest possible type.
+    (recorderStopped ? ' · <i>no recorder is running</i>' : '');
 }
 
 // ------------------------------------------------------- rearranging the wall
