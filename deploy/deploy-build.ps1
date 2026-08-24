@@ -98,9 +98,24 @@ else {
     Note 'Two checks below cannot answer from here and will say so rather than guess.'
 }
 
-if (-not (Test-Path $Staging)) { Die ("the staged build is not at {0}" -f $Staging) }
-if (-not (Test-Path $Install)) { Die ("there is no install at {0} - this script replaces one, it does not create one" -f $Install) }
-if (-not (Test-Path $Config))  { Die ("no config at {0}. The install is deliberately empty of one, so this is the file both processes resolve." -f $Config) }
+# Test-Path THROWS rather than answering false when a path contains a character a path may not
+# contain, so every "is it there" below would abort with a raw PowerShell stack trace instead of
+# this script's own message. That is not hypothetical tidiness: the way somebody gets here is by
+# pasting a documented command with `<staging>` still in it, which is exactly what happened on
+# 2026-08-23. The abort was safe - nothing had been touched - but a script whose whole job is to
+# be trusted around a running NVR should say what is wrong in its own voice rather than leaving
+# somebody to read ItemExistsArgumentError at an elevated prompt.
+function Test-PathGiven($path, $label) {
+    if ([string]::IsNullOrWhiteSpace($path)) { Die ("no {0} was given" -f $label) }
+    if ($path.IndexOfAny([IO.Path]::GetInvalidPathChars()) -ge 0) {
+        Die ("the {0} is not a usable path: {1}`n         If that still contains <angle brackets>, it is a placeholder from the documentation - replace it with the real folder." -f $label, $path)
+    }
+    return (Test-Path $path)
+}
+
+if (-not (Test-PathGiven $Staging 'staging folder')) { Die ("the staged build is not at {0}" -f $Staging) }
+if (-not (Test-PathGiven $Install 'install directory')) { Die ("there is no install at {0} - this script replaces one, it does not create one" -f $Install) }
+if (-not (Test-PathGiven $Config 'config path'))  { Die ("no config at {0}. The install is deliberately empty of one, so this is the file both processes resolve." -f $Config) }
 Good ("config is at {0}" -f $Config)
 
 # A published web app whose wwwroot did not come with it starts, binds its port, and answers 404
