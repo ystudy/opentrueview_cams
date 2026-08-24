@@ -3777,8 +3777,8 @@ and kept struck through so a fresh session does not re-raise them.**
 
    The five are **`cbae800`**, the object-detector panel finally saying that a save needs a
    restart; **`bf31fd8`**, the audit sweep and the removal notice; **`889863a`**, a camera being
-   disabled recorded on both surfaces; **`a37f2e8`**, the settings page as seven tabs; and this
-   session's, which makes the live wall sortable. None is worth stopping the recorder for on its
+   disabled recorded on both surfaces; **`a37f2e8`**, the settings page as seven tabs; and
+   **`448bcf5`**, which makes the live wall sortable. None is worth stopping the recorder for on its
    own; all five should go with the next thing that does. `deploy-build.ps1` prints the commits
    going in and ends by confirming the recorder that came back is the build just installed - which
    it did on its first real outing at 20:18.
@@ -3822,7 +3822,7 @@ deliberate and is the first thing to decide:
               bf31fd8  the five missing audit entries, and the removal notice
               889863a  disabling a camera, recorded on both surfaces at last
               a37f2e8  the settings page broken into seven tabs
-              (this)   the live wall made sortable, and the prefix trap it found
+              448bcf5  the live wall made sortable, and the prefix trap it found
               FIVE CODE commits, and git log --oneline 98ded49..HEAD lists more, because
               every hand-over commit touches only CLAUDE.md - which is exactly the miscount
               two previous hand-over commits were named after. Classify before counting:
