@@ -173,6 +173,78 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## Zooming the expanded view pixelated the one picture that had the detail
+
+**Found 2026-08-24 from the site asking one question** - *"zooming in ... just gets pixelated a
+lot more"* than other software - **and fixed the same day, in `zoom.js` alone.** The design was
+never the fault: past 2x the wall really does pull the 4K main-stream still, and the still really
+does arrive at full resolution. What was wrong was the nearest-neighbour switch, which was
+measuring the wrong thing.
+
+### The cause is one denominator
+
+`zoom.js` went `image-rendering: pixelated` past **3x of the CSS scale**, and the rule it
+implements - past 3x, smoothing invents detail - is about **screen pixels per recorded pixel**.
+The two differ by however far layout already shrank the picture:
+
+- the substream video lays out at its **natural size** (640x360 in a dialog whose CSS only caps),
+  so for it CSS scale *is* source magnification and the 3x threshold was calibrated correctly;
+- the 4K main-stream still lays out at ~1024-1536 px - already a **2.5-3.75x downscale** - so at
+  CSS 3x the screen still holds *fewer* pixels than the source, and the switch flipped to
+  nearest-neighbour **downsampling of a 4K JPEG**: aliased, jagged, shimmering, beginning at
+  exactly 3.0x, on precisely the picture the 2x swap had just pulled for its detail.
+
+Other software looks clearer because it keeps interpolating; ours was deliberately refusing to
+interpolate at a magnification where the detail it refused to smooth was really recorded. The fix
+computes magnification per element - the object-fit:contain layout scale, times the CSS scale,
+times `devicePixelRatio`, against `naturalWidth`/`videoWidth` - and pixelates past 3x of *that*.
+**The evidence rule stands exactly as written**: once a recorded pixel is drawn three screen
+pixels wide, smoothing invents detail that was never recorded. What changed is that a 4K still in
+this dialog never reaches that inside the 8x cap, and now never pretends to.
+
+### And driving it found the pan being destroyed at the swap
+
+A second fault, invisible in the diff and measured on the first run: the 2x swap empties the
+video before the main still has arrived, so the frame transiently collapses to **zero height**,
+and both the clamp and the new proportional pan rescale ran against that zero box. The vertical
+offset went to 0 on **every** swap - zooming into a corner handed somebody the main stream of a
+different corner. The pan is now kept in *proportion* across frame resizes (the offsets were in
+old-frame pixels, and the swap changes the frame from 650 to 1024 px), and nothing rescales or
+clamps against a box with no size.
+
+### Verified by driving the real handlers against the live fleet
+
+Real wheel events through the real handlers on cam-22 (3840x2160 H.265), on a scratch site:
+
+| | |
+|---|---|
+| video at 1.95x | smoothed, tagged substream |
+| crossing 2x | auto-swap to the main still, saying why - unchanged |
+| still at 3.8x | **smoothed** (source magnification 1.02) - the old code went pixelated here |
+| still at 7.45x, the cap | **smoothed** (magnification 1.99) - a 4K still never earns pixelated in this dialog |
+| back to video at 7.45x | **pixelated** (magnification 7.45) - the substream behaviour is unchanged |
+| the point under the cursor | **(0.800, 0.799) before the swap, after it, and at every step** - across a frame going 650 to 0 to 1024 px |
+| console | no errors |
+
+The screenshot at 7.5x resolves pavement cracks and individual stains where the old rendering
+showed blocks.
+
+### What it changes on the review page, stated rather than discovered
+
+Same class, same fix, and review's media is `width:100%`, so its layout scale differs per source:
+a **4K clip** stops falsely aliasing past 3x (the same fault was live there); a **352x240
+substream** stretched to ~1000px is already ~2.8 screen pixels per recorded pixel at 1x, so it
+now goes honestly blocky about one wheel step in rather than at 3x - which is the readout's own
+line, *"substream - the clip has the detail"*, made visible. Driven on the wall; reasoned on
+review, because the scratch site held no footage.
+
+### Nothing on the live installation was touched
+
+Every check ran against a scratch site through `OPENTRUEVIEW_CONFIG` with its own footage root and
+account store; the scratch wall's pulls from the real fleet were ordinary read-only viewing. The
+change is one static file, **committed and undeployed** until the site says deploy - the live
+wall still zooms the old way.
+
 ## Opening a clip took half a minute, and the shape of the file was the whole reason
 
 **Found 2026-08-24 from the site asking one question** - *"why does it take so long to open a
@@ -4123,7 +4195,10 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING - the remux-at-close pair went in at 14:00 for ~6 seconds of not
+  undeployed  ONE code commit - the expanded-view zoom fix of 2026-08-24 (zoom.js only; see
+              "Zooming the expanded view pixelated the one picture that had the detail" at the
+              top). Not worth a restart on its own; fold it into the next deploy. Before that,
+              nothing was undeployed - the remux-at-close pair went in at 14:00 for ~6 seconds of not
               recording, the verify step read "the running recorder is the build just
               installed (300436d)", and the archive was then converted (see "Opening a
               clip took half a minute" near the top: 107 soak-era clips deliberately
