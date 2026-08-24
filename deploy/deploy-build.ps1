@@ -121,6 +121,114 @@ if (Test-Path (Join-Path $Staging 'opentrueview.json')) {
 }
 Good 'no config inside the staged build, so the installed path is what a task will resolve'
 
+# ---------------------------------------------------------------------------------------------
+# WHAT IS ACTUALLY CHANGING. Until 2026-08-23 this script could say a great deal about whether a
+# deploy would work and nothing whatever about what was in it - so "what is not running" was a
+# commit hash somebody re-derived by hand and wrote into CLAUDE.md, where that file records it
+# being wrong three times and going stale once in the act of being written down. The answer was in
+# the binaries the whole time: the SDK stamps the source commit into ProductVersion.
+#
+# READ OFF THE FILES, NOT OFF THE REPOSITORY. `git rev-parse HEAD` answers what the working tree
+# is now, which is not necessarily what was published into the staging folder an hour ago - and it
+# is the staged bits that are about to become the property's recorder. It also means the installed
+# build can be asked about while it is running and owned by SYSTEM, because reading a file needs no
+# privilege that a process query does.
+# ---------------------------------------------------------------------------------------------
+Step 'Reading what is being installed'
+
+function Get-BuildStamp($path) {
+    if (-not (Test-Path $path)) { return $null }
+    try { $product = [Diagnostics.FileVersionInfo]::GetVersionInfo($path).ProductVersion }
+    catch { return $null }
+    if (-not $product) { return $null }
+
+    $plus = $product.IndexOf('+')
+    if ($plus -lt 0) { return [pscustomobject]@{ Commit = $null; Dirty = $false } }
+
+    $meta  = $product.Substring($plus + 1).Trim()
+    $dirty = $false
+    if ($meta.EndsWith('.dirty')) { $dirty = $true; $meta = $meta.Substring(0, $meta.Length - 6) }
+
+    # Anything that is not a hex sha is not something to report as one.
+    if ($meta -notmatch '^[0-9a-fA-F]{7,40}$') { return [pscustomobject]@{ Commit = $null; Dirty = $dirty } }
+    return [pscustomobject]@{ Commit = $meta.ToLowerInvariant(); Dirty = $dirty }
+}
+
+function Format-Stamp($stamp) {
+    if ($null -eq $stamp)        { return 'not stamped (built without git history)' }
+    if ($null -eq $stamp.Commit) {
+        if ($stamp.Dirty) { return 'not stamped, and built over uncommitted changes' }
+        return 'not stamped (built without git history)'
+    }
+    $short = $stamp.Commit.Substring(0, 7)
+    if ($stamp.Dirty) { return ($short + ' plus uncommitted changes') }
+    return $short
+}
+
+$stagedStamp    = Get-BuildStamp (Join-Path $Staging 'OpenTrueView.Probe.exe')
+$installedStamp = Get-BuildStamp (Join-Path $Install 'OpenTrueView.Probe.exe')
+
+Note ("installed   {0}" -f (Format-Stamp $installedStamp))
+Note ("staged      {0}" -f (Format-Stamp $stagedStamp))
+
+# The two apphosts are published together and must agree. They disagreeing means a staging folder
+# assembled from two different builds, which is a partial deploy waiting to happen.
+$stagedWeb = Get-BuildStamp (Join-Path $Staging 'OpenTrueView.Web.exe')
+if ($stagedStamp -and $stagedWeb -and $stagedStamp.Commit -and $stagedWeb.Commit -and
+    $stagedStamp.Commit -ne $stagedWeb.Commit) {
+    Die ("the staged recorder and web app were built from different commits ({0} and {1}). Publish both projects into {2} from one tree." -f (Format-Stamp $stagedStamp), (Format-Stamp $stagedWeb), $Staging)
+}
+
+# A DIRTY BUILD IS WARNED ABOUT AND NOT REFUSED, and the line between those is whether the thing
+# being prevented can be undone. Serving plain HTTP off loopback is refused because a password that
+# has crossed the network cannot be un-crossed; splicing an export across a gap is refused because
+# the file goes to somebody outside. This is neither: the cost of installing a build nobody can
+# reproduce is that nothing afterwards can say what is running, and the remedy is to commit and
+# deploy again. Refusing here would also block the one case where it is most likely to be
+# deliberate, which is somebody fixing a property that is not recording.
+if ($stagedStamp -and $stagedStamp.Dirty) {
+    Warn 'the staged build was made over uncommitted changes, so its commit names what it was closest to rather than what it contains.'
+    Note 'Nothing afterwards - not this script, not the heartbeat, not the machine panel - will be able to say what is running beyond that.'
+    Note 'Commit first and re-publish if this is not deliberate.'
+}
+if ($stagedStamp -and -not $stagedStamp.Commit) {
+    Warn 'the staged build carries no commit at all, so what is being installed cannot be identified afterwards.'
+}
+
+# Stopping the recorder costs the property seconds of not being recorded. Doing that to install the
+# code that is already running is a cost with nothing on the other side of it, so it is said plainly
+# and left as the operator's call - the same shape as the retention reset, which prints what it
+# would delete rather than deciding.
+if ($stagedStamp -and $installedStamp -and $stagedStamp.Commit -and $installedStamp.Commit -and
+    -not $stagedStamp.Dirty -and -not $installedStamp.Dirty -and
+    $stagedStamp.Commit -eq $installedStamp.Commit) {
+    Warn ("the staged build is the same commit that is already installed ({0})." -f (Format-Stamp $stagedStamp))
+    Note 'This would stop the recorder, and the property would not be recorded for those seconds, to install identical code.'
+}
+
+# WHAT IS GOING IN, WHERE THERE IS A REPOSITORY TO ASK. Best effort and never load-bearing: the
+# script must work from a machine that has the staged bits and no source at all, which is what a
+# real deployment looks like. Where it can answer, this is the count CLAUDE.md has been keeping by
+# hand - and the reason it is worth printing here is that this is the moment somebody decides
+# whether the deploy is worth the seconds.
+if ($stagedStamp -and $installedStamp -and $stagedStamp.Commit -and $installedStamp.Commit -and
+    $stagedStamp.Commit -ne $installedStamp.Commit) {
+
+    $repo = Split-Path -Parent $PSScriptRoot
+    if (Test-Path (Join-Path $repo '.git')) {
+        $range = "{0}..{1}" -f $installedStamp.Commit, $stagedStamp.Commit
+        $log = & git -C $repo log --oneline $range 2>$null
+        if ($LASTEXITCODE -eq 0 -and $log) {
+            Write-Host ''
+            Note ("{0} commit(s) going in:" -f @($log).Count)
+            foreach ($line in @($log)) { Note ("  " + $line) }
+        }
+        elseif ($LASTEXITCODE -ne 0) {
+            Note 'this repository does not hold both commits, so what is going in cannot be listed here.'
+        }
+    }
+}
+
 # The rule the migration proved worth having: only ever copy bits that have passed the self-test.
 # Run against a scratch config so nothing it does can touch this site's accounts, certificate or
 # event log - the self-test wrote 120 fabricated entries into the live audit trail once.
@@ -300,6 +408,30 @@ if (Test-Path $Beat) {
     if ($detecting -lt $armed) {
         Warn ("{0} camera(s) are armed and NOT detecting - check FFmpeg for the recorder's account" -f ($armed - $detecting))
         $ok = $false
+    }
+
+    # THE ONE CHECK THAT ASKS WHETHER THIS DEPLOY HAPPENED AT ALL. Everything above says the
+    # recorder is healthy, and a recorder that came back on the OLD build is perfectly healthy -
+    # it is simply not the thing that was just installed. Copying files and restarting are two
+    # steps, and until the recorder could state its own commit there was no way to tell the
+    # difference from out here: same pid behaviour, same camera counts, same green light.
+    #
+    # It is compared against the STAGED stamp rather than the installed one, deliberately. Both
+    # should be identical by now, and if the copy silently did not land, comparing the recorder
+    # against the install would compare two copies of the old build and agree.
+    if ($null -eq $beat.Build) {
+        Warn 'the recorder does not report which build it is, so it predates that field - it is not the build just installed.'
+        Note 'Expected once, on the deploy that first installs this. If it says this again next time, the restart is not taking.'
+    }
+    elseif ($stagedStamp -and $stagedStamp.Commit) {
+        if ($beat.Build.Commit -eq $stagedStamp.Commit -and $beat.Build.Dirty -eq $stagedStamp.Dirty) {
+            Good ("the running recorder is the build just installed ({0})" -f (Format-Stamp $stagedStamp))
+        }
+        else {
+            $running = [pscustomobject]@{ Commit = $beat.Build.Commit; Dirty = $beat.Build.Dirty }
+            Warn ("the recorder is running {0}, not the {1} just installed - the restart did not take" -f (Format-Stamp $running), (Format-Stamp $stagedStamp))
+            $ok = $false
+        }
     }
 }
 else { Warn 'no heartbeat - the recorder did not start'; $ok = $false }

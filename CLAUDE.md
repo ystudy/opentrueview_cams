@@ -294,6 +294,85 @@ git history produces, which has to read as *does not know* and never as a versio
 something. The product reports unstamped where somebody is looking, the same way
 `FfmpegProbe.ForAService` reports null off Windows rather than failing.
 
+### And the deploy says what is changing, which is the first half of the update path
+
+`deploy-build.ps1` could say a great deal about whether a deploy would *work* and nothing whatever
+about what was *in* it. It reads both stamps now - off the files, never off `git rev-parse`, because
+the working tree is not necessarily what was published into staging an hour ago and it is the
+staged bits that are about to become the property's recorder:
+
+```
+  [2] Reading what is being installed
+        installed   1d5acb6
+        staged      68f5154 plus uncommitted changes
+    !   the staged build was made over uncommitted changes, so its commit names what it
+        was closest to rather than what it contains.
+
+        7 commit(s) going in:
+          68f5154 The install has always known which build it is, and nothing ever asked
+          0c5ad54 Hand over: two backlog items built, and one wrong line left in the audit trail
+          f07f2d1 An installer and an uninstaller, and running them found two bugs a reading would not
+          4d0c66a A boot entry armed over no cameras is a guard that has nothing to guard
+          8b0604c Hand over: the site is running what this file describes, and retention is honest
+          d8d1604 Retention is 14 days, and setting it found that the console never logged one
+          53f779f Deployed: sixteen commits, six seconds of not recording
+```
+
+**That list is the thing CLAUDE.md has been keeping by hand**, now read out of the binaries at the
+moment somebody is deciding whether the deploy is worth the seconds. The `git log` half is
+**best-effort and never load-bearing** - the script has to work on a machine holding the staged bits
+and no source at all, which is what a real deployment looks like - so where there is no repository,
+or it does not hold both commits, it says so and carries on.
+
+Four judgements in it, and the interesting ones are about which way to fail:
+
+| | |
+|---|---|
+| the two apphosts disagree | **refused.** A staging folder assembled from two different builds is a partial deploy waiting to happen |
+| the staged build is **dirty** | **warned, not refused** - see below |
+| the staged commit **equals the installed one** | warned: this would stop the recorder, and the property would not be recorded for those seconds, to install identical code |
+| neither can be identified | warned, because nothing afterwards will be able to say what is running |
+
+**A dirty build is warned about rather than refused, and the line between those is whether the
+thing being prevented can be undone.** Plain HTTP off loopback is refused because a password that
+has crossed a network cannot be un-crossed; splicing an export across a gap is refused because the
+file goes to somebody outside. This is neither: the cost is that nothing afterwards can say what is
+running, and the remedy is to commit and deploy again. Refusing would also block the one case where
+it is most likely to be deliberate - somebody fixing a property that is not recording.
+
+### The check that asks whether the deploy happened at all
+
+Everything the verify step did already says the recorder is *healthy*, and **a recorder that came
+back on the old build is perfectly healthy.** Same camera counts, same green light, same
+`LiveTunables`. It is simply not the thing that was just installed, and until the recorder could
+state its own commit there was no way to tell from outside.
+
+```
+  the running recorder is the build just installed (68f5154 plus uncommitted changes)
+```
+
+**It is compared against the staged stamp rather than the installed one, deliberately.** Both
+should be identical by then - and if the copy silently did not land, comparing the recorder against
+the install would compare two copies of the old build and cheerfully agree.
+
+### What is exercised here, and what is not
+
+**The `-Apply` path is not run**, because it stops the recorder and needs elevation, which stays the
+site's call. So the verify step's new branch was driven against **real heartbeats** instead, all
+three of them:
+
+| | |
+|---|---|
+| both scripts | parse clean under PowerShell's own parser |
+| the dry run | driven against this machine, end to end, exit 0, nothing changed |
+| the recorder writes the field | **measured** - a staged recorder run against a scratch config wrote `"Build": { "Commit": "68f5154…", "Dirty": true }` |
+| **match** | that heartbeat against the staged build it came from |
+| **mismatch** | the same heartbeat against a different staged commit - the restart that did not take |
+| **predates the field** | **this site's own live recorder**, which is exactly that state today |
+
+Nothing on the live installation was touched: `opentrueview.json` unchanged since 16:54, the
+recorder still pid 19220, and the scratch run wrote its footage to a temp tree rather than to `V:`.
+
 ## And putting a line on the machine panel found that it could not see the recorder
 
 **Found 2026-08-23, immediately after the section above**, and it is a live defect on this site
