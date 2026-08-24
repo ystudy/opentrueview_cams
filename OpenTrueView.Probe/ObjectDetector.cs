@@ -449,10 +449,10 @@ public sealed class ObjectDetector : IDisposable
 
     public ObjectDetector(string codec, AiOptions options)
     {
-        _codec = codec.Contains("265", StringComparison.OrdinalIgnoreCase)
-              || codec.Equals("HEVC", StringComparison.OrdinalIgnoreCase) ? "hevc" : "h264";
+        _codec = FfmpegFrames.NormalizeCodec(codec);
 
         _options = options;
+        _decimator = new ArrivalDecimator(options.Fps);
 
         // Wait mode rather than DropOldest, for the same two reasons as the pixel detector's
         // queue: DropOldest evicts an *encoded* frame mid-queue - corrupting decode until the
@@ -681,11 +681,9 @@ public sealed class ObjectDetector : IDisposable
 
         if (!StartDetector()) return;
 
-        // Same load-bearing flags as the differencer's live path, and the same warning applies:
-        // -analyzeduration 0 and -fflags nobuffer both produce a decoder that emits nothing at
-        // all, which is indistinguishable from a missing decoder. Do not add either.
-        var input = inputOverride
-                    ?? $"-flags low_delay -probesize 32 -analyzeduration 500000 -f {_codec} -i pipe:0";
+        // The live-pipe flags are load-bearing and measured - see FfmpegFrames.LiveInputArgs,
+        // which is their one home shared with the pixel detector.
+        var input = inputOverride ?? FfmpegFrames.LiveInputArgs(_codec);
 
         // The fps filter is for file input only. On a raw elementary-stream pipe FFmpeg stamps
         // frames at its own default 25 fps while the cameras send 4 to 20, so fps=N there keeps
@@ -845,26 +843,10 @@ public sealed class ObjectDetector : IDisposable
         }
     }
 
-    private DateTimeOffset _lastSent = DateTimeOffset.MinValue;
+    /// <summary>The measured 0.9/fps tolerance lives in <see cref="ArrivalDecimator"/>.</summary>
+    private readonly ArrivalDecimator _decimator;
 
-    /// <summary>
-    /// Whether to skip this decoded frame, for live input only - arrival time is the right clock
-    /// here because nothing this produces is written to a file. Ninety percent of the interval
-    /// rather than all of it, or a camera sending exactly the target rate has half its frames
-    /// arrive a millisecond early and dropped, halving the rate again.
-    /// </summary>
-    private bool Decimate()
-    {
-        if (_isFile || _options.Fps <= 0) return false;
-
-        var now = DateTimeOffset.UtcNow;
-        var gap = TimeSpan.FromSeconds(0.9 / _options.Fps);
-
-        if (_lastSent != DateTimeOffset.MinValue && now - _lastSent < gap) return true;
-
-        _lastSent = now;
-        return false;
-    }
+    private bool Decimate() => !_isFile && _decimator.Skip();
 
     /// <summary>Reads the detector's answers, one line per frame.</summary>
     private async Task ReadAnswersAsync(CancellationToken ct)

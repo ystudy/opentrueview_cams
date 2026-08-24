@@ -210,9 +210,8 @@ public static class Retention
 
             foreach (var dayDir in Directory.EnumerateDirectories(cameraDir))
             {
-                if (!DateTime.TryParseExact(Path.GetFileName(dayDir), "yyyy-MM-dd",
-                        CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
-                    continue;
+                if (FootageTree.DayOf(Path.GetFileName(dayDir)) is not { } day) continue;
+                var date = day.ToDateTime(TimeOnly.MinValue);
 
                 var continuousDir = Path.Combine(dayDir, OpenTrueViewConfig.ContinuousFolder);
 

@@ -273,10 +273,9 @@ public static class RetentionDrill
     {
         foreach (var cameraDir in Directory.EnumerateDirectories(root))
             foreach (var dayDir in Directory.EnumerateDirectories(cameraDir))
-                if (DateTime.TryParseExact(Path.GetFileName(dayDir), "yyyy-MM-dd",
-                        System.Globalization.CultureInfo.InvariantCulture,
-                        System.Globalization.DateTimeStyles.None, out var date))
-                    yield return (date, Directory.Exists(Path.Combine(dayDir, OpenTrueViewConfig.ContinuousFolder)));
+                if (FootageTree.DayOf(Path.GetFileName(dayDir)) is { } day)
+                    yield return (day.ToDateTime(TimeOnly.MinValue),
+                        Directory.Exists(Path.Combine(dayDir, OpenTrueViewConfig.ContinuousFolder)));
     }
 
     /// <summary>Distinct dates held, not folders - fourteen cameras share one day.</summary>

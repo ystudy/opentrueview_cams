@@ -175,7 +175,7 @@ public static class ClipIndex
             foreach (var dayDir in Directory.EnumerateDirectories(cameraDir))
             {
                 var name = System.IO.Path.GetFileName(dayDir);
-                if (!DateOnly.TryParseExact(name, "yyyy-MM-dd", out var day)) continue;
+                if (FootageTree.DayOf(name) is not { } day) continue;
                 if (from is { } f && day < f) continue;
                 if (to is { } t && day > t) continue;
 
@@ -221,7 +221,7 @@ public static class ClipIndex
         foreach (var dayDir in Directory.EnumerateDirectories(cameraDir))
         {
             var name = System.IO.Path.GetFileName(dayDir);
-            if (!DateOnly.TryParseExact(name, "yyyy-MM-dd", out _)) continue;
+            if (FootageTree.DayOf(name) is null) continue;
 
             // yyyy-MM-dd sorts chronologically as text, which is the whole reason the tree is
             // named that way.
@@ -293,7 +293,7 @@ public static class ClipIndex
 
         var (camera, day, file) = (parts[0], parts[1], parts[2]);
 
-        if (!DateOnly.TryParseExact(day, "yyyy-MM-dd", out _)) return null;
+        if (FootageTree.DayOf(day) is null) return null;
         if (!file.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)) return null;
         if (config.Find(camera) is not { } cam || !cam.Id.Equals(camera, StringComparison.Ordinal)) return null;
 
@@ -375,6 +375,8 @@ public static class ClipIndex
     /// <summary>How recently a sidecar-less clip must have been written to count as in progress.</summary>
     private static readonly TimeSpan RecordingWindow = TimeSpan.FromSeconds(30);
 
+    // A clip is {host}-{stamp}.mp4, so the stamp sits after the second-to-last dash. Only the
+    // locating lives here; reading the stamp is FootageTree's, shared with the segment index.
     private static DateTimeOffset? ParseStamp(string fileName)
     {
         var stem = System.IO.Path.GetFileNameWithoutExtension(fileName);
@@ -384,11 +386,6 @@ public static class ClipIndex
         var j = stem.LastIndexOf('-', i - 1);
         if (j < 0) return null;
 
-        var text = stem[(j + 1)..];   // yyyyMMdd-HHmmss
-
-        return DateTime.TryParseExact(text, "yyyyMMdd-HHmmss", null,
-            System.Globalization.DateTimeStyles.None, out var local)
-            ? new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local))
-            : null;
+        return FootageTree.ParseStamp(stem[(j + 1)..]);
     }
 }

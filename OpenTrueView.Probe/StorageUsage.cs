@@ -198,7 +198,7 @@ public static class StorageUsage
 
             foreach (var dayDir in Directory.EnumerateDirectories(cameraDir))
             {
-                if (!DateOnly.TryParseExact(Path.GetFileName(dayDir), "yyyy-MM-dd", out var day)) continue;
+                if (FootageTree.DayOf(Path.GetFileName(dayDir)) is not { } day) continue;
                 if (day < oldest) continue;
 
                 long clipBytes = 0, contBytes = 0;

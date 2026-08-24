@@ -163,10 +163,10 @@ public sealed class PixelMotionDetector : IDisposable
     /// </param>
     public PixelMotionDetector(string codec, PixelMotionOptions? options = null, Func<PixelMotionOptions>? live = null)
     {
-        _codec = codec.Contains("265", StringComparison.OrdinalIgnoreCase)
-              || codec.Equals("HEVC", StringComparison.OrdinalIgnoreCase) ? "hevc" : "h264";
+        _codec = FfmpegFrames.NormalizeCodec(codec);
 
         _options = options ?? new PixelMotionOptions();
+        _decimator = new ArrivalDecimator(_options.Fps);
         _differ = live is null ? new FrameDifferencer(_options) : new FrameDifferencer(live);
 
         // Bounded, dropping at the door: a backed-up decoder must cost detection latency, never
@@ -248,27 +248,10 @@ public sealed class PixelMotionDetector : IDisposable
 
     public async Task RunAsync(CancellationToken ct = default, string? inputOverride = null)
     {
-        // These flags are load-bearing, and two nearby-looking ones silently produce nothing.
-        //
-        //  -probesize 32          FFmpeg otherwise buffers up to 5 MB before emitting a frame,
-        //  -analyzeduration 500k  and a 64 kbps substream needs ten minutes to produce that. It
-        //                         stops probing at whichever limit comes first, so on a slow
-        //                         stream the duration is the lever that matters. Elementary
-        //                         stream input needs little probing anyway - the depacketiser
-        //                         prepends parameter sets to every keyframe.
-        //
-        // Measured against a captured Reolink substream, out of 14 decodable frames:
-        //   -flags low_delay                     -> 14 frames
-        //   -probesize 32 -analyzeduration 500k  -> 14 frames
-        //   -analyzeduration 0                   -> 0   (disables stream detection entirely)
-        //   -fflags nobuffer                     -> 0   (on a raw elementary-stream pipe)
-        //
-        // Both failures look identical to a missing decoder from the outside, which is exactly
-        // how this was lost the first time. Do not add -fflags nobuffer here.
-        // A file input needs none of the live-stream coaxing above - it has an index and a
-        // known duration, so let FFmpeg probe it normally.
-        var input = inputOverride
-                    ?? $"-flags low_delay -probesize 32 -analyzeduration 500000 -f {_codec} -i pipe:0";
+        // The live-pipe flags are load-bearing and measured - see FfmpegFrames.LiveInputArgs,
+        // which is their one home. A file input needs none of that coaxing - it has an index and
+        // a known duration, so let FFmpeg probe it normally.
+        var input = inputOverride ?? FfmpegFrames.LiveInputArgs(_codec);
 
         var live = inputOverride is null;
         _isFile = !live;
@@ -391,33 +374,10 @@ public sealed class PixelMotionDetector : IDisposable
         }
     }
 
-    private DateTimeOffset _lastAnalysed = DateTimeOffset.MinValue;
+    /// <summary>The measured 0.9/fps tolerance lives in <see cref="ArrivalDecimator"/>.</summary>
+    private readonly ArrivalDecimator _decimator;
 
-    /// <summary>
-    /// Whether to skip this decoded frame to hold the analysis rate, for live input only.
-    ///
-    /// Live frames arrive at whatever rate the camera sends - 4 fps on the Reolinks, 20 on
-    /// cam-17 - and analysing all of cam-17's would cost five times what was budgeted for it.
-    /// Arrival time is the right clock here and the no-jitter rule does not apply: nothing this
-    /// produces is written to a file, and a detector does not care that a frame was 30 ms late.
-    ///
-    /// The tolerance matters. A camera sending exactly 4 fps into a 250 ms gate will have half
-    /// its frames arrive a millisecond early and be dropped, halving the rate again - the same
-    /// class of mistake as the one above. Ninety percent of the interval leaves room for
-    /// ordinary jitter while still holding the rate on a faster camera.
-    /// </summary>
-    private bool Decimate()
-    {
-        if (_isFile || _options.Fps <= 0) return false;
-
-        var now = DateTimeOffset.UtcNow;
-        var gap = TimeSpan.FromSeconds(0.9 / _options.Fps);
-
-        if (_lastAnalysed != DateTimeOffset.MinValue && now - _lastAnalysed < gap) return true;
-
-        _lastAnalysed = now;
-        return false;
-    }
+    private bool Decimate() => !_isFile && _decimator.Skip();
 
     private bool _isFile;
 

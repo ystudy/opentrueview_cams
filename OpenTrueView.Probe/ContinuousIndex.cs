@@ -128,7 +128,7 @@ public static class ContinuousIndex
         var (camera, day, folder, file) = (parts[0], parts[1], parts[2], parts[3]);
 
         if (!string.Equals(folder, OpenTrueViewConfig.ContinuousFolder, StringComparison.Ordinal)) return null;
-        if (!DateOnly.TryParseExact(day, "yyyy-MM-dd", out var date)) return null;
+        if (FootageTree.DayOf(day) is not { } date) return null;
         if (!file.StartsWith(Prefix, StringComparison.Ordinal)) return null;
         if (!file.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)) return null;
         if (ParseStamp(file) is null) return null;
@@ -140,21 +140,13 @@ public static class ContinuousIndex
         return Query(config, cam.Id, date).FirstOrDefault(s => s.Id == id);
     }
 
-    /// <summary>
-    /// The recorder stamps the name in <em>local</em> time, which is also how the day folder is
-    /// named, so the name is read back as local. It is the better source than the file timestamp:
-    /// a copy to another disk keeps its name and loses its creation time.
-    /// </summary>
+    // A segment is cont-{stamp}.mp4. Only the locating lives here; reading the stamp - and the
+    // local-time reasoning behind it - is FootageTree's, shared with the clip index.
     private static DateTimeOffset? ParseStamp(string fileName)
     {
         var stem = Path.GetFileNameWithoutExtension(fileName);
         if (!stem.StartsWith(Prefix, StringComparison.Ordinal)) return null;
 
-        var text = stem[Prefix.Length..];   // yyyyMMdd-HHmmss
-
-        return DateTime.TryParseExact(text, "yyyyMMdd-HHmmss", null,
-            System.Globalization.DateTimeStyles.None, out var local)
-            ? new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local))
-            : null;
+        return FootageTree.ParseStamp(stem[Prefix.Length..]);
     }
 }

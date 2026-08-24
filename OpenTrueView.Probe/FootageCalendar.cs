@@ -50,7 +50,7 @@ public static class FootageCalendar
 
         foreach (var dayDir in Directory.EnumerateDirectories(cameraDir))
         {
-            if (!DateOnly.TryParseExact(Path.GetFileName(dayDir), "yyyy-MM-dd", out var day)) continue;
+            if (FootageTree.DayOf(Path.GetFileName(dayDir)) is not { } day) continue;
 
             long bytes = 0;
             var clips = 0;
