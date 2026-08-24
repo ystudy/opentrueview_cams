@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -742,18 +743,58 @@ public sealed record OpenTrueViewConfig
 
     public static bool Exists() => File.Exists(ResolvePath());
 
+    /// <summary>
+    /// What the file said when this instance was read out of it, so <see cref="Save"/> can tell
+    /// whether anything else has written it since. Null for a config that was never loaded from
+    /// a file - <c>config init</c>, a test fixture, the empty one the add-a-camera path starts
+    /// from - which is exactly the case where there is nothing to conflict with.
+    ///
+    /// <para>Carried on the config rather than handed around separately because <c>with</c>
+    /// copies it, and every write path here reshapes the record that way. A stamp a caller had
+    /// to remember to thread through is a stamp somebody eventually does not.</para>
+    /// </summary>
+    [JsonIgnore]
+    public ConfigStamp? Stamp { get; private set; }
+
     public static OpenTrueViewConfig Load(string? path = null)
     {
-        path ??= ResolvePath();
+        path = Path.GetFullPath(path ?? ResolvePath());
 
-        if (!File.Exists(path))
-            throw new FileNotFoundException(
-                $"No config at {path}. Run 'config init' to create one, then 'config add <host>'.", path);
+        byte[] bytes;
 
         try
         {
-            return JsonSerializer.Deserialize<OpenTrueViewConfig>(File.ReadAllText(path), Json)
-                   ?? throw new InvalidDataException("config file is empty");
+            // Shared for reading and for deletion, so reading the config is never the reason
+            // somebody else's File.Replace fails. That is the same rule the recorder learned
+            // about its own footage during the soak: a file held exclusively while it is being
+            // written is a file nothing else on the machine can touch, and here it would turn an
+            // ordinary read into a sharing violation for whoever is saving.
+            using var file = new FileStream(
+                path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+            using var buffer = new MemoryStream();
+            file.CopyTo(buffer);
+            bytes = buffer.ToArray();
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new FileNotFoundException(
+                $"No config at {path}. Run 'config init' to create one, then 'config add <host>'.", path);
+        }
+
+        // Hashed from the very bytes that are about to be parsed rather than by re-reading the
+        // file, or a save landing between the two would leave this instance carrying a stamp
+        // describing content it does not hold - which is the one way a compare-and-swap can be
+        // wrong in the reassuring direction.
+        var stamp = new ConfigStamp(path, Convert.ToHexString(SHA256.HashData(bytes)));
+
+        try
+        {
+            var config = JsonSerializer.Deserialize<OpenTrueViewConfig>(bytes, Json)
+                         ?? throw new InvalidDataException("config file is empty");
+
+            config.Stamp = stamp;
+            return config;
         }
         catch (JsonException ex)
         {
@@ -766,17 +807,54 @@ public sealed record OpenTrueViewConfig
     /// <summary>
     /// Writes via a temp file and a replace, so a crash mid-save cannot leave the site with
     /// a half-written camera list and no way to start.
+    ///
+    /// <para><b>Refuses rather than overwrites</b> when the file has changed since this instance
+    /// was loaded. Every surface that changes a setting does load, modify, save; two of those
+    /// interleaving both succeed, the second write wins whole, and the first change is gone
+    /// while its caller reports the setting it computed. That is a lost update, it is silent,
+    /// and it is worse than the sharing violation beside it - so this throws
+    /// <see cref="ConfigChangedException"/> and writes nothing.</para>
+    ///
+    /// <para>The check and the write are inside the cross-process lock together, because a
+    /// compare-and-swap whose compare and swap are not atomic is only a narrower race. Callers
+    /// that want no conflict at all rather than a refusal should read and modify inside
+    /// <see cref="ConfigWriter.Update"/>, which puts the load inside that same lock.</para>
     /// </summary>
     public void Save(string? path = null)
     {
-        path ??= ResolvePath();
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        path = Path.GetFullPath(path ?? ResolvePath());
+
+        using (ConfigWriter.Acquire(path))
+        {
+            // Only against the file this instance was actually read from. Saving a config
+            // somewhere else is a deliberate thing several commands do, and a stamp taken
+            // elsewhere says nothing about the file being written.
+            if (Stamp is { } stamp && stamp.IsAbout(path) && ConfigStamp.Of(path)?.Hash != stamp.Hash)
+                throw new ConfigChangedException(path);
+
+            Write(path);
+        }
+    }
+
+    /// <summary>
+    /// The write itself, with no conflict check: for callers that already hold the lock and have
+    /// already established that what they read is still what is there - which is what
+    /// <see cref="ConfigWriter.Update"/> guarantees by construction.
+    /// </summary>
+    internal void Write(string path)
+    {
+        if (Path.GetDirectoryName(path) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
 
         var tmp = path + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(this, Json));
 
         if (File.Exists(path)) File.Replace(tmp, path, null);
         else File.Move(tmp, path);
+
+        // Re-stamped from what actually landed, so saving one instance twice is measured against
+        // its own last write rather than against what it first read - otherwise a second save
+        // would be refused as a conflict with itself. `config tune` does exactly that.
+        Stamp = ConfigStamp.Of(path);
     }
 
     /// <summary>

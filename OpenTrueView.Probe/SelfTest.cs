@@ -94,6 +94,17 @@ public static class SelfTest
         OneListIsTheOrderEverySurfaceShows();
         EverySettingSaysWhatItDoesToARunningRecorder();
 
+        Console.WriteLine("\n== Two writers at once ==\n");
+
+        AnInterleavedSaveIsRefusedRatherThanLosingTheOtherChange();
+        AConfigThatWasNeverLoadedIsWrittenUnconditionally();
+        AStampSaysNothingAboutADifferentFile();
+        SavingTheSameConfigTwiceIsNotAConflictWithItself();
+        EveryConcurrentUpdateLands();
+        NothingIsWrittenWhenTheChangeRefuses();
+        AnAuditEntryCannotBeWrittenForASaveThatDidNotHappen();
+        TheLockIsBesideTheConfigAndNeverBlocksAReader();
+
         Console.WriteLine("\n== Camera clocks ==\n");
 
         TheTimeZoneStringIsWestPositive();
@@ -3446,6 +3457,369 @@ public static class SelfTest
         }
     }
 
+
+    // ------------------------------------------------------------ two writers at once
+    //
+    // Every surface that changes a setting does Load, modify, Save. Two of those at once break
+    // it in two ways and only one of them is visible: the collision on File.Replace, which at
+    // least says so, and the interleave, where both writes succeed, the second wins whole, and
+    // the first change is gone while its caller reports what it computed.
+    //
+    // These are written as a tripwire rather than as a description. Take the lock out of Save
+    // and the concurrency check fails; take the stamp check out and the interleave check fails;
+    // and they fail separately, because they are guarding different halves.
+
+    /// <summary>A scratch config file with one camera in it, and its path.</summary>
+    private static string ScratchSite(string name = "cam-1")
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"otv-concurrency-{Guid.NewGuid():N}.json");
+
+        var config = new OpenTrueViewConfig();
+        config.Cameras.Add(new CameraConfig { Id = name, Host = "192.0.2.1", Name = "" });
+        config.Save(path);
+
+        return path;
+    }
+
+    private static void Scrap(string path)
+    {
+        foreach (var f in new[] { path, path + ".lock", path + ".tmp" })
+            try { File.Delete(f); } catch { }
+    }
+
+    /// <summary>
+    /// The lost update, which is the whole reason a retry on the sharing violation is the wrong
+    /// repair: a retry would let the second write land, and nothing anywhere would say the first
+    /// change had been thrown away.
+    /// </summary>
+    private static void AnInterleavedSaveIsRefusedRatherThanLosingTheOtherChange()
+    {
+        var path = ScratchSite();
+
+        try
+        {
+            // Two readers of the same starting point - two browser tabs, or a browser and a
+            // console. Neither knows about the other.
+            var first = OpenTrueViewConfig.Load(path);
+            var second = OpenTrueViewConfig.Load(path);
+
+            (first with { Storage = first.Storage with { RetentionDays = 7 } }).Save(path);
+
+            var refused = false;
+            try
+            {
+                (second with { Storage = second.Storage with { RetentionDays = 21 } }).Save(path);
+            }
+            catch (ConfigChangedException)
+            {
+                refused = true;
+            }
+
+            Check("the second of two interleaved saves is refused", refused);
+
+            Check("and the first change is still what is stored",
+                OpenTrueViewConfig.Load(path).Storage.RetentionDays == 7,
+                $"{OpenTrueViewConfig.Load(path).Storage.RetentionDays} days");
+
+            // Re-reading is the whole remedy, and it has to actually work - a conflict that
+            // cannot be recovered from is a site nobody can edit.
+            var again = OpenTrueViewConfig.Load(path);
+            (again with { Storage = again.Storage with { RetentionDays = 21 } }).Save(path);
+
+            Check("reading it again and repeating the change lands",
+                OpenTrueViewConfig.Load(path).Storage.RetentionDays == 21);
+        }
+        finally { Scrap(path); }
+    }
+
+    /// <summary>
+    /// A config that was never read from a file has nothing to conflict with, and must write.
+    /// This is `config init`, the empty config the add-a-camera path starts from, and every
+    /// fixture in this file - so getting it wrong would break a first install rather than a race.
+    /// </summary>
+    private static void AConfigThatWasNeverLoadedIsWrittenUnconditionally()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"otv-fresh-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            Check("a config with no stamp has nothing to check against", new OpenTrueViewConfig().Stamp is null);
+
+            new OpenTrueViewConfig().Save(path);
+            Check("and writes", File.Exists(path));
+
+            // Over the top of a file this instance has never read: still unconditional, because
+            // there is no claim being made about what was there.
+            var fresh = new OpenTrueViewConfig();
+            fresh.Cameras.Add(new CameraConfig { Id = "cam-9", Host = "192.0.2.9" });
+            fresh.Save(path);
+
+            Check("including over a file it never read", OpenTrueViewConfig.Load(path).Cameras.Count == 1);
+        }
+        finally { Scrap(path); }
+    }
+
+    /// <summary>
+    /// Saving somewhere else is a deliberate thing several commands do - a scratch site under
+    /// OPENTRUEVIEW_CONFIG, a backup, the migration script. A stamp taken from one file says
+    /// nothing whatever about another, and checking it there would refuse a copy for no reason.
+    /// </summary>
+    private static void AStampSaysNothingAboutADifferentFile()
+    {
+        var from = ScratchSite();
+        var to = ScratchSite("cam-2");
+
+        try
+        {
+            var config = OpenTrueViewConfig.Load(from);
+
+            // Something else writes the destination after this was read from somewhere else.
+            var other = OpenTrueViewConfig.Load(to);
+            (other with { Storage = other.Storage with { RetentionDays = 3 } }).Save(to);
+
+            config.Save(to);
+
+            Check("a config read from one file copies over another without a conflict",
+                OpenTrueViewConfig.Load(to).Cameras[0].Id == "cam-1");
+
+            Check("and the stamp is about the file it was read from",
+                OpenTrueViewConfig.Load(from).Stamp?.IsAbout(from) == true &&
+                OpenTrueViewConfig.Load(from).Stamp?.IsAbout(to) == false);
+        }
+        finally { Scrap(from); Scrap(to); }
+    }
+
+    /// <summary>
+    /// `config tune` saves the same instance more than once. A stamp that stayed at what the
+    /// instance first read would refuse the second save as a conflict with the first - the guard
+    /// firing on the one writer it is certain about.
+    /// </summary>
+    private static void SavingTheSameConfigTwiceIsNotAConflictWithItself()
+    {
+        var path = ScratchSite();
+
+        try
+        {
+            var config = OpenTrueViewConfig.Load(path);
+            config.Cameras[0] = config.Cameras[0] with { Name = "FRONT ENTRY" };
+            config.Save(path);
+
+            var twice = true;
+            try
+            {
+                config.Cameras[0] = config.Cameras[0] with { Name = "FRONT ENTRY 2" };
+                config.Save(path);
+            }
+            catch (ConfigChangedException) { twice = false; }
+
+            Check("saving one config twice is not a conflict with itself", twice);
+            Check("and the second save is what is stored",
+                OpenTrueViewConfig.Load(path).Cameras[0].Name == "FRONT ENTRY 2");
+        }
+        finally { Scrap(path); }
+    }
+
+    /// <summary>
+    /// The headline. Sixteen writers renaming the same fleet at once, every one of them through
+    /// <see cref="ConfigWriter.Update"/> - so every read is inside the lock, nothing conflicts,
+    /// and <b>every change lands</b>. The count is what a lost update destroys: it is a
+    /// read-modify-write of a value each writer computed from what it read.
+    ///
+    /// <para>Not a test of the lock's exclusivity so much as of what exclusivity buys. A version
+    /// of Update that read outside the lock would still write sixteen times and still never
+    /// throw, and would land far fewer than sixteen increments.</para>
+    /// </summary>
+    private static void EveryConcurrentUpdateLands()
+    {
+        var path = ScratchSite();
+
+        try
+        {
+            const int writers = 16;
+
+            var started = OpenTrueViewConfig.Load(path).Storage.RetentionDays;
+
+            var failures = 0;
+            var threads = new List<Thread>();
+
+            for (var i = 0; i < writers; i++)
+            {
+                var thread = new Thread(() =>
+                {
+                    try
+                    {
+                        ConfigWriter.Update<bool>(config =>
+                        {
+                            // Both halves are derived from what was read, which is the shape
+                            // every endpoint has and the shape a lost update silently unmakes.
+                            var cam = config.Cameras[0];
+                            config.Cameras[0] = cam with { Name = cam.Name + "." };
+
+                            return (config with
+                            {
+                                Storage = config.Storage with
+                                {
+                                    RetentionDays = config.Storage.RetentionDays + 1
+                                }
+                            }, true);
+                        }, path: path);
+                    }
+                    catch
+                    {
+                        Interlocked.Increment(ref failures);
+                    }
+                });
+
+                threads.Add(thread);
+                thread.Start();
+            }
+
+            foreach (var t in threads) t.Join();
+
+            var after = OpenTrueViewConfig.Load(path);
+
+            Check($"{writers} concurrent updates all succeed", failures == 0, $"{failures} failed");
+
+            Check("and every one of them is in what was stored",
+                after.Storage.RetentionDays == started + writers,
+                $"{after.Storage.RetentionDays} against {started + writers}");
+
+            Check("including the part of the record they each rewrote whole",
+                after.Cameras[0].Name.Length == writers,
+                $"{after.Cameras[0].Name.Length} of {writers}");
+        }
+        finally { Scrap(path); }
+    }
+
+    /// <summary>
+    /// A change that refuses - a validation failure, a camera that is not there - must leave the
+    /// file exactly as it was. The refusal has to be inside, because it has to be deciding about
+    /// the same config that would have been stored.
+    /// </summary>
+    private static void NothingIsWrittenWhenTheChangeRefuses()
+    {
+        var path = ScratchSite();
+
+        try
+        {
+            var before = File.ReadAllText(path);
+
+            var answer = ConfigWriter.Update<string>(
+                _ => (null, "refused"), path: path);
+
+            Check("a change that returns nothing writes nothing", File.ReadAllText(path) == before);
+            Check("and its answer is still the caller's", answer == "refused");
+        }
+        finally { Scrap(path); }
+    }
+
+    /// <summary>
+    /// The audit trail must not describe a save that did not happen. This project has already
+    /// paid for that once - the self-test put 120 invented certificate-replaced lines into this
+    /// site's own log - so the ordering is enforced by Update rather than left to each caller.
+    /// </summary>
+    private static void AnAuditEntryCannotBeWrittenForASaveThatDidNotHappen()
+    {
+        var path = ScratchSite();
+
+        try
+        {
+            var recorded = 0;
+
+            ConfigWriter.Update<bool>(_ => (null, false), stored: () => recorded++, path: path);
+            Check("nothing is recorded for a change that refused", recorded == 0);
+
+            ConfigWriter.Update<bool>(
+                config => (config with { Storage = config.Storage with { RetentionDays = 9 } }, true),
+                stored: () => recorded++, path: path);
+
+            Check("and exactly one entry for a change that landed", recorded == 1);
+
+            Check("which is recorded after the file says so",
+                OpenTrueViewConfig.Load(path).Storage.RetentionDays == 9);
+        }
+        finally { Scrap(path); }
+    }
+
+    /// <summary>
+    /// Where the lock lives, and what it must not do.
+    ///
+    /// <para>Beside the config, so two sites under different OPENTRUEVIEW_CONFIG paths do not
+    /// queue behind each other and two processes on one site do. And never on the config itself:
+    /// a file held exclusively while it is written is a file nothing else can read, which is the
+    /// lesson the soak taught about the recorder holding its own footage open - and here it would
+    /// also break File.Replace, which needs the target free.</para>
+    /// </summary>
+    private static void TheLockIsBesideTheConfigAndNeverBlocksAReader()
+    {
+        var one = ScratchSite();
+        var two = ScratchSite("cam-2");
+
+        try
+        {
+            Check("the lock is beside the config it guards",
+                ConfigWriter.LockPathFor(one) == one + ".lock");
+
+            Check("so two sites do not share one",
+                ConfigWriter.LockPathFor(one) != ConfigWriter.LockPathFor(two));
+
+            var readable = false;
+            var otherSiteWrote = false;
+            var contended = true;
+
+            ConfigWriter.Update<bool>(config =>
+            {
+                // Everything below happens while this thread holds the lock on `one`.
+                readable = OpenTrueViewConfig.Load(one).Cameras.Count == 1;
+
+                // A different config is a different lock, so it is not held up at all.
+                var t = new Thread(() =>
+                {
+                    ConfigWriter.Update<bool>(
+                        c => (c with { Storage = c.Storage with { RetentionDays = 5 } }, true),
+                        path: two);
+                    otherSiteWrote = true;
+                });
+
+                t.Start();
+                t.Join(TimeSpan.FromSeconds(5));
+
+                // And the same config, asked for from another thread, is genuinely refused
+                // rather than handed over - which is the exclusivity the whole thing rests on.
+                using (var held = TryTake(one)) contended = held is null;
+
+                return (config, true);
+            }, path: one);
+
+            Check("a reader is never blocked by a save", readable);
+            Check("another site's writer is not held up either", otherSiteWrote);
+            Check("but the same site's lock is genuinely exclusive", contended);
+        }
+        finally { Scrap(one); Scrap(two); }
+
+        // Taken from another thread on purpose: Acquire is reentrant within a thread, so asking
+        // on this one would answer about the handle we are already holding.
+        static IDisposable? TryTake(string path)
+        {
+            IDisposable? got = null;
+
+            var t = new Thread(() =>
+            {
+                try
+                {
+                    got = new FileStream(
+                        ConfigWriter.LockPathFor(path), FileMode.OpenOrCreate,
+                        FileAccess.ReadWrite, FileShare.None);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            });
+
+            t.Start();
+            t.Join();
+            return got;
+        }
+    }
 
     /// <summary>
     /// The POSIX TZ string, which has one trap that would put the whole fleet sixteen hours out
