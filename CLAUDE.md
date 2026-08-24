@@ -2238,10 +2238,10 @@ second, which is an open clip and not a loss.
 
 **And the fault that deploy carried is gone**: `machine` sees all three processes again.
 
-**Two code commits are undeployed as of the end of the session**, both from the object-detector
-panel work that followed. Neither is urgent and neither is worth a restart on its own - but see
-"What the site should know" in that section, because **one setting the site changed at 20:28 is
-saved and not in force**, and that is true regardless of these commits.
+**One code commit is undeployed as of the end of the session**, from the object-detector panel work
+that followed. It is not urgent and not worth a restart on its own - but see "What the site should
+know" in that section, because **one setting the site changed at 20:28 is saved and not in force**,
+and that is true regardless of the commit.
 
 *(The list below is what was undeployed before 20:18, kept because it explains what went in.)*
 
@@ -3210,7 +3210,7 @@ The state of the site in one block, as of the end of 2026-08-23:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               THE SITE DROPPED 'bus' AT 20:28 AND THAT IS SAVED, NOT IN FORCE - every key
               in that block is captured when the run builds its plans. A restart applies it
-  undeployed  the two object-detector-panel commits from the end of the session
+  undeployed  cbae800 - the object-detector panel saying a save needs a restart
               (git log --oneline 98ded49..HEAD is the honest count)
   selftest    733 checks, all passing
 ```
@@ -3239,7 +3239,7 @@ items the handover before last pointed at:
 
 **So a fresh session picks its own starting point. In rough order of value:**
 
-- **The next deploy**, which carries two commits and no urgency - the object-detector panel finally
+- **The next deploy**, which carries one commit and no urgency - the object-detector panel finally
   saying that a save needs a restart. Worth folding in whenever something else goes; not worth
   stopping the recorder for on its own. `deploy-build.ps1` prints the commits going in and now ends
   by confirming the recorder that came back is the build just installed, which it did on its first
