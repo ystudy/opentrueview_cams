@@ -454,9 +454,14 @@ public sealed class ObjectDetector : IDisposable
 
         _options = options;
 
+        // Wait mode rather than DropOldest, for the same two reasons as the pixel detector's
+        // queue: DropOldest evicts an *encoded* frame mid-queue - corrupting decode until the
+        // next IDR - while returning true, so FramesDropped could never count it. Under Wait,
+        // TryWrite returns false when full, still without blocking, and Push counts the drop
+        // and resynchronises at the next keyframe.
         _inbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(60)
         {
-            FullMode = BoundedChannelFullMode.DropOldest,
+            FullMode = BoundedChannelFullMode.Wait,
             SingleReader = true
         });
     }
@@ -628,6 +633,12 @@ public sealed class ObjectDetector : IDisposable
     private bool _started;
 
     /// <summary>
+    /// Set when the queue overflowed, so feeding resumes only at a keyframe - a stalled detector
+    /// costs classification latency and one clean gap, never a decoder fed garbage.
+    /// </summary>
+    private bool _resync;
+
+    /// <summary>
     /// Hands one encoded frame over. Never blocks, drops rather than waits, and - like the pixel
     /// detector - feeds nothing before the first keyframe: a decoder started mid-GOP is handed
     /// deltas referencing a picture it has never seen, and says so at length in the log at exactly
@@ -641,7 +652,20 @@ public sealed class ObjectDetector : IDisposable
             _started = true;
         }
 
-        if (!_inbound.Writer.TryWrite(frame.Data)) FramesDropped++;
+        // After an overflow, everything up to the next keyframe would decode against a picture
+        // the decoder never saw - so it is dropped deliberately rather than fed as garbage.
+        if (_resync && !frame.IsKeyframe)
+        {
+            FramesDropped++;
+            return;
+        }
+
+        if (_inbound.Writer.TryWrite(frame.Data)) _resync = false;
+        else
+        {
+            FramesDropped++;
+            _resync = true;
+        }
     }
 
     /// <summary>

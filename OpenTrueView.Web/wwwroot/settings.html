@@ -313,7 +313,7 @@
         <label>
           <span class="lab">Footage folder</span>
           <input type="text" id="root" spellcheck="false" autocomplete="off"
-                 placeholder="V:\Open True View">
+                 placeholder="V:\OpenTrueView">
         </label>
 
         <div class="msgs" id="storagemsgs"></div>
@@ -756,7 +756,9 @@ function renderVolumes() {
   }).join('');
 
   document.querySelectorAll('.vol').forEach(b => b.addEventListener('click', () => {
-    $('#root').value = b.dataset.drive.replace(/\\$/,'\\') + 'Open True View';
+    // The token spelling, not the presented one: this becomes a directory name, and
+    // 'V:\Open True View' is a different directory from the live 'V:\OpenTrueView'.
+    $('#root').value = b.dataset.drive.replace(/\\$/,'\\') + 'OpenTrueView';
     checkPath();
   }));
 }
@@ -2427,7 +2429,7 @@ async function loadAi() {
 
     <label style="display:block;margin-top:.5rem"><span class="lab">Arguments</span>
       <input id="aiargs" value="${esc(ai.arguments ?? '')}"
-             placeholder="C:\\Open True View-AI\\detect.py --model C:\\Open True View-AI\\yolox_nano.onnx --size 416x416"></label>
+             placeholder="C:\\CamWatch-AI\\detect.py --model C:\\CamWatch-AI\\yolox_nano.onnx --size 416x416"></label>
 
     <p class="hint" style="margin:.3rem 0 0">The command and its arguments are kept apart so a path
        with spaces in it does not depend on getting quoting right here.</p>

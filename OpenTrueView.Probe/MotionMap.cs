@@ -34,6 +34,26 @@ public sealed class MotionMap(PixelMotionOptions options, int keepFrames = 1200)
     public bool Truncated { get; private set; }
 
     /// <summary>
+    /// The last frame seen, so the diff stays frame-to-frame after the replay buffer stops
+    /// growing. Diffing against <c>_frames[^2]</c> looked equivalent and was not: once the
+    /// buffer filled, that entry froze, and every later frame was scored against a snapshot
+    /// from the moment it filled - so anything that had changed since (a car that parked,
+    /// shadows that moved) read as changing in ~100% of frames, cleared the persistence bar,
+    /// and could steer <see cref="Suggest"/> at exactly the region it exists to protect.
+    /// </summary>
+    private byte[]? _previous;
+
+    /// <summary>
+    /// Two alternating copies for frames past the replay buffer, so a long sample does not
+    /// allocate per frame. Two, because the diff reads <see cref="_previous"/> before the
+    /// incoming frame is copied - one buffer would overwrite the frame it is compared against.
+    /// </summary>
+    private readonly byte[]?[] _scratch = new byte[]?[2];
+    private int _flip;
+
+    private readonly bool[,] _touched = new bool[SuggestRows, SuggestColumns];
+
+    /// <summary>
     /// Accumulates one analysed frame. The caller's buffer is reused by the decoder, so it is
     /// copied here rather than referenced.
     /// </summary>
@@ -43,32 +63,44 @@ public sealed class MotionMap(PixelMotionOptions options, int keepFrames = 1200)
 
         FramesSeen++;
 
-        if (_frames.Count < keepFrames) _frames.Add(frame.ToArray());
-        else Truncated = true;
-
-        if (_frames.Count < 2) return;
-
-        var previous = _frames[^2];
-        if (_frames.Count > keepFrames) return;
-
-        var touched = new bool[SuggestRows, SuggestColumns];
-
-        for (var i = 0; i < frame.Length; i++)
+        if (_previous is { } previous)
         {
-            var d = frame[i] - previous[i];
-            if (d < 0) d = -d;
-            if (d <= options.PixelThreshold) continue;
+            Array.Clear(_touched);
 
-            _heat[i]++;
-            ChangedPixels++;
+            for (var i = 0; i < frame.Length; i++)
+            {
+                var d = frame[i] - previous[i];
+                if (d < 0) d = -d;
+                if (d <= options.PixelThreshold) continue;
 
-            int y = i / options.Width, x = i % options.Width;
-            touched[y * SuggestRows / options.Height, x * SuggestColumns / options.Width] = true;
+                _heat[i]++;
+                ChangedPixels++;
+
+                int y = i / options.Width, x = i % options.Width;
+                _touched[y * SuggestRows / options.Height, x * SuggestColumns / options.Width] = true;
+            }
+
+            for (var r = 0; r < SuggestRows; r++)
+                for (var c = 0; c < SuggestColumns; c++)
+                    if (_touched[r, c]) _cellFrames[r, c]++;
         }
 
-        for (var r = 0; r < SuggestRows; r++)
-            for (var c = 0; c < SuggestColumns; c++)
-                if (touched[r, c]) _cellFrames[r, c]++;
+        if (_frames.Count < keepFrames)
+        {
+            var copy = frame.ToArray();
+            _frames.Add(copy);
+            _previous = copy;
+        }
+        else
+        {
+            Truncated = true;
+
+            var scratch = _scratch[_flip] ??= new byte[options.PixelCount];
+            _flip ^= 1;
+
+            frame.CopyTo(scratch);
+            _previous = scratch;
+        }
     }
 
     /// <summary>

@@ -169,17 +169,32 @@ public sealed class PixelMotionDetector : IDisposable
         _options = options ?? new PixelMotionOptions();
         _differ = live is null ? new FrameDifferencer(_options) : new FrameDifferencer(live);
 
-        // Bounded and drop-oldest: a backed-up decoder must cost detection latency, never
+        // Bounded, dropping at the door: a backed-up decoder must cost detection latency, never
         // back-pressure onto the RTSP read loop that is also feeding the recorder.
+        //
+        // Wait mode rather than DropOldest, and both halves of that matter. Under DropOldest a
+        // full channel's TryWrite evicts an *encoded* frame mid-queue and returns true - so the
+        // eviction corrupted decode until the next IDR (see the fps-filter comment in RunAsync
+        // for why a dropped encoded frame poisons its successors) and FramesDropped could never
+        // count it, because the false return only ever happens after TryComplete. Under Wait,
+        // TryWrite returns false when full - still without blocking - so Push counts the drop
+        // and resynchronises at the next keyframe.
         _inbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(120)
         {
-            FullMode = BoundedChannelFullMode.DropOldest,
+            FullMode = BoundedChannelFullMode.Wait,
             SingleReader = true
         });
     }
 
     /// <summary>Whether a keyframe has arrived yet. Nothing before one is worth decoding.</summary>
     private bool _started;
+
+    /// <summary>
+    /// Set when the queue overflowed, so feeding resumes only at a keyframe. The depacketiser
+    /// prepends parameter sets to every keyframe, so the decoder restarts cleanly there - a
+    /// stall costs detection latency and one clean gap, never garbage frame differences.
+    /// </summary>
+    private bool _resync;
 
     /// <summary>
     /// Hands one encoded frame to the detector. Safe to call from the frame loop: it never
@@ -201,7 +216,20 @@ public sealed class PixelMotionDetector : IDisposable
             _started = true;
         }
 
-        if (!_inbound.Writer.TryWrite(frame.Data)) FramesDropped++;
+        // After an overflow, everything up to the next keyframe would decode against a picture
+        // the decoder never saw - so it is dropped deliberately rather than fed as garbage.
+        if (_resync && !frame.IsKeyframe)
+        {
+            FramesDropped++;
+            return;
+        }
+
+        if (_inbound.Writer.TryWrite(frame.Data)) _resync = false;
+        else
+        {
+            FramesDropped++;
+            _resync = true;
+        }
     }
 
     /// <summary>

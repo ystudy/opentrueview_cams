@@ -19,7 +19,14 @@ real drift, worth a commit. **C** = worth doing when touching the file anyway.
 
 ## A. Bugs — code contradicting its own stated guarantee
 
-### A1. Slow live-wall viewer is silently corrupted instead of being cut loose
+**All five fixed 2026-08-24, the session after this review.** Each fix was applied as prescribed
+(A2 by a `Wait`-mode refusal at the door plus a keyframe resync gate, which achieves the
+documented degrade-to-latency without the itemDropped overload), A2 and A4 are pinned by new
+self-test checks that were **broken on purpose in both directions** — reintroducing DropOldest
+fails exactly the two drop-count checks, refreezing the previous-frame pointer fails exactly the
+two frozen-snapshot checks — and the self-test is **765 checks**, up from 759, all passing.
+
+### A1. Slow live-wall viewer is silently corrupted instead of being cut loose — FIXED
 - **File:** `OpenTrueView.Web/LiveStream.cs:474-475` and `:508-512`
 - **Problem:** The subscriber queue is `Channel.CreateBounded(new BoundedChannelOptions(Backlog)
   { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite })`. Under `DropWrite`, a
@@ -35,7 +42,7 @@ real drift, worth a commit. **C** = worth doing when touching the file anyway.
   describes. No other change needed. (`TryComplete` is otherwise only called from `Finish`,
   line 519, so nothing else depends on the current semantics.)
 
-### A2. FramesDropped can never increment, on both detectors — and the hidden drop corrupts decode
+### A2. FramesDropped can never increment, on both detectors — and the hidden drop corrupts decode — FIXED
 - **Files:** `OpenTrueView.Probe/PixelMotionDetector.cs:204` (channel at 174-178) and
   `OpenTrueView.Probe/ObjectDetector.cs:644` (channel at 457-461)
 - **Problem:** Both count drops with `if (!_inbound.Writer.TryWrite(frame.Data)) FramesDropped++;`
@@ -53,7 +60,7 @@ real drift, worth a commit. **C** = worth doing when touching the file anyway.
   `_started` gate), so a stall degrades to latency as documented. Apply identically in both
   files — or better, fix once inside the shared extraction of finding R5.
 
-### A3. Settings page writes the spaced human name into filesystem paths
+### A3. Settings page writes the spaced human name into filesystem paths — FIXED
 - **File:** `OpenTrueView.Web/wwwroot/settings.html:759`, `:316`, `:2430`
 - **Problem:** Line 759: `$('#root').value = b.dataset.drive.replace(/\\$/,'\\') + 'Open True
   View';` — clicking a volume button fills the footage-root field with `V:\Open True View`
@@ -67,7 +74,7 @@ real drift, worth a commit. **C** = worth doing when touching the file anyway.
 - **Fix:** line 759 append `OpenTrueView`; line 316 placeholder `V:\OpenTrueView`; line 2430
   placeholder `C:\CamWatch-AI\...` (or a neutral `<folder>` shape).
 
-### A4. MotionMap: once the buffer fills, every frame is diffed against a frozen snapshot
+### A4. MotionMap: once the buffer fills, every frame is diffed against a frozen snapshot — FIXED
 - **File:** `OpenTrueView.Probe/MotionMap.cs:46-52`
 - **Problem:** Appends are gated by `_frames.Count < keepFrames`, so Count caps at `keepFrames` —
   making the guard `if (_frames.Count > keepFrames) return;` unreachable dead code. Once full
@@ -83,7 +90,7 @@ real drift, worth a commit. **C** = worth doing when touching the file anyway.
   growing. While there: hoist the per-frame `new bool[SuggestRows, SuggestColumns]` (line 54) to
   a field cleared with `Array.Clear`.
 
-### A5. SnapshotProxy holds camera credentials for the process lifetime; a password change never reaches it
+### A5. SnapshotProxy holds camera credentials for the process lifetime; a password change never reaches it — FIXED
 - **File:** `OpenTrueView.Web/SnapshotProxy.cs:216-227`
 - **Problem:** `_clients.GetOrAdd($"{cam.Id}|{cam.Username}", ...)` captures
   `new NetworkCredential(cam.Username, pass)` in an `HttpClientHandler`; nothing ever evicts.

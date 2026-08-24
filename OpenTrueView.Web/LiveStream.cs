@@ -471,8 +471,11 @@ internal sealed class Subscriber(CameraStream owner, WebSocket socket)
     /// </summary>
     private const int Backlog = 128;
 
+    // Wait, not DropWrite: under Wait a full channel's TryWrite returns false, which is what
+    // arms the cut-loose branch in Offer. DropWrite returns true and discards the fragment in
+    // silence - the mid-GOP hole described above, with the viewer never disconnected to recover.
     private readonly Channel<byte[]> _queue = Channel.CreateBounded<byte[]>(
-        new BoundedChannelOptions(Backlog) { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
+        new BoundedChannelOptions(Backlog) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
 
     private bool _primed;           // has the init segment been queued
     private bool _waitingForKey = true;

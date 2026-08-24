@@ -71,7 +71,18 @@ public sealed class SnapshotProxy
     private const int ScaleAboveBytes = 250 * 1024;
 
     private readonly ConcurrentDictionary<string, CachedUri> _uris = new();
-    private readonly ConcurrentDictionary<string, HttpClient> _clients = new();
+
+    /// <summary>
+    /// One HttpClient per camera, holding that camera's credential inside its handler - which
+    /// the framework needs per request to answer Basic and Digest challenges, so this is the
+    /// one place the app's "revealed per session and never held" rule is deliberately wider,
+    /// and the stamp is what keeps it honest: a fingerprint of the <i>stored</i> secret (the
+    /// ciphertext, never what it decrypts to), so a password change replaces the client and
+    /// the old credential goes with it. Without the stamp the cache kept fetching with the old
+    /// password for the life of the process - 503s on the wall - while URI resolution in the
+    /// same method used the new one, a split nothing on screen could explain.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, (string Stamp, HttpClient Client)> _clients = new();
     private readonly ConcurrentDictionary<string, CachedImage> _images = new();
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new();
     private readonly ConcurrentDictionary<string, TimeSpan> _serviceTimes = new();
@@ -213,18 +224,21 @@ public sealed class SnapshotProxy
         var uri = await ResolveAsync(cam, pass, mainStream, ct);
         if (uri is null) return null;
 
-        var client = _clients.GetOrAdd($"{cam.Id}|{cam.Username}", _ =>
-        {
-            // Basic and Digest are both handled by the handler; the cameras disagree about
-            // which they want and this saves caring.
-            var handler = new HttpClientHandler
-            {
-                Credentials = new NetworkCredential(cam.Username, pass),
-                PreAuthenticate = true
-            };
+        var stamp = CredentialStamp(cam);
 
-            return new HttpClient(handler) { Timeout = FetchTimeout };
-        });
+        var (_, client) = _clients.AddOrUpdate(
+            cam.Id,
+            _ => (stamp, NewClient(cam.Username, pass)),
+            (_, old) =>
+            {
+                if (old.Stamp == stamp) return old;
+
+                // The password changed. A fetch already in flight on the old client fails into
+                // the catch below and the wall retries - the recoverable direction, against a
+                // camera that would otherwise answer 503 until the process was restarted.
+                old.Client.Dispose();
+                return (stamp, NewClient(cam.Username, pass));
+            });
 
         try
         {
@@ -245,6 +259,28 @@ public sealed class SnapshotProxy
             return null;
         }
     }
+
+    private HttpClient NewClient(string username, string pass)
+    {
+        // Basic and Digest are both handled by the handler; the cameras disagree about
+        // which they want and this saves caring.
+        var handler = new HttpClientHandler
+        {
+            Credentials = new NetworkCredential(username, pass),
+            PreAuthenticate = true
+        };
+
+        return new HttpClient(handler) { Timeout = FetchTimeout };
+    }
+
+    /// <summary>
+    /// A fingerprint of the stored secret as it sits in the config - its encoding and its
+    /// ciphertext - hashed so that even a <c>plain</c>-encoded value never becomes a dictionary
+    /// key. Changes exactly when the stored credential does.
+    /// </summary>
+    private static string CredentialStamp(CameraConfig cam) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{cam.Username}\n{cam.Password.Enc}\n{cam.Password.Value}")));
 
     private async Task<string?> ResolveAsync(CameraConfig cam, string pass, bool mainStream, CancellationToken ct)
     {

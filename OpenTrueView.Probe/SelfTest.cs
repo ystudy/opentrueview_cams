@@ -52,6 +52,7 @@ public static class SelfTest
         APaleObjectThatKeepsMovingStillTriggers();
         ASubjectSizedChangeIsNeverHeld();
         LightingInAnAlreadyMovingSceneIsNotSuppressed();
+        AStalledDetectorCountsItsDrops();
 
         Console.WriteLine("\n== Detection zones ==\n");
 
@@ -65,6 +66,7 @@ public static class SelfTest
         AZoneCoveringEverythingIsRefused();
         AnEmptyZoneWatchesEverything();
         TheMapFindsWhereTheChangeIs();
+        TheMapKeepsDiffingFrameToFrameAfterItsBufferFills();
 
         Console.WriteLine("\n== Trigger audit ==\n");
 
@@ -457,6 +459,46 @@ public static class SelfTest
     private static PixelMotionOptions WithZone(params MotionRegion[] ignore) =>
         MotionDefaults with { IgnoreRegions = ignore };
 
+    /// <summary>
+    /// Pins the fix for a counter that could never move. Both detectors' inbound queues used
+    /// DropOldest, whose TryWrite evicts silently and returns <b>true</b> - so FramesDropped was
+    /// architecturally zero, and the eviction it hid discarded an <i>encoded</i> frame
+    /// mid-queue, corrupting decode until the next IDR. Under Wait mode a full queue refuses at
+    /// the door, the drop is counted, and feeding resumes only at a keyframe - so a stalled
+    /// decoder costs detection latency, as the class doc has always claimed, never garbage
+    /// frame differences.
+    ///
+    /// The exact counts pin the resync gate as well as the mode: capacity 120 for the pixel
+    /// detector and 60 for the object tier, one slot taken by the opening keyframe, and every
+    /// refused frame counted exactly once.
+    /// </summary>
+    private static void AStalledDetectorCountsItsDrops()
+    {
+        var now = DateTimeOffset.UtcNow;
+
+        using var pixel = new PixelMotionDetector("h264");
+
+        pixel.Push(new EncodedFrame([1], true, now));
+        for (var i = 0; i < 200; i++) pixel.Push(new EncodedFrame([1], false, now));
+
+        Check("a pixel detector whose queue is full counts what it dropped",
+            pixel.FramesDropped == 81, $"{pixel.FramesDropped} dropped, wanted 200 - 119 = 81");
+
+        var before = pixel.FramesDropped;
+        pixel.Push(new EncodedFrame([1], true, now));
+
+        Check("a keyframe against a still-full queue is counted too, never half-fed",
+            pixel.FramesDropped == before + 1, $"{pixel.FramesDropped} against {before}");
+
+        using var objects = new ObjectDetector("h264", new AiOptions());
+
+        objects.Push(new EncodedFrame([1], true, now));
+        for (var i = 0; i < 100; i++) objects.Push(new EncodedFrame([1], false, now));
+
+        Check("the object detector counts its drops the same way",
+            objects.FramesDropped == 41, $"{objects.FramesDropped} dropped, wanted 100 - 59 = 41");
+    }
+
     private static void ARegionRoundTripsThroughText()
     {
         var ok = MotionRegion.TryParse("0.563,0.556,0.313,0.444", out var r, out _);
@@ -649,6 +691,39 @@ public static class SelfTest
 
         Check("evenly spread change suggests no zone at all",
             even.Suggest() is null, even.Suggest()?.Format() ?? "none");
+    }
+
+    /// <summary>
+    /// Pins the fix for the frozen-snapshot bug. Appends stop once the replay buffer is full,
+    /// and the diff used to read <c>_frames[^2]</c> - so past that point every frame was scored
+    /// against a snapshot from the moment the buffer filled, and anything that had changed
+    /// since (a car that parked, a shadow that moved) read as changing in every single frame.
+    /// That clears the persistence bar, which turns the map's own car-park protection against
+    /// it: a long sample could suggest a zone over the one thing that had merely arrived.
+    /// Documented 45-90s samples never hit it; a five-minute one did.
+    /// </summary>
+    private static void TheMapKeepsDiffingFrameToFrameAfterItsBufferFills()
+    {
+        var bg = Flat();
+        var parked = WithBlock(bg, 120, 60, 30, 25);
+
+        var map = new MotionMap(MotionDefaults, keepFrames: 10);
+
+        for (var i = 0; i < 10; i++) map.Add(bg);      // fills the replay buffer
+        map.Add(parked);                               // something arrives - one real change
+        var atArrival = map.ChangedPixels;
+
+        for (var i = 0; i < 40; i++) map.Add(parked);  // and then sits there
+
+        Check("the report says frames fell off the replay buffer",
+            map.Truncated, map.Truncated ? "marked" : "not marked");
+
+        Check("past the buffer, a thing that changed once and sat still is one change, not forty",
+            map.ChangedPixels == atArrival,
+            $"{map.ChangedPixels} changed pixels against {atArrival} at arrival");
+
+        Check("so a parked object is not offered as a zone",
+            map.Suggest() is null, map.Suggest()?.Format() ?? "none");
     }
 
     private static void ALightingChangeIsSuppressed()
