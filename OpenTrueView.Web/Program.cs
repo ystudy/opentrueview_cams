@@ -1054,11 +1054,7 @@ app.MapPost("/api/ai", (AiUpdate update, HttpContext http) =>
 
     updated.Save();
 
-    EventLog.Write(EventLog.AiChanged, OpenTrueView.Web.Auth.ActorOf(http), ai?.Command,
-        ai is null
-            ? $"switched off; was {before?.Command ?? "(none)"}"
-            : $"was {before?.Command ?? "(none)"}; looking for " +
-              (ai.Classes.Length == 0 ? "anything it reports" : string.Join(", ", ai.Classes)));
+    SiteEvents.AiChanged(OpenTrueView.Web.Auth.ActorOf(http), before, ai);
 
     // WHAT THIS SAVE DID TO THE RUNNING RECORDER, which this panel did not say until 2026-08-23
     // and which every other settings surface already said. `config ai` at a console has always
@@ -1638,12 +1634,7 @@ app.MapPost("/api/cameras", async (CameraAdd add, HttpContext http, Cancellation
 
     config.Save();
 
-    // One slug for both, because a re-add *is* an add - it refreshes the entry in place, which is
-    // the correct response to changing a camera's settings and is worth recording as the same
-    // kind of fact. Which of the two it was goes in the note, where it belongs.
-    EventLog.Write(EventLog.CameraAdded, OpenTrueView.Web.Auth.ActorOf(http), cam.Id,
-        (result.Updated ? "re-probed and refreshed in place" : $"added as {cam.Name}") +
-        $" at {cam.Host}; record {cam.Record?.Summary}, view {cam.View?.Summary}");
+    SiteEvents.CameraAdded(OpenTrueView.Web.Auth.ActorOf(http), cam, result.Updated);
 
     // A camera added while a recorder is running is not recorded until it is restarted, and
     // nothing here has ever said so - which is the same silence as the rest of this page had, on
@@ -1691,8 +1682,7 @@ app.MapPost("/api/cameras/order", (CameraOrder order, HttpContext http) =>
 
     updated.Save();
 
-    EventLog.Write(EventLog.CamerasReordered, OpenTrueView.Web.Auth.ActorOf(http), null,
-        string.Join(", ", after));
+    SiteEvents.CamerasReordered(OpenTrueView.Web.Auth.ActorOf(http), after);
 
     return Results.Ok(new { saved = true, order = after });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
@@ -1703,17 +1693,29 @@ app.MapPost("/api/cameras/order", (CameraOrder order, HttpContext http) =>
 /// configured - and the two must agree, or removing a camera would either orphan footage that
 /// nothing will ever expire, or delete evidence as a side effect of tidying a list. Keeping it is
 /// the safe half of that: someone has to delete it on purpose.
+///
+/// WHAT THIS DID NOT SAY, until 2026-08-23, is the other half of the same fact. A running recorder
+/// goes on recording a camera that has been removed - the reload deliberately skips a plan whose
+/// camera has gone, because adding and removing cameras needs a restart and half-applying that
+/// would be the worst of both - so the tree keeps growing while retention has just stopped
+/// sweeping it. Each half is a decision; together they compound, on a volume the drill says fills
+/// on day 15. It also made the advice below wrong in a way nobody would predict: "delete the
+/// folder by hand" cannot fully succeed while the recorder holds the clip it is writing open, so
+/// it fails on exactly the newest file.
 app.MapDelete("/api/cameras/{id}", (string id, HttpContext http) =>
 {
     var config = OpenTrueViewConfig.Load();
     var cam = config.Find(id);
     if (cam is null) return Results.NotFound(new { errors = new[] { $"No camera '{id}'." } });
 
+    // Asked before the save, because the question is about the camera being removed and the file
+    // is about to stop mentioning it.
+    var still = OpenTrueView.Web.RecorderState.Removal(cam.Id);
+
     config.Cameras.RemoveAll(c => c.Id == cam.Id);
     config.Save();
 
-    EventLog.Write(EventLog.CameraRemoved, OpenTrueView.Web.Auth.ActorOf(http), cam.Id,
-        $"{cam.Name} at {cam.Host}; its footage stays on disk and stops being expired");
+    SiteEvents.CameraRemoved(OpenTrueView.Web.Auth.ActorOf(http), cam);
 
     var folder = Path.Combine(config.Storage.Root, cam.Id);
     var kept = Directory.Exists(folder);
@@ -1723,9 +1725,15 @@ app.MapDelete("/api/cameras/{id}", (string id, HttpContext http) =>
         removed = cam.Id,
         footageKept = kept,
         folder = kept ? folder : null,
+        // The "delete it by hand" half is withheld while a recorder still has the camera open,
+        // because there it is advice that cannot fully succeed - the recorder holds the clip it
+        // is writing, so the delete fails on the newest file - and because the sentence beside it
+        // says to restart first. Two instructions in tension is how somebody follows the wrong one.
         note = kept
-            ? "Its footage is still on disk and retention will no longer expire it. Delete the folder by hand when you mean to."
-            : null
+            ? "Its footage is still on disk and retention will no longer expire it." +
+              (still is null ? " Delete the folder by hand when you mean to." : "")
+            : null,
+        recorder = still
     });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
@@ -1765,13 +1773,15 @@ app.MapPost("/api/cameras/{id}/encoder", async (string id, EncoderUpdate update,
     if (update.Apply && report.Outcome is not TuneOutcome.Skipped) config.Save();
 
     // Only a real write, never a dry run - the log is what was done to the fleet, and a dry run
-    // is by definition not that. The outcome goes in, because "accepted but ignored" is the
-    // answer on six of these fourteen cameras and is exactly what somebody re-reading this in a
-    // month needs to see rather than reconstruct.
+    // is by definition not that.
+    //
+    // The note itself moved into SiteEvents when `config tune` gained one, and moving it found
+    // that this line had been interpolating report.Plan - a List<string> - straight into the text,
+    // so every entry it would have written read "System.Collections.Generic.List`1[System.String]"
+    // where the change should be. Latent rather than live, because this site has never used the
+    // encoder panel; permanent in the audit trail if it had.
     if (update.Apply && report.Outcome is not TuneOutcome.Skipped)
-        EventLog.Write(EventLog.CameraTuned, OpenTrueView.Web.Auth.ActorOf(http), cam.Id,
-            $"{report.Plan} - {report.Outcome.ToString().ToLowerInvariant()}" +
-            (report.Wire is { Length: > 0 } ? $"; on the wire {report.Wire}" : ""));
+        SiteEvents.CameraTuned(OpenTrueView.Web.Auth.ActorOf(http), report);
 
     return Results.Ok(new
     {

@@ -128,3 +128,67 @@ public sealed record LiveNotice(
         return new LiveNotice(beat.Pid, live, restart, false, lands, why);
     }
 }
+
+/// <summary>
+/// What to say to somebody who has just <b>removed</b> a camera, given what is running.
+///
+/// <para><b>It is a different sentence from <see cref="LiveNotice"/>, not a case of it</b>, and
+/// that is why it is its own type. Everything <c>LiveNotice</c> answers is a question about keys -
+/// which of them the running recorder has been asked to adopt, which of them wait for a restart.
+/// A removal has no keys. And the direction is reversed: every message on that side says a change
+/// is <i>not yet</i> in force, and this one says the camera <i>still is</i>.</para>
+///
+/// <para><b>What it is warning about is a fault with two halves, each of which is already
+/// documented on its own and neither of which mentions the other.</b> The reload deliberately
+/// skips a plan whose camera has gone - adding and removing cameras needs a restart, and
+/// half-applying that would be the worst of both - so the recorder goes on pulling the stream and
+/// writing clips into that camera's folder. Meanwhile <c>Retention</c> will only sweep a directory
+/// whose camera is <b>configured</b>, which is the right call taken by itself and is what stops a
+/// tidied list deleting evidence. Put together they compound: the tree keeps growing and nothing
+/// will ever expire it, on a volume the drill says fills on day 15.</para>
+///
+/// <para>It also corrects the remedy both surfaces were giving. "Delete the folder by hand" is
+/// good advice <i>after</i> a restart and cannot fully succeed before one - the recorder holds the
+/// clip it is writing open, so the delete fails on exactly the newest file.</para>
+///
+/// <para><b>Unsure counts as not running</b>, the same as everywhere else here: no heartbeat, a
+/// stale one, or a recorder with no plan for that camera all mean silence.</para>
+/// </summary>
+/// <param name="StillRecording">
+/// A live recorder still has this camera open. Explicit rather than inferred from
+/// <paramref name="Pid"/>, so nothing has to know that zero is not a pid.
+/// </param>
+/// <param name="Pid">The recorder, so a message can name it.</param>
+/// <param name="Clips">It is still cutting motion clips into that folder.</param>
+/// <param name="KeepingSubstream">It is still writing substream segments there too.</param>
+public sealed record RemovalNotice(bool StillRecording, int Pid, bool Clips, bool KeepingSubstream)
+{
+    /// <summary>Nothing worth saying: no recorder, or none that knows this camera.</summary>
+    public static readonly RemovalNotice Nothing = new(false, 0, false, false);
+
+    /// <summary>Which tiers are still being written, for a message that names them.</summary>
+    public IReadOnlyList<string> Writing =>
+        (Clips, KeepingSubstream) switch
+        {
+            (true, true) => ["motion clips", "substream segments"],
+            (true, false) => ["motion clips"],
+            (false, true) => ["substream segments"],
+            _ => []
+        };
+
+    /// <summary>
+    /// Judges one removal. Pure, like <see cref="LiveNotice.For"/>, so the self-test can drive
+    /// every combination without a running recorder.
+    /// </summary>
+    public static RemovalNotice For(string camera, Heartbeat? beat, DateTimeOffset now)
+    {
+        if (beat is null || beat.Age(now) >= LiveNotice.Stale) return Nothing;
+
+        var row = beat.Cameras.FirstOrDefault(
+            c => string.Equals(c.Camera, camera, StringComparison.OrdinalIgnoreCase));
+
+        if (row is null) return Nothing;
+
+        return new RemovalNotice(true, beat.Pid, row.Clips, row.KeepingSubstream);
+    }
+}

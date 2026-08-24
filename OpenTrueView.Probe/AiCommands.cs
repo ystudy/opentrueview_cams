@@ -158,6 +158,10 @@ public static class AiCommands
 
         updated.Save();
 
+        // The settings page has recorded this since the panel existed and this command never has -
+        // one of five slugs found in that state on 2026-08-23. See SiteEvents.
+        SiteEvents.AiChanged(Actor.AtTheConsole(), config.Ai, ai);
+
         Console.WriteLine($"\n  detector    {ai.Command}");
         if (!string.IsNullOrWhiteSpace(ai.Arguments)) Console.WriteLine($"  arguments   {ai.Arguments}");
         Console.WriteLine($"  classes     {(ai.Classes.Length == 0 ? "anything it reports" : string.Join(", ", ai.Classes))}");
@@ -197,6 +201,10 @@ public static class AiCommands
                                               && !m.Equals(OpenTrueViewConfig.AiMode.Off, StringComparison.OrdinalIgnoreCase));
 
         (config with { Ai = null }).Save();
+
+        // Switching it off is as much a change to this site as configuring it, and is the harder
+        // one to reconstruct afterwards: what is left in the file is an absence.
+        SiteEvents.AiChanged(Actor.AtTheConsole(), config.Ai, null);
 
         Console.WriteLine("The object tier is off. Nothing on this site is affected by it now.");
 

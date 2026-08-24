@@ -157,11 +157,17 @@ public static class ConfigCommands
         var (u, p) = Credentials.Resolve(user, pass);
 
         var added = await ProbeAndBuildAsync(config, host, u, p, flags, ct);
-        if (added is null) return 1;
+        if (added?.Camera is not { } cam) return 1;
 
         config.Save();
+
+        // After the save, never before: an entry recording something that did not reach disk is
+        // worse than no entry. The settings page has written this since the log was built and
+        // this command never has - see SiteEvents.
+        SiteEvents.CameraAdded(Actor.AtTheConsole(), cam, added.Updated);
+
         Console.WriteLine($"\nSaved to {OpenTrueViewConfig.ResolvePath()}");
-        WarnIfTheBootEntryCouldNotOpenThem(config, added.Id);
+        WarnIfTheBootEntryCouldNotOpenThem(config, cam.Id);
         return 0;
     }
 
@@ -197,6 +203,7 @@ public static class ConfigCommands
 
         var ok = 0;
         var addedIds = new List<string>();
+        var added = new List<ProvisionResult>();
         var failed = new List<string>();
 
         foreach (var hit in hits)
@@ -206,10 +213,11 @@ public static class ConfigCommands
 
             try
             {
-                if (await ProbeAndBuildAsync(config, address, u, p, flags, ct) is { } built)
+                if (await ProbeAndBuildAsync(config, address, u, p, flags, ct) is { Camera: { } built } got)
                 {
                     ok++;
                     addedIds.Add(built.Id);
+                    added.Add(got);
                 }
                 else failed.Add($"{address} (no usable stream)");
             }
@@ -223,6 +231,12 @@ public static class ConfigCommands
         }
 
         config.Save();
+
+        // One entry per camera even though the save is one, because the log's unit is the camera:
+        // "when did cam-31 arrive" is the question it will be asked, and a single line naming a
+        // subnet cannot answer it. Written after the save for the same reason as `config add`.
+        foreach (var got in added)
+            SiteEvents.CameraAdded(Actor.AtTheConsole(), got.Camera!, got.Updated);
 
         Console.WriteLine($"== Added {ok} camera(s), {failed.Count} skipped ==");
         foreach (var f in failed) Console.WriteLine($"  {f}");
@@ -273,8 +287,12 @@ public static class ConfigCommands
     /// Re-adding a camera that is already configured updates it in place and keeps its id,
     /// so re-running add-subnet after fixing a camera's settings is safe rather than
     /// duplicating the fleet.
+    ///
+    /// <para>Returns the whole <see cref="ProvisionResult"/> rather than just the camera, because
+    /// the audit entry needs to know whether this was an add or a refresh - and the one place that
+    /// knows is here. Null is a host that could not be added.</para>
     /// </summary>
-    private static async Task<CameraConfig?> ProbeAndBuildAsync(
+    private static async Task<ProvisionResult?> ProbeAndBuildAsync(
         OpenTrueViewConfig config, string host, string user, string pass, Flags flags, CancellationToken ct)
     {
         // The same code the settings page adds cameras with. A UI that built its own entries
@@ -303,7 +321,7 @@ public static class ConfigCommands
 
         foreach (var note in result.Notes) Console.WriteLine($"   note     {note}");
 
-        return cam;
+        return result;
     }
 
     // ------------------------------------------------------------------ list / show
@@ -465,17 +483,68 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
     // ------------------------------------------------------------------ mutate
 
+    /// <summary>
+    /// Forgets a camera. Deliberately leaves its footage alone, and now says what that costs.
+    ///
+    /// <para>Two things outlive the entry and neither used to be mentioned here. <b>Retention
+    /// stops sweeping that tree</b>, because it will only delete a directory whose camera is
+    /// configured - the safe half of the alternative, which is deleting evidence as a side effect
+    /// of tidying a list, and invisible on disk. And <b>a running recorder goes on recording
+    /// it</b> until it is restarted, because the reload deliberately skips a plan whose camera has
+    /// gone. Separately each is a decision; together they compound into a folder that grows and
+    /// that nothing will ever expire, on a volume the drill says fills on day 15.</para>
+    ///
+    /// <para>So the old closing line - "delete them from disk if that is what you meant" - was
+    /// also advice that cannot fully succeed while a recorder is up: it holds the clip it is
+    /// writing open, so the delete fails on exactly the newest file.</para>
+    /// </summary>
     private static int Remove(string which)
     {
         var config = OpenTrueViewConfig.Load();
         var cam = config.Find(which);
         if (cam is null) return NotFound(config, which);
 
+        // Read before the save, because the question is about the camera being removed and the
+        // file is about to stop mentioning it.
+        var still = RemovalNotice.For(cam.Id, RecorderHeartbeat.Read(), DateTimeOffset.UtcNow);
+        var folder = Path.Combine(config.Storage.Root, cam.Id);
+
         config.Cameras.Remove(cam);
         config.Save();
 
+        // The settings page has recorded this since the log was built and this command never has -
+        // one of five slugs found in that state on 2026-08-23. See SiteEvents.
+        SiteEvents.CameraRemoved(Actor.AtTheConsole(), cam);
+
         Console.WriteLine($"Removed '{cam.Id}' ({cam.Host}).");
-        Console.WriteLine("Its recorded clips were left alone - delete them from disk if that is what you meant.");
+        Console.WriteLine($"Its footage stays on disk at {folder}, and retention will no longer");
+        Console.WriteLine("expire it - the camera it belongs to is no longer configured.");
+
+        if (!still.StillRecording)
+        {
+            Console.WriteLine("Delete that folder by hand when you mean to.");
+            return 0;
+        }
+
+        // "still has it open" rather than a tier list when the heartbeat reports neither, which
+        // is a camera armed and writing nothing at this instant - still a camera the recorder is
+        // holding, and still one a restart is needed to let go of.
+        var writing = still.Writing.Count == 0
+            ? "still has this camera open"
+            : "is still writing " + string.Join(" and ", still.Writing) + " there";
+
+        Console.WriteLine($"""
+
+              ! The recorder that is running (pid {still.Pid})
+                {writing}, and will until it is restarted.
+                Adding and removing cameras is not something a running recorder can
+                be told about, so everything it writes from now on lands in a folder
+                nothing will ever sweep.
+
+                Restart the recorder first, then delete that folder by hand if that
+                is what you meant.
+              """);
+
         return 0;
     }
 
@@ -681,7 +750,12 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         var was = config.Cameras.IndexOf(camera) + 1;
         config.MoveCamera(camera, position).Save();
 
-        var now = OpenTrueViewConfig.Load().Cameras.FindIndex(c => c.Id == camera.Id) + 1;
+        var after = OpenTrueViewConfig.Load().Cameras;
+        var now = after.FindIndex(c => c.Id == camera.Id) + 1;
+
+        // Only when it actually moved. The page has the same guard and for the same reason: an
+        // order that did not change is not a thing that was done to this site.
+        if (was != now) SiteEvents.CamerasReordered(Actor.AtTheConsole(), after.Select(c => c.Id));
 
         Console.WriteLine(was == now
             ? $"'{camera.Id}' was already at {now}."
@@ -1795,6 +1869,7 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         var changed = 0;
         var ignored = 0;
         var failed = 0;
+        var written = new List<TuneReport>();
 
         var request = new TuneRequest
         {
@@ -1847,6 +1922,11 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
             if (report.Problem is { } p) Console.WriteLine($"   !        {p}");
             if (report.Advice is { } advice) Console.WriteLine($"            {advice}");
 
+            // A dry run is by definition not something that was done to the fleet, and a skipped
+            // camera is not either. Both are excluded here rather than in the writer, because the
+            // same distinction is the settings page's and it makes it at its own call site.
+            if (apply && report.Outcome is not TuneOutcome.Skipped) written.Add(report);
+
             Console.WriteLine();
         }
 
@@ -1854,6 +1934,12 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         if (apply)
         {
             config.Save();
+
+            // After the save, and one per camera. The settings page has recorded these since the
+            // log was built and this command never has - see SiteEvents, which also fixes the
+            // page's own version of the note.
+            foreach (var report in written) SiteEvents.CameraTuned(Actor.AtTheConsole(), report);
+
             Console.WriteLine($"\n{changed} camera(s) updated, {ignored} accepted-but-ignored, {failed} failed.");
 
             if (ignored > 0)

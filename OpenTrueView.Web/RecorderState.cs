@@ -67,4 +67,27 @@ public static class RecorderState
             return null;
         }
     }
+
+    /// <summary>
+    /// The same for a camera that has just been <b>removed</b>, which is a different sentence
+    /// rather than a case of the one above - see <see cref="RemovalNotice"/>.
+    ///
+    /// <para>No reload is requested and none would help: the recorder deliberately will not
+    /// half-apply a removal, so there is nothing to ask it for. What there is, is something to
+    /// say.</para>
+    /// </summary>
+    public static object? Removal(string camera)
+    {
+        try
+        {
+            var notice = RemovalNotice.For(camera, RecorderHeartbeat.Read(), DateTimeOffset.UtcNow);
+            if (!notice.StillRecording) return null;
+
+            return new { pid = notice.Pid, writing = notice.Writing };
+        }
+        catch
+        {
+            return null;
+        }
+    }
 }

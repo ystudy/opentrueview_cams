@@ -173,6 +173,157 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## Five audit entries the console never wrote, and the removal that does not stop recording
+
+**Found 2026-08-23 by following the previous section's own closing line** - *"when one surface
+gains a judgement, the other one is where to go and look next"* - and this time by **sweeping
+rather than fixing one instance**, which is what the two findings before it should have done.
+
+Every slug in `EventLog` was counted against the files that write it. **Five are written by the
+settings page and were written by nothing on the console:**
+
+```
+  camera-added        the page wrote it; config add and config add-subnet did not
+  camera-removed      the page wrote it; config remove did not
+  camera-tuned        the page wrote it; config tune --apply did not
+  cameras-reordered   the page wrote it; config order did not
+  ai-changed          the page wrote it; config ai did not
+```
+
+**So a site administered from the console left no trace of any of it.** Add a camera, retune its
+encoder, reorder the fleet, configure an object detector and remove a camera again, and `log`
+answers *"nothing"*. That is not a hypothetical administration style on this property - it is how
+this site is mostly administered, and it is the **only** way a site can be administered before an
+account exists, because the first-run form is the thing an account is created with.
+
+It is the same fault found the day before, when `config set` recorded no retention change while
+the settings page did. That was fixed **for the storage keys**, and nobody asked what else was in
+the same state. The lesson is not "check the other surface" - this file already said that. It is
+**sweep the class rather than repair the instance**, and the cheap way to sweep is to count.
+
+### The wording lives once, which is the actual fix rather than five more calls
+
+`SiteEvents` is one method per entry, called by both surfaces. Five pairs of duplicated sentences
+would be five chances to drift, on a project whose oldest and most expensive lesson is that a fact
+written down twice eventually disagrees with itself because each copy is right where it is read -
+the post-roll default, the palette, the live-settings table.
+
+**It found one of those before it had a second caller.** The page interpolated `TuneReport.Plan` -
+a `List<string>` - straight into the note, so every `camera-tuned` entry it would ever write read
+the *name of a collection type* where the change should be:
+
+```
+  System.Collections.Generic.List`1[System.String] - ignored; on the wire 1.70s keyframe spacing
+```
+
+**Latent rather than live**, because this site has never used the encoder panel, and permanent in
+the audit trail if it had. Nothing would have complained. The self-test pins the negative - that
+the note contains what was asked for and *not* `System.Collections` - and re-introducing the
+interpolation on purpose fails exactly that check.
+
+### And the removal is the sharp one, because two correct decisions compound
+
+`config remove` and the page's Remove button both leave the footage alone, deliberately, and the
+page has always said the first consequence: **retention stops sweeping that tree**, because it
+only deletes a directory whose camera is *configured*. Neither said the second.
+
+**A running recorder goes on recording a camera that has been removed.** `ApplyLiveSettings`
+skips a plan whose camera has gone - *"adding and removing cameras needs a restart, and
+half-applying that here would be the worst of both"* - which is right on its own. Put the two
+together and the tree **keeps growing while nothing will ever expire it**, on a volume the drill
+says fills on day 15 and where everything the space pass then takes is a motion clip.
+
+**The settings page said the opposite in as many words.** Its confirmation dialog read:
+
+```
+  Remove cam-32 from Open True View?
+
+  Recording stops. Its footage stays on disk and retention will no longer expire it ...
+```
+
+Recording does not stop. That is not an omission like the four above it - it is the one place in
+this product that stated the reverse of what happens, in the dialog somebody reads *while
+deciding*.
+
+**And it made the remedy wrong in a way nobody would predict.** Both surfaces said *"delete the
+folder by hand when you mean to"*, and while a recorder is up that cannot fully succeed: it holds
+the clip it is writing open, so the delete fails on exactly the newest file. The advice is right
+only *after* a restart, and both surfaces now say so in that order - and the page's note drops its
+own "delete by hand" clause when a recorder still holds the camera, because two instructions in
+tension is how somebody follows the wrong one.
+
+### `RemovalNotice` is its own type, and the direction is why
+
+Everything `LiveNotice` answers is a question about **keys** - which the recorder has been asked to
+adopt, which wait for a restart. A removal has no keys. And every message on that side says a
+change is **not yet** in force, while this one says the camera **still is**. That is a different
+sentence rather than a case of the same one, so it is a different type - and it obeys the same
+staleness rule, because unsure still counts as not running.
+
+```
+  (console)
+    Removed 'cam-32' (192.168.20.32).
+    Its footage stays on disk at V:\OpenTrueView\cam-32, and retention will no longer
+    expire it - the camera it belongs to is no longer configured.
+
+    ! The recorder that is running (pid 31337)
+      is still writing motion clips and substream segments there, and will until it is restarted.
+      Adding and removing cameras is not something a running recorder can
+      be told about, so everything it writes from now on lands in a folder
+      nothing will ever sweep.
+
+      Restart the recorder first, then delete that folder by hand if that
+      is what you meant.
+```
+
+**Which tier is named rather than "recording it"**, because on this fleet the answer differs per
+camera and "still recording" is two very different amounts of disk.
+
+### Verified by driving both surfaces, not by reading the diff
+
+**751 checks**, up from 733.
+
+| | |
+|---|---|
+| the console, recorder up | names the pid and both tiers; **and the log now carries `camera-removed`, which it never has** |
+| the console, no recorder | the plain "delete that folder by hand when you mean to" |
+| `DELETE /api/cameras/cam-32` | `recorder: { pid, writing: ["motion clips"] }` |
+| the same on a camera keeping its substream | `writing: ["motion clips","substream segments"]` |
+| **the page, through the real Remove button** | the confirmation no longer claims recording stops, and the result names the recorder and says to restart before deleting |
+| the page, heartbeat gone | falls back to the plain note, with no recorder sentence |
+| both surfaces' entries, side by side | **byte-identical wording**, because there is one writer |
+
+**Pinned apart, and both halves broken on purpose to prove it.** Deleting the one call in
+`config remove` fails **exactly one** check - the one driven through the real command - while all
+fourteen writer checks pass, which is the whole argument for separating what a method says from
+whether anything reaches it. That is the third time this pairing has earned its keep.
+
+### Two things this cost me, both found by running it
+
+- **"still is still writing"** - the sentence prepended a word the variable already carried.
+  Invisible in the diff and obvious the moment it was printed.
+- **A copied heartbeat went stale**, again, and the first page test correctly showed no recorder
+  sentence - which looked exactly like the feature not working. It is written down in the previous
+  section as a trap and it caught me anyway. **Refresh the copy immediately before the call.**
+
+### What the sweep found that is silent on *both* surfaces, and is not fixed here
+
+**Disabling a camera is recorded nowhere.** `config disable` and the tick-box on the camera card
+both stop a camera being recorded at the next restart, and neither writes an entry. It is
+symmetric silence rather than drift, so it is out of scope for a sweep aimed at drift - but *"a
+camera stopped being recorded"* is squarely inside the log's own stated criterion, which is the
+handful of things that are hard to reconstruct afterwards. Worth deciding on rather than
+rediscovering.
+
+### Nothing on the live installation was touched
+
+`opentrueview.json`, `events.jsonl` and `users.json` are unchanged since the site's own 20:28 and
+10:27 edits, and the recorder (pid 18036) ran at **14/14 armed and detecting** throughout. Every
+verification ran against scratch sites through `OPENTRUEVIEW_CONFIG`, with their own footage roots
+and their own account stores. A `taskkill` aimed at the scratch web apps reported **access denied**
+for the live one and killed only the scratch - the SYSTEM-ownership fact this file already records,
+useful in this direction too.
+
 ## The object detector panel never said a save needed a restart, and the site met it
 
 **Found 2026-08-23 at about 20:40, ten minutes after the deploy, by reading the event log to see
@@ -2163,9 +2314,9 @@ the first time. See the rename section at the top.
 
 ## Where things stand — read this first
 
-Last updated **2026-08-23, end of the eighth session that day** — the one that started the update
-path, found the install had known which build it is all along, and deployed. Everything below this
-section is the accumulated detail; this is the state of play.
+Last updated **2026-08-23, end of the ninth session that day** — the one that swept the audit
+trail by counting rather than by eye, and found that removing a camera does not stop it being
+recorded. Everything below this section is the accumulated detail; this is the state of play.
 
 **The site is running `98ded49` as of 20:18, and for the first time the deploy could prove it.**
 
@@ -2503,6 +2654,21 @@ that is the site's call rather than a build's.
   `SubjectWindow` is built once when the run makes its plans. The console had been warning about it
   correctly the whole time, so this is the same one-fact-two-surfaces shape as the retention-logging
   gap found the day before, with the surfaces swapped. **733 checks.**
+- **And then a ninth session swept the class instead of repairing another instance.** The finding
+  above ends *"when one surface gains a judgement, the other one is where to go and look next"*, so
+  every event slug was counted against the files that write it - and **five** turned out to be
+  written by the settings page and by nothing on the console: camera added, removed, tuned,
+  reordered, and the object detector configured. A site administered from a console, which is the
+  only way one can be administered before an account exists, left no trace of any of it. The
+  wording now lives once in `SiteEvents`, which found the page interpolating a `List<string>` into
+  every `camera-tuned` note it would ever have written.
+- **And asking what a removed camera's folder does next found two correct decisions that
+  compound.** The recorder goes on recording a camera that has been removed - the reload
+  deliberately will not half-apply that - while retention has just stopped sweeping its tree,
+  because it only expires a directory whose camera is configured. So the folder grows and nothing
+  will ever delete it. **The settings page said the reverse in as many words**: its confirmation
+  read *"Recording stops."* Both surfaces say it now, and the "delete it by hand" advice - which
+  cannot succeed while the recorder holds the open clip - waits for the restart. **751 checks.**
 
 ### The recording model changed on 2026-08-21, and everything below predates it
 
@@ -2900,7 +3066,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **733 of 733** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **751 of 751** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `opentrueview` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `OpenTrueView.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -2974,9 +3140,10 @@ findings rather than features: read them in order and the soak tells its own sto
 twenty-six after it are the day that followed.
 
 **Two projects, under git on `master`, local only with no remote.** `OpenTrueView.Probe` is the
-recorder and its CLI (**72 files, ~29,500 lines** — counted 2026-08-22; the "60 files, ~21,900"
-that stood here was two sessions stale). `OpenTrueView.Web` is **11 files, eight pages, four shared
-scripts and one stylesheet, ~12,200 lines** - `theme.css` being the first `.css` this site has
+recorder and its CLI (**80 files, ~35,300 lines** — counted 2026-08-23; the "72 files, ~29,500"
+that stood here was a day stale, and the "60 files, ~21,900" before it two sessions stale, which
+is what this line always is). `OpenTrueView.Web` is **11 files, eight pages, four shared
+scripts and one stylesheet, ~12,700 lines** - `theme.css` being the first `.css` this site has
 ever had, extracted 2026-08-23, and `theme.js` the bootstrap that applies a chosen theme before
 the page paints. Plus [`deploy/systemd/`](deploy/systemd/README.md), four unit files and
 an install guide, and [`deploy/onnx/`](deploy/onnx/README.md), a reference detector and its guide —
@@ -3052,7 +3219,7 @@ correctly on screen.
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
 | **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings, the substream segment length, a camera's trigger topics and object classes, and — per camera, where its substream is already open — the object detector's mode all change under a running recorder. From `config set` *and* from the settings page, which say which keys were picked up, which still want a restart, *when* a picked-up one lands, and *why* a key that is live elsewhere is not live on this camera — all of it off the one table. Everything else needs a restart and says so honestly; see item 0** |
-| Self-test | **733 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **751 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -3211,9 +3378,25 @@ The state of the site in one block, as of the end of 2026-08-23:
               THE SITE DROPPED 'bus' AT 20:28 AND THAT IS SAVED, NOT IN FORCE - every key
               in that block is captured when the run builds its plans. A restart applies it
   undeployed  cbae800 - the object-detector panel saying a save needs a restart
-              (git log --oneline 98ded49..HEAD is the honest count)
-  selftest    733 checks, all passing
+              (and this session's audit sweep; git log --oneline 98ded49..HEAD is the count)
+  selftest    751 checks, all passing
 ```
+
+**What the ninth session did.** It followed the eighth's own closing line - *"when one surface
+gains a judgement, the other one is where to go and look next"* - and **swept the class rather
+than repairing another instance**, by counting every event slug against the files that write it.
+**Five entries the settings page writes and the console never has**: camera added, removed, tuned,
+reordered, and the object detector configured. A site administered from the console, which is the
+only way one can be administered before an account exists, left no trace of any of it. The wording
+now lives once, in `SiteEvents`, called by both surfaces - which found that the page had been
+interpolating a `List<string>` into every `camera-tuned` note it would ever write.
+
+**And removing a camera does not stop it being recorded, which the settings page said the opposite
+of.** Its confirmation read *"Recording stops."* It does not: the reload deliberately skips a plan
+whose camera has gone, so the recorder keeps writing into a folder retention has just stopped
+sweeping. Two correct decisions that compound into a tree nothing will ever expire. Both surfaces
+say it now, and the "delete it by hand" advice - which cannot succeed while the recorder holds the
+open clip - waits for the restart. **751 checks**, up from 733.
 
 **Where a fresh session should start.** Nothing is urgent and nothing is broken. ~~One thing is now
 broken on the live install~~ - the machine panel was, and the 20:18 deploy fixed it.
@@ -3720,6 +3903,9 @@ question is what found both:
 | putting that stamp on the machine panel, and then running the machine panel | **it could not see the recorder or the web app at all** - `TotalProcessorTime` is refused for another account's process and was the unguarded first line of the method, so both SYSTEM-owned processes were caught by a `catch` that reads "access denied" as "it exited". `machine` reported OpenTrueView at 1% of this host while measuring only the CLI that asked. Three neighbouring properties were already guarded for precisely this reason |
 | reading the event log after a deploy, to see what the site had been doing with it | **the object detector panel had never said that a save needs a restart** - the site dropped a class from its list twice and was told only "Saved.", while `SubjectWindow` is built once when the run makes its plans. The console had been warning correctly all along, so it is one fact, two surfaces, and only one of them telling anybody - the same shape as `config set` not logging a retention change, with the surfaces swapped |
 | wiring that message and then pressing the real Save button | **the endpoint answered perfectly and the page threw the answer away** - `saveAi` calls `loadAi()`, which replaces the panel's `innerHTML`, so a notice inserted before it vanishes in silence and looks exactly like the bug being fixed |
+| counting every event slug against the files that write it, instead of checking one | **five entries the settings page records and the console never has** - camera added, removed, tuned, reordered, and the object detector configured. So a site administered from the console, which is the only way one can be administered before an account exists, left no trace of any of it. Same fault as `config set` not logging a retention change, found the day before and repaired for the storage keys alone. *Sweep the class rather than the instance, and the cheap way to sweep is to count* |
+| moving that wording into one writer before it had a second caller | **the page interpolated a `List<string>` straight into the note**, so every `camera-tuned` entry it would ever have written read the name of a collection type where the change should be. Latent only because this site has never used the encoder panel |
+| asking what a removed camera's folder does next | **the recorder goes on recording it and retention has just stopped sweeping it** - two decisions that are each correct and that compound into a tree nothing will ever expire. The settings page's confirmation said the reverse in as many words, *"Recording stops."*, and both surfaces advised deleting a folder by hand that cannot be deleted while the recorder holds its open clip |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -7268,7 +7454,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    733 checks + pre-roll accuracy table
+dotnet run -- selftest                    751 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
@@ -7531,6 +7717,10 @@ argv, which is world-readable in the process list.
   `RestartWhy` is the fourth, added the same day with `aiMode`: **why** a key that is live on most
   cameras is not live on this one. It takes a camera now as well as the keys, and both call sites
   always had one to give.
+  **`RemovalNotice` is in the same file and is deliberately not a case of it.** Everything above
+  answers a question about keys and says a change is *not yet* in force; a removal has no keys and
+  says the camera *still is* - the recorder goes on recording one that has been forgotten, into a
+  folder retention has just stopped sweeping. Same staleness rule, opposite direction.
 - `SettingChanges.cs` - what a save actually moved, in the table's vocabulary, by diffing the
   stored record against the one replacing it. A card posts fifteen fields at once, and warning
   about the fourteen that did not move is how the page came to advise a restart for a zone that
@@ -7640,6 +7830,13 @@ argv, which is world-readable in the process list.
   the action it is auditing is worse than none. `LogCommand.cs` is the `log` verb - named `log`
   because `events` is already the verb for a camera's ONVIF notifications, which are a different
   thing entirely.
+- `SiteEvents.cs` - the entries **both** surfaces can cause, written down once. Counting every slug
+  against the files that write it found five the settings page recorded and the console did not, so
+  a site administered from a console left no trace of adding, removing, retuning or reordering a
+  camera, or of configuring an object detector. The wording lives here rather than at ten call
+  sites for the reason everything else in this project is shared: five pairs of duplicated
+  sentences is five chances to drift. Writing it that way found the page interpolating a
+  `List<string>` into every `camera-tuned` note it would ever have written.
 - `CameraWeb.cs` - the link to a camera's own web interface, built from its host and from nothing
   else. Two shortcuts it deliberately refuses: reusing a stored URL, which on `.17` would carry a
   live credential into an href; and reusing the ONVIF port, which on the four Reolinks is 8000

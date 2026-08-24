@@ -1352,15 +1352,21 @@ async function tune(d, apply) {
   }
 }
 
-// Removing a camera forgets it; it does not delete anything. Retention already refuses to touch
-// a directory whose camera is not configured, so the footage would simply stop being expired -
-// which is why the confirmation says so rather than leaving it to be discovered later.
+// Removing a camera forgets it; it does not delete anything and it does not stop anything.
+//
+// Two things outlive the entry. Retention refuses to touch a directory whose camera is not
+// configured, so the footage stops being expired - which this confirmation has always said. And a
+// RUNNING RECORDER GOES ON RECORDING IT until it is restarted, which it said the opposite of: the
+// dialog read "Recording stops.", and recording does not stop. Together they compound into a tree
+// that grows and that nothing will ever sweep, so the wording covers both and the result message
+// names the recorder when there is one.
 async function removeCamera(d) {
   const id = d.dataset.id;
   const msgs = d.querySelector('[data-msgs]');
 
-  if (!confirm(`Remove ${id} from Open True View?\n\nRecording stops. Its footage stays on disk and ` +
-               `retention will no longer expire it — delete that folder by hand when you mean to.`))
+  if (!confirm(`Remove ${id} from Open True View?\n\nA running recorder keeps recording it until it is ` +
+               `restarted. Its footage stays on disk and retention will no longer expire it — so delete ` +
+               `that folder by hand once the recorder has been restarted, if that is what you mean.`))
     return;
 
   try {
@@ -1371,7 +1377,22 @@ async function removeCamera(d) {
 
     await boot();
 
-    if (body.note) $('#addmsgs').innerHTML = msg('warn', `<b>${esc(id)} removed.</b> ${esc(body.note)} <code>${esc(body.folder)}</code>`);
+    // "Still in force", not "not yet in force" - the opposite direction from every other message
+    // on this page, and the reason it is a separate sentence rather than the usual notice.
+    const r = body.recorder;
+    const doing = r && r.writing && r.writing.length
+      ? `is still writing ${esc(r.writing.join(' and '))} there`
+      : 'still has this camera open';
+    const still = r
+      ? ` <b>The recorder that is running (pid ${r.pid}) ${doing}</b>, and will until it is` +
+        ` restarted — so anything written from now on lands in a folder nothing sweeps.` +
+        ` Restart it first, then delete that folder by hand if that is what you meant.`
+      : '';
+
+    if (body.note || still)
+      $('#addmsgs').innerHTML = msg('warn',
+        `<b>${esc(id)} removed.</b> ${esc(body.note || '')}` +
+        (body.folder ? ` <code>${esc(body.folder)}</code>` : '') + still);
     else $('#addmsgs').innerHTML = msg('ok', `<b>${esc(id)} removed.</b>`);
   } catch {
     msgs.innerHTML = msg('err', 'could not reach the service');

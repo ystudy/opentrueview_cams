@@ -144,6 +144,8 @@ public static class SelfTest
         WhatWasDoneAndByWhomSurvivesTheRoundTrip();
         TheConsoleIsNotAnAccount();
         ARetentionChangeAtTheConsoleIsRecorded();
+        RemovingACameraDoesNotStopItBeingRecorded();
+        WhatBothSurfacesDoToThisSiteIsWrittenDownOnce();
         ALogCannotBeBrokenByTheThingItIsLogging();
         NothingSecretEverReachesTheLog();
 
@@ -4695,6 +4697,194 @@ public static class SelfTest
             Check("with the change itself in the entry, not just the fact that one happened",
                 written.Count > 0 && written[0].Note?.Contains("30 -> 14") == true,
                 written.Count > 0 ? written[0].Note ?? "(no note)" : "(nothing written)");
+        }
+        finally
+        {
+            Console.SetOut(stdout);
+            Environment.SetEnvironmentVariable("OPENTRUEVIEW_CONFIG", previous);
+            try { Directory.Delete(scratch, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    /// <summary>
+    /// Removing a camera does not stop it being recorded, and both surfaces now say so.
+    ///
+    /// <para><b>Two decisions that are each correct and that compound.</b> The reload deliberately
+    /// skips a plan whose camera has gone - adding and removing needs a restart, and half-applying
+    /// it would be the worst of both - so the recorder keeps writing into that folder. And
+    /// <c>Retention</c> only sweeps a directory whose camera is <b>configured</b>, which is what
+    /// stops a tidied list deleting evidence. Together: a tree that grows and that nothing will
+    /// ever expire, on a volume the drill says fills on day 15.</para>
+    ///
+    /// <para>The settings page said the opposite of the first half in as many words - its
+    /// confirmation read "Recording stops." - and the console said nothing about either.</para>
+    /// </summary>
+    private static void RemovingACameraDoesNotStopItBeingRecorded()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var beat = new Heartbeat
+        {
+            Pid = 4242,
+            At = now,
+            LiveTunables = true,
+            Cameras =
+            [
+                new HeartbeatCamera("cam-25", Clips: true, Watching: true, KeepingSubstream: false),
+                new HeartbeatCamera("cam-26", Clips: true, Watching: true, KeepingSubstream: true)
+            ]
+        };
+
+        var open = RemovalNotice.For("cam-25", beat, now);
+        Check("a camera the running recorder still has open is reported, not passed over",
+            open is { StillRecording: true, Pid: 4242 });
+
+        Check("and which tier it is still writing is named, because 'recording' is two things",
+            open.Writing is ["motion clips"], string.Join(" and ", open.Writing));
+
+        Check("a camera keeping its substream names both tiers",
+            RemovalNotice.For("cam-26", beat, now).Writing is ["motion clips", "substream segments"]);
+
+        // The same three ways of not knowing that LiveNotice already rounds to silence, and for
+        // the same reason: telling somebody to restart an NVR on a guess is the worse mistake.
+        Check("a camera this recorder has no plan for says nothing",
+            !RemovalNotice.For("cam-99", beat, now).StillRecording);
+        Check("no recorder says nothing",
+            !RemovalNotice.For("cam-25", null, now).StillRecording);
+        Check("and a stale heartbeat says nothing, on the same sixty seconds as everything else",
+            !RemovalNotice.For("cam-25", beat with { At = now.AddMinutes(-5) }, now).StillRecording);
+
+        // The direction that matters. This notice is the one message in the product that says a
+        // change is STILL in force rather than not yet, so it must never resolve to the ordinary
+        // reassuring shape by accident.
+        Check("nothing worth saying is a notice that is plainly not recording",
+            !RemovalNotice.Nothing.StillRecording && RemovalNotice.Nothing.Writing.Count == 0);
+    }
+
+    /// <summary>
+    /// The entries both surfaces can cause are written by one method each, and the console reaches
+    /// them.
+    ///
+    /// <para><b>Why this exists.</b> Counting every slug in <see cref="EventLog"/> against the
+    /// files that write it found five the settings page recorded and the console did not - camera
+    /// added, removed, tuned, reordered, and the object detector configured. A site administered
+    /// from the console, which is the only way a site can be administered before an account
+    /// exists, left no trace of any of it. Same fault as <c>config set</c> not recording a
+    /// retention change, found the day before and fixed for the storage keys alone; nobody swept
+    /// the rest.</para>
+    ///
+    /// <para>Both halves are pinned apart, because they fail differently: what the writers say,
+    /// and that the commands still reach them. A writer that is correct and no longer called is
+    /// exactly the bug this exists for and would pass every check in the first half.</para>
+    /// </summary>
+    private static void WhatBothSurfacesDoToThisSiteIsWrittenDownOnce()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"opentrueview-audit-{Guid.NewGuid():N}.jsonl");
+        var by = Actor.AtTheConsole();
+
+        var cam = new CameraConfig
+        {
+            Id = "cam-32", Name = "GARAGE BAY 1", Host = "192.168.20.32",
+            Username = "admin", Password = Secret.Plain("")
+        };
+
+        try
+        {
+            SiteEvents.CameraAdded(by, cam, updated: false, path);
+            Check("adding a camera is recorded, under its own id",
+                EventLog.Read(path: path) is [{ Did: EventLog.CameraAdded, What: "cam-32" }]);
+
+            SiteEvents.CameraAdded(by, cam, updated: true, path);
+            Check("and a re-add is the same slug, saying which of the two it was",
+                EventLog.Read(path: path)[0].Note?.Contains("refreshed in place") == true,
+                EventLog.Read(path: path)[0].Note ?? "(no note)");
+
+            SiteEvents.CameraRemoved(by, cam, path);
+            Check("removing one says the footage stops being expired, which is invisible on disk",
+                EventLog.Read(path: path)[0] is { Did: EventLog.CameraRemoved } r
+                && r.Note?.Contains("stops being expired") == true,
+                EventLog.Read(path: path)[0].Note ?? "(no note)");
+
+            // The one this found while being written. The settings page interpolated the plan -
+            // a List<string> - straight into the note, so every entry it would ever have written
+            // read a .NET type name where the change should be. Latent, because this site has
+            // never used that panel, and permanent in the audit trail if it had.
+            var tuned = new TuneReport("cam-32", "GARAGE BAY 1", TuneOutcome.Ignored)
+            {
+                Plan = ["keyframe interval 10 -> 6"],
+                Wire = "1.70s average keyframe spacing"
+            };
+
+            SiteEvents.CameraTuned(by, tuned, path);
+            var note = EventLog.Read(path: path)[0].Note ?? "";
+            Check("a tuned camera records what was asked for, not the name of a collection type",
+                note.Contains("keyframe interval 10 -> 6") && !note.Contains("System.Collections"), note);
+
+            Check("and the outcome, because 'accepted but ignored' is the answer on six of fourteen",
+                note.Contains("ignored") && note.Contains("on the wire"), note);
+
+            SiteEvents.CamerasReordered(by, ["cam-32", "cam-25"], path);
+            Check("a reorder records the whole order, which is what the entry will be asked for",
+                EventLog.Read(path: path)[0].Note == "cam-32, cam-25");
+
+            var ai = new AiOptions { Command = "python.exe", Classes = ["person", "car"] };
+            SiteEvents.AiChanged(by, null, ai, path);
+            Check("configuring the object tier records the classes it will look for",
+                EventLog.Read(path: path)[0] is { Did: EventLog.AiChanged, What: "python.exe" } a
+                && a.Note?.Contains("person, car") == true,
+                EventLog.Read(path: path)[0].Note ?? "(no note)");
+
+            SiteEvents.AiChanged(by, ai, null, path);
+            Check("and switching it off is recorded too - what is left in the file is an absence",
+                EventLog.Read(path: path)[0].Note?.Contains("switched off") == true);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { /* best effort */ }
+        }
+
+        // ---- and that the commands still reach them --------------------------------------
+        //
+        // Driven through the real entry point against a scratch site, for the reason the retention
+        // check above gives: every assertion in the first half passes just as happily against a
+        // writer nothing calls, which is precisely the state all five of these were in.
+        var scratch = Path.Combine(Path.GetTempPath(), $"opentrueview-rm-{Guid.NewGuid():N}");
+        var previous = Environment.GetEnvironmentVariable("OPENTRUEVIEW_CONFIG");
+        var stdout = Console.Out;
+
+        try
+        {
+            Directory.CreateDirectory(scratch);
+            Environment.SetEnvironmentVariable("OPENTRUEVIEW_CONFIG", Path.Combine(scratch, "opentrueview.json"));
+
+            var site = new OpenTrueViewConfig
+            {
+                Storage = new StorageOptions { Root = Path.Combine(scratch, "footage") }
+            };
+            site.Cameras.Add(cam);
+            site.Cameras.Add(cam with { Id = "cam-25", Name = "SIDE PARKING", Host = "192.168.20.25" });
+            site.Save();
+
+            Console.SetOut(new StringWriter());
+            var moved = ConfigCommands.RunAsync(["config", "order", "cam-25", "1"], CancellationToken.None)
+                                      .GetAwaiter().GetResult();
+            var removed = ConfigCommands.RunAsync(["config", "remove", "cam-32"], CancellationToken.None)
+                                        .GetAwaiter().GetResult();
+            Console.SetOut(stdout);
+
+            var written = EventLog.Read();
+
+            Check("'config order' reaches it, which the settings page has always done and it never did",
+                moved == 0 && written.Any(e => e.Did == EventLog.CamerasReordered),
+                $"exit {moved}, {written.Count} entr(y/ies)");
+
+            Check("and so does 'config remove'",
+                removed == 0 && written.Any(e => e.Did == EventLog.CameraRemoved && e.What == "cam-32"),
+                $"exit {removed}, {string.Join(", ", written.Select(e => e.Did))}");
+
+            // At the console rather than by an account, which is a different fact and not a
+            // missing one - standing at this machine is strictly more power than any role grants.
+            Check("recorded as the console, not as an absent account",
+                written.All(e => e.Console));
         }
         finally
         {
