@@ -2565,11 +2565,15 @@ the first time. See the rename section at the top.
 
 ## Where things stand — read this first
 
-Last updated **2026-08-23, end of the ninth session that day** — the one that swept the audit
-trail by counting rather than by eye, and found that removing a camera does not stop it being
-recorded. Everything below this section is the accumulated detail; this is the state of play.
+Last updated **2026-08-24, end of the tenth session** — the one that recorded a camera being
+disabled on both surfaces, and then broke the settings page into seven tabs. Everything below this
+section is the accumulated detail; this is the state of play.
 
-**The site is running `98ded49` as of 20:18, and for the first time the deploy could prove it.**
+**The site is running `98ded49`, deployed 2026-08-23 at 20:18, and four code commits are not in
+it.** Nothing is broken and nothing is urgent; the deploy stops the recorder, so it stays the
+site's call. **Count those four by classifying, not by counting `git log`** — three of the seven
+commits since touch only this file, and two previous hand-over commits are named after getting
+exactly that wrong. The one-liner that classifies them is in the state block below.
 
 **What the eighth session did.** It took the remaining member of the installer family, backlog item
 2, and started at the only place an updater can start: *what is installed*. That question turned
@@ -3391,10 +3395,10 @@ findings rather than features: read them in order and the soak tells its own sto
 twenty-six after it are the day that followed.
 
 **Two projects, under git on `master`, local only with no remote.** `OpenTrueView.Probe` is the
-recorder and its CLI (**80 files, ~35,300 lines** — counted 2026-08-23; the "72 files, ~29,500"
+recorder and its CLI (**80 files, ~35,450 lines** — counted 2026-08-24; the "72 files, ~29,500"
 that stood here was a day stale, and the "60 files, ~21,900" before it two sessions stale, which
-is what this line always is). `OpenTrueView.Web` is **11 files, eight pages, four shared
-scripts and one stylesheet, ~12,700 lines** - `theme.css` being the first `.css` this site has
+is what this line always is). `OpenTrueView.Web` is **11 files, eight pages, five shared
+scripts and one stylesheet, ~12,840 lines** - `theme.css` being the first `.css` this site has
 ever had, extracted 2026-08-23, and `theme.js` the bootstrap that applies a chosen theme before
 the page paints. Plus [`deploy/systemd/`](deploy/systemd/README.md), four unit files and
 an install guide, and [`deploy/onnx/`](deploy/onnx/README.md), a reference detector and its guide —
@@ -3614,7 +3618,9 @@ and kept struck through so a fresh session does not re-raise them.**
    written policy one the disk can honour. **Retiring Blue Iris is the open half** and would make
    the original 30 days fit outright.
 
-The state of the site in one block, as of the end of 2026-08-23:
+The state of the site in one block, as of the end of 2026-08-24. **The install has not moved since
+2026-08-23 at 20:18** - the two sessions since have added code and not deployed any of it, which is
+deliberate and is the first thing to decide:
 
 ```
   install     C:\Program Files\OpenTrueView, the 20:13 publish, commit 98ded49
@@ -3633,10 +3639,13 @@ The state of the site in one block, as of the end of 2026-08-23:
   undeployed  cbae800  the object-detector panel saying a save needs a restart
               bf31fd8  the five missing audit entries, and the removal notice
               889863a  disabling a camera, recorded on both surfaces at last
-              (this)   the settings page broken into seven tabs
-              FOUR CODE commits. git log --oneline 98ded49..HEAD lists more than that,
-              because the hand-over commits after each one touch only CLAUDE.md - which
-              is exactly the miscount the previous hand-over was named after
+              a37f2e8  the settings page broken into seven tabs
+              FOUR CODE commits. git log --oneline 98ded49..HEAD lists SEVEN, because the
+              three hand-over commits touch only CLAUDE.md - which is exactly the miscount
+              two previous hand-over commits were named after. Classify before counting:
+                for c in $(git log --format=%h 98ded49..HEAD); do \
+                  git show --stat --format= --name-only $c | grep -qv '^CLAUDE.md$' \
+                    && echo "$c CODE" || echo "$c doc"; done
   selftest    758 checks, all passing
 ```
 
@@ -3687,8 +3696,17 @@ sweeping. Two correct decisions that compound into a tree nothing will ever expi
 say it now, and the "delete it by hand" advice - which cannot succeed while the recorder holds the
 open clip - waits for the restart. **751 checks**, up from 733.
 
-**Where a fresh session should start.** Nothing is urgent and nothing is broken. ~~One thing is now
-broken on the live install~~ - the machine panel was, and the 20:18 deploy fixed it.
+**Where a fresh session should start.** Nothing is urgent and nothing is broken. The honest answer
+is **the deploy**, and it is a conversation rather than a build - see the two paragraphs below.
+After that the backlog is the only thing with code in it, and nothing on it is blocked except the
+update path.
+
+**The deploy is the first thing to raise, and it now carries something a person will notice.**
+Three of the four undeployed commits are invisible to anybody using the site - an audit entry that
+was missing, a panel that now admits a save needs a restart. The fourth rearranges the settings
+page into seven tabs, which is the first undeployed change that alters how somebody *uses* this
+system. Mention it when the deploy is offered rather than letting the site discover the page
+rearranged; the deploy costs a few seconds of not recording and stays their call either way.
 
 **One thing is worth raising with the site rather than acting on.** They dropped `bus` from the
 object detector's class list at 20:28 through the settings page, and **that is saved and not in
@@ -3720,9 +3738,10 @@ items the handover before last pointed at:
 
 **So a fresh session picks its own starting point. In rough order of value:**
 
-- **The next deploy**, which carries three commits and no urgency - the object-detector panel
-  finally saying that a save needs a restart, the audit sweep, and the camera-disabled entry.
-  Worth folding in whenever something else goes; not worth stopping the recorder for on its own.
+- **The next deploy**, which carries four commits and no urgency - the object-detector panel
+  finally saying that a save needs a restart, the audit sweep, the camera-disabled entry, and the
+  settings page as seven tabs. The first three are invisible to anybody using the site; **the
+  fourth is not**, so say so rather than letting the page turn up rearranged.
   `deploy-build.ps1` prints the commits going in and ends by confirming the recorder that came back
   is the build just installed, which it did on its first real outing at 20:18. It stops the
   recorder, so it stays the site's call.
@@ -3733,9 +3752,27 @@ items the handover before last pointed at:
   site before any of it is built: an updater with no signed source to fetch from is a scheduled
   task with write access to `C:\Program Files` running as SYSTEM, which is a liability rather than
   a feature.
-- **The backlog otherwise**, where **four of the site's eight items are untouched**. Read the
-  paragraph above them first - they overlap three ways, and two of the three overlaps have now been
-  paid off (the CSS is one file, and `install.ps1`/`uninstall.ps1` exist).
+- **The backlog otherwise**, where **four of the site's eight items are untouched**: the phone app,
+  the sortable wall, Home Assistant, and the fun half of themes. Read the paragraph above them
+  first - they overlap three ways, and two of the three overlaps have now been paid off (the CSS is
+  one file, and `install.ps1`/`uninstall.ps1` exist).
+
+  **The one with no decision outstanding is item 4, the sortable wall** - which is the position
+  item 3 was in this morning, and it is the reason item 3 got built. `POST /api/cameras/order`
+  already exists, already takes a partial list, and since 2026-08-23 already writes
+  `cameras-reordered` to the audit trail, so a drag on the wall would be recorded for free. The
+  backlog names the two honest answers and prefers the one that writes the same list every other
+  surface reads.
+
+  **One constraint the backlog entry does not mention, noticed while working in these pages:** the
+  wall already binds both the wheel and a drag through `zoom.js` - wheel to magnify, drag to pan
+  the expanded view. Adding drag-to-reorder means a drag would mean two things depending on where
+  it starts, which is the conflict the wheel already resolved by binding to the element rather than
+  the document. Settle that before writing the reorder, not after.
+
+  **The phone app and Home Assistant are both blocked on the same missing piece** - authentication
+  for a caller that is not a browser - so whichever is taken first should build that, and the other
+  becomes much smaller. That is worth putting to the site as one question rather than two.
 - **The overnight run (next-step 3)**, which is still the most valuable *measurement* on the list
   and now has more to confirm than ever: seven changes a short test cannot see, plus a week of
   `cam-17` sidecars that `observe` exists to produce, plus the first real check of whether 14 days
