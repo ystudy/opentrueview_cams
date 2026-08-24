@@ -241,9 +241,14 @@ review, because the scratch site held no footage.
 ### Nothing on the live installation was touched
 
 Every check ran against a scratch site through `OPENTRUEVIEW_CONFIG` with its own footage root and
-account store; the scratch wall's pulls from the real fleet were ordinary read-only viewing. The
-change is one static file, **committed and undeployed** until the site says deploy - the live
-wall still zooms the old way.
+account store; the scratch wall's pulls from the real fleet were ordinary read-only viewing.
+**Deployed the same day at the site's instruction** - `deploy-build.ps1`, dry run then elevated
+`-Apply`, recorder stopped cleanly in ~2s and the heartbeat back in ~6s, which is how long the
+property was not recorded. Verified by looking rather than by the script's summary: both
+installed DLLs stamped `bc82fc7`, the recorder (pid 6976) reporting the same commit in its own
+heartbeat, **14/14 armed and detecting**, the magnification code present in the installed
+`wwwroot\zoom.js`, and the certificate fingerprint `6F:9C:96:77:…:59:2E` unchanged.
+`OpenTrueView.previous` now holds the 14:00 build (`300436d`).
 
 ## Opening a clip took half a minute, and the shape of the file was the whole reason
 
@@ -4195,10 +4200,12 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  ONE code commit - the expanded-view zoom fix of 2026-08-24 (zoom.js only; see
-              "Zooming the expanded view pixelated the one picture that had the detail" at the
-              top). Not worth a restart on its own; fold it into the next deploy. Before that,
-              nothing was undeployed - the remux-at-close pair went in at 14:00 for ~6 seconds of not
+  undeployed  NOTHING - the zoom fix (bc82fc7) went in at the site's instruction later on
+              2026-08-24 for ~6 more seconds of not recording, verified the same way: both
+              installed DLLs and the recorder's own heartbeat stamped bc82fc7, pid 6976,
+              14/14 armed and detecting, certificate unchanged, the previous install
+              (300436d) kept beside it. Before that, the remux-at-close
+              pair went in at 14:00 for ~6 seconds of not
               recording, the verify step read "the running recorder is the build just
               installed (300436d)", and the archive was then converted (see "Opening a
               clip took half a minute" near the top: 107 soak-era clips deliberately
