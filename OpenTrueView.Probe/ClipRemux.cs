@@ -64,8 +64,8 @@ public static class ClipRemux
     internal static string Executable = Ffmpeg.Exe;
     internal static string ProbeExecutable = "ffprobe";
 
-    private static readonly Channel<(string Path, double Seconds, Action<string>? Log)> Queue =
-        Channel.CreateUnbounded<(string, double, Action<string>?)>();
+    private static readonly Channel<(string Path, double? Seconds, Action<string>? Log)> Queue =
+        Channel.CreateUnbounded<(string, double?, Action<string>?)>();
 
     private static readonly object Gate = new();
     private static Task? _worker;
@@ -73,9 +73,11 @@ public static class ClipRemux
 
     /// <summary>
     /// Queues a closed clip for indexing. Returns at once - the work happens on the one
-    /// background worker, and a failure costs the clip nothing but its opening speed.
+    /// background worker, and a failure costs the clip nothing but its opening speed. The length
+    /// is the recorder's own measurement where a recorder is doing the queueing, and null for a
+    /// clip found on disk after the fact, whose only honest length is the file's own.
     /// </summary>
-    public static void Enqueue(string path, TimeSpan length, Action<string>? log)
+    public static void Enqueue(string path, TimeSpan? length, Action<string>? log)
     {
         lock (Gate)
         {
@@ -83,7 +85,7 @@ public static class ClipRemux
             _worker ??= Task.Run(WorkAsync);
         }
 
-        Queue.Writer.TryWrite((path, length.TotalSeconds, log));
+        Queue.Writer.TryWrite((path, length?.TotalSeconds, log));
     }
 
     /// <summary>
@@ -107,7 +109,7 @@ public static class ClipRemux
     {
         await foreach (var (path, seconds, log) in Queue.Reader.ReadAllAsync())
         {
-            try { RemuxOne(path, seconds, log); }
+            try { RemuxNow(path, seconds, log); }
             catch (Exception ex)
             {
                 log?.Invoke($"clip: could not index {Path.GetFileName(path)} - {ex.Message}; " +
@@ -149,14 +151,17 @@ public static class ClipRemux
     /// be tight. The wall clock is only the fallback for an original that will not probe, and
     /// loose, because there it is comparing two different clocks.</para>
     /// </summary>
-    public static bool PlausibleOutput(double? remuxSeconds, double? originalSeconds, double recordedSeconds)
+    public static bool PlausibleOutput(double? remuxSeconds, double? originalSeconds, double? recordedSeconds)
     {
         if (remuxSeconds is not { } remux || remux <= 0) return false;
 
         if (originalSeconds is { } original && original > 0)
             return Math.Abs(remux - original) <= 0.5;
 
-        return Math.Abs(remux - recordedSeconds) <= Math.Max(5.0, recordedSeconds * 0.10);
+        // With no original to compare and no recorded length either, nothing can vouch for the
+        // rewrite, and unsure keeps the original - the direction everything here fails in.
+        return recordedSeconds is { } recorded
+            && Math.Abs(remux - recorded) <= Math.Max(5.0, recorded * 0.10);
     }
 
     /// <summary>
@@ -185,9 +190,15 @@ public static class ClipRemux
         return false;
     }
 
-    private static void RemuxOne(string clipPath, double recordedSeconds, Action<string>? log)
+    /// <summary>
+    /// Rewrites one clip now, on the calling thread, and says whether it happened. What the
+    /// background worker runs per queued close, and what the reindex sweep runs per file - one
+    /// implementation, so the recovery path and the ordinary path cannot come to disagree about
+    /// what a rewrite must survive before it replaces a clip.
+    /// </summary>
+    public static bool RemuxNow(string clipPath, double? recordedSeconds, Action<string>? log)
     {
-        if (!ShouldRemux(clipPath)) return;
+        if (!ShouldRemux(clipPath)) return false;
 
         var temp = TempPathFor(clipPath);
         try { File.Delete(temp); } catch { }                      // a stray from an interrupted run
@@ -206,7 +217,7 @@ public static class ClipRemux
                 try { File.Delete(temp); } catch { }
                 log?.Invoke($"clip: could not index {Path.GetFileName(clipPath)} - ffmpeg refused " +
                             "both containers; it stays fragmented, which plays and opens slowly");
-                return;
+                return false;
             }
         }
 
@@ -215,19 +226,152 @@ public static class ClipRemux
             try { File.Delete(temp); } catch { }
             log?.Invoke($"clip: could not index {Path.GetFileName(clipPath)} - the rewrite did not " +
                         "read back as the same length; it stays fragmented");
-            return;
+            return false;
         }
 
         if (!Swap(temp, clipPath))
         {
             log?.Invoke($"clip: could not index {Path.GetFileName(clipPath)} - something held it " +
                         "open too long; it stays fragmented");
-            return;
+            return false;
         }
 
         var cost = DateTimeOffset.UtcNow - started;
         log?.Invoke($"clip: indexed {Path.GetFileName(clipPath)} for playback " +
                     $"({cost.TotalSeconds:0.0}s{(container == "mov" ? ", mov for its audio" : "")})");
+        return true;
+    }
+
+    // ------------------------------------------------------------------ finding what was missed
+    //
+    // The queue above only ever hears about a clip whose close it witnessed. A power cut, a hard
+    // kill or a crash mid-remux leaves clips on disk that never got their index - still playable,
+    // still slow - and nothing about them announces itself. So the fragmented state is read off
+    // the file rather than remembered anywhere: an fMP4 has moof boxes at the top level and an
+    // indexed rewrite has none, which makes the question answerable for any clip however it came
+    // to be, including one truncated mid-write by the power cut itself.
+
+    /// <summary>
+    /// Whether a file is still in the recorder's fragmented form, decided by walking its
+    /// top-level boxes for a <c>moof</c>. A few reads and seeks, no ffmpeg. Anything unreadable
+    /// or malformed answers false - unsure means leave it alone, the direction everything here
+    /// fails in.
+    /// </summary>
+    public static bool IsFragmented(string path)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var header = new byte[16];
+
+            while (fs.Position + 8 <= fs.Length)
+            {
+                if (fs.Read(header, 0, 8) != 8) return false;
+
+                var size = (long)((uint)(header[0] << 24 | header[1] << 16 | header[2] << 8 | header[3]));
+                var type = System.Text.Encoding.ASCII.GetString(header, 4, 4);
+
+                if (type == "moof") return true;
+
+                if (size == 1)                                    // 64-bit largesize follows
+                {
+                    if (fs.Read(header, 8, 8) != 8) return false;
+                    size = (long)((ulong)header[8] << 56 | (ulong)header[9] << 48 |
+                                  (ulong)header[10] << 40 | (ulong)header[11] << 32 |
+                                  (ulong)header[12] << 24 | (ulong)header[13] << 16 |
+                                  (ulong)header[14] << 8 | header[15]);
+                    if (size < 16) return false;
+                    fs.Seek(size - 16, SeekOrigin.Current);
+                }
+                else if (size == 0) return false;                 // "to end of file" - the last box
+                else if (size < 8) return false;                  // malformed; leave it alone
+                else fs.Seek(size - 8, SeekOrigin.Current);
+            }
+
+            return false;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>One clip's standing, as the sweep and the startup catch-up both see it.</summary>
+    public sealed record SurveyEntry(string Path, string Camera, string Day, long Bytes,
+                                     bool Fragmented, bool Held, bool Open)
+    {
+        /// <summary>Fragmented and free to fix - not held, and not being written this minute.</summary>
+        public bool Wants => Fragmented && !Held && !Open;
+    }
+
+    /// <summary>
+    /// A file written to within this window is treated as open: the clip being recorded right
+    /// now, whose index arrives the moment it closes. Wider than the archive's own 30s notion of
+    /// "recording" so the sweep and the worker cannot race over a clip that closed seconds ago.
+    /// </summary>
+    public static readonly TimeSpan OpenWindow = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Walks the clip tier and says what each file is - fragmented, indexed, held, or open. The
+    /// one implementation both the <c>reindex</c> command and the startup catch-up read, so the
+    /// tool and the recorder cannot come to disagree about which clips want fixing. Cameras come
+    /// from the config, the same rule retention follows: what is not configured is not touched.
+    /// </summary>
+    public static List<SurveyEntry> Survey(OpenTrueViewConfig config, DateTime? firstDay, string? camera,
+                                           DateTimeOffset now)
+    {
+        var entries = new List<SurveyEntry>();
+
+        foreach (var cam in config.Cameras)
+        {
+            if (camera is not null && !cam.Id.Equals(camera, StringComparison.OrdinalIgnoreCase)) continue;
+
+            var camDir = Path.Combine(config.Storage.Root, cam.Id);
+            if (!Directory.Exists(camDir)) continue;
+
+            foreach (var dayDir in Directory.EnumerateDirectories(camDir))
+            {
+                var day = Path.GetFileName(dayDir);
+                if (FootageTree.DayOf(day) is not { } date) continue;
+                if (firstDay is { } first && date < DateOnly.FromDateTime(first)) continue;
+
+                foreach (var file in Directory.EnumerateFiles(dayDir, "*.mp4"))
+                {
+                    FileInfo info;
+                    try { info = new FileInfo(file); if (!info.Exists) continue; }
+                    catch { continue; }
+
+                    var open = now - info.LastWriteTimeUtc < OpenWindow;
+                    var held = Holds.IsHeld(file);
+
+                    // Open files are not parsed at all: the one being written changes under the
+                    // walk, and its answer is decided by its close, not by this.
+                    var fragmented = !open && IsFragmented(file);
+
+                    entries.Add(new SurveyEntry(file, cam.Id, day, info.Length, fragmented, held, open));
+                }
+            }
+        }
+
+        return entries;
+    }
+
+    /// <summary>
+    /// What a starting recorder does about clips a previous run left fragmented - a power cut, a
+    /// hard kill, a crash mid-rewrite. Yesterday and today only: that is where a stopped run's
+    /// orphans live, and the deep archive is <c>reindex</c>'s business, at somebody's instruction
+    /// rather than as a side effect of every start. Queued onto the same worker as ordinary
+    /// closes, one ffmpeg at a time, and every rule about holds, read-back and failure applies
+    /// unchanged.
+    /// </summary>
+    public static int EnqueueBacklog(OpenTrueViewConfig config, Action<string>? log)
+    {
+        var wanted = Survey(config, DateTime.Today.AddDays(-1), camera: null, DateTimeOffset.UtcNow)
+            .Where(e => e.Wants)
+            .OrderBy(e => e.Path, StringComparer.Ordinal)
+            .ToList();
+
+        foreach (var e in wanted)
+            Enqueue(e.Path, length: null, log);
+
+        return wanted.Count;
     }
 
     private static bool RunFfmpeg(string clipPath, string tempPath, string container)

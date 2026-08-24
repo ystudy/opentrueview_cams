@@ -275,6 +275,16 @@ public static class RunCommand
         tasks.Add(AuditLoopAsync(plans, width, life.Token));
         tasks.Add(HeartbeatLoopAsync(plans, retention, life));
 
+        // Clips a previous run left fragmented - a power cut, a hard kill, a crash mid-rewrite -
+        // get their index now rather than never. Yesterday and today only; the deep archive is
+        // 'reindex', at somebody's instruction. The scan is two directory listings per camera,
+        // and the rewrites queue behind ordinary closes on the one background worker.
+        var backlog = ClipRemux.EnqueueBacklog(config,
+            m => Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] reindex    {m}"));
+        if (backlog > 0)
+            Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] reindex    {backlog} clip(s) from an " +
+                              "earlier run are still fragmented - indexing them in the background");
+
         await Task.WhenAll(tasks);
 
         // The clips closed at shutdown are the ones somebody is most likely to open next, so

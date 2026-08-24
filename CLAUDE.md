@@ -255,12 +255,50 @@ by `clip: indexed … for playback (0.2s)`** - including the one closed at shutd
 drain working. The rewritten clip decodes at **241 frames written, 241 decoded, zero errors**, and
 the browser opens it in **21 ms** where the same camera's fragmented clip took ten seconds.
 
+### And then the site asked the right next question: what about a forced reboot?
+
+The queue only ever hears about a close it witnessed, so a power cut, a hard kill or a crash
+mid-rewrite leaves clips that never get their index - and nothing about them announces itself.
+**Built the same day, in two pieces sharing one implementation:**
+
+- **The fragmented state is read off the file, never remembered.** `ClipRemux.IsFragmented`
+  walks a file's top-level boxes for a `moof` - a few reads and seeks, no ffmpeg - so the
+  question is answerable for any clip however it came to be, including one truncated mid-write
+  by the power cut itself. Anything unreadable answers false: unsure means leave it alone.
+- **A starting recorder catches up by itself.** `run` surveys yesterday's and today's folders
+  and queues whatever a previous run left fragmented onto the same worker as ordinary closes -
+  so after a reboot the orphans are fixed within seconds of the recorder coming back, with
+  every rule (holds, read-back, failure-keeps-original) unchanged because it is the same code.
+- **`reindex [camera] [--days n] [--apply]` is the tool for everything older** - the deep
+  archive, and anything stranded further back than the catch-up looks. Dry run until `--apply`,
+  the same shape as retention: rewriting an archive of evidence happens at somebody's
+  instruction, never as a side effect. It refuses `--apply` outright when this account cannot
+  start ffmpeg, rather than discovering that on the first file.
+
+**Verified by killing it, not by reading it.** A scratch recorder on cam-25 was `taskkill /F`'d
+25 seconds into an open clip. The orphan: 18 MB, no sidecar, fragmented. `reindex`'s dry run
+found exactly it and nothing else; a restarted recorder then healed it **by itself, one second
+after starting** - *"1 clip(s) from an earlier run are still fragmented - indexing them in the
+background"* - and the repaired file decodes at **128 frames, 33.8s, zero errors**: everything
+up to the last complete fragment, now behind an index. The truncation cost the fragment in
+flight, exactly as fMP4 promises, and the rewrite kept the promise's proceeds. `--apply` was
+driven separately against a deliberately re-fragmented clip: found, rewritten, 241 of 241
+frames, zero errors. A clip written to in the last minute is always left to its own close, so
+the sweep and a running recorder cannot race over the same file.
+
+**The catch-up's first real outing quietly proved itself twice over**: at startup it found and
+indexed the clips the *first, too-strict* version of the read-back had refused hours earlier -
+recovery recovering from the recoverer's own earlier bug, unplanned and exactly the job.
+
 ### What is deliberately not done
 
-- **The existing archive is not rewritten.** Every clip recorded before this stays fragmented
-  and slow to open - about 14 days' worth at current retention. Converting them is one ffmpeg
-  loop over the tree, but rewriting an archive of evidence in place is the site's call, not a
-  side effect of a fix; and retention retires the question by itself in a fortnight.
+- **The existing archive is not rewritten by anything automatic.** Every clip recorded before
+  this stays fragmented and slow to open - about 14 days' worth at current retention.
+  **`reindex --apply` is now the one command that converts it**, when the site chooses;
+  retention otherwise retires the question by itself in a fortnight. (A dry run accidentally
+  aimed at the live config - a shell without `OPENTRUEVIEW_CONFIG`, the documented trap, caught
+  at once and read-only by design - incidentally confirmed the live archive is all fragmented,
+  as expected: its first row alone was 47 clips of cam-17's 2026-08-19.)
 - **A clip still being written stays fMP4 and still opens slowly.** That is the truncation
   safety doing its job; it is indexed the moment it closes.
 - **Continuous segments are not remuxed.** Short files, few fragments, tolerable to open - and
@@ -4060,9 +4098,10 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  ONE code commit - the clip remux-at-close, built the afternoon of 2026-08-24
-              (see "Opening a clip took half a minute" near the top). Until it is deployed,
-              clips keep opening slowly; nothing else about it is urgent. Before it, the
+  undeployed  TWO code commits - the clip remux-at-close and its recovery half (the startup
+              catch-up and the reindex command), built the afternoon of 2026-08-24 (see
+              "Opening a clip took half a minute" near the top). Until they are deployed,
+              clips keep opening slowly; nothing else about them is urgent. Before them, the
               12:07 deploy had left nothing undeployed, and the verify step read "the
               running recorder is the build just installed (00efc7f)". The
               classify-before-counting one-liner still applies to any future gap:
@@ -8268,6 +8307,9 @@ dotnet run -- run [cam...] [--for secs]    record the fleet: motion clips, and t
 dotnet run -- retention [--apply]          what the retention policy would delete
 dotnet run -- retention --drill [days]     run the policy against a backdated tree and watch it work
 dotnet run -- clips [cam] [--days n]       browse the clip archive, newest first
+dotnet run -- reindex [cam] [--days n]     find clips still in the fragmented form - a power cut,
+                                           or recorded before indexing existed - and rewrite
+                                           them with their index  [--apply]
 dotnet run -- triggers [cam] [--days n]    what has been cutting the clips, per camera
 dotnet run -- hold [clip-id] [reason]     protect a clip from retention  [--release] [--list]
 dotnet run -- export <clip-id|cam from to>  cut footage out to hand over  [--write] [--h264]

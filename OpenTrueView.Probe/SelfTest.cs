@@ -216,6 +216,8 @@ public static class SelfTest
         TheSwapPutsTheRemuxInPlaceAndCleansUp();
         ASwapOntoAMissingClipGivesUpCleanly();
         AFailedRemuxLeavesTheOriginalExactlyAsItWas();
+        TheFragmentedFormIsReadOffTheFileItself();
+        TheSurveyKnowsWhatToFixAndWhatToLeave();
 
         Console.WriteLine("\n== Pre-roll accuracy vs keyframe interval ==\n");
         Console.WriteLine("  GOP      requested   actual clip start   overshoot");
@@ -7005,6 +7007,8 @@ public static class SelfTest
         Check("with no original to compare, the wall clock is trusted only loosely",
             ClipRemux.PlausibleOutput(63.296, null, 60.04) &&
             !ClipRemux.PlausibleOutput(30.0, null, 60.04));
+        Check("and with neither, nothing can vouch for the rewrite, so the original is kept",
+            !ClipRemux.PlausibleOutput(63.296, null, null));
     }
 
     private static void TheSwapPutsTheRemuxInPlaceAndCleansUp()
@@ -7053,6 +7057,122 @@ public static class SelfTest
                 !swapped && !File.Exists(clip));
             Check("and the orphaned temp is cleaned up rather than left for a fortnight",
                 !File.Exists(temp));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>[size][fourcc][zero payload] per box - the top-level shape and nothing else.</summary>
+    private static byte[] Mp4Boxes(params (string Type, int PayloadLength)[] boxes)
+    {
+        using var ms = new MemoryStream();
+
+        foreach (var (type, payload) in boxes)
+        {
+            var size = (uint)(payload + 8);
+            ms.Write([(byte)(size >> 24), (byte)(size >> 16), (byte)(size >> 8), (byte)size]);
+            ms.Write(System.Text.Encoding.ASCII.GetBytes(type));
+            ms.Write(new byte[payload]);
+        }
+
+        return ms.ToArray();
+    }
+
+    private static void TheFragmentedFormIsReadOffTheFileItself()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"opentrueview-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            Directory.CreateDirectory(root);
+
+            var frag = Path.Combine(root, "frag.mp4");
+            File.WriteAllBytes(frag, Mp4Boxes(("ftyp", 8), ("moov", 120), ("moof", 64), ("mdat", 256)));
+
+            var flat = Path.Combine(root, "flat.mp4");
+            File.WriteAllBytes(flat, Mp4Boxes(("ftyp", 8), ("moov", 400), ("mdat", 4096)));
+
+            // A power cut mid-write: the mdat header claims 100 KB the file does not have. The
+            // moof before it is what decides, so the truncation does not hide the file's form.
+            var cut = Path.Combine(root, "cut.mp4");
+            File.WriteAllBytes(cut,
+                Mp4Boxes(("ftyp", 8), ("moov", 120), ("moof", 64), ("mdat", 100_000)).Take(300).ToArray());
+
+            var junk = Path.Combine(root, "junk.mp4");
+            File.WriteAllBytes(junk, new byte[300]);
+
+            Check("a recorder-shaped file, moofs at the top level, reads as fragmented",
+                ClipRemux.IsFragmented(frag));
+            Check("an indexed rewrite, no moofs, does not",
+                !ClipRemux.IsFragmented(flat));
+            Check("a clip truncated by the power cut itself still reads as fragmented",
+                ClipRemux.IsFragmented(cut));
+            Check("junk answers false - unsure means leave it alone",
+                !ClipRemux.IsFragmented(junk));
+            Check("and so does a file that is not there",
+                !ClipRemux.IsFragmented(Path.Combine(root, "gone.mp4")));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    private static void TheSurveyKnowsWhatToFixAndWhatToLeave()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"opentrueview-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new OpenTrueViewConfig
+            {
+                Storage = new StorageOptions { Root = root },
+                Cameras = { new CameraConfig { Id = "cam-22", Host = "192.168.20.22" } }
+            };
+
+            var day = DateTime.Today.ToString("yyyy-MM-dd");
+            var dir = Path.Combine(root, "cam-22", day);
+            Directory.CreateDirectory(dir);
+
+            var fragmented = Mp4Boxes(("ftyp", 8), ("moov", 120), ("moof", 64), ("mdat", 256));
+            var indexed = Mp4Boxes(("ftyp", 8), ("moov", 400), ("mdat", 4096));
+            var old = DateTime.UtcNow.AddHours(-1);
+
+            void Put(string name, byte[] bytes, bool aged)
+            {
+                var p = Path.Combine(dir, name);
+                File.WriteAllBytes(p, bytes);
+                if (aged) File.SetLastWriteTimeUtc(p, old);
+            }
+
+            Put("wants.mp4", fragmented, aged: true);
+            Put("fresh.mp4", fragmented, aged: false);      // being written this minute
+            Put("held.mp4", fragmented, aged: true);
+            Put("done.mp4", indexed, aged: true);
+            Holds.Place(Path.Combine(dir, "held.mp4"), "selftest", "selftest");
+
+            // A camera nothing configured - the rule retention already follows: what is not
+            // configured is not touched, and certainly not rewritten.
+            var strangerDir = Path.Combine(root, "cam-99", day);
+            Directory.CreateDirectory(strangerDir);
+            File.WriteAllBytes(Path.Combine(strangerDir, "x.mp4"), fragmented);
+
+            var survey = ClipRemux.Survey(config, firstDay: null, camera: null, DateTimeOffset.UtcNow);
+            var wants = survey.Where(e => e.Wants).ToList();
+
+            Check("exactly one clip wants fixing - fragmented, unheld, and not being written",
+                wants.Count == 1 && Path.GetFileName(wants[0].Path) == "wants.mp4",
+                string.Join(" ", wants.Select(w => Path.GetFileName(w.Path))));
+            Check("the clip written this minute is left to its own close",
+                survey.Single(e => e.Path.EndsWith("fresh.mp4")).Open);
+            Check("the held clip is fragmented and still not touched",
+                survey.Single(e => e.Path.EndsWith("held.mp4")) is { Fragmented: true, Wants: false });
+            Check("the indexed clip is recognised as already done",
+                !survey.Single(e => e.Path.EndsWith("done.mp4")).Fragmented);
+            Check("and an unconfigured camera's folder is not even looked at",
+                survey.All(e => e.Camera == "cam-22"), $"{survey.Count} entries");
         }
         finally
         {

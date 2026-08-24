@@ -24,6 +24,7 @@ try
         ["retention", ..] when args.Contains("--drill") => Drill_(args),
         ["retention", ..] => Retention_(args.Contains("--apply")),
         ["clips", ..] => Clips_(args),
+        ["reindex", ..] => ReindexCommand.Run(args, cts.Token),
         ["triggers", ..] => Triggers_(args),
         ["hold", ..] => Hold_(args),
         ["users", ..] => UserCommands.Run(args),
@@ -65,6 +66,9 @@ int Usage()
           retention [--apply]                  show what the retention policy would delete (or do it)
           retention --drill [days] [--disk gb]  run the policy against a backdated tree and watch it work
           clips [camera] [--days n] [--all]    browse the clip archive, newest first
+          reindex [camera] [--days n]          find clips still in the fragmented form - a power
+                                               cut, or recorded before indexing existed - and
+                                               rewrite them with their index  [--apply]
           triggers [camera] [--days n]        what has been cutting the clips, per camera
           hold [clip-id] [reason]              stop retention deleting a clip  [--release] [--list]
           export <clip-id|camera from to>    cut footage out to hand to somebody  [--write]
