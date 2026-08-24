@@ -667,8 +667,6 @@ async function boot() {
   $('#minFreeGb').value = S.storage.minFreeGb;
 
   renderStorageReset();
-  for (const id of ['#retentionDays', '#continuousRetentionDays', '#minFreeGb'])
-    $(id).addEventListener('input', renderStorageReset);
 
   // A site default that is somehow absent falls back to the built-in the *recorder* reports,
   // not to a number written here. These five lines carried their own copy of that table until
@@ -688,9 +686,6 @@ async function boot() {
 
   renderClipFloor();
   renderDefaultsReset();
-  for (const id of ['#d_pre', '#d_post', '#d_merge', '#d_max', '#d_seg'])
-    $(id).addEventListener('input', () => { renderClipFloor(); renderDefaultsReset(); });
-  $('#d_cont').addEventListener('change', renderDefaultsReset);
 
   renderEstimate();
   renderCameras();
@@ -700,6 +695,19 @@ async function boot() {
   // - and because a failure here should not stop the rest of the page loading.
   await loadUsers();
 }
+
+// Wired once, at top level, rather than inside boot(): boot() re-runs after every save to
+// re-read the config, and a fresh arrow closure per re-run stacked one more listener on the
+// same fields each time - every keypress in the defaults panel re-rendered once per save that
+// session. These fields are static HTML, so they exist before boot() ever runs; the S guard
+// covers a keypress landing before the first boot() has.
+for (const id of ['#retentionDays', '#continuousRetentionDays', '#minFreeGb'])
+  $(id).addEventListener('input', () => { if (S) renderStorageReset(); });
+
+for (const id of ['#d_pre', '#d_post', '#d_merge', '#d_max', '#d_seg'])
+  $(id).addEventListener('input', () => { if (S) { renderClipFloor(); renderDefaultsReset(); } });
+
+$('#d_cont').addEventListener('change', () => { if (S) renderDefaultsReset(); });
 
 /// What these three fields cost together, in the units the person is choosing them in.
 ///

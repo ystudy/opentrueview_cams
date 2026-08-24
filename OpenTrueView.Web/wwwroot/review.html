@@ -319,6 +319,12 @@ function position() {
 
 OTV.rateButtons($('#rates'), player);
 
+// Cached for paint(), which runs on every tick while playing: the rate buttons are built once
+// on the line above, and the event list is re-cached where it is rebuilt. Querying them per
+// tick was thirty querySelectorAll sweeps a second to find elements that had not changed.
+const rateButtons = [...document.querySelectorAll('#rates button')];
+let eventButtons = [];
+
 $('#play').addEventListener('click', () => player().toggle());
 $('#fwd').addEventListener('click', () => { player().setDirection(1); player().play(); });
 $('#back').addEventListener('click', () => { player().setDirection(-1); player().play(); });
@@ -562,7 +568,9 @@ function render() {
         </button>`).join('')
     : '<p class="status">None. The continuous bar is all there is for this day.</p>';
 
-  for (const el of $('#events').querySelectorAll('.event'))
+  eventButtons = [...$('#events').querySelectorAll('.event')];
+
+  for (const el of eventButtons)
     el.addEventListener('click', () => {
       const c = state.clips[Number(el.dataset.i)];
       openClip(c, c.from + (c.triggerAt || 0) * 1000);
@@ -580,7 +588,7 @@ function paint() {
   $('#play').textContent = p.playing ? '❚❚' : '▶';
   $('#back').classList.toggle('on', p.playing && p.direction < 0);
   $('#fwd').classList.toggle('on', p.playing && p.direction > 0);
-  for (const b of document.querySelectorAll('#rates button'))
+  for (const b of rateButtons)
     b.classList.toggle('on', Number(b.dataset.rate) === p.rate);
 
   $('#stall').hidden = !(state.mode === 'frames' && frames.stalled && frames.playing);
@@ -609,7 +617,7 @@ function paint() {
     ? `Switch to the main-stream clip covering ${OTV.clock(at, false)}`
     : 'No motion clip covers this moment';
 
-  for (const el of $('#events').querySelectorAll('.event'))
+  for (const el of eventButtons)
     el.classList.toggle('on', state.clips[Number(el.dataset.i)] === inClip);
 }
 

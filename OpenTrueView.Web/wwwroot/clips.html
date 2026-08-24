@@ -748,7 +748,32 @@ $('#playHold')?.addEventListener('click', async () => {
   // reload - the archive is read from the tree and a refetch would be a whole directory walk.
   current.held = holding;
   showHold(current);
-  render();
+
+  // And patch the one card in place rather than re-rendering the listing: render() regenerates
+  // every day section with a fresh <img> per card, which refetches a page of thumbnails to
+  // change one badge.
+  const facts = document.querySelector(`.clip[data-id="${CSS.escape(current.id)}"] .facts`);
+  if (facts) {
+    const badge = facts.querySelector('.held');
+
+    if (holding && !badge) {
+      // In the same position render() gives it: after the trigger, before any recording or
+      // no-index note.
+      const tail = facts.querySelector('.live, .thin');
+      const span = document.createElement('span');
+      span.className = 'held';
+      span.textContent = 'held';
+      facts.insertBefore(document.createTextNode(' · '), tail);
+      facts.insertBefore(span, tail);
+    } else if (!holding && badge) {
+      // The separator lives at the end of the text node before the badge, which also carries
+      // the rest of the facts line - trim it, never remove the node.
+      const before = badge.previousSibling;
+      if (before && before.nodeType === Node.TEXT_NODE)
+        before.textContent = before.textContent.replace(/ · $/, '');
+      badge.remove();
+    }
+  }
 });
 
 </script>

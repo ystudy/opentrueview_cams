@@ -39,15 +39,7 @@ public sealed class ClipArchive(ILogger<ClipArchive> log)
     {
         var path = ThumbPathFor(clip);
 
-        // A clip still being recorded is rendered every time and never cached, and that is a
-        // direct consequence of clips becoming readable while open. Before that they simply
-        // failed here; now they succeed, and caching one would freeze the archive's picture of
-        // the incident at whatever was on screen a second in - the trigger position is not known
-        // until the recorder closes the clip and writes its sidecar. A permanent thumbnail of the
-        // wrong moment is worse than no thumbnail, because nothing ever re-renders it.
-        if (clip.Recording) return await RenderAsync(clip, ct);
-
-        if (File.Exists(path))
+        if (!clip.Recording && File.Exists(path))
         {
             try { return await File.ReadAllBytesAsync(path, ct); }
             catch (IOException) { /* being written right now; fall through and render */ }
@@ -56,9 +48,26 @@ public sealed class ClipArchive(ILogger<ClipArchive> log)
         var gate = _renders.GetOrAdd(clip.Id, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
 
+        var onDisk = false;
         try
         {
-            if (File.Exists(path)) return await File.ReadAllBytesAsync(path, ct);
+            // A clip still being recorded is rendered every time and never cached, and that is a
+            // direct consequence of clips becoming readable while open. Before that they simply
+            // failed here; now they succeed, and caching one would freeze the archive's picture of
+            // the incident at whatever was on screen a second in - the trigger position is not
+            // known until the recorder closes the clip and writes its sidecar. A permanent
+            // thumbnail of the wrong moment is worse than no thumbnail.
+            //
+            // Rendered INSIDE the per-clip gate, though: this used to sit above it, so the archive
+            // open on N screens - each re-fetching on the ten-second cache header - spawned N
+            // concurrent ffmpegs seeking into the one file the recorder holds open.
+            if (clip.Recording) return await RenderAsync(clip, ct);
+
+            if (File.Exists(path))
+            {
+                onDisk = true;
+                return await File.ReadAllBytesAsync(path, ct);
+            }
 
             var jpeg = await RenderAsync(clip, ct);
             if (jpeg is null) return null;
@@ -69,6 +78,7 @@ public sealed class ClipArchive(ILogger<ClipArchive> log)
                 var temp = path + ".tmp";
                 await File.WriteAllBytesAsync(temp, jpeg, ct);
                 File.Move(temp, path, overwrite: true);
+                onDisk = true;
             }
             catch (IOException ex)
             {
@@ -82,6 +92,13 @@ public sealed class ClipArchive(ILogger<ClipArchive> log)
         finally
         {
             gate.Release();
+
+            // Once the thumbnail is on disk every later request takes the file-read path above
+            // and never needs the gate again - so the entry goes, or the dictionary grows by one
+            // semaphore for every clip ever thumbnailed, for the life of the process. The narrow
+            // race this admits (a waiter on the removed gate beside a fresh one) costs at most a
+            // duplicate render, and the re-check of the file inside the gate absorbs it.
+            if (onDisk) _renders.TryRemove(clip.Id, out _);
         }
     }
 

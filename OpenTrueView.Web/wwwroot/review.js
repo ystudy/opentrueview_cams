@@ -267,14 +267,24 @@ OTV.FramePlayer = class {
     this.at = at;
     this._clear();
     this._shown = null;
-    if (!this._timer) {
-      this._last = performance.now();
-      this._timer = setInterval(() => this._loop(), 33);
-    }
+    this._last = performance.now();
+    if (this.playing) this._arm();
     this._loop();
   }
 
-  stop() { this.pause(); clearInterval(this._timer); this._timer = 0; this._clear(); }
+  stop() { this.pause(); this._clear(); }
+
+  // The 33 ms loop only runs while playing. It used to run from start() to stop() whatever the
+  // state, so a paused review page burned thirty ticks a second - each one a full paint - to
+  // advance a playhead that was not moving. Everything that moves the playhead while paused
+  // (stepBy, nudge, a seek) calls _loop() itself, and a paused fetch shows its own frame.
+  _arm() {
+    if (this._timer) return;
+    this._last = performance.now();
+    this._timer = setInterval(() => this._loop(), 33);
+  }
+
+  _disarm() { clearInterval(this._timer); this._timer = 0; }
 
   _clear() {
     for (const f of this._frames) URL.revokeObjectURL(f.url);
@@ -282,8 +292,8 @@ OTV.FramePlayer = class {
     this._dry = 0;
   }
 
-  play() { this.playing = true; this._last = performance.now(); this.stalled = false; this._state(); }
-  pause() { this.playing = false; this._state(); }
+  play() { this.playing = true; this.stalled = false; this._arm(); this._state(); this._loop(); }
+  pause() { this.playing = false; this._disarm(); this._state(); }
   toggle() { this.playing ? this.pause() : this.play(); }
 
   setRate(rate) { this.rate = rate; this._state(); }
@@ -398,6 +408,10 @@ OTV.FramePlayer = class {
 
       this._frames.sort((a, b) => a.at - b.at);
       this._trim();
+
+      // The loop only ticks while playing, so a paused step that had to fetch shows its frame
+      // here rather than waiting for a tick that is not coming.
+      this._show();
     } finally {
       this._fetching = false;
     }
@@ -465,6 +479,31 @@ OTV.Scale = class {
     }, { passive: false });
 
     new ResizeObserver(() => this.draw()).observe(canvas);
+
+    // The resolved palette, read once rather than per draw: draw() runs on every tick while
+    // playing, and getComputedStyle plus seven token reads thirty times a second is real work
+    // for values that only move with the theme. Invalidated on the theme event and on the OS
+    // preference flipping underneath a 'system' choice, which dispatches no event.
+    this._palette = null;
+    window.addEventListener('otv:theme', () => { this._palette = null; this.draw(); });
+    if (window.matchMedia)
+      window.matchMedia('(prefers-color-scheme: dark)')
+        .addEventListener?.('change', () => { this._palette = null; this.draw(); });
+  }
+
+  _tokens() {
+    if (this._palette) return this._palette;
+
+    const css = getComputedStyle(this.c);
+    return this._palette = {
+      ink: css.getPropertyValue('--ink-2').trim() || '#333',
+      muted: css.getPropertyValue('--muted').trim() || '#777',
+      line: css.getPropertyValue('--line').trim() || '#ccc',
+      have: css.getPropertyValue('--confirmed').trim() || '#0B6E78',
+      clip: css.getPropertyValue('--signal').trim() || '#B4720C',
+      focus: css.getPropertyValue('--focus').trim() || '#0B6E78',
+      ground: css.getPropertyValue('--ground').trim() || '#EDF0F3'
+    };
   }
 
   set(state) {
@@ -531,14 +570,7 @@ OTV.Scale = class {
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
 
-    const css = getComputedStyle(this.c);
-    const ink = css.getPropertyValue('--ink-2').trim() || '#333';
-    const muted = css.getPropertyValue('--muted').trim() || '#777';
-    const line = css.getPropertyValue('--line').trim() || '#ccc';
-    const have = css.getPropertyValue('--confirmed').trim() || '#0B6E78';
-    const clip = css.getPropertyValue('--signal').trim() || '#B4720C';
-    const focus = css.getPropertyValue('--focus').trim() || '#0B6E78';
-    const ground = css.getPropertyValue('--ground').trim() || '#EDF0F3';
+    const { ink, muted, line, have, clip, focus, ground } = this._tokens();
 
     const barTop = 6, barHeight = 22;
     const clipTop = barTop + barHeight + 3, clipHeight = 7;
