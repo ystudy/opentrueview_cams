@@ -4102,6 +4102,15 @@ public static class SelfTest
         Check("a partial order is a prefix, and the rest keep their places",
             Ids(config.Reorder(["c"])) == "c,a,b,d");
 
+        // The trap the prefix sets for a caller that draws only part of the fleet, named here
+        // rather than left to be met. The live wall draws ENABLED cameras only, so posting the
+        // whole of what it draws is a partial list to this - and every camera it omitted would be
+        // swept to the end of the fleet as a side effect of dragging one tile, silently, and
+        // invisibly on a site where nothing is disabled. The wall deals its ids back into the
+        // enabled slots instead; this is the behaviour that makes it have to.
+        Check("a filtered list posted whole pushes what it left out to the end",
+            Ids(config.Reorder(["a", "b", "d"])) == "a,b,d,c");
+
         Check("an id that is not configured is ignored rather than refused",
             Ids(config.Reorder(["z", "b"])) == "b,a,c,d");
 

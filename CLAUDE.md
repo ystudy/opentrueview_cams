@@ -173,6 +173,187 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## The wall can be rearranged, and posting what it draws would have moved what it does not
+
+**Built 2026-08-24, and it is backlog item 4** - the one that was in the position item 3 was in
+yesterday morning: pure code with the design already decided. Drag a tile and the fleet is
+reordered, for everybody, on every page.
+
+**There is one order and this writes to it.** `config order`, the arrows on the settings page and
+this all POST the same list to `/api/cameras/order`, and the wall, the archive, the review picker,
+the health page and `config list` all render that list without sorting it. The backlog named the
+other honest answer - an arrangement remembered in this browser - and it is the second source of
+truth this project already paid to remove once, when `config list` ordered by id and disagreed
+with five surfaces invisibly. A wall that disagreed with the archive about which camera is second
+is that fault with a nicer excuse.
+
+### The finding: the wall draws part of the fleet, and the endpoint takes a prefix
+
+`OpenTrueViewConfig.Reorder` puts the ids it is given **at the front** and keeps everything else in
+the order it already had. That is deliberate, documented and load-bearing - `config order cam-32 1`
+sends one id - and the settings page never met it, because that page renders every camera and
+posts every id.
+
+**The wall renders `cameras.filter(c => c.enabled)`.** So posting the whole of what it draws is a
+*partial* list to that method, and every disabled camera goes to the end of the fleet as a side
+effect of dragging one tile. Nothing on screen would say so, and **on this site nothing ever
+would**, because all fourteen cameras are enabled.
+
+Measured rather than argued, on a scratch copy of the live config with `cam-24` disabled at
+position 5, by posting the drawn list exactly as the naive implementation would have:
+
+```
+  before   cam-32 cam-17 cam-21 cam-22 [cam-24] cam-23 cam-26 ... cam-25 cam-31
+  after    cam-32 cam-17 cam-21 cam-22  cam-23  cam-26 ...       cam-31 [cam-24]
+```
+
+**Slot 5 to slot 14, from a drag that meant to move one tile.** So `arrange.order()` deals the
+drawn ids back into the *enabled slots* of the whole fleet and leaves the disabled ones exactly
+where they are - a camera somebody switched off stays where they left it in the settings page's
+list. Driven through the real drag afterwards: `cam-24` is still slot 5 in the config, and the
+`cameras-reordered` entry names all fourteen.
+
+**The self-test pins the behaviour rather than the compensation**, because the compensation is
+JavaScript and the trap is not: `Reorder(["a","b","d"])` on a fleet of four must read `a,b,d,c`.
+Anybody who later "fixes" the prefix into a stable sort breaks `config order` and the check says
+so. **759 checks**, up from 758.
+
+### A mode, not a drag threshold - and the conflict the backlog warned about was not there
+
+The backlog entry said the wall already binds a drag through `zoom.js`, so a drag would mean two
+things depending on where it started, and that this had to be settled before writing the reorder.
+**It was worth going and looking rather than reasoning about**: `zoom.js` is bound to `#zoomPic`
+inside the expanded dialog and has never been bound to a tile. Wheel-over-tile and drag-over-tile
+were already nobody's gesture. That is the same resolution the wheel and the review timeline
+reached - by which element the pointer is over, never by a guess.
+
+**The real conflict is one element along**: a tile is a `<button>` and clicking it expands. Telling
+a drag from a click by how far the pointer travelled means an admin who twitches while clicking
+silently reorders the property and signs the audit entry for it. So it is a mode: with **Rearrange**
+on, a tile moves and does not expand; with it off, it expands and does not move. Both directions
+driven.
+
+**It is also what makes the control honest about what it is.** The order is written to
+`opentrueview.json` and recorded in the log; that is not the sort of thing a page should let
+somebody do by accident on the way to looking at a camera.
+
+### Nothing is re-rendered to move a tile, and that is the whole cost argument
+
+Rebuilding the wall - which is what the settings page does after every save, by re-reading - would
+drop and reopen **fourteen RTSP sessions and fourteen snapshot pollers** in order to change the
+order of some divs, against cameras that are also recording the property. This file's whole
+account of the live wall is that a session per camera is the budget worth defending.
+
+So the tiles are **moved**, not rebuilt. That rests on a property worth measuring rather than
+believing: a media element's removal steps are queued to a stable state and then check whether it
+is *still* out of the document, so an `insertBefore` that lands in the same task never reaches
+them. Driven on the live fleet, one drag:
+
+| | |
+|---|---|
+| DOM moves during the drag | **8** |
+| tiles on video before / after | **13 / 13** |
+| `error`, `emptied`, `pause`, `stalled` on any tile | **none** |
+| every tile's `currentTime` advanced | **yes** - ten of thirteen by 3.42s over 3.42s of wall clock |
+
+The other three advanced by less, and that is the three Reolinks rather than the drag: a control
+window with no drag at all shows the same tiles advancing in bursts, which is the stopped-RTP-clock
+fleet fact this file already records, seen from the browser end.
+
+`render()` is callable twice now, because the save path can reach it - it clears the old tiles'
+timers and stops their sockets first, or their pollers go on firing at elements that are no longer
+in the document. `boot()` guards its own interval for the same reason.
+
+### What driving it found, which reading it would not have
+
+**Two saves a keypress apart, and the second one 500s.** Three arrow presses fired three POSTs;
+two of them landed together, and the second answered
+*"The process cannot access the file 'opentrueview.json' because it is being used by another
+process"*. Each request does `Load()` then `Save()`, and `Save` writes a temp file and calls
+`File.Replace`; two of those at once collide on the target.
+
+**Fixed where this feature caused it**, which is the page: one request at a time, and one more
+queued at most. Every post carries the whole order, so a second one started while the first is in
+the air says the same thing twice - the queued one carries no order of its own and reads the DOM
+when it runs. Three presses now produce **two** posts and no error, and the last one carries the
+final order.
+
+**And the fix immediately produced a second bug, which driving it also found.** `post()` ended
+with a line marked *"should never fire"*: if the stored order is not the one on screen, re-render.
+With a queued save the wall is legitimately **ahead** of the config - that is what the queue is
+for - so the first save came back, found the screen two moves further on, and rebuilt the wall in
+the stored order, undoing them. Measured: three presses moved a tile three places and it came back
+one. It now asks whether anything is still owed rather than whether the screen matches.
+
+### What is deliberately not fixed here, and why a retry would be the wrong answer
+
+**Two concurrent writers of `opentrueview.json` can still collide**, and worse than colliding they
+can lose an update: two requests that each `Load()`, modify and `Save()` interleave, the second
+write wins whole, and the first change is gone while its response cheerfully reports the order it
+computed. That is reachable from every endpoint that saves the config, not only this one, and it
+is older than this feature.
+
+**The obvious remedy - retry the replace on a sharing violation, the way `EventLog` already
+retries an append - is the wrong one here, and that is the interesting part.** A retry converts a
+loud refusal into a silent lost update: both writes succeed, one of them means nothing, and
+nothing anywhere says which. A 500 at least tells somebody. The real fix is serialising
+load-modify-save, and it is not an in-process lock either, because `config set` writes the same
+file from another process. Written down rather than half-done.
+
+**What this feature contributes is that it can no longer cause it.** An arrow key held down is one
+request at a time; it was the only new way in.
+
+### Verified by driving it against the live fleet, not by reading the diff
+
+Against a scratch copy of the live config, its own footage root and its own account store, with
+`cam-24` disabled at position 5 so the slot logic was exercised rather than assumed:
+
+| | |
+|---|---|
+| a real drag, through the real pointer handlers | `cam-32` from last to first, the config agrees, and the entry names all fourteen |
+| **the disabled camera** | **still slot 5** in the config after every one of them |
+| **the naive implementation, run on purpose** | slot 5 to slot 14 - the trap, measured |
+| three arrow presses | **two** posts, no 500, the tile three places along and the config agreeing |
+| a refused save (403) | the wall is put back to **what the config holds**, not to what the gesture started from, and says which |
+| Escape mid-drag | the tile goes back, the release that follows does nothing, **no post at all**, and the mode stays on |
+| Escape with no drag | the mode goes off |
+| a click while arranging | does not expand |
+| a click with the mode off | expands, on the right camera |
+| a drag with the mode off | changes nothing and marks no tile |
+| arrows with the mode off, or with the button focused, or at either end | nothing |
+| **as an operator** | no button, no wrapper, 13 tiles still drawn, the endpoint **403**, and a drag changes nothing |
+| `render()` twice | 13 tiles not 26, old elements detached, old sockets stopped |
+| the explanation dialog | three paragraphs, `config list` as code, and **fourteen cards' worth of tiles still drawn** - the backtick tripwire, counted rather than assumed |
+| contrast, computed in all three themes | ring on tile **4.10-11.46**, the ok line **5.22-13.24**, the refusal **5.81-8.19**, the hint **8.90-17.94** |
+| at 375px | the controls wrap to three rows, nothing off the right edge, and the page does not scroll sideways |
+| console | no errors across any of it |
+
+**The mode is stated in words as well as in colour**, which matters more than the ring: turning it
+on writes *"Drag a tile to move it, or focus one and use the arrow keys. This is the order every
+page shows, not an arrangement for this browser."* under the controls. The inset ring is a hint,
+and it is drawn at 45% over live video, so the ratio above is the token against the tile ground
+rather than the composited edge - honest to say, and the reason the sentence exists.
+
+### Two honest gaps
+
+- **Nobody has looked at it.** The browser pane still would not composite, so every check above is
+  structural or numerical, exactly as the settings-page split was two commits ago. What is
+  unverified is the aesthetic, and it is one glance to settle.
+- **The drags were dispatched as `PointerEvent`s from the page** rather than by a mouse, because
+  the same non-compositing pane makes coordinate clicks unavailable. They go through the real
+  handlers and `elementFromPoint` does a real hit test, so the logic is driven rather than
+  simulated - and it exercises the uncaptured path for free, since `setPointerCapture` throws on a
+  synthetic pointer id, which is the case `zoom.js` already had a comment about.
+
+### Nothing on the live installation was touched
+
+`opentrueview.json` and `events.jsonl` are unchanged since the site's own 20:28 edit, `users.json`
+since 10:27, and the recorder (pid 18036) ran at **14/14 armed and detecting** throughout. Every
+verification ran against a scratch site through `OPENTRUEVIEW_CONFIG`, with its own footage root
+and its own account store, and the live wall is still serving the old page because the live web
+app was never restarted. A `taskkill` aimed at the scratch web app killed only that one and left
+the SYSTEM-owned live process alone, again.
+
 ## The settings page is seven tabs, and splitting it found a link that had never worked
 
 **Built 2026-08-24, and it is backlog item 3** - the one the site asked for that was pure code with
@@ -2565,13 +2746,13 @@ the first time. See the rename section at the top.
 
 ## Where things stand — read this first
 
-Last updated **2026-08-24, end of the tenth session** — the one that recorded a camera being
-disabled on both surfaces, and then broke the settings page into seven tabs. Everything below this
-section is the accumulated detail; this is the state of play.
+Last updated **2026-08-24, end of the eleventh session** — the one that made the live wall
+sortable, and found that posting the order it draws would have moved the cameras it does not.
+Everything below this section is the accumulated detail; this is the state of play.
 
-**The site is running `98ded49`, deployed 2026-08-23 at 20:18, and four code commits are not in
+**The site is running `98ded49`, deployed 2026-08-23 at 20:18, and five code commits are not in
 it.** Nothing is broken and nothing is urgent; the deploy stops the recorder, so it stays the
-site's call. **Count those four by classifying, not by counting `git log`** — three of the seven
+site's call. **Count those five by classifying, not by counting `git log`** — the hand-over
 commits since touch only this file, and two previous hand-over commits are named after getting
 exactly that wrong. The one-liner that classifies them is in the state block below.
 
@@ -3321,7 +3502,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **758 of 758** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **759 of 759** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `opentrueview` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `OpenTrueView.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -3398,7 +3579,7 @@ twenty-six after it are the day that followed.
 recorder and its CLI (**80 files, ~35,450 lines** — counted 2026-08-24; the "72 files, ~29,500"
 that stood here was a day stale, and the "60 files, ~21,900" before it two sessions stale, which
 is what this line always is). `OpenTrueView.Web` is **11 files, eight pages, five shared
-scripts and one stylesheet, ~12,840 lines** - `theme.css` being the first `.css` this site has
+scripts and one stylesheet, ~13,210 lines** - `theme.css` being the first `.css` this site has
 ever had, extracted 2026-08-23, and `theme.js` the bootstrap that applies a chosen theme before
 the page paints. Plus [`deploy/systemd/`](deploy/systemd/README.md), four unit files and
 an install guide, and [`deploy/onnx/`](deploy/onnx/README.md), a reference detector and its guide —
@@ -3468,13 +3649,13 @@ correctly on screen.
 | **HTTPS** | **`--urls https://...` and the certificate makes itself — fingerprint verified against the live socket, and plain HTTP off loopback is now refused** |
 | **What was done, and by whom** | **`log` and `/log.html` — sign-ins, holds, exports, and every change to the site; a run of refused sign-ins is called out rather than left to be spotted** |
 | **What the host is doing** | **`machine` and `/machine.html` — CPU, memory, handles, threads, ffmpeg and RTSP sessions per camera, sampled every 10s and kept for an hour** |
-| **The running order** | **`config order` and arrows on the settings page — one list, and the wall, archive, review picker, health page and CLI all follow it** |
+| **The running order** | **`config order`, arrows on the settings page, and drag-to-reorder on the wall itself — one list, and the wall, archive, review picker, health page and CLI all follow it** |
 | **Where the storage goes** | **per camera on `config check` and the settings page — which found that `cam-25` alone is 24.6% of it** |
 | **Zooming a picture** | **wheel over the wall's expanded view or the review picture — and past 2x it pulls the main stream, because magnifying a 352x240 substream reveals nothing** |
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
 | **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings, the substream segment length, a camera's trigger topics and object classes, and — per camera, where its substream is already open — the object detector's mode all change under a running recorder. From `config set` *and* from the settings page, which say which keys were picked up, which still want a restart, *when* a picked-up one lands, and *why* a key that is live elsewhere is not live on this camera — all of it off the one table. Everything else needs a restart and says so honestly; see item 0** |
-| Self-test | **758 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **759 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -3588,23 +3769,24 @@ and kept struck through so a fresh session does not re-raise them.**
 
 **If you read only three things:**
 
-1. **The site runs `98ded49`, deployed 2026-08-23 at 20:18, and four code commits are not in it.**
+1. **The site runs `98ded49`, deployed 2026-08-23 at 20:18, and five code commits are not in it.**
    Do not count them from this line - count them from the binaries, which know:
    `git log --oneline 98ded49..HEAD`, where `98ded49` is what `machine` reads off the installed
    `ProductVersion`. **This paragraph's ancestors were wrong three times**, which is the whole
    reason the stamp exists.
 
-   The four are **`cbae800`**, the object-detector panel finally saying that a save needs a
+   The five are **`cbae800`**, the object-detector panel finally saying that a save needs a
    restart; **`bf31fd8`**, the audit sweep and the removal notice; **`889863a`**, a camera being
-   disabled recorded on both surfaces; and this session's, which breaks the settings page into
-   seven tabs. None is worth stopping the recorder for on its own; all four should go with the
-   next thing that does. `deploy-build.ps1` prints the commits going in and ends by confirming the
-   recorder that came back is the build just installed - which it did on its first real outing at
-   20:18.
+   disabled recorded on both surfaces; **`a37f2e8`**, the settings page as seven tabs; and this
+   session's, which makes the live wall sortable. None is worth stopping the recorder for on its
+   own; all five should go with the next thing that does. `deploy-build.ps1` prints the commits
+   going in and ends by confirming the recorder that came back is the build just installed - which
+   it did on its first real outing at 20:18.
 
-   **The tabs are the one a person will notice**, since it changes how the settings page is used
-   rather than what the recorder does - worth mentioning to the site when the deploy happens
-   rather than letting them find the page rearranged.
+   **Two of the five are ones a person will notice**, because they change how this system is
+   *used* rather than what the recorder does: the settings page becomes seven tabs, and the wall
+   gains a Rearrange control that writes the fleet order every other page reads. Say so when the
+   deploy is offered rather than letting the site find the pages rearranged.
 2. **This site writes about 96 GB/day per 24h of recording, and 14 days of clips fit the volume
    against a 30-day policy** - item 1. The 469.2 GB/day this file carried until 2026-08-23 was
    wrong by six times: the rate divided by a clock derived from the substream tier, which this site
@@ -3640,14 +3822,41 @@ deliberate and is the first thing to decide:
               bf31fd8  the five missing audit entries, and the removal notice
               889863a  disabling a camera, recorded on both surfaces at last
               a37f2e8  the settings page broken into seven tabs
-              FOUR CODE commits. git log --oneline 98ded49..HEAD lists SEVEN, because the
-              three hand-over commits touch only CLAUDE.md - which is exactly the miscount
+              (this)   the live wall made sortable, and the prefix trap it found
+              FIVE CODE commits, and git log --oneline 98ded49..HEAD lists more, because
+              every hand-over commit touches only CLAUDE.md - which is exactly the miscount
               two previous hand-over commits were named after. Classify before counting:
                 for c in $(git log --format=%h 98ded49..HEAD); do \
                   git show --stat --format= --name-only $c | grep -qv '^CLAUDE.md$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    758 checks, all passing
+  selftest    759 checks, all passing
 ```
+
+**What the eleventh session did.** It took the one backlog item with no decision outstanding -
+**item 4, the sortable live wall** - and the first thing it did was go and read which element
+`zoom.js` is bound to. The backlog had warned for a day that a drag would mean two things on the
+wall; `zoom.js` is bound to `#zoomPic` inside the expanded dialog and never to a tile, so it
+already meant one. **A minute of looking retired a design constraint.**
+
+**What it found instead is sharper.** `/api/cameras/order` takes a partial list as a **prefix**,
+which is deliberate and is what lets `config order cam-32 1` send one id - and **the wall draws
+enabled cameras only.** So posting the whole of what the wall draws is a partial list, and every
+disabled camera goes to the end of the fleet as a side effect of dragging one tile. Measured on a
+scratch fleet with one camera disabled at slot 5: **slot 5 to slot 14, silently.** On this site,
+where all fourteen are enabled, nothing would ever have shown it. The wall deals its ids back into
+the enabled slots instead, and the self-test pins the behaviour that makes it have to. **759
+checks.**
+
+**And driving it found two more.** Three arrow presses fired three POSTs, two landed together, and
+the second **500'd on `opentrueview.json` being in use** - two requests doing load-modify-save at
+once. Fixed where this feature caused it (one request in the air, one queued), *not* in the config
+writer: a blind retry there would turn a loud refusal into a silent lost update, which is worse.
+Then the fix produced a bug of its own - a line marked *"should never fire"* fired, and rebuilt the
+wall in the stored order, undoing the moves made while the first save was out. Both are written up.
+
+**Moving a tile does not restart its video**, which is the whole reason the wall is not re-rendered
+to reorder it: 8 DOM moves in one drag, **13 tiles on video before and after, no decode errors, and
+every one of the thirteen still advancing**.
 
 **What the tenth session did, second half.** With the backlog's only decision-free code item
 outstanding, it took **item 3 and broke the settings page into seven tabs.** Measured first,
@@ -3738,10 +3947,11 @@ items the handover before last pointed at:
 
 **So a fresh session picks its own starting point. In rough order of value:**
 
-- **The next deploy**, which carries four commits and no urgency - the object-detector panel
-  finally saying that a save needs a restart, the audit sweep, the camera-disabled entry, and the
-  settings page as seven tabs. The first three are invisible to anybody using the site; **the
-  fourth is not**, so say so rather than letting the page turn up rearranged.
+- **The next deploy**, which carries five commits and no urgency - the object-detector panel
+  finally saying that a save needs a restart, the audit sweep, the camera-disabled entry, the
+  settings page as seven tabs, and the sortable wall. The first three are invisible to anybody
+  using the site; **the last two are not**, so say so rather than letting the pages turn up
+  rearranged.
   `deploy-build.ps1` prints the commits going in and ends by confirming the recorder that came back
   is the build just installed, which it did on its first real outing at 20:18. It stops the
   recorder, so it stays the site's call.
@@ -3752,23 +3962,20 @@ items the handover before last pointed at:
   site before any of it is built: an updater with no signed source to fetch from is a scheduled
   task with write access to `C:\Program Files` running as SYSTEM, which is a liability rather than
   a feature.
-- **The backlog otherwise**, where **four of the site's eight items are untouched**: the phone app,
-  the sortable wall, Home Assistant, and the fun half of themes. Read the paragraph above them
-  first - they overlap three ways, and two of the three overlaps have now been paid off (the CSS is
-  one file, and `install.ps1`/`uninstall.ps1` exist).
+- **The backlog otherwise**, where **three of the site's eight items are untouched**: the phone
+  app, Home Assistant, and the fun half of themes. Read the paragraph above them first - they
+  overlap three ways, and all three overlaps have now been paid off (the CSS is one file,
+  `install.ps1`/`uninstall.ps1` exist, and the settings page is already split).
 
-  **The one with no decision outstanding is item 4, the sortable wall** - which is the position
-  item 3 was in this morning, and it is the reason item 3 got built. `POST /api/cameras/order`
-  already exists, already takes a partial list, and since 2026-08-23 already writes
-  `cameras-reordered` to the audit trail, so a drag on the wall would be recorded for free. The
-  backlog names the two honest answers and prefers the one that writes the same list every other
-  surface reads.
+  **Item 4, the sortable wall, was the one with no decision outstanding and it is now built** -
+  see the section near the top. The constraint this list warned about turned out not to exist:
+  `zoom.js` is bound to `#zoomPic` inside the expanded dialog and never to a tile, so the wheel and
+  a drag over a tile were already nobody's gesture. **Going and reading which element a handler is
+  bound to took a minute and would have saved a design.** What it found instead is a much better
+  finding, and it is in that section.
 
-  **One constraint the backlog entry does not mention, noticed while working in these pages:** the
-  wall already binds both the wheel and a drag through `zoom.js` - wheel to magnify, drag to pan
-  the expanded view. Adding drag-to-reorder means a drag would mean two things depending on where
-  it starts, which is the conflict the wheel already resolved by binding to the element rather than
-  the document. Settle that before writing the reorder, not after.
+  **None of the three left is blocked on code**, which is worth saying plainly: the phone app and
+  Home Assistant both want one decision, and the fun themes want somebody's taste.
 
   **The phone app and Home Assistant are both blocked on the same missing piece** - authentication
   for a caller that is not a browser - so whichever is taken first should build that, and the other
@@ -4247,6 +4454,10 @@ question is what found both:
 | splitting the settings page, then looking for who links into it | **`machine.html` has linked to `/settings.html#autostart` since that panel was built, and there has never been an element with that id** - so it landed at the top and scrolled nowhere, and looked like it worked because the panel was visible further down the slab. Tabs would have turned a merely imprecise link into one that shows the wrong panel, so the tab took the token the link and the CLI and the API already use |
 | moving the log's card while splitting that page | **the "12 entries of 40" count was written to a span behind the modal backdrop** - updated only by `renderLog`, which only runs while the dialog is open, so it was written exclusively at the moments it could not be read, and kept a stale filter count afterwards. The oldest shape in this file, in miniature |
 | the two spellings of that same edit, four lines apart in one file | **`config disable` said nothing about a running recorder and `config set <cam> enabled false` warned** - the one-fact-two-surfaces drift this project has now met three times, arriving between two verbs on one surface. The worse of the two to be silent on, because `disable` reads as an instruction that took effect and a running recorder goes on recording a camera that has just been disabled |
+| asking a wall that draws part of the fleet to write the whole fleet's order | **`/api/cameras/order` takes a partial list as a prefix**, which is what lets `config order` send one id - and the wall renders enabled cameras only, so posting the whole of what it draws would sweep every disabled camera to the end of the fleet as a side effect of dragging one tile. Measured: slot 5 to slot 14, with nothing on screen saying so, and invisible for ever on this site because all fourteen cameras are enabled. The settings page never met it because that page draws every camera |
+| going and reading which element `zoom.js` is bound to, before designing around it | **nothing, and that is the finding** - it is bound to `#zoomPic` inside the expanded dialog and has never been bound to a tile, so the wheel-and-drag conflict this file had warned about for a day did not exist. A minute of looking retired a design constraint; the real conflict is one element along, between a drag and the click that expands a tile |
+| holding an arrow key down on the new control | **two requests rewriting `opentrueview.json` at once, and the second 500s** - every save endpoint does load-modify-save, so two of them can collide on the file or, worse, silently lose an update. Fixed where this feature caused it and deliberately *not* in the config writer: a retry there converts a loud refusal into a quiet lost update |
+| the line marked "should never fire", firing | **a queued save is the wall being legitimately ahead of the config**, and rebuilding on that difference threw away every move made while the first request was in the air. Three presses moved a tile three places and it came back one |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -4591,7 +4802,22 @@ own block is what is genuinely this page's - its layout, its cards, its dialogs 
 part a tab scheme has to reorganise anyway. **The count to run afterwards is 14 cards and ~335
 inputs**, which is what it renders today.
 
-#### 4. A sortable live wall
+#### 4. A sortable live wall  -  BUILT 2026-08-24
+
+**Done, and the first of the two answers below was the one taken.** See "The wall can be
+rearranged" near the top of this file for what it cost - the sharpest part being that
+`/api/cameras/order` takes a partial list as a **prefix** while the wall draws enabled cameras
+only, so posting the whole of what it draws would have swept every disabled camera to the end of
+the fleet, silently and invisibly on a site where nothing is disabled.
+
+**And the conflict this entry warned about was not there.** `zoom.js` is bound to `#zoomPic`
+inside the expanded dialog and has never been bound to a tile, so wheel-over-tile and
+drag-over-tile were already nobody's gesture - worth going and looking at rather than reasoning
+about. The real conflict is one element along, between a drag and the click that expands a tile,
+and it is settled by a mode rather than by a distance threshold.
+
+**Grouping is still not built**, for the reason the last paragraph gives.
+
 
 **The order already exists and there must not be a second one.** `config order` moves entries in
 the one camera list, and the wall, the archive, the review picker, the health page and `config
@@ -7806,7 +8032,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    758 checks + pre-roll accuracy table
+dotnet run -- selftest                    759 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio

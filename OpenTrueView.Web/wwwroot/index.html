@@ -46,6 +46,29 @@
   .tile img.on,.tile video.on{opacity:1}
   .tile:hover{border-color:var(--confirmed)}
 
+  /* ---- rearranging ----
+     A mode rather than a threshold, because the thing a stray drag would change is not this
+     page. The order is written to opentrueview.json and read by the archive, the review picker,
+     the health page and `config list`, and the change is recorded in the audit trail - so a
+     drag nobody meant to make is a fleet-wide edit with their name on it. Turning it on is one
+     click, and while it is on a tile no longer expands, so the two gestures never overlap. */
+  .wall.arranging .tile{cursor:grab;touch-action:none}
+  .wall.arranging .tile::after{content:"";position:absolute;inset:0;border-radius:6px;
+        box-shadow:inset 0 0 0 2px var(--signal);opacity:.45;pointer-events:none}
+  .wall.arranging .tile:hover::after{opacity:.9}
+  .tile.dragging{cursor:grabbing}
+  .tile.dragging::after{opacity:1 !important}
+  .tile.dragging img,.tile.dragging video{opacity:.5}
+
+  button.ghost[aria-pressed="true"]{border-color:var(--signal);color:var(--signal)}
+  .arrangectl{display:flex;align-items:center;gap:.35rem}
+
+  .arrange{font-size:.8rem;color:var(--ink-2);margin:0}
+  .arrange .ok{color:var(--confirmed)}
+  .arrange .err{color:var(--refused)}
+  .arrange kbd{font-family:"IBM Plex Mono",monospace;font-size:.72rem;border:1px solid var(--line);
+               border-radius:3px;padding:0 .25rem}
+
   .cap{position:absolute;left:0;right:0;bottom:0;padding:.45rem .6rem;
        display:flex;align-items:center;gap:.5rem;
        background:linear-gradient(to top,rgba(0,0,0,.72),rgba(0,0,0,0));color:#fff}
@@ -139,9 +162,26 @@
           <option value="big">Large</option>
         </select>
       </label>
+
+      <!-- The explanation hangs on the wrapper rather than on the button, because session.js
+           appends its icon INSIDE the element carrying data-info and this button rewrites its own
+           label when it is pressed - which would take the icon with it. -->
+      <span class="arrangectl" data-needs="admin" data-info-title="Rearrange"
+            data-info="The order the cameras are in here is the order they are in everywhere:
+the archive, the review picker, the health page and `config list` all read the same list, and
+there is no separate arrangement for this page.
+
+So this writes to the site rather than to your browser, it needs an administrator, and it is
+recorded in the log the same way the arrows on the settings page are.
+
+While it is on, dragging a tile moves it and clicking one no longer expands it. With a tile
+focused, the arrow keys move it one place. Escape puts a drag back where it started.">
+        <button class="ghost" type="button" id="arrange" aria-pressed="false">Rearrange</button>
+      </span>
     </div>
   </header>
 
+  <p class="arrange" id="arrangemsg" hidden></p>
   <div id="wall" class="wall"></div>
   <div id="empty" class="empty" hidden></div>
 
@@ -182,6 +222,16 @@
 const $ = s => document.querySelector(s);
 let cameras = [], rate = 1000, tiles = new Map(), zoomTimer = null, zoomCam = null, zoomLive = null;
 
+/// Every camera in the config, in config order, enabled or not - and NOT what is drawn.
+///
+/// The wall draws the enabled ones. The order it writes back has to be about the whole fleet,
+/// because /api/cameras/order takes a partial list as a PREFIX: the ids it is given go to the
+/// front and everything else keeps its relative place after them. Posting the drawn list whole
+/// would therefore sweep every disabled camera to the end of the fleet as a side effect of
+/// dragging one tile - invisible on this site, where all fourteen are enabled, and a silent
+/// fleet-wide reorder on one that has any. See arrangeOrder().
+let fleet = [], recordingTimer = null;
+
 async function boot() {
   let s;
   try {
@@ -203,11 +253,15 @@ async function boot() {
     return;
   }
 
-  cameras = s.cameras.filter(c => c.enabled);
+  fleet = s.cameras;
+  cameras = fleet.filter(c => c.enabled);
   render();
   updateStatus();
   recording();
-  setInterval(recording, 20000);
+
+  // Once. boot() is reachable a second time now, and a second timer would ask fourteen
+  // cameras the same question twice as often for nobody.
+  recordingTimer ??= setInterval(recording, 20000);
 }
 
 // ------------------------------------------------------- is any of this being recorded?
@@ -283,6 +337,13 @@ async function recording() {
 }
 
 function render() {
+  // Callable more than once. It is only reached a second time when a saved order turns out
+  // not to be the one on screen, or when the fleet changed under this page - and everything the
+  // old tiles owned has to go with them, or their poll timers go on firing at elements that are
+  // no longer in the document and their sockets go on pulling substreams nobody is watching.
+  tiles.forEach(t => { clearTimeout(t.timer); stopLive(t); });
+  tiles.clear();
+
   $('#wall').innerHTML = cameras.map(c => `
     <button class="tile" data-id="${c.id}" title="${esc(c.name)} — click to expand">
       <img alt="${esc(c.name)} live view">
@@ -318,7 +379,11 @@ function render() {
     };
     tiles.set(id, state);
 
-    t.addEventListener('click', () => openZoom(id));
+    // While the wall is being rearranged a tile is a thing being moved rather than a thing
+    // being looked at, so it does not expand. That is the whole of the gesture conflict: two
+    // meanings for one press, told apart by a mode somebody turned on, rather than by a distance
+    // threshold that guesses which one was meant.
+    t.addEventListener('click', () => { if (!arrange.on) openZoom(id); });
 
     // Stills start immediately for *every* camera, including the ones that will get video.
     // That is deliberate: it means a tile is never blank while a socket is being set up, and
@@ -613,6 +678,311 @@ function updateStatus() {
     (down ? ` · <i>${down}</i> not answering` : '') +
     (rate === 0 ? ' · paused' : ` · ${fps.toFixed(1)} snapshots/sec across the wall`);
 }
+
+// ------------------------------------------------------- rearranging the wall
+//
+// Drag a tile and the fleet is reordered - for everybody, on every page, not for this browser.
+//
+// **There is one order and this writes to it.** `config order`, the arrows on the settings page
+// and this all POST the same list to /api/cameras/order, and the wall, the archive, the review
+// picker, the health page and `config list` all render that list without sorting it. The obvious
+// alternative - remembering an arrangement in this browser - is the second source of truth this
+// project already paid to remove once, when `config list` ordered by id and disagreed with five
+// surfaces invisibly. A wall that disagreed with the archive about which camera is second would
+// be the same fault with a nicer excuse.
+//
+// **It is a mode rather than a drag threshold**, and that is the whole of the gesture conflict
+// CLAUDE.md warned about before either half existed. A tile is a button that expands; a drag
+// would be a second meaning for the same press, and telling the two apart by how far the pointer
+// travelled means an admin who twitches while clicking silently reorders the property and signs
+// the audit entry for it. With the mode on, a tile moves and does not expand. With it off, it
+// expands and does not move.
+//
+// The wheel is not in this at all, which was worth going and looking at rather than reasoning
+// about: zoom.js is bound to #zoomPic inside the expanded dialog and never to a tile, so
+// wheel-over-tile was already nobody's gesture. Same resolution the wheel and the review timeline
+// reached - by which element the pointer is over, never by a guess.
+//
+// **Nothing is re-rendered to move a tile.** Rebuilding the wall would drop and reopen fourteen
+// RTSP sessions and fourteen snapshot pollers in order to change the order of some divs, against
+// cameras that are also recording the property - and this file's whole account of the live wall
+// is that a session per camera is the budget worth defending. Moving an element inside its own
+// parent does not disturb the video in it: a media element's removal steps are queued to a stable
+// state and then check whether it is still out of the document, so a move that lands within the
+// same task never reaches them. Measured rather than believed - see CLAUDE.md.
+
+const arrange = {
+  on: false,
+
+  /// The tile being dragged, and the order the drag started from - the way back if the save is
+  /// refused. A wall showing an order the config does not have is the one state this must never
+  /// be left in, because every other surface would then disagree with it and nothing on screen
+  /// would say so.
+  tile: null,
+  was: null,
+
+  /// The drawn order the config is known to hold, and what a refused save puts back. Better than
+  /// the order the gesture that failed started from: an arrow key held down makes several moves a
+  /// second and only this one is a statement about the site.
+  stored: null,
+
+  /// One request at a time, and one more queued at most. Every post carries the whole order, so a
+  /// second one started while the first is in the air says the same thing twice - and the two
+  /// landing together is two requests rewriting opentrueview.json at once, which fails with the
+  /// file in use and turns holding an arrow key down into a refusal. Measured: two posts a
+  /// keypress apart, and the second one 500s. See CLAUDE.md.
+  saving: false,
+  pending: null,
+
+  /// What is on screen, which during a drag is ahead of what is stored.
+  drawn() { return [...$('#wall').children].map(t => t.dataset.id); },
+
+  /// The order to send, which is about the whole fleet and not about what is drawn.
+  ///
+  /// /api/cameras/order takes a partial list as a PREFIX - the ids given go to the front and
+  /// everything else keeps its relative place behind them. The wall draws enabled cameras only,
+  /// so posting what it draws would sweep every disabled camera to the end of the fleet as a
+  /// side effect of dragging one tile. Nothing on screen would say so, and on this site, where
+  /// all fourteen are enabled, nothing ever would.
+  ///
+  /// So the disabled cameras keep their exact slots and the enabled ones are dealt back into the
+  /// enabled slots in their new order. A camera somebody switched off stays where they left it
+  /// in the settings page's list.
+  order() {
+    const q = this.drawn();
+    return fleet.map(c => (c.enabled ? (q.shift() ?? c.id) : c.id));
+  },
+
+  say(kind, html) {
+    const el = $('#arrangemsg');
+    if (!el) return;
+    el.hidden = false;
+    el.innerHTML = kind ? `<span class="${kind}">${html}</span>` : html;
+  },
+
+  set(on) {
+    this.on = on;
+    $('#wall').classList.toggle('arranging', on);
+
+    const b = $('#arrange');
+    if (b) {
+      b.setAttribute('aria-pressed', String(on));
+      b.textContent = on ? 'Done rearranging' : 'Rearrange';
+    }
+
+    if (on)
+      this.say('', 'Drag a tile to move it, or focus one and use the arrow keys. ' +
+                   'This is the order every page shows, not an arrangement for this browser.');
+    else if ($('#arrangemsg')) $('#arrangemsg').hidden = true;
+  },
+
+  start(e) {
+    if (!this.on || e.button !== 0) return;
+
+    const tile = e.target.closest?.('.tile');
+    if (!tile) return;
+
+    e.preventDefault();
+    this.tile = tile;
+    this.was = this.drawn();
+    this.stored ??= this.was;
+    tile.classList.add('dragging');
+
+    // Best-effort, and after the state, for the reason zoom.js records: setPointerCapture throws
+    // on a pointer that is not active, and with the two the other way round that throw takes the
+    // drag with it.
+    try { tile.setPointerCapture(e.pointerId); } catch { /* the drag still works, uncaptured */ }
+  },
+
+  move(e) {
+    if (!this.tile) return;
+    e.preventDefault();
+
+    const over = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.tile');
+    if (!over || over === this.tile || over.parentElement !== $('#wall')) return;
+
+    // Which side to land on is decided by which way the tile is travelling through the list, not
+    // by where in the target the pointer fell. A grid reflows the instant the move lands, so a
+    // midpoint test is a test against a rectangle that has already moved - and the two tiles then
+    // swap back and forth under a pointer that is standing still.
+    const wall = $('#wall');
+    const kids = [...wall.children];
+    const forward = kids.indexOf(this.tile) < kids.indexOf(over);
+
+    wall.insertBefore(this.tile, forward ? over.nextSibling : over);
+  },
+
+  end(e) {
+    const tile = this.tile;
+    if (!tile) return;
+
+    this.tile = null;
+    tile.classList.remove('dragging');
+    try { tile.releasePointerCapture(e.pointerId); } catch { /* already gone */ }
+
+    if (this.drawn().join() === this.was.join()) { this.was = null; return; }
+
+    this.save(tile.dataset.id);
+  },
+
+  /// Puts the tiles back into a given order, by appending each in turn. Same-parent moves, so
+  /// the pictures carry on exactly as they do during a drag.
+  restore(order) {
+    if (!order) return;
+
+    const wall = $('#wall');
+    for (const id of order) {
+      const t = wall.querySelector(`.tile[data-id="${CSS.escape(id)}"]`);
+      if (t) wall.appendChild(t);
+    }
+  },
+
+  /// Gives up a drag without moving anything, which is what a cancelled pointer and Escape both
+  /// mean. Deliberately not a drop wherever the pointer happens to be.
+  abandon() {
+    if (!this.tile) return;
+    this.tile.classList.remove('dragging');
+    this.tile = null;
+    this.restore(this.was);
+    this.was = null;
+  },
+
+  /// One place, either way. Up and down move one place rather than one row: how many tiles are in
+  /// a row depends on how wide the window is, and a key that moves a different distance depending
+  /// on the browser's width is a key nobody can aim.
+  key(e) {
+    if (!this.on || this.tile) return;
+
+    const tile = document.activeElement?.closest?.('.tile');
+    if (!tile) return;
+
+    const dir = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+    if (!dir) return;
+
+    const wall = $('#wall');
+    const to = [...wall.children].indexOf(tile) + dir;
+    if (to < 0 || to >= wall.children.length) return;
+
+    e.preventDefault();
+    this.was = this.drawn();
+    this.stored ??= this.was;
+
+    const at = wall.children[to];
+    wall.insertBefore(tile, dir < 0 ? at : at.nextSibling);
+
+    // Moving the focused element can drop the focus, and losing it after one press would leave
+    // the second press doing nothing at all.
+    tile.focus();
+
+    this.save(tile.dataset.id);
+  },
+
+  /// Asks for the order on screen to be stored, and makes sure only one such request is in the
+  /// air. A queued one carries no order of its own - post() reads the DOM when it runs - so
+  /// however many moves are made while a save is out, exactly one more request follows and it
+  /// says what the wall finally looks like.
+  save(moved) {
+    this.was = null;
+    this.pending = moved;
+
+    if (this.saving) return;
+
+    this.saving = true;
+    this.run();
+  },
+
+  async run() {
+    while (this.pending !== null) {
+      const moved = this.pending;
+      this.pending = null;
+      await this.post(moved);
+    }
+
+    this.saving = false;
+  },
+
+  async post(moved) {
+    const ids = this.order();
+
+    let r = null;
+    try {
+      r = await fetch('/api/cameras/order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids })
+      });
+    } catch { /* reported below, the same as a refusal */ }
+
+    if (!r || !r.ok) {
+      // The wall is showing an order the config does not have, which is the one state it must not
+      // be left in - every other surface would disagree with it and nothing on screen would say
+      // so. Put it back to what is stored rather than to what this gesture started from: several
+      // moves can be made before the first refusal comes back, and only `stored` is a fact about
+      // the site.
+      this.restore(this.stored);
+      this.pending = null;
+
+      this.say('err', r && r.status === 403
+        ? 'Only an administrator can change the order, so the wall has been put back.'
+        : 'Could not save the order, so the wall has been put back the way it was.');
+      return;
+    }
+
+    const saved = await r.json();
+    const known = saved.order.map(id => fleet.find(c => c.id === id));
+
+    if (known.length !== fleet.length || known.some(c => !c)) {
+      // The fleet changed under this page - a camera added or removed on another surface. What is
+      // on screen has stopped being a description of the site, so re-read it rather than patch it.
+      this.pending = null;
+      await boot();
+      this.stored = this.drawn();
+      this.say('ok', 'Saved. The fleet had changed here, so the wall has been re-read.');
+      return;
+    }
+
+    // Re-ordered from what was stored rather than from what was dragged - the same rule the
+    // settings page follows after every save. What is different here is that it does not re-read:
+    // fourteen tiles rebuilt is fourteen RTSP sessions and fourteen pollers dropped and remade in
+    // order to move one of them.
+    fleet = known;
+    cameras = fleet.filter(c => c.enabled);
+
+    // The wall is ALLOWED to be ahead of the config while a queued save is still coming - that
+    // is what the queue is for - so this asks whether anything is still owed rather than whether
+    // the screen matches. Rebuilding on that difference throws away every move made while the
+    // first request was in the air, which is exactly what an arrow key held down produces: three
+    // presses moved a tile three places, the first save came back, and two of them were undone
+    // by this line. Measured, not reasoned about.
+    if (this.pending === null && cameras.map(c => c.id).join() !== this.drawn().join()) render();
+
+    // What the config now holds, which is what was posted rather than what is on screen.
+    this.stored = cameras.map(c => c.id);
+
+    this.say('ok', `Moved <b>${esc(moved)}</b>. The archive, the review picker, the health page ` +
+                   `and <code>config list</code> all follow this.`);
+  }
+};
+
+$('#arrange')?.addEventListener('click', () => arrange.set(!arrange.on));
+
+$('#wall').addEventListener('pointerdown', e => arrange.start(e));
+window.addEventListener('pointermove', e => arrange.move(e));
+window.addEventListener('pointerup', e => arrange.end(e));
+
+// A cancelled pointer is not a drop. The browser takes a pointer away for reasons that have
+// nothing to do with what anybody meant - a touch becoming a scroll, a window losing focus - so
+// the tile goes back rather than the fleet being reordered by an interruption.
+window.addEventListener('pointercancel', () => arrange.abandon());
+
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') { arrange.key(e); return; }
+  if (!arrange.on) return;
+
+  // Escape is the way out of a drag that is going wrong, and only then the way out of the mode.
+  if (arrange.tile) arrange.abandon();
+  else arrange.set(false);
+});
 
 // ---- expand ----
 
