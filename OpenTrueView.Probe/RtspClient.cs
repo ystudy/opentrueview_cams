@@ -253,32 +253,43 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
     {
         var stream = _stream ?? throw new InvalidOperationException("Not connected.");
 
+        // Reused across packets, because this loop runs per RTP packet for every camera at once.
+        // It used to await four single-byte reads - each allocating its own byte[1] - and then
+        // allocate the whole payload before any of the drop tests ran, so RTCP, unrequested
+        // channels and foreign-SSRC packets all paid a full allocation to be discarded. cam-32
+        // pushed 15.7 million foreign packets down one healthy twelve-hour session; at its
+        // packet sizes that was on the order of 40 GB allocated purely to be dropped. The
+        // interleaved length field is 16 bits, so the scratch never exceeds 64 KB. Batching the
+        // fixed 3-byte header after '$' is safe where batching RTSP header parsing is not:
+        // its length is known, so nothing can be over-read.
+        var header = new byte[3];
+        var scratch = new byte[2048];
+
         while (!ct.IsCancellationRequested)
         {
-            var b = await ReadByteAsync(stream, ct);
+            await ReadExactlyAsync(stream, header.AsMemory(0, 1), ct);
 
-            if (b != 0x24)
+            if (header[0] != 0x24)
             {
                 // An RTSP message (a keepalive reply, or an announcement) has arrived mid
                 // stream. Consume all of it, so the next marker lands on a real frame
                 // boundary rather than somewhere inside a header.
-                await DrainMessageAsync(stream, b, ct);
+                await DrainMessageAsync(stream, header[0], ct);
                 continue;
             }
 
-            var channel = await ReadByteAsync(stream, ct);
-            var hi = await ReadByteAsync(stream, ct);
-            var lo = await ReadByteAsync(stream, ct);
-            var length = (hi << 8) | lo;
+            await ReadExactlyAsync(stream, header, ct);
+            var channel = (int)header[0];
+            var length = (header[1] << 8) | header[2];
 
-            var buf = new byte[length];
-            await ReadExactlyAsync(stream, buf, ct);
+            if (scratch.Length < length) scratch = new byte[Math.Max(length, scratch.Length * 2)];
+            await ReadExactlyAsync(stream, scratch.AsMemory(0, length), ct);
 
             // Odd channels are RTCP for the track on the even channel below them, and we read
             // none of them. A channel we never asked for is not ours at all.
             if (length < 12 || (channel & 1) == 1 || !_channels.Contains(channel)) continue;
 
-            if (ParseRtp(buf, channel) is not { } packet) continue;
+            if (RtpHeader(scratch, length) is not { } h) continue;
 
             // RFC 3550: an RTP session carries one synchronisation source, and every packet of
             // one stream shares its SSRC and its timestamp base. Lock onto the first source seen
@@ -296,11 +307,13 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
             // transient the supervisor is designed to absorb, so the camera most likely to be
             // corrupted is the one that has been dropping and recovering all night.
             if (!_sources.TryGetValue(channel, out var locked))
-                _sources[channel] = locked = packet.Ssrc;
+                _sources[channel] = locked = h.Ssrc;
 
-            if (packet.Ssrc != locked) { ForeignPackets++; continue; }
+            if (h.Ssrc != locked) { ForeignPackets++; continue; }
 
-            yield return packet;
+            // The one copy, made only for packets that are being kept.
+            yield return new RtpPacket(
+                channel, scratch[h.PayloadOffset..length], h.Marker, h.Timestamp, h.Sequence, h.Ssrc);
         }
     }
 
@@ -308,8 +321,13 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
     /// RTP header: V/P/X/CC, M/PT, sequence, timestamp, SSRC, then any CSRCs and an optional
     /// extension. Both are rare from cameras, but skipping them is four lines and *not*
     /// skipping them corrupts every payload on the cameras that do send them.
+    ///
+    /// Header only, never the payload: the caller checks the SSRC against the locked source
+    /// first, because on a flooded session most of what arrives is packets about to be dropped
+    /// and a payload copy per drop is the cost this loop exists not to pay.
     /// </summary>
-    private static RtpPacket? ParseRtp(byte[] buf, int channel)
+    private static (bool Marker, ushort Sequence, uint Timestamp, uint Ssrc, int PayloadOffset)? RtpHeader(
+        byte[] buf, int length)
     {
         var csrcCount = buf[0] & 0x0F;
         var hasExtension = (buf[0] & 0x10) != 0;
@@ -320,17 +338,17 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
         var ssrc = (uint)((buf[8] << 24) | (buf[9] << 16) | (buf[10] << 8) | buf[11]);
 
         var offset = 12 + csrcCount * 4;
-        if (offset > buf.Length) return null;
+        if (offset > length) return null;
 
         if (hasExtension)
         {
-            if (offset + 4 > buf.Length) return null;
+            if (offset + 4 > length) return null;
             var words = (buf[offset + 2] << 8) | buf[offset + 3];
             offset += 4 + words * 4;
-            if (offset > buf.Length) return null;
+            if (offset > length) return null;
         }
 
-        return new RtpPacket(channel, buf[offset..], marker, timestamp, sequence, ssrc);
+        return (marker, sequence, timestamp, ssrc, offset);
     }
 
     // ---------------------------------------------------------------- plumbing
@@ -583,12 +601,12 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
         return one[0];
     }
 
-    private static async Task ReadExactlyAsync(NetworkStream stream, byte[] buffer, CancellationToken ct)
+    private static async Task ReadExactlyAsync(NetworkStream stream, Memory<byte> buffer, CancellationToken ct)
     {
         var read = 0;
         while (read < buffer.Length)
         {
-            var n = await stream.ReadAsync(buffer.AsMemory(read), ct);
+            var n = await stream.ReadAsync(buffer[read..], ct);
             if (n == 0) throw new RtspException("Connection closed by camera.");
             read += n;
         }
