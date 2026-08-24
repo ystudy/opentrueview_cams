@@ -173,6 +173,112 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## Opening a clip took half a minute, and the shape of the file was the whole reason
+
+**Found 2026-08-24 from the site asking one question** - *"why does it take so long to open a
+clip and display it?"* - **and fixed the same day.** The player was doing nothing wrong and the
+server was doing nothing wrong; the file was the wrong shape to serve, and it had been since the
+first clip was ever recorded.
+
+### The measurement, which is the whole diagnosis
+
+Reproduced against a scratch site with a copy of the exact clip in the site's screenshot -
+cam-17, 10m00s, 4096x1944 H.265, 259 MB:
+
+```
+  the clip as recorded (fragmented MP4)    32,750 ms to loadedmetadata
+                                           ~495 HTTP range requests, every one aborted
+  a cam-25 H.264 clip, 4 min, 124 MB       10,248 ms - structural, not the codec
+  the same cam-17 bytes, remuxed -c copy        19 ms
+```
+
+Over **loopback, from a local SSD** - so no network and no disk is in that half minute. A clip is
+recorded as fragmented MP4 so a power cut costs one fragment and never the file, which stays
+right. But an fMP4 has no sample table and no `sidx`: it is ~600 `moof`+`mdat` pairs, one per
+GOP, and a browser's demuxer has to visit every one of them to build its picture of the file -
+and over HTTP each visit is its own aborted range request. The player deliberately paints nothing
+until `loadedmetadata` (that is when it seeks to the trigger), so the whole cost lands in front
+of the first pixel. The black picture reading *"measuring…"* is the walk in progress.
+
+**The cheap fix is measured dead, which is worth keeping so nobody retries it.** Patching the
+real duration into `mvhd`, `tkhd` and `mdhd` at close - the fields written as 0 because the
+length is unknowable while recording - changes nothing: 50.5s and 59.1s on the two patched
+variants. The walk is not duration-driven; the fragmented layout itself is what the demuxer
+refuses to trust unseen.
+
+### The fix: a closed clip is rewritten into an indexed MP4, in the background
+
+`ClipRemux`, called from the one `CloseClip` both close paths share. A stream copy - the encoded
+bytes are the camera's own before and after, the same handling the export path established - into
+a plain MP4 whose index lets the browser open it without reading it all.
+
+The decisions in it, each measured or paid for:
+
+- **Off the frame loop, one at a time.** A close happens on the loop feeding the pre-roll
+  buffer, and a multi-second ffmpeg there stalls the camera it just recorded. Closes enqueue; one
+  worker drains; a dusk that closes six clips at once still runs one ffmpeg.
+- **moov at the end, not `faststart`.** Faststart rewrites the whole file a second time to move
+  the index to the front, and buys 13 ms (19 against 6, measured in the browser). Not worth
+  doubling the disk writes; a range-serving endpoint makes a trailing moov two extra requests.
+- **Temp beside the clip, swapped in one `File.Replace`.** The temp name can never end in
+  `.mp4`, so the archive can never list a half-written remux. The swap retries briefly for a
+  viewer holding the file open, then gives up cleanly - **every failure leaves the fragmented
+  original exactly as it was**, slow to open and never lost.
+- **The read-back compares the rewrite against the original file's own duration, never the
+  recorder's wall clock** - and the first version got this wrong in a way the fleet caught
+  within three clips. A file's duration is the sum of its RTP-derived sample durations; the
+  recorder's length is arrival time; and on cam-25 the two disagree by **63.3s against 60.0s on
+  one sixty-second clip** - the Reolink bursty-clock fact seen from yet another angle. File
+  against file is the same instrument twice and can be tight; the first version compared clocks
+  that genuinely differ and refused three perfectly good rewrites in a row.
+- **G.711 audio needs the mov muxer.** FFmpeg's mp4 muxer refuses to stream-copy pcm_mulaw
+  ("codec not currently supported in container") even though ISO-BMFF has the sample entry and
+  `Fmp4Writer` writes it. The mov muxer - the same box family - accepts it, so mp4 is tried
+  first and mov is the fallback. Measured both. On this fleet audio is off everywhere, so the
+  fallback waits for the first camera a site opts in.
+- **A held clip is never rewritten.** A hold is a promise the footage is preserved as it stands;
+  rewriting its container afterwards is not this worker's call, however identical the bytes.
+- **Shutdown drains, bounded.** The clips closed at shutdown are the ones somebody is most
+  likely to open next, so `run` waits up to 15s for their indexing before the summary - bounded,
+  because a stop that hangs on a remux is worse than a clip that opens slowly.
+
+### Verified by recording, and by the check catching a real refusal first
+
+**789 self-test checks**, up from 770. The new ones pin the parts whose failure would be silent -
+the temp name, the stream-copy-only command (a tripwire against somebody "improving" it into a
+transcode), the held-clip refusal, the read-back in both directions including the measured 63.3/60.0
+case, and the whole failure path driven through the real queue with an ffmpeg that cannot start:
+original byte-for-byte untouched, no temp left, and a log line rather than silence.
+
+Then the real recorder, against cam-25 on a scratch site: three clips cut, **every close followed
+by `clip: indexed … for playback (0.2s)`** - including the one closed at shutdown, which is the
+drain working. The rewritten clip decodes at **241 frames written, 241 decoded, zero errors**, and
+the browser opens it in **21 ms** where the same camera's fragmented clip took ten seconds.
+
+### What is deliberately not done
+
+- **The existing archive is not rewritten.** Every clip recorded before this stays fragmented
+  and slow to open - about 14 days' worth at current retention. Converting them is one ffmpeg
+  loop over the tree, but rewriting an archive of evidence in place is the site's call, not a
+  side effect of a fix; and retention retires the question by itself in a fortnight.
+- **A clip still being written stays fMP4 and still opens slowly.** That is the truncation
+  safety doing its job; it is indexed the moment it closes.
+- **Continuous segments are not remuxed.** Short files, few fragments, tolerable to open - and
+  this fleet keeps none.
+- **What it costs**: each clip is written twice - once by the recorder, once by the remux -
+  which at this site's ~96 GB/day of clips roughly doubles the clip tier's write volume on `V:`.
+  Sequential I/O on a surveillance drive rated for exactly this, and the trade for an archive
+  that opens instantly; said here so nobody discovers it in a disk-activity graph.
+
+### Nothing on the live installation was touched
+
+Every measurement and the recording run went through a scratch site via `OPENTRUEVIEW_CONFIG`
+with its own footage root and account store; `opentrueview.json` is unchanged since the site's
+own 20:28 edit, and the recorder (pid 15796, build `00efc7f`) ran at **14/14 armed and
+detecting** throughout. One honesty note: the scratch site's sign-in page auto-redirects to the
+wall, which twice briefly opened viewing sessions against the real fleet before being navigated
+away or stopped - transient, closed, and recorded here rather than glossed.
+
 ## The wall can be rearranged, and posting what it draws would have moved what it does not
 
 **Built 2026-08-24, and it is backlog item 4** - the one that was in the position item 3 was in
@@ -3954,10 +4060,12 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING - seventeen code commits went in at 12:07 for ~6 seconds of not
-              recording, and the verify step read "the running recorder is the build just
-              installed (00efc7f)". The classify-before-counting one-liner still applies
-              to any future gap:
+  undeployed  ONE code commit - the clip remux-at-close, built the afternoon of 2026-08-24
+              (see "Opening a clip took half a minute" near the top). Until it is deployed,
+              clips keep opening slowly; nothing else about it is urgent. Before it, the
+              12:07 deploy had left nothing undeployed, and the verify step read "the
+              running recorder is the build just installed (00efc7f)". The
+              classify-before-counting one-liner still applies to any future gap:
                 for c in $(git log --format=%h <installed>..HEAD); do \
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \

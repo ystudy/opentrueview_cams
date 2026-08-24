@@ -207,6 +207,16 @@ public static class SelfTest
         ADayWithClipsAndNoSubstreamIsStillADayWithFootage();
         StorageIsMeasuredAgainstRecordingTimeNotTheCalendar();
 
+        Console.WriteLine("\n== Indexing a closed clip ==\n");
+
+        TheRemuxTempCanNeverBeListedAsAClip();
+        TheRemuxIsAStreamCopyAndNothingElse();
+        AHeldClipIsNeverRewritten();
+        AnUnreadableRemuxNeverReplacesTheClip();
+        TheSwapPutsTheRemuxInPlaceAndCleansUp();
+        ASwapOntoAMissingClipGivesUpCleanly();
+        AFailedRemuxLeavesTheOriginalExactlyAsItWas();
+
         Console.WriteLine("\n== Pre-roll accuracy vs keyframe interval ==\n");
         Console.WriteLine("  GOP      requested   actual clip start   overshoot");
         Console.WriteLine("  -------  ----------  ------------------  ---------");
@@ -6917,6 +6927,176 @@ public static class SelfTest
 
         Check("and none of them is in the table, which is what makes the fallback load-bearing",
             everything.All(k => !LiveTunable.Keys.ContainsKey(k.ToLowerInvariant())));
+    }
+
+    // ------------------------------------------------------------ indexing a closed clip
+    //
+    // The remux itself is ffmpeg's work and is verified by recording (see the commit that added
+    // it); what is pinned here is everything around it - the parts whose failure would be silent.
+    // None of these checks launches ffmpeg, so they pass on a machine that does not have one,
+    // exactly as the build-stamp checks pass on a source copy with no git.
+
+    private static void TheRemuxTempCanNeverBeListedAsAClip()
+    {
+        var temp = ClipRemux.TempPathFor(Path.Combine("cam-22", "2026-08-24", "clip.mp4"));
+
+        Check("the temp never ends in .mp4, so the archive can never list a half-written remux",
+            !temp.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) &&
+            temp.EndsWith(ClipRemux.TempSuffix, StringComparison.Ordinal), temp);
+    }
+
+    private static void TheRemuxIsAStreamCopyAndNothingElse()
+    {
+        var args = ClipRemux.Arguments("in.mp4", "out.remux.tmp", "mp4");
+
+        Check("the command is a stream copy into an explicitly named container",
+            args.Contains(" -c copy ") && args.Contains(" -f mp4 "), args);
+
+        // The tripwire against somebody 'improving' this into a transcode: the no-transcode rule
+        // governs the recording path, and this rewrite is part of it.
+        Check("and no encoder can ever appear in it",
+            !args.Contains("libx26") && !args.Contains("-c:v") && !args.Contains("-c:a"), args);
+    }
+
+    private static void AHeldClipIsNeverRewritten()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"opentrueview-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            Directory.CreateDirectory(root);
+
+            var held = Path.Combine(root, "held.mp4");
+            var free = Path.Combine(root, "free.mp4");
+            File.WriteAllBytes(held, new byte[64]);
+            File.WriteAllBytes(free, new byte[64]);
+            Holds.Place(held, "selftest", "selftest");
+
+            Check("a clip on legal hold is left byte-for-byte as recorded",
+                !ClipRemux.ShouldRemux(held));
+            Check("the clip beside it, unheld, is fair game",
+                ClipRemux.ShouldRemux(free));
+            Check("and a clip that no longer exists is nothing to rewrite",
+                !ClipRemux.ShouldRemux(Path.Combine(root, "gone.mp4")));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    private static void AnUnreadableRemuxNeverReplacesTheClip()
+    {
+        Check("a rewrite whose length cannot be read fails, however many bytes are on disk",
+            !ClipRemux.PlausibleOutput(null, 63.296, 60.0));
+        Check("zero fails too - an unreadable file measures zero on both sides of any comparison",
+            !ClipRemux.PlausibleOutput(0, 63.296, 60.0));
+        Check("half the clip is not the clip",
+            !ClipRemux.PlausibleOutput(31.6, 63.296, 60.0));
+        Check("the original's own duration, within muxer rounding, passes",
+            ClipRemux.PlausibleOutput(63.296, 63.296, 60.0));
+
+        // The measured case that broke the first version of this check: cam-25's file reads
+        // 63.3s off its own RTP-derived samples while the recorder's wall clock said 60.0. Same
+        // samples in the rewrite, so file-against-file is exact where file-against-wall-clock
+        // refused a perfectly good remux.
+        Check("a Reolink's media clock disagreeing with the wall clock is not a failed rewrite",
+            ClipRemux.PlausibleOutput(63.296, 63.296, 60.04));
+        Check("with no original to compare, the wall clock is trusted only loosely",
+            ClipRemux.PlausibleOutput(63.296, null, 60.04) &&
+            !ClipRemux.PlausibleOutput(30.0, null, 60.04));
+    }
+
+    private static void TheSwapPutsTheRemuxInPlaceAndCleansUp()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"opentrueview-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            Directory.CreateDirectory(root);
+
+            var clip = Path.Combine(root, "clip.mp4");
+            var temp = ClipRemux.TempPathFor(clip);
+            File.WriteAllText(clip, "fragmented");
+            File.WriteAllText(temp, "indexed");
+
+            var swapped = ClipRemux.Swap(temp, clip);
+
+            Check("the remux takes the clip's place under the clip's own name",
+                swapped && File.ReadAllText(clip) == "indexed");
+            Check("and the temp is gone",
+                !File.Exists(temp));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    private static void ASwapOntoAMissingClipGivesUpCleanly()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"opentrueview-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            Directory.CreateDirectory(root);
+
+            // The clip was deleted between close and remux - retention, or a person. The swap
+            // must not resurrect it under the old name from the temp.
+            var clip = Path.Combine(root, "clip.mp4");
+            var temp = ClipRemux.TempPathFor(clip);
+            File.WriteAllText(temp, "indexed");
+
+            var swapped = ClipRemux.Swap(temp, clip);
+
+            Check("a clip deleted before the swap stays deleted",
+                !swapped && !File.Exists(clip));
+            Check("and the orphaned temp is cleaned up rather than left for a fortnight",
+                !File.Exists(temp));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    private static void AFailedRemuxLeavesTheOriginalExactlyAsItWas()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"opentrueview-selftest-{Guid.NewGuid():N}");
+        var realExe = ClipRemux.Executable;
+
+        try
+        {
+            Directory.CreateDirectory(root);
+
+            var clip = Path.Combine(root, "clip.mp4");
+            var original = new byte[512];
+            new Random(42).NextBytes(original);
+            File.WriteAllBytes(clip, original);
+
+            // An ffmpeg that cannot be started at all - the SYSTEM-without-a-PATH shape, driven
+            // through the real queue and the real worker rather than by calling internals.
+            ClipRemux.Executable = "opentrueview-selftest-no-such-ffmpeg";
+
+            var messages = new List<string>();
+            ClipRemux.Enqueue(clip, TimeSpan.FromSeconds(30), m => { lock (messages) messages.Add(m); });
+            ClipRemux.DrainAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+
+            Check("the fragmented original is byte-for-byte untouched",
+                File.ReadAllBytes(clip).AsSpan().SequenceEqual(original));
+            Check("no temp is left behind",
+                !File.Exists(ClipRemux.TempPathFor(clip)));
+
+            lock (messages)
+                Check("and it says the clip stays fragmented rather than failing in silence",
+                    messages.Any(m => m.Contains("stays fragmented")),
+                    string.Join(" | ", messages));
+        }
+        finally
+        {
+            ClipRemux.Executable = realExe;
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
     }
 
     private static void Check(string label, bool ok, string? detail = null)

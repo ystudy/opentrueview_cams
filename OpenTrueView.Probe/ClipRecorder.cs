@@ -686,6 +686,11 @@ public sealed class ClipRecorder(
             }));
 
             Log?.Invoke($"clip: closed {Path.GetFileName(path!)}{logSuffix}");
+
+            // Queued, never inline: this runs on the frame loop, and a multi-second ffmpeg here
+            // would stall the camera it just recorded. See ClipRemux for what it buys and why a
+            // failure costs the clip nothing but its opening speed.
+            ClipRemux.Enqueue(path!, length, Log);
         }
 
         try

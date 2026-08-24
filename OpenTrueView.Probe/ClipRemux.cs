@@ -1,0 +1,291 @@
+using System.Threading.Channels;
+
+namespace OpenTrueView.Probe;
+
+/// <summary>
+/// Rewrites a just-closed clip into an ordinary indexed MP4, in the background, so the archive's
+/// player can open it without walking the file.
+///
+/// <para><b>Why, measured rather than argued.</b> A clip is recorded as fragmented MP4 because a
+/// power cut must cost one fragment and never the file - the right call for writing, and an
+/// expensive one for playback: an fMP4 has no sample table and no <c>sidx</c>, so a browser's
+/// demuxer has to visit every moof to build its picture of the file, and over HTTP each visit is
+/// its own aborted range request. Measured on cam-17's 10-minute 259 MB clip (~600 fragments at
+/// its 1s GOP): <b>32.7 seconds and ~500 range requests</b> before <c>loadedmetadata</c>, over
+/// loopback from a local disk - and the player deliberately paints nothing until then. The same
+/// bytes remuxed into a plain MP4: <b>19 ms</b>. Patching the real duration into
+/// <c>mvhd</c>/<c>tkhd</c>/<c>mdhd</c> at close was measured too, and does nothing - the walk is
+/// not duration-driven, so the cheap fix is dead and this one is what works.</para>
+///
+/// <para><b>A stream copy, never a transcode.</b> The encoded bytes are the camera's own before
+/// and after; only the container changes, which is the same handling the export path already
+/// established. The moov lands at the file's end - the default - rather than being relocated to
+/// the front with <c>faststart</c>, because faststart rewrites the whole file a second time to
+/// move it and buys 13 ms (19 ms against 6 ms, measured): not worth doubling the disk writes on a
+/// volume already taking ~96 GB/day of clips. A range-serving endpoint makes a trailing moov two
+/// extra requests, not a scan.</para>
+///
+/// <para><b>Off the frame loop, one at a time.</b> A close happens on the loop that is also
+/// feeding the pre-roll buffer, and a multi-second ffmpeg there would stall the camera it just
+/// recorded. So closes enqueue and a single worker drains - one ffmpeg however many clips a busy
+/// dusk closes at once, the same reasoning that gates thumbnail rendering per clip.</para>
+///
+/// <para><b>Every failure leaves the fragmented original exactly as it was.</b> The remux goes to
+/// a temp beside the clip whose name can never end in <c>.mp4</c> (so the archive can never list
+/// it), the result is read back with ffprobe and its duration checked against what the recorder
+/// measured (a length that cannot be read is a failure however many bytes are on disk - the
+/// export path's own lesson), and only then is it swapped over the original in one same-volume
+/// replace. A clip that cannot be indexed stays fMP4: slow to open, and never lost.</para>
+///
+/// <para><b>The mov fallback is for G.711.</b> FFmpeg's mp4 muxer refuses to stream-copy
+/// pcm_mulaw/pcm_alaw ("codec not currently supported in container") even though ISO-BMFF has
+/// sample entries for both and <see cref="Fmp4Writer"/> writes them; its mov muxer - the same box
+/// family under an older brand - accepts them, and browsers play the result. Measured, both
+/// halves. On this fleet audio is off everywhere, so the fallback is for the first camera a site
+/// opts in.</para>
+/// </summary>
+public static class ClipRemux
+{
+    /// <summary>
+    /// Never <c>.mp4</c>, so <see cref="ClipIndex"/> can never list a half-written remux as a
+    /// clip. It lives beside the clip so the final swap is a same-volume rename, and so retention
+    /// deleting the day folder takes a stray one with it.
+    /// </summary>
+    public const string TempSuffix = ".remux.tmp";
+
+    /// <summary>How long the swap retries while a viewer holds the file open, and how patiently.</summary>
+    private static readonly TimeSpan SwapRetryDelay = TimeSpan.FromSeconds(2);
+    private const int SwapAttempts = 5;
+
+    /// <summary>
+    /// The self-test points this at an executable that does not exist to drive the failure path;
+    /// everything real launches ffmpeg by name, like every other subprocess here.
+    /// </summary>
+    internal static string Executable = Ffmpeg.Exe;
+    internal static string ProbeExecutable = "ffprobe";
+
+    private static readonly Channel<(string Path, double Seconds, Action<string>? Log)> Queue =
+        Channel.CreateUnbounded<(string, double, Action<string>?)>();
+
+    private static readonly object Gate = new();
+    private static Task? _worker;
+    private static int _outstanding;
+
+    /// <summary>
+    /// Queues a closed clip for indexing. Returns at once - the work happens on the one
+    /// background worker, and a failure costs the clip nothing but its opening speed.
+    /// </summary>
+    public static void Enqueue(string path, TimeSpan length, Action<string>? log)
+    {
+        lock (Gate)
+        {
+            _outstanding++;
+            _worker ??= Task.Run(WorkAsync);
+        }
+
+        Queue.Writer.TryWrite((path, length.TotalSeconds, log));
+    }
+
+    /// <summary>
+    /// Waits, up to a point, for everything queued to finish. Called at shutdown because the
+    /// clips closed then are the ones somebody is most likely to open next - and bounded, because
+    /// a stop that hangs on a remux is worse than a clip that opens slowly. Anything unfinished
+    /// stays fragmented, which plays.
+    /// </summary>
+    public static async Task DrainAsync(TimeSpan patience)
+    {
+        var deadline = DateTimeOffset.UtcNow + patience;
+
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            lock (Gate) { if (_outstanding == 0) return; }
+            await Task.Delay(200);
+        }
+    }
+
+    private static async Task WorkAsync()
+    {
+        await foreach (var (path, seconds, log) in Queue.Reader.ReadAllAsync())
+        {
+            try { RemuxOne(path, seconds, log); }
+            catch (Exception ex)
+            {
+                log?.Invoke($"clip: could not index {Path.GetFileName(path)} - {ex.Message}; " +
+                            "it stays fragmented, which plays and opens slowly");
+            }
+            finally { lock (Gate) _outstanding--; }
+        }
+    }
+
+    /// <summary>Where a clip's remux is written before the swap.</summary>
+    public static string TempPathFor(string clipPath) => clipPath + TempSuffix;
+
+    /// <summary>
+    /// The one command, pinned by the self-test: a stream copy into an explicit container -
+    /// explicit because the temp's extension names none - and never an encoder anywhere in it.
+    /// </summary>
+    public static string Arguments(string clipPath, string tempPath, string container) =>
+        $"-nostdin -v error -y -i \"{clipPath}\" -c copy -f {container} \"{tempPath}\"";
+
+    /// <summary>
+    /// Whether a clip should be rewritten at all. A held clip is left byte-for-byte as recorded -
+    /// a hold is a promise that the footage is preserved, and rewriting its container after the
+    /// promise is not this worker's call, however identical the encoded bytes.
+    /// </summary>
+    public static bool ShouldRemux(string clipPath) =>
+        File.Exists(clipPath) && !Holds.IsHeld(clipPath);
+
+    /// <summary>
+    /// Whether the remux read back as the clip it claims to be. Zero and unreadable both fail -
+    /// an unreadable file measures zero on both sides of any comparison with itself, which is how
+    /// a corrupt export once passed its own check.
+    ///
+    /// <para><b>Compared against the original file's own duration, not the recorder's wall
+    /// clock.</b> The file's duration is the sum of its RTP-derived sample durations - the
+    /// camera's media clock - and the recorder's length is arrival time, and on this fleet the
+    /// two genuinely disagree: measured 63.3s against 60.0s on one cam-25 clip, the Reolink
+    /// bursty-clock fact seen from another angle. The rewrite carries the same samples as the
+    /// original, so same instrument against same instrument is the honest comparison and it can
+    /// be tight. The wall clock is only the fallback for an original that will not probe, and
+    /// loose, because there it is comparing two different clocks.</para>
+    /// </summary>
+    public static bool PlausibleOutput(double? remuxSeconds, double? originalSeconds, double recordedSeconds)
+    {
+        if (remuxSeconds is not { } remux || remux <= 0) return false;
+
+        if (originalSeconds is { } original && original > 0)
+            return Math.Abs(remux - original) <= 0.5;
+
+        return Math.Abs(remux - recordedSeconds) <= Math.Max(5.0, recordedSeconds * 0.10);
+    }
+
+    /// <summary>
+    /// Puts the remux in the clip's place, atomically for readers: one same-volume replace, never
+    /// a delete-then-rename with a gap in it. Retries briefly for a viewer holding the file open;
+    /// gives up cleanly, deleting the temp, so failure leaves exactly what existed before.
+    /// </summary>
+    public static bool Swap(string tempPath, string clipPath)
+    {
+        for (var attempt = 1; attempt <= SwapAttempts; attempt++)
+        {
+            try
+            {
+                File.Replace(tempPath, clipPath, destinationBackupFileName: null);
+                return true;
+            }
+            catch (FileNotFoundException) { break; }             // the clip is gone; nothing to improve
+            catch (IOException) when (attempt < SwapAttempts)
+            {
+                Thread.Sleep(SwapRetryDelay);
+            }
+            catch (IOException) { break; }
+        }
+
+        try { File.Delete(tempPath); } catch { }
+        return false;
+    }
+
+    private static void RemuxOne(string clipPath, double recordedSeconds, Action<string>? log)
+    {
+        if (!ShouldRemux(clipPath)) return;
+
+        var temp = TempPathFor(clipPath);
+        try { File.Delete(temp); } catch { }                      // a stray from an interrupted run
+
+        var started = DateTimeOffset.UtcNow;
+
+        // mp4 first; mov only when mp4 refuses, which on this wire format means a G.711 audio
+        // track. Both are stream copies of the same boxes and both play in the pages.
+        var container = "mp4";
+        if (!RunFfmpeg(clipPath, temp, container))
+        {
+            try { File.Delete(temp); } catch { }
+            container = "mov";
+            if (!RunFfmpeg(clipPath, temp, container))
+            {
+                try { File.Delete(temp); } catch { }
+                log?.Invoke($"clip: could not index {Path.GetFileName(clipPath)} - ffmpeg refused " +
+                            "both containers; it stays fragmented, which plays and opens slowly");
+                return;
+            }
+        }
+
+        if (!PlausibleOutput(ProbeSeconds(temp), ProbeSeconds(clipPath), recordedSeconds))
+        {
+            try { File.Delete(temp); } catch { }
+            log?.Invoke($"clip: could not index {Path.GetFileName(clipPath)} - the rewrite did not " +
+                        "read back as the same length; it stays fragmented");
+            return;
+        }
+
+        if (!Swap(temp, clipPath))
+        {
+            log?.Invoke($"clip: could not index {Path.GetFileName(clipPath)} - something held it " +
+                        "open too long; it stays fragmented");
+            return;
+        }
+
+        var cost = DateTimeOffset.UtcNow - started;
+        log?.Invoke($"clip: indexed {Path.GetFileName(clipPath)} for playback " +
+                    $"({cost.TotalSeconds:0.0}s{(container == "mov" ? ", mov for its audio" : "")})");
+    }
+
+    private static bool RunFfmpeg(string clipPath, string tempPath, string container)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(Executable, Arguments(clipPath, tempPath, container))
+        {
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+
+        System.Diagnostics.Process? p;
+        try { p = System.Diagnostics.Process.Start(psi); }
+        catch { return false; }                     // an unresolvable ffmpeg is a failure, not a crash
+        if (p is null) return false;
+
+        using var _ = p;
+
+        // Drain stderr so a chatty failure cannot deadlock the pipe, then wait. Ten minutes of 4K
+        // is a couple of hundred MB of sequential I/O; two minutes of patience is far above it.
+        var stderr = p.StandardError.ReadToEnd();
+        if (!p.WaitForExit((int)TimeSpan.FromMinutes(2).TotalMilliseconds))
+        {
+            try { p.Kill(entireProcessTree: true); } catch { }
+            return false;
+        }
+
+        return p.ExitCode == 0 && File.Exists(tempPath) && new FileInfo(tempPath).Length > 0;
+    }
+
+    /// <summary>The read-back: what the rewritten file says it runs for, or null when it cannot say.</summary>
+    private static double? ProbeSeconds(string path)
+    {
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo(ProbeExecutable,
+                $"-v error -show_entries format=duration -of default=nw=1:nk=1 \"{path}\"")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+
+            using var p = System.Diagnostics.Process.Start(psi);
+            if (p is null) return null;
+
+            var output = p.StandardOutput.ReadToEnd();
+            p.StandardError.ReadToEnd();
+            if (!p.WaitForExit((int)TimeSpan.FromSeconds(30).TotalMilliseconds))
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return null;
+            }
+
+            return double.TryParse(output.Trim(), System.Globalization.CultureInfo.InvariantCulture, out var s)
+                ? s : null;
+        }
+        catch { return null; }
+    }
+}

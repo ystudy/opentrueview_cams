@@ -277,6 +277,11 @@ public static class RunCommand
 
         await Task.WhenAll(tasks);
 
+        // The clips closed at shutdown are the ones somebody is most likely to open next, so
+        // their background indexing gets a bounded moment to finish - bounded, because a stop
+        // that hangs on a remux is worse than a clip that opens slowly.
+        await ClipRemux.DrainAsync(TimeSpan.FromSeconds(15));
+
         PrintSummary(plans, totals);
         return 0;
     }
