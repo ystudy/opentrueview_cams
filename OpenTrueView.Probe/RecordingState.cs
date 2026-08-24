@@ -138,7 +138,7 @@ public static class RecordingState
             var dayDir = Path.Combine(config.Storage.Root, cam.Id, day);
 
             var (clip, clipPath) = NewestWrite(dayDir);
-            var (continuous, _) = NewestWrite(Path.Combine(dayDir, "continuous"));
+            var (continuous, _) = NewestWrite(Path.Combine(dayDir, OpenTrueViewConfig.ContinuousFolder));
 
             var latest = Later(clip, continuous);
             var quiet = latest is { } l ? (at - l).TotalSeconds : (double?)null;

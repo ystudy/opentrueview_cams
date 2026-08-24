@@ -670,6 +670,24 @@ public sealed class ClipRecorder(
         uint lastWritten = 0;
         var haveLastWritten = false;
 
+        // One construction for both ways a clip closes - the ordinary close and the shutdown
+        // finally. Written twice, a sidecar field added to one would silently differ on exactly
+        // the clips that were open when the run ended.
+        void CloseClip(TimeSpan length, string logSuffix)
+        {
+            Clips.Add(Finish(new ClipResult(path!, clipStart, clipFrames, writer!.FragmentsWritten, clipBytes, trigger)
+            {
+                Length = length,
+                TriggerAt = clipTrigger - clipStart,
+                Width = writer.Width,
+                Height = writer.Height,
+                Codec = writer.Codec,
+                Subject = subject
+            }));
+
+            Log?.Invoke($"clip: closed {Path.GetFileName(path!)}{logSuffix}");
+        }
+
         try
         {
             await foreach (var packet in client.ReadPacketsAsync(ct))
@@ -832,18 +850,8 @@ public sealed class ClipRecorder(
                 var length = frame.Utc - clipStart;
                 file!.Dispose();
 
-                Clips.Add(Finish(new ClipResult(path!, clipStart, clipFrames, writer.FragmentsWritten, clipBytes, trigger)
-                {
-                    Length = length,
-                    TriggerAt = clipTrigger - clipStart,
-                    Width = writer.Width,
-                    Height = writer.Height,
-                    Codec = writer.Codec,
-                    Subject = subject
-                }));
-
-                Log?.Invoke($"clip: closed {Path.GetFileName(path!)} - {clipFrames} frames, " +
-                            $"{length.TotalSeconds:0.0}s{(tooLong ? " (hit max length)" : "")}");
+                CloseClip(length,
+                    $" - {clipFrames} frames, {length.TotalSeconds:0.0}s{(tooLong ? " (hit max length)" : "")}");
 
                 writer = null; file = null; path = null; trigger = null; subject = null;
                 haveLastWritten = false;
@@ -861,16 +869,7 @@ public sealed class ClipRecorder(
                 if (gop.Count > 0) writer.WriteFragment(gop, audio: audioPending);
                 file.Dispose();
 
-                Clips.Add(Finish(new ClipResult(path!, clipStart, clipFrames, writer.FragmentsWritten, clipBytes, trigger)
-                {
-                    Length = DateTimeOffset.UtcNow - clipStart,
-                    TriggerAt = clipTrigger - clipStart,
-                    Width = writer.Width,
-                    Height = writer.Height,
-                    Codec = writer.Codec,
-                    Subject = subject
-                }));
-                Log?.Invoke($"clip: closed {Path.GetFileName(path!)} at shutdown - {clipFrames} frames");
+                CloseClip(DateTimeOffset.UtcNow - clipStart, $" at shutdown - {clipFrames} frames");
             }
 
             await client.TeardownAsync(CancellationToken.None);

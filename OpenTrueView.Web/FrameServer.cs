@@ -58,53 +58,38 @@ public sealed class FrameServer(ILogger<FrameServer> log)
         // host gets the method that cannot be several times worse. See DecodeBench.
         var method = DecodeBench.Chosen();
 
-        var psi = new System.Diagnostics.ProcessStartInfo("ffmpeg",
-            // -ss ahead of -i seeks by keyframe without decoding everything before it, which on a
-            // 4K HEVC clip is the difference between a moment and several seconds. Modern FFmpeg
-            // still lands accurately on the requested time, decoding forward from the keyframe.
+        // -ss ahead of -i seeks by keyframe without decoding everything before it, which on a
+        // 4K HEVC clip is the difference between a moment and several seconds. Modern FFmpeg
+        // still lands accurately on the requested time, decoding forward from the keyframe.
+        var args =
             $"-hide_banner -loglevel error {method.Input} -ss {at.ToString("0.###", inv)} -i \"{path}\" " +
             $"-vf \"{method.ChainFor(fps, width)}\" -frames:v {count} " +
-            "-q:v 6 -f mjpeg pipe:1")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
+            "-q:v 6 -f mjpeg pipe:1";
 
         await _slots.WaitAsync(ct);
 
         try
         {
-            using var p = System.Diagnostics.Process.Start(psi);
-            if (p is null) return null;
+            var run = await FfmpegCapture.RunAsync(args, Timeout, ct);
+            if (run is null) return null;
 
-            using var window = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            window.CancelAfter(Timeout);
-
-            var output = new MemoryStream();
-            var copy = p.StandardOutput.BaseStream.CopyToAsync(output, window.Token);
-            var errors = p.StandardError.ReadToEndAsync(window.Token);
-
-            try
+            if (run.TimedOut)
             {
-                await copy;
-                await p.WaitForExitAsync(window.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                try { p.Kill(entireProcessTree: true); } catch { }
                 log.LogWarning("frames: rendering {Path} at {At}s took too long and was abandoned", path, at);
                 return null;
             }
 
-            if (output.Length > 0) return output.ToArray();
+            if (run.ProducedOutput) return run.Output;
 
             // An empty run is the normal answer for a time past the end of a file, so this is a
             // note rather than a failure - the client asks for one run beyond the playhead by
             // design and the end of a segment is where it finds out there is nothing there.
-            log.LogDebug("frames: nothing at {At}s in {Path} - {Error}", at, path, (await errors).Trim());
+            log.LogDebug("frames: nothing at {At}s in {Path} - {Error}", at, path, run.Errors);
             return null;
+        }
+        catch (OperationCanceledException)
+        {
+            return null;   // the reviewer moved on; the run was killed on the way out
         }
         catch (Exception ex)
         {

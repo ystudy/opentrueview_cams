@@ -197,6 +197,24 @@ public abstract class DepacketiserBase : IDepacketiser
 
     // --- fragment reassembly helpers, used by both codecs ---
 
+    /// <summary>
+    /// The aggregation-packet body, identical in both RFCs once past the packet header:
+    /// repeating [2-byte big-endian size][NAL]. Only the header length differs - one byte for
+    /// H.264's STAP-A, two for H.265's AP - so it is a parameter rather than a second loop.
+    /// </summary>
+    protected static void SplitAggregation(ReadOnlySpan<byte> payload, int headerBytes, List<byte[]> output)
+    {
+        var i = headerBytes;
+        while (i + 2 <= payload.Length)
+        {
+            var size = (payload[i] << 8) | payload[i + 1];
+            i += 2;
+            if (size <= 0 || i + size > payload.Length) break;
+            output.Add(payload.Slice(i, size).ToArray());
+            i += size;
+        }
+    }
+
     protected void BeginFragment(ReadOnlySpan<byte> reconstructedHeader)
     {
         _fragment.SetLength(0);

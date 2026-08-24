@@ -90,4 +90,12 @@
         : 'light';
     }
   };
+
+  // The one HTML escaper, for every page. It lived in nine copies and one of them had already
+  // drifted - machine.html's dropped the apostrophe - which for an escaper is not a style
+  // difference, it is the character that ends an attribute value. It is defined here rather
+  // than in session.js because the sign-in page deliberately loads no session chrome, and this
+  // is the one script every page carries in <head>.
+  window.OTVEsc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 })();

@@ -96,38 +96,14 @@ public static class SubstreamFrame
     public static async Task<byte[]?> RenderAsync(
         byte[] annexB, bool hevc, int width, int height, CancellationToken ct)
     {
-        var psi = new ProcessStartInfo("ffmpeg",
+        // Fifteen seconds decodes one frame many times over; past it the process is wedged, and
+        // until 2026-08-24 this was one of the three run sites with no timeout and no kill.
+        var run = await FfmpegCapture.RunAsync(
             $"-hide_banner -loglevel error -flags low_delay -probesize 32 -analyzeduration 500000 " +
             $"-f {(hevc ? "hevc" : "h264")} -i pipe:0 -frames:v 1 " +
-            $"-vf scale={width}:{height} -q:v 4 -f mjpeg pipe:1")
-        {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
+            $"-vf scale={width}:{height} -q:v 4 -f mjpeg pipe:1",
+            TimeSpan.FromSeconds(15), ct, stdin: annexB);
 
-        using var ffmpeg = Process.Start(psi);
-        if (ffmpeg is null) return null;
-
-        var output = new MemoryStream();
-        var drain = ffmpeg.StandardOutput.BaseStream.CopyToAsync(output, ct);
-        var errors = ffmpeg.StandardError.ReadToEndAsync(ct);
-
-        try
-        {
-            await ffmpeg.StandardInput.BaseStream.WriteAsync(annexB, ct);
-            await ffmpeg.StandardInput.BaseStream.FlushAsync(ct);
-        }
-        catch (IOException) { /* ffmpeg had enough after one frame */ }
-
-        ffmpeg.StandardInput.Close();
-
-        await drain;
-        await errors;
-        await ffmpeg.WaitForExitAsync(ct);
-
-        return output.Length > 0 ? output.ToArray() : null;
+        return run is { ProducedOutput: true } ? run.Output : null;
     }
 }

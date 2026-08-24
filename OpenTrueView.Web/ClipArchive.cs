@@ -93,46 +93,31 @@ public sealed class ClipArchive(ILogger<ClipArchive> log)
             ? clip.TriggerAt
             : Math.Max(0, clip.Seconds > 2 ? 1 : 0);
 
-        var psi = new System.Diagnostics.ProcessStartInfo("ffmpeg",
-            // -ss before -i seeks by keyframe without decoding everything up to it, which on a
-            // 4K HEVC clip is the difference between a moment and several seconds.
+        // -ss before -i seeks by keyframe without decoding everything up to it, which on a
+        // 4K HEVC clip is the difference between a moment and several seconds.
+        var args =
             $"-hide_banner -loglevel error -ss {at.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)} " +
-            $"-i \"{clip.Path}\" -frames:v 1 -vf scale={ThumbWidth}:-2 -q:v 5 -f mjpeg pipe:1")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
+            $"-i \"{clip.Path}\" -frames:v 1 -vf scale={ThumbWidth}:-2 -q:v 5 -f mjpeg pipe:1";
 
         try
         {
-            using var p = System.Diagnostics.Process.Start(psi);
-            if (p is null) return null;
+            var run = await FfmpegCapture.RunAsync(args, RenderTimeout, ct);
+            if (run is null) return null;
 
-            using var window = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            window.CancelAfter(RenderTimeout);
-
-            var output = new MemoryStream();
-            var copy = p.StandardOutput.BaseStream.CopyToAsync(output, window.Token);
-            var errors = p.StandardError.ReadToEndAsync(window.Token);
-
-            try
+            if (run.TimedOut)
             {
-                await copy;
-                await p.WaitForExitAsync(window.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                try { p.Kill(entireProcessTree: true); } catch { }
                 log.LogWarning("archive: rendering {Clip} took too long and was abandoned", clip.Id);
                 return null;
             }
 
-            if (output.Length > 0) return output.ToArray();
+            if (run.ProducedOutput) return run.Output;
 
-            log.LogWarning("archive: no frame from {Clip} - {Error}", clip.Id, (await errors).Trim());
+            log.LogWarning("archive: no frame from {Clip} - {Error}", clip.Id, run.Errors);
             return null;
+        }
+        catch (OperationCanceledException)
+        {
+            return null;   // the page moved on; the run was killed on the way out
         }
         catch (Exception ex)
         {

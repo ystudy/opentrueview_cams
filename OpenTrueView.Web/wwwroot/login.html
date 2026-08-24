@@ -129,10 +129,7 @@ function say(text, kind = 'bad') {
   if (!text || (Array.isArray(text) && !text.length)) box.className = 'msg';
 }
 
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c =>
-    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
+function esc(s) { return window.OTVEsc(s); }   // the implementation lives once, in theme.js
 
 async function start() {
   let session;

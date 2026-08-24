@@ -194,7 +194,9 @@
 
 <script>
 const $ = s => document.querySelector(s);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// The implementation lives once, in theme.js. This page's own copy had drifted - it dropped
+// the apostrophe, which for an escaper is the character that ends an attribute value.
+const esc = window.OTVEsc;
 
 const gb = b => (b / 1073741824).toFixed(1) + ' GB';
 const mb = b => Math.round(b / 1048576) + ' MB';

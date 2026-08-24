@@ -292,34 +292,9 @@ async function recording() {
     // Three states, and the middle one is the one that did not exist while the substream was
     // being kept. Recording motion-first means a camera that writes nothing for hours is behaving
     // perfectly - so "nothing is being written" and "nothing is watching" have to look different,
-    // or a quiet night is indistinguishable from a dead recorder.
-    // A fourth, added 2026-08-22: armed with nothing able to notice anything. It reads as
-    // "not detecting" rather than "watching", because for six hours it read as watching and six
-    // cameras recorded nothing behind it.
-    const state = cam.writing ? 'on'
-      : cam.armedNotDetecting ? 'blind'
-      : cam.watching ? 'armed' : 'off';
-
-    el.classList.toggle('on', state === 'on');
-    el.classList.toggle('armed', state === 'armed');
-    el.classList.toggle('blind', state === 'blind');
-    el.classList.toggle('off', state === 'off');
-
-    el.textContent = state === 'on' ? 'rec'
-      : state === 'blind' ? 'not detecting'
-      : state === 'armed' ? 'watching' : 'not recording';
-
-    el.title =
-      state === 'on'   ? 'Recording now — a clip is being written for this camera.' :
-      state === 'blind' ? 'The recorder has this camera open and nothing can notice anything on '
-        + 'it — no event service and no working motion detection. It will never cut a clip. '
-        + 'The health page says why.' :
-      state === 'armed' ? (cam.canTrigger
-        ? 'Watching for motion. Nothing is being written because nothing has moved — recording ' +
-          'starts by itself when it does.'
-        : 'The recorder has this camera open, but nothing can trigger a clip on it. ' +
-          'Check its triggers in Settings.')
-      : 'No recorder is running for this camera, so nothing would be recorded whatever happened.';
+    // or a quiet night is indistinguishable from a dead recorder. The four states, their labels
+    // and their titles live once, in session.js - the health page draws the same badge.
+    OpenTrueView.applyRecBadge(el, cam);
   }
 
   // Said once rather than fourteen times. A tile-by-tile alarm on every camera at once is how a
@@ -1151,10 +1126,7 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c =>
-    ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]);
-}
+function esc(s) { return window.OTVEsc(s); }   // the implementation lives once, in theme.js
 
 initZoom();
 boot();

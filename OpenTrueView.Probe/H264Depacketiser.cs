@@ -37,19 +37,8 @@ public sealed class H264Depacketiser : DepacketiserBase
         switch (type)
         {
             case StapA:
-            {
-                // 1-byte header, then repeating [2-byte big-endian size][NAL].
-                var i = 1;
-                while (i + 2 <= payload.Length)
-                {
-                    var size = (payload[i] << 8) | payload[i + 1];
-                    i += 2;
-                    if (size <= 0 || i + size > payload.Length) break;
-                    output.Add(payload.Slice(i, size).ToArray());
-                    i += size;
-                }
+                SplitAggregation(payload, headerBytes: 1, output);
                 break;
-            }
 
             case FuA:
             {

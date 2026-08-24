@@ -327,16 +327,7 @@ function position() {
 
 // ---------------------------------------------------------------- the control bar
 
-for (const rate of OTV.RATES) {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.className = 'rate';
-  b.dataset.rate = rate;
-  b.textContent = rate === 0.125 ? '⅛x' : rate === 0.25 ? '¼x' : rate === 0.5 ? '½x' : `${rate}x`;
-  b.title = `${rate}x`;
-  b.addEventListener('click', () => player().setRate(rate));
-  $('#rates').append(b);
-}
+OTV.rateButtons($('#rates'), player);
 
 $('#play').addEventListener('click', () => player().toggle());
 $('#fwd').addEventListener('click', () => { player().setDirection(1); player().play(); });
@@ -588,10 +579,7 @@ function render() {
     });
 }
 
-function escapeHtml(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c =>
-    ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]);
-}
+function escapeHtml(s) { return window.OTVEsc(s); }   // the implementation lives once, in theme.js
 
 /// Everything that moves with the playhead. Called on every tick, so it stays cheap - the scale
 /// redraws one canvas and the rest is text.

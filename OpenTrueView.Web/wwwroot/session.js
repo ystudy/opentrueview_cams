@@ -192,10 +192,8 @@
 
   // ---------------------------------------------------------------- chrome
 
-  function esc(s) {
-    return String(s ?? '').replace(/[&<>"']/g, c =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
+  // The implementation lives once, in theme.js, which every page loads first.
+  function esc(s) { return window.OTVEsc(s); }
 
   function paint() {
     // Anything this role may use has its data-needs attribute *removed*, which stops the hiding
@@ -305,6 +303,41 @@
 
   window.OpenTrueView.explain = explanations;
   window.OpenTrueView.showInfo = showInfo;
+
+  // ------------------------------------------------- the four-state recording badge
+  //
+  // One implementation for the wall and the health page, which carried it twice under a comment
+  // claiming sameness - and the title prose had already begun to drift. The states are the
+  // recording model's whole vocabulary: REC is a clip being written now; "watching" is armed
+  // with nothing moving, which under motion-triggered recording is what a healthy quiet camera
+  // looks like; "not detecting" is armed with nothing able to notice anything - added 2026-08-22
+  // because for six hours it read as watching while six cameras recorded nothing behind it; and
+  // "not recording" is nothing watching at all.
+  window.OpenTrueView.applyRecBadge = function (el, cam) {
+    const state = cam.writing ? 'on'
+      : cam.armedNotDetecting ? 'blind'
+      : cam.watching ? 'armed' : 'off';
+
+    for (const s of ['on', 'armed', 'blind', 'off']) el.classList.toggle(s, state === s);
+
+    el.textContent = state === 'on' ? 'rec'
+      : state === 'blind' ? 'not detecting'
+      : state === 'armed' ? 'watching' : 'not recording';
+
+    el.title =
+      state === 'on'   ? 'Recording now — a clip is being written for this camera.' :
+      state === 'blind' ? 'The recorder has this camera open and nothing can notice anything on '
+        + 'it — no event service and no working motion detection. It will never cut a clip. '
+        + 'The health page says why.' :
+      state === 'armed' ? (cam.canTrigger
+        ? 'Watching for motion. Nothing is being written because nothing has moved — recording ' +
+          'starts by itself when it does.'
+        : 'The recorder has this camera open, but nothing can trigger a clip on it. ' +
+          'Check its triggers in Settings.')
+      : 'No recorder is running for this camera, so nothing would be recorded whatever happened.';
+
+    return state;
+  };
 
   /// The bar itself, built before the session call comes back so the page does not visibly jump
   /// when it does. The admin links carry data-needs and are therefore hidden by the rule above

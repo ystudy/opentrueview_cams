@@ -65,8 +65,11 @@ public sealed record LiveNotice(
     /// <summary>Whether the caller should drop a <c>recorder.reload</c> beside the config.</summary>
     public bool ShouldReload => PickedUp.Count > 0;
 
-    /// <summary>The same sixty seconds everything else treats as stale.</summary>
-    public static readonly TimeSpan Stale = TimeSpan.FromSeconds(60);
+    /// <summary>
+    /// Aliased to the one definition rather than restated: a comment claiming sameness is not
+    /// the same as sameness, and this was a fresh constant under exactly such a comment.
+    /// </summary>
+    public static readonly TimeSpan Stale = RecorderHeartbeat.Stale;
 
     /// <summary>
     /// Judges one save. Pure: it neither reads the heartbeat nor asks for a reload, so the

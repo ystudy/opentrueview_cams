@@ -173,43 +173,24 @@ public sealed class SnapshotProxy
     /// what keeps the camera VLAN quiet: a tile is served at about 40 KB instead of 1.4 MB.
     /// A failure just returns null and the original is served, because a big picture beats none.
     /// </summary>
+    /// <summary>
+    /// A scale takes ~80 ms; ten seconds is a wedged process, not a slow one. This is the hottest
+    /// FFmpeg path in the product - polled up to five times a second per camera - and until
+    /// 2026-08-24 it was one of the three that ran with no timeout and no kill.
+    /// </summary>
+    private static readonly TimeSpan ScaleTimeout = TimeSpan.FromSeconds(10);
+
     private static async Task<byte[]?> ScaleAsync(byte[] jpeg, int maxWidth, CancellationToken ct)
     {
         try
         {
-            var psi = new System.Diagnostics.ProcessStartInfo("ffmpeg",
+            var run = await FfmpegCapture.RunAsync(
                 $"-hide_banner -loglevel error -f image2pipe -i pipe:0 " +
-                $"-vf scale='min({maxWidth},iw)':-2 -q:v 6 -f mjpeg pipe:1")
-            {
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
+                $"-vf scale='min({maxWidth},iw)':-2 -q:v 6 -f mjpeg pipe:1",
+                ScaleTimeout, ct, stdin: jpeg);
 
-            using var p = System.Diagnostics.Process.Start(psi);
-            if (p is null) return null;
-
-            var output = new MemoryStream();
-
-            var write = Task.Run(async () =>
-            {
-                try
-                {
-                    await p.StandardInput.BaseStream.WriteAsync(jpeg, ct);
-                    p.StandardInput.Close();
-                }
-                catch { }
-            }, ct);
-
-            var drain = p.StandardError.ReadToEndAsync(ct);
-            await p.StandardOutput.BaseStream.CopyToAsync(output, ct);
-            await write;
-            await drain;
-
-            var bytes = output.ToArray();
-            return bytes.Length > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 ? bytes : null;
+            var bytes = run?.Output;
+            return bytes is { Length: > 3 } && bytes[0] == 0xFF && bytes[1] == 0xD8 ? bytes : null;
         }
         catch
         {

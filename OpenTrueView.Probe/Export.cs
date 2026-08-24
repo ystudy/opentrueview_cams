@@ -638,29 +638,27 @@ public static class Export
         return double.TryParse(output.Trim(), NumberStyles.Float, Inv, out var seconds) ? seconds : 0;
     }
 
+    /// <summary>
+    /// Generous, because a re-encode of a long 4K window legitimately runs minutes - measured at
+    /// 62s of 4K HEVC in 4.5s, so this covers a window far longer than any clip. What it must
+    /// never be is absent: an export somebody is waiting on, pinned by a wedged FFmpeg that is
+    /// never killed, was one of the three unprotected run sites until 2026-08-24.
+    /// </summary>
+    private static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(15);
+
     private static async Task<string> RunAsync(
         string exe, IEnumerable<string> args, CancellationToken ct, bool wantStdout = false)
     {
-        var psi = new System.Diagnostics.ProcessStartInfo(exe)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-
-        foreach (var arg in args) psi.ArgumentList.Add(arg);
-
-        using var p = System.Diagnostics.Process.Start(psi)
+        var run = await FfmpegCapture.RunAsync(exe, [.. args], RunTimeout, ct)
             ?? throw new InvalidOperationException(
                 $"Could not start {exe}. It has to be on PATH - OpenTrueView runs it as a subprocess " +
                 "and never links it, which is what keeps its licence out of this product.");
 
-        var stdout = p.StandardOutput.ReadToEndAsync(ct);
-        var stderr = p.StandardError.ReadToEndAsync(ct);
+        if (run.TimedOut)
+            throw new InvalidOperationException(
+                $"{exe} did not finish within {RunTimeout.TotalMinutes:0} minutes and was killed - " +
+                "nothing was handed over.");
 
-        await p.WaitForExitAsync(ct);
-
-        return wantStdout ? await stdout : (await stderr).Trim();
+        return wantStdout ? System.Text.Encoding.UTF8.GetString(run.Output) : run.Errors;
     }
 }

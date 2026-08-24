@@ -9,8 +9,7 @@
 // only chance anybody gets to see that six minutes are missing is here.
 
 (() => {
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
-    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const esc = window.OTVEsc;   // the implementation lives once, in theme.js
 
   let dialog = null, ask = null, plan = null;
 

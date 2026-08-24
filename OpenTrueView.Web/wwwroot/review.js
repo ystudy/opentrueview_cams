@@ -52,6 +52,22 @@ OTV.duration = s => {
 /// crowded and the high end is not.
 OTV.RATES = [0.125, 0.25, 0.5, 1, 2, 4, 8];
 
+// The rate buttons, built once for both pages that have a transport - the clip player and the
+// review timeline carried this loop verbatim. The vulgar fractions are deliberate: the slow end
+// is the useful end on a 4 fps camera, so it gets the compact spellings.
+OTV.rateButtons = (container, getPlayer) => {
+  for (const rate of OTV.RATES) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'rate';
+    b.dataset.rate = rate;
+    b.textContent = rate === 0.125 ? '⅛x' : rate === 0.25 ? '¼x' : rate === 0.5 ? '½x' : `${rate}x`;
+    b.title = `${rate}x`;
+    b.addEventListener('click', () => getPlayer().setRate(rate));
+    container.append(b);
+  }
+};
+
 OTV.Transport = class {
   /// @param video   the <video> element
   /// @param opts.onTick  called with (offsetSeconds) whenever the position may have moved

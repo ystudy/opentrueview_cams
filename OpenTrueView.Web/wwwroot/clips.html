@@ -228,10 +228,7 @@ let clips = [], cameras = [], current = null, cap = 0;
 const pad = n => String(n).padStart(2, '0');
 const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c =>
-    ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]);
-}
+function esc(s) { return window.OTVEsc(s); }   // the implementation lives once, in theme.js
 
 function length(s) {
   if (!s || s <= 0) return '—';
@@ -464,16 +461,7 @@ const scale = new OTV.Scale($('#scale'), {
   }
 });
 
-for (const rate of OTV.RATES) {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.className = 'rate';
-  b.dataset.rate = rate;
-  b.textContent = rate === 0.125 ? '⅛x' : rate === 0.25 ? '¼x' : rate === 0.5 ? '½x' : `${rate}x`;
-  b.title = `${rate}x`;
-  b.addEventListener('click', () => transport.setRate(rate));
-  $('#rates').append(b);
-}
+OTV.rateButtons($('#rates'), () => transport);
 
 // ------------------------------------------------------------- marking a piece of a clip
 //

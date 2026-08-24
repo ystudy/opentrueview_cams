@@ -395,7 +395,9 @@ app.MapGet("/api/recorder", () =>
 {
     var beat = RecorderHeartbeat.Read();
     var age = beat?.Age(DateTimeOffset.UtcNow);
-    var running = age is { } a && a < TimeSpan.FromSeconds(60);
+    // The one staleness definition, not a literal - this drives the menu-bar light, and a light
+    // with its own private definition of "alive" is how the surfaces come to disagree.
+    var running = age is { } a && a < RecorderHeartbeat.Stale;
 
     return Results.Ok(new
     {

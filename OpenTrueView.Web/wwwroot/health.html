@@ -145,10 +145,7 @@
 const $ = s => document.querySelector(s);
 let cameras = [], running = false;
 
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c =>
-    ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]);
-}
+function esc(s) { return window.OTVEsc(s); }   // the implementation lives once, in theme.js
 
 // Advice is our own text and often contains a command worth making obvious.
 function advice(a) {
@@ -218,32 +215,9 @@ async function recording() {
 
     el.hidden = false;
 
-    // See the wall: three states, because under motion-triggered recording a camera writing
-    // nothing is the normal case and must not look like a camera nobody is watching.
-    // Four states. "Blind" is armed with nothing able to notice anything, and it sits between
-    // watching and not recording because that is exactly where it belongs: the camera is open
-    // and it will never cut a clip.
-    const state = cam.writing ? 'on'
-      : cam.armedNotDetecting ? 'blind'
-      : cam.watching ? 'armed' : 'off';
-
-    el.classList.toggle('on', state === 'on');
-    el.classList.toggle('armed', state === 'armed');
-    el.classList.toggle('blind', state === 'blind');
-    el.classList.toggle('off', state === 'off');
-
-    el.textContent = state === 'on' ? 'rec'
-      : state === 'blind' ? 'not detecting'
-      : state === 'armed' ? 'watching' : 'not recording';
-
-    el.title =
-      state === 'on'   ? 'Recording now — a clip is being written for this camera.' :
-      state === 'blind' ? 'A recorder has this camera open and nothing can notice anything on it '
-        + '— no event service and no working motion detection. It will never cut a clip.' :
-      state === 'armed' ? (cam.canTrigger
-        ? 'Watching for motion. Nothing is being written because nothing has moved.'
-        : 'Open, but nothing can trigger a clip on it — check its triggers in Settings.')
-      : 'No recorder is running for this camera, so nothing would be recorded whatever happened.';
+    // The same badge as the wall, from one implementation in session.js - this page carried its
+    // own copy under a comment claiming sameness, and the title prose had already drifted.
+    OpenTrueView.applyRecBadge(el, cam);
   }
 
   $('#recwarn').hidden = !state.recorderLooksStopped;

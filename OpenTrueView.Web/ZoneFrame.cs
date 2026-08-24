@@ -30,15 +30,17 @@ public sealed class ZoneFrame(ILogger<ZoneFrame> log)
 
     public async Task<byte[]?> GetAsync(CameraConfig cam, bool force, CancellationToken ct)
     {
-        lock (_cache)
-            if (!force && _cache.TryGetValue(cam.Id, out var hit)
-                && DateTimeOffset.UtcNow - hit.At < Fresh)
-                return hit.Jpeg;
+        if (!force && Cached(cam.Id) is { } fresh) return fresh;
 
         await _gate.WaitAsync(ct);
 
         try
         {
+            // Checked again after the wait, because the request that held the gate may have been
+            // this same camera - two cards opened together each paid a full RTSP session before
+            // this, which is exactly the cost the cache exists to avoid. Same shape as the
+            // snapshot proxy's per-variant single-flight.
+            if (!force && Cached(cam.Id) is { } grabbedMeanwhile) return grabbedMeanwhile;
             var grabbed = await SubstreamFrame.GrabAsync(
                 cam, w => log.LogWarning("zone frame {Camera}: {Warning}", cam.Id, w), ct);
 
@@ -59,5 +61,12 @@ public sealed class ZoneFrame(ILogger<ZoneFrame> log)
         {
             _gate.Release();
         }
+    }
+
+    private byte[]? Cached(string id)
+    {
+        lock (_cache)
+            return _cache.TryGetValue(id, out var hit) && DateTimeOffset.UtcNow - hit.At < Fresh
+                ? hit.Jpeg : null;
     }
 }
