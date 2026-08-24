@@ -3333,21 +3333,17 @@ and kept struck through so a fresh session does not re-raise them.**
 
 **If you read only three things:**
 
-1. ~~**A dozen-odd commits are in the repository and none of them is running.**~~ **Deployed
-   2026-08-23 at 15:47, and everything this file describes is in force** - the clip timings, the
-   segment length, the trigger filter, the free-space floor no longer being stale, `aiMode` per
-   camera, the storage-rate fix, the drill fix and the theme work. **Six seconds of not
-   recording.** The heartbeat carries `CanClassify` on all fourteen cameras now, which is what
-   makes `aiMode` answerable per camera on this site instead of always "restart it". The next
-   session measures against `1d5acb6`: `git log --oneline 1d5acb6..HEAD`. See "The deploy of
-   2026-08-23 at 15:47".
+1. **The site runs `98ded49`, deployed 2026-08-23 at 20:18, and two code commits are not in it.**
+   Do not count them from this line - count them from the binaries, which know:
+   `git log --oneline 98ded49..HEAD`, where `98ded49` is what `machine` reads off the installed
+   `ProductVersion`. **This paragraph's ancestors were wrong three times**, which is the whole
+   reason the stamp exists.
 
-   **Two code commits have accumulated since.** `d8d1604` makes `config set` record a storage or
-   retention change — and this session found out what its absence costs, because the log now
-   carries a footage-root move with no record of the move back. `4d0c66a` makes `config add` and
-   `config passwd` say so when a password is stored in a scope this site's boot entry cannot read.
-   Neither is worth stopping the recorder for on its own; both should go with the next thing that
-   does.
+   The two are **`cbae800`**, the object-detector panel finally saying that a save needs a restart,
+   and **`bf31fd8`**, the audit sweep and the removal notice. Neither is worth stopping the
+   recorder for on its own; both should go with the next thing that does. `deploy-build.ps1` prints
+   the commits going in and ends by confirming the recorder that came back is the build just
+   installed - which it did on its first real outing at 20:18.
 2. **This site writes about 96 GB/day per 24h of recording, and 14 days of clips fit the volume
    against a 30-day policy** - item 1. The 469.2 GB/day this file carried until 2026-08-23 was
    wrong by six times: the rate divided by a clock derived from the substream tier, which this site
@@ -3377,8 +3373,11 @@ The state of the site in one block, as of the end of 2026-08-23:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               THE SITE DROPPED 'bus' AT 20:28 AND THAT IS SAVED, NOT IN FORCE - every key
               in that block is captured when the run builds its plans. A restart applies it
-  undeployed  cbae800 - the object-detector panel saying a save needs a restart
-              (and this session's audit sweep; git log --oneline 98ded49..HEAD is the count)
+  undeployed  cbae800  the object-detector panel saying a save needs a restart
+              bf31fd8  the five missing audit entries, and the removal notice
+              TWO CODE commits. git log --oneline 98ded49..HEAD lists more than that,
+              because the hand-over commits after each one touch only CLAUDE.md - which
+              is exactly the miscount the previous hand-over was named after
   selftest    751 checks, all passing
 ```
 
@@ -3408,6 +3407,15 @@ changes no recording decision (`cam-17` is on `observe`), so the only cost of le
 its sidecars go on being labelled against the old list until the next restart for any reason. Say
 so; do not restart an NVR to tidy a label without being asked.
 
+**And one gap this session found and deliberately did not close**, because it is a decision rather
+than an oversight: **disabling a camera is recorded on neither surface.** `config disable` and the
+tick-box on the camera card both stop a camera being recorded at the next restart, and neither
+writes an event. That is symmetric silence rather than drift, so it was out of scope for a sweep
+aimed at drift - but *"a camera stopped being recorded"* is squarely inside the log's own stated
+criterion, which is the handful of things that are hard to reconstruct afterwards. It is a small
+build (one slug, two call sites, the writer already exists in `SiteEvents`) and it wants somebody
+to decide it is wanted rather than to discover it missing in a year.
+
 The three items that were on this list before the deploy are all closed, and so are the two backlog
 items the handover before last pointed at:
 
@@ -3422,11 +3430,13 @@ items the handover before last pointed at:
 
 **So a fresh session picks its own starting point. In rough order of value:**
 
-- **The next deploy**, which carries one commit and no urgency - the object-detector panel finally
-  saying that a save needs a restart. Worth folding in whenever something else goes; not worth
-  stopping the recorder for on its own. `deploy-build.ps1` prints the commits going in and now ends
-  by confirming the recorder that came back is the build just installed, which it did on its first
-  real outing at 20:18. It stops the recorder, so it stays the site's call.
+- **The next deploy**, which carries two commits and no urgency - the object-detector panel finally
+  saying that a save needs a restart, and the audit sweep. Worth folding in whenever something else
+  goes; not worth stopping the recorder for on its own. `deploy-build.ps1` prints the commits going
+  in and ends by confirming the recorder that came back is the build just installed, which it did
+  on its first real outing at 20:18. It stops the recorder, so it stays the site's call.
+- **Recording a camera being disabled**, the paragraph above - the smallest real item on this list
+  and the only one that is unambiguously code.
 - **The rest of the update path, item 2**, which is now a much smaller item than it was. *What is
   installed* and *what is changing* are answered; **what is not** is a release channel, code
   signing, and the three modes the site asked for - and the honest first question is where an
@@ -3448,8 +3458,9 @@ items the handover before last pointed at:
 
 - **Retiring Blue Iris**, which would let clip retention go back to 30 days and fit with 439 GB
   spare. It holds ~2.0 TB on `V:\VideoStor` and is kept deliberately as a development reference.
-- **Deleting `C:\Program Files\OpenTrueView.previous`** once the 15:47 deploy has been lived with.
-  It is the way back and costs 2.8 MB.
+- **Deleting `C:\Program Files\OpenTrueView.previous`** once the 20:18 deploy has been lived with.
+  It is the way back - and note it now holds the **15:45** build (`1d5acb6`) rather than the one
+  before the most recent deploy, because `deploy-build.ps1` replaces it each time. Costs 2.8 MB.
 
 **0. Live adjustment without restarting the recorder — asked for 2026-08-22, and DONE as of
 2026-08-23. The threshold, the detection zone, all three retention clocks, the three clip timings,
