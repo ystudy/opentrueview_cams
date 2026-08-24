@@ -2745,21 +2745,136 @@ live heartbeat now carries `Detecting`, and it reads **14 of 14** — including 
 cameras this section is about. The wall's fourth state and the amber menu-bar light are live for
 the first time. See the rename section at the top.
 
+## The review's P and M sections, worked through end to end
+
+**Done 2026-08-24, the thirteenth session, in six code commits - and with them every section of
+[`CODE-REVIEW-2026-08-24.md`](CODE-REVIEW-2026-08-24.md) is resolved.** The review file carries
+the per-item account; what belongs here is what was proven, and the two decisions.
+
+### The media path was verified by recording, because that is the only proof that counts
+
+The two big recorder changes rewrite how every video byte reaches disk, so reading the diff was
+never going to be the evidence:
+
+- **The RTP loop stops paying for what it drops.** It awaited four single-byte reads per packet -
+  each allocating its own `byte[1]` - and allocated every payload before any drop test ran, so
+  RTCP, unrequested channels and foreign-SSRC floods all paid full buffers to be discarded. On
+  cam-32's measured 15.7 million foreign packets per twelve-hour session that was ~40 GB
+  allocated purely to be dropped. Now the framing header lands in a reused scratch, the RTP
+  header is parsed in place, and the SSRC is checked before the one copy that remains - the
+  payload of a packet actually being kept. **Verified on the wire**: 15s of cam-22 through the
+  new loop, 90 frames at exactly its 6 fps, the documented 2.67s GOP, the RTP clock within 10%.
+- **Two copies of every video byte remain of eight.** The depacketiser already lays every frame
+  out as four-byte start codes at offsets it chooses, so `EncodedFrame` now carries the NAL
+  lengths - free in `Emit` - and the writer converts to MP4's length-prefixed form by writing
+  each start code out as the length it precedes, straight from the frame's own buffer, never
+  mutating it (the same array is still in the pre-roll buffer as Annex-B). The byte-scan over
+  every 4K keyframe to rediscover boundaries the depacketiser had just written is gone from the
+  live path and kept as the fallback for frames built anywhere else - **and the two paths are
+  pinned byte-identical**, broken on purpose: corrupting a rewritten length by one fails exactly
+  that check, at identical file sizes. The mdat is streamed behind a computed 8-byte header
+  instead of being concatenated and then boxed - a multi-MB allocation per GOP per camera,
+  straight onto the large-object heap, gone.
+- **The proof**: 150 seconds of the real recorder on cam-22 (H.265) and cam-25 (H.264) against a
+  scratch site - two motion clips with 11.3s and 10.3s of pre-roll, six substream segments on
+  exact 1-minute rotation, and **all eight files decode with frames-out exactly equal to
+  frames-written, zero errors, both codecs**.
+
+The smaller per-frame costs went in the same pass: the pre-roll buffer's trim caches its
+eviction boundary instead of walking to the second keyframe on every Add (the lead-in-delta case
+is its own branch and its own checks), `AddParameterSet` answers the byte-identical repeat - its
+own comment's "ordinary case, on every keyframe" - before parsing the id, the audio pre-roll trim
+takes its expired prefix in one `RemoveRange`, and **a Keep=off camera - this whole fleet - bails
+before the 30-second space check**, so a tier that never writes stops polling the disk and can no
+longer log "continuous: PAUSED" about footage it does not keep at exactly the moment somebody is
+diagnosing a full volume.
+
+### The walks stop doing work nobody asked for
+
+- **Retention's enumeration stat-ed every file in the archive on every sweep** while consuming
+  the sizes only for folders it deleted. `TierFolder`'s size is lazy now - materialised *before*
+  a delete, because afterwards there is nothing left to measure - so the ordinary sweep that
+  finds nothing to do is a directory listing and no stats.
+- **`StorageUsage` was walking every continuous folder three times**: its `CamerasWithSegments`
+  helper re-enumerated per day, twice, over directories the main walk had already visited. The
+  walk records writers-per-day as it counts each camera's segments, and the helper is gone.
+- **`/api/clips` read every sidecar in the archive to show 200 cards.** The unwindowed listing
+  walks day folders newest-first and stops once the limit is met - always reading **one more
+  day** past the folder that met it, because a clip is filed by the day its trigger fired while
+  its Started reaches a pre-roll earlier, so the next-older folder can hold an entry newer than
+  one already collected. Pinned and broken on purpose: removing the slack fails exactly that
+  check, on exactly the pre-rolled midnight clip. A time-of-day window disables the early stop,
+  since it drops entries after they are read and a count reached says nothing then.
+- **The wall stopped paying for the settings page.** `estimate` - a stat-walk over the measured
+  archive - came off `/api/settings`, which the wall and the health page fetch on every load,
+  onto `/api/storage/estimate`, which only the settings page reads.
+
+### The config is read through a memo, and the line that keeps it honest
+
+`ConfigDirectory` is `UserDirectory`'s mtime memo applied to `opentrueview.json`, which thirty-odd
+call sites were re-reading and re-parsing per request - including the snapshot endpoint, polled
+several times a second per camera. Same shape, same rules: path re-resolved every check so a
+scratch site still aims it, a corrupt file keeps the last-known-good rather than reading as "no
+config" (the state that 404s the whole site), a failure to read never cached as an answer.
+
+**The line that matters: read paths only.** Every mutating endpoint keeps loading its own fresh
+copy - it edits the instance in place before saving, and an edit to a shared cached instance
+would leak to concurrent readers whether or not the save happened - and calls `Changed()` after
+saving. Driven in both directions: a page save read back its own write immediately, and an
+external `config set` landed within a second.
+
+### And the pages stop re-answering questions whose answer had not changed
+
+The review FramePlayer's 33ms loop ran from open to close whatever the state - thirty full
+paints a second to advance a playhead that was not moving. It runs only while playing now;
+everything that moves the playhead while paused calls the loop itself, and **a paused step that
+had to fetch shows its own frame**, because the tick that used to show it is no longer coming -
+the one behaviour the change could have broken, and the reason it is stated here. The timeline's
+seven palette tokens are read once and re-resolved on the theme event (and on the OS preference
+flipping under a 'system' choice, which dispatches none). settings.html wires its defaults-field
+listeners once at top level instead of inside `boot()`, which re-runs after every save and
+stacked one more closure each time - driven: one render per keypress after three re-boots, where
+it was four. clips.html's hold toggle patches the one card's badge in place instead of
+re-rendering every day section to change one word - driven both ways, with marked `<img>` nodes
+proving nothing was rebuilt. And an in-progress clip's thumbnail renders **inside** the per-clip
+gate, so N open archive pages queue instead of spawning N concurrent ffmpegs seeking into the one
+file the recorder holds open - and the gate dictionary drops an entry once its thumbnail is on
+disk instead of growing for ever.
+
+### The two decisions, both about not unifying things that differ
+
+- **R3's deferred (camera, day, tier) enumerator is declined rather than still deferred.**
+  Retention discovers cameras from the *disk*, so it can decline to touch what is not configured;
+  every other walker discovers them from the *config*. One enumerator would have to pick a side
+  and quietly change the other's rule on a case-sensitive filesystem. The walks were streamlined
+  in place instead, and the review file says so.
+- **In-progress thumbnails serialise rather than share one render** - the simpler fix the review
+  prescribed, taken as prescribed: still never cached, still fresh every ten seconds, just no
+  longer concurrent.
+
+### Verified without touching the live installation
+
+**770 self-test checks**, up from 766, with three of the new ones broken on purpose to prove they
+hold. Every endpoint change was driven against a scratch site through `OPENTRUEVIEW_CONFIG` with its
+own footage root and account store; the recording runs wrote to the scratchpad; both projects
+rebuild clean from scratch at zero warnings; and `opentrueview.json` (20:28), `users.json` (10:27)
+and the live recorder - **14/14 armed and detecting throughout** - are exactly as this session
+found them.
+
 ## Where things stand — read this first
 
-Last updated **2026-08-24, end of the twelfth session** — the one that worked through the code
-review's findings. Everything below this section is the accumulated detail; this is the state of
-play.
+Last updated **2026-08-24, end of the thirteenth session** — the one that finished the code
+review by working through its P and M sections. Everything below this section is the accumulated
+detail; this is the state of play.
 
 **A full-codebase review ran on 2026-08-24 and its findings live in
 [`CODE-REVIEW-2026-08-24.md`](CODE-REVIEW-2026-08-24.md)** — every finding adversarially
-verified against the code, with file:line and quoted evidence. **Sections A (the five bugs), B
-(the eight truth drifts) and R (the twelve reuse findings) are all FIXED as of the twelfth
-session, marked so in that file** — six code commits, `c35d8c6` through `21de6b9`, each one's
-message carrying the account. **What remains of the review is sections P (performance) and M
-(media-speed wins)**, which is where a fresh session working the review picks up; the review file
-itself says which of its suggestions were deliberately narrowed and why. It also lists what was
-checked and cleared as deliberate, so nobody "fixes" a documented decision.
+verified against the code, with file:line and quoted evidence. **Every section is now resolved
+and marked so in that file**: A, B and R by the twelfth session (`c35d8c6` through `21de6b9`),
+and **P and M by the thirteenth** — see "The review's P and M sections, worked through end to
+end" above. Nothing of the review remains open. The review file says which of its suggestions
+were deliberately narrowed or declined and why, and lists what was checked and cleared as
+deliberate, so nobody "fixes" a documented decision.
 
 Worth knowing from that session before trusting the review blindly: **one of its claims did not
 reproduce** — the `<\b>`/`<\i>` escapes it reported in index.html do not exist at its own pinned
@@ -2772,12 +2887,13 @@ corner is amber; and `.mono` on the settings page — used twelve times, defined
 in tabular Plex Mono at last. **The self-test is 766 checks**, up from 759, and the new ones were
 proven the house way: re-breaking each fix fails exactly the intended checks.
 
-**The site is running `98ded49`, deployed 2026-08-23 at 20:18, and eleven code commits are not in
-it** — the five from before the review plus the six review-fix commits. Nothing is broken and
-nothing is urgent; the deploy stops the recorder, so it stays the site's call. **Count them by
-classifying, not by counting `git log`** — the hand-over and annotation commits touch only this
-file and the review file, and two previous hand-over commits are named after getting exactly that
-wrong. The one-liner that classifies them is in the state block below.
+**The site is running `98ded49`, deployed 2026-08-23 at 20:18, and seventeen code commits are not
+in it** — the five from before the review, the six review-fix commits, and the thirteenth
+session's six P/M commits. Nothing is broken and nothing is urgent; the deploy stops the
+recorder, so it stays the site's call. **Count them by classifying, not by counting `git log`** —
+the hand-over and annotation commits touch only this file and the review file, and two previous
+hand-over commits are named after getting exactly that wrong. The one-liner that classifies them
+is in the state block below.
 
 **What the eighth session did.** It took the remaining member of the installer family, backlog item
 2, and started at the only place an updater can start: *what is installed*. That question turned
@@ -3678,7 +3794,7 @@ correctly on screen.
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
 | **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings, the substream segment length, a camera's trigger topics and object classes, and — per camera, where its substream is already open — the object detector's mode all change under a running recorder. From `config set` *and* from the settings page, which say which keys were picked up, which still want a restart, *when* a picked-up one lands, and *why* a key that is live elsewhere is not live on this camera — all of it off the one table. Everything else needs a restart and says so honestly; see item 0** |
-| Self-test | **759 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **770 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -3792,7 +3908,7 @@ and kept struck through so a fresh session does not re-raise them.**
 
 **If you read only three things:**
 
-1. **The site runs `98ded49`, deployed 2026-08-23 at 20:18, and eleven code commits are not in
+1. **The site runs `98ded49`, deployed 2026-08-23 at 20:18, and seventeen code commits are not in
    it.** Do not count them from this line - count them from the binaries, which know:
    `git log --oneline 98ded49..HEAD`, where `98ded49` is what `machine` reads off the installed
    `ProductVersion`. **This paragraph's ancestors were wrong three times**, which is the whole
@@ -3801,14 +3917,15 @@ and kept struck through so a fresh session does not re-raise them.**
    The first five are **`cbae800`**, the object-detector panel finally saying that a save needs a
    restart; **`bf31fd8`**, the audit sweep and the removal notice; **`889863a`**, a camera being
    disabled recorded on both surfaces; **`a37f2e8`**, the settings page as seven tabs; and
-   **`448bcf5`**, which makes the live wall sortable. **The other six are the twelfth session's
+   **`448bcf5`**, which makes the live wall sortable. **The next six are the twelfth session's
    review fixes**, `c35d8c6` through `21de6b9` - the five section-A bugs, the eight truth drifts,
-   and the reuse work, each commit message carrying the account. None is worth stopping the
+   and the reuse work - **and the last six are the thirteenth session's P/M work**, `1447e24`
+   through `749cdb3`, each commit message carrying the account. None is worth stopping the
    recorder for on its own; all should go with the next thing that does. `deploy-build.ps1` prints
    the commits going in and ends by confirming the recorder that came back is the build just
    installed - which it did on its first real outing at 20:18.
 
-   **Two of the eleven are ones a person will notice**, because they change how this system is
+   **Two of the seventeen are ones a person will notice**, because they change how this system is
    *used* rather than what the recorder does: the settings page becomes seven tabs, and the wall
    gains a Rearrange control that writes the fleet order every other page reads. Say so when the
    deploy is offered rather than letting the site find the pages rearranged. The review fixes are
@@ -3857,7 +3974,13 @@ is deliberate and is the first thing to decide:
               f2d9426  the reuse batch - FfmpegCapture kill, one escaper, one badge
               fe47cfc  the shared CSS prelude, healing settings' unstyled .mono
               21de6b9  FfmpegFrames/ArrivalDecimator and FootageTree's naming contract
-              ELEVEN CODE commits, and git log --oneline 98ded49..HEAD lists more, because
+              1447e24  P4-P7: the recorder's per-frame paths stop paying four small costs
+              6a8e4a9  P9: the web app reads the config through a one-second mtime memo
+              5f484a4  P8/P10/M1: the archive walks go lazy, newest-first and single-pass
+              62f3a18  P11/P12/M5/M6: the pages stop per-tick and per-toggle rework
+              246c670  P1: the RTP loop stops paying for the packets it drops
+              749cdb3  P2/P3: the mdat is streamed, the start codes rewritten not rescanned
+              SEVENTEEN CODE commits, and git log --oneline 98ded49..HEAD lists more, because
               hand-over and review-annotation commits touch only CLAUDE.md and the review
               file - which is exactly the miscount two previous hand-over commits were
               named after. Classify before counting:
@@ -3865,8 +3988,15 @@ is deliberate and is the first thing to decide:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    766 checks, all passing
+  selftest    770 checks, all passing
 ```
+
+**What the thirteenth session did** is the "review's P and M sections" section above: every
+remaining item of the code review, in six commits, with the media path proven by recording both
+codecs against the real fleet and decoding every file back at zero errors. The review is now
+fully worked through, and the recorder's whole-fleet cost - the ~22% of one core the review's P
+header quotes - should read lower on the next measurement, most of it from the RTP loop and the
+mdat chain.
 
 **What the twelfth session did.** It worked through the review file's sections A, B and R, in
 order, with the site reviewing between chunks - the scratch-site setup from the memory notes was
@@ -3968,22 +4098,18 @@ sweeping. Two correct decisions that compound into a tree nothing will ever expi
 say it now, and the "delete it by hand" advice - which cannot succeed while the recorder holds the
 open clip - waits for the restart. **751 checks**, up from 733.
 
-**Where a fresh session should start.** Nothing is urgent and nothing is broken. Two honest
-answers now, in either order: **the deploy** - eleven code commits, a conversation rather than a
-build, see the paragraph below - and **sections P and M of
-[`CODE-REVIEW-2026-08-24.md`](CODE-REVIEW-2026-08-24.md)**, which are what remain of the review
-after the twelfth session fixed A, B and R. P/M's biggest wins are `/api/clips` reading every
-sidecar in the archive to show 200 cards, `opentrueview.json` re-read and re-parsed on every request
-(33 call sites, with the mtime-memo pattern already written in `Auth.UserDirectory` to copy), and
-the wall's payload carrying a full 30-day stat-walk for privileged users. The deferred halves of
-R3 and R5 are annotated in that file and ride with P8/P10. After that, the backlog.
+**Where a fresh session should start.** Nothing is urgent and nothing is broken. ~~Sections P
+and M of the review~~ - **done, the thirteenth session, so the review is finished** - which
+leaves **the deploy** as the one honest first answer: seventeen code commits, a conversation
+rather than a build, see the paragraph below. After that, the backlog.
 
 **The deploy is the first thing to raise, and it now carries something a person will notice.**
-Most of the eleven undeployed commits are invisible to anybody using the site - an audit entry
-that was missing, a panel that now admits a save needs a restart, the review's bug fixes. Two are
-not: the settings page becomes seven tabs, and the wall gains the Rearrange control. Mention both
-when the deploy is offered rather than letting the site discover the pages rearranged; the deploy
-costs a few seconds of not recording and stays their call either way.
+Most of the seventeen undeployed commits are invisible to anybody using the site - an audit entry
+that was missing, a panel that now admits a save needs a restart, the review's bug fixes, the
+P/M performance work. Two are not: the settings page becomes seven tabs, and the wall gains the
+Rearrange control. Mention both when the deploy is offered rather than letting the site discover
+the pages rearranged; the deploy costs a few seconds of not recording and stays their call either
+way.
 
 **One thing is worth raising with the site rather than acting on.** They dropped `bus` from the
 object detector's class list at 20:28 through the settings page, and **that is saved and not in
@@ -4015,16 +4141,17 @@ items the handover before last pointed at:
 
 **So a fresh session picks its own starting point. In rough order of value:**
 
-- **The next deploy**, which carries eleven commits and no urgency - the five feature commits
+- **The next deploy**, which carries seventeen commits and no urgency - the five feature commits
   (the object-detector panel's restart notice, the audit sweep, the camera-disabled entry, the
-  settings page as seven tabs, the sortable wall) plus the six review-fix commits. Most are
-  invisible to anybody using the site; **the tabs and the Rearrange control are not**, so say so
-  rather than letting the pages turn up rearranged.
+  settings page as seven tabs, the sortable wall), the six review-fix commits, and the six P/M
+  commits. Most are invisible to anybody using the site; **the tabs and the Rearrange control are
+  not**, so say so rather than letting the pages turn up rearranged.
   `deploy-build.ps1` prints the commits going in and ends by confirming the recorder that came back
   is the build just installed, which it did on its first real outing at 20:18. It stops the
   recorder, so it stays the site's call.
-- **Sections P and M of the review file** - the performance and media-speed lists, which are all
-  that remain of it. See "Where a fresh session should start" above for the three biggest wins.
+- ~~**Sections P and M of the review file**~~ - **done 2026-08-24, the thirteenth session**, so
+  the review holds nothing open. See "The review's P and M sections, worked through end to end"
+  near the top.
 - **The rest of the update path, item 2**, which is now a much smaller item than it was. *What is
   installed* and *what is changing* are answered; **what is not** is a release channel, code
   signing, and the three modes the site asked for - and the honest first question is where an

@@ -173,7 +173,10 @@ shape, so `FfmpegFrames`/`ArrivalDecimator` own the flags string and the 0.9/fps
 the full FfmpegFrameSource rewrite is not done; R3's traversals genuinely differ per walker, so
 `FootageTree` owns the naming contract (DayOf, ParseStamp — eight day-parse sites and both stamp
 parsers converted) and the full (camera, day, tier) enumerator is deferred to ride with P8/P10,
-which restructure the same walks — one reorganization, not two.
+which restructure the same walks — one reorganization, not two. *(Settled with P8/P10 the next
+session: the walks were streamlined in place and the shared enumerator deliberately declined —
+the discovery rules genuinely differ, disk-driven for retention and config-driven for everything
+else. See the P header.)*
 
 - **R1. Audit wording written twice, already drifted (the worst one).**
   `retention-changed` is written by `ConfigCommands.RecordStorageChange`
@@ -254,6 +257,24 @@ which restructure the same walks — one reorganization, not two.
 ---
 
 ## P. Performance — repeated work worth streamlining
+
+**All twelve resolved 2026-08-24, the thirteenth session, across five commits.** P1-P3 were
+verified on the wire rather than by reading: 15s of cam-22 through the new packet loop (P1), and
+150s of the real recorder on cam-22 + cam-25 against a scratch site, all eight files decoding
+with frames-out equal to frames-written and zero errors on both codecs (P2/P3). P3 rides on
+`EncodedFrame.NalLengths`, and the two conversion paths are pinned byte-identical by a check that
+was broken on purpose. P4's cached eviction boundary keeps the lead-in-delta case as its own
+branch, pinned by two new checks. P8 made `TierFolder`'s size lazy — materialised *before* a
+delete, since afterwards there is nothing left to measure. P9 is `ConfigDirectory`, read paths
+only, with every mutating endpoint keeping its own fresh Load and calling `Changed()`; driven
+both ways (a page save reads back its own write immediately, an external `config set` lands
+within a second). P10 folded `CamerasWithSegments` into the main walk and moved `estimate` onto
+`/api/storage/estimate`, fetched only by settings.html. P11/P12 were driven in the browser: the
+paused FramePlayer holds no timer, and one keypress renders once after three boot() re-runs
+(was four). **The deferred R3 enumerator was examined here and deliberately declined**: retention
+discovers cameras from the disk (so it can refuse to touch what is not configured) while every
+other walker discovers them from the config, and unifying the two would quietly change one
+side's rule on a case-sensitive filesystem. The self-test is **770 checks**.
 
 **Recorder hot path** (measured whole-recorder cost ~22% of one core on this 24-core host, so
 these matter most for a smaller future host — the case CLAUDE.md keeps notes for):
@@ -337,6 +358,14 @@ these matter most for a smaller future host — the case CLAUDE.md keeps notes f
 ---
 
 ## M. Media-speed wins, ranked by payoff
+
+**All seven resolved 2026-08-24, same session as P** (M2=P10, M3=P9; M4 and M7 were already
+fixed with sections A and R). M1's newest-first walk keeps the prescribed **one day of slack**,
+pinned by a check that fails on exactly the pre-rolled midnight clip when the slack is removed,
+and the poster strip is memoised for ten seconds beside the endpoint. M5 renders an in-progress
+thumbnail inside the per-clip gate and evicts a clip's semaphore once its thumbnail is on disk.
+M6 patches the one card's badge in place — driven both directions with marked img nodes proving
+the listing was never rebuilt.
 
 1. **`/api/clips` default reads every sidecar in the archive to show 200 cards.**
    ClipIndex.Query (175-194) enumerates all days when no window is given, Reads every .mp4
