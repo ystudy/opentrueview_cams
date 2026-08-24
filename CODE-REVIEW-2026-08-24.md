@@ -159,6 +159,22 @@ refusal. Both projects rebuild clean from scratch at zero warnings; 765/765.
 
 ## R. Reuse — logic written more than once
 
+**All twelve addressed 2026-08-24, across three commits, with two taken at a narrower altitude
+than sketched.** R1 (audit wording, the drifted one) moved into SiteEvents with an Actor
+parameter, both surfaces calling it and the splice clause pinned. R2/R6/R7/R8/R10/R11/R12 are as
+prescribed — the escaper's one implementation is `window.OTVEsc` in theme.js, machine.html's
+apostrophe drift healed. R4's `FfmpegCapture` owns the run-and-capture once; the three
+unprotected paths (snapshot, export, zone frame) gained the timeout and kill. R9 moved the
+eleven byte-identical prelude rules into theme.css, chosen by measuring rather than eyeballing —
+which found settings.html using `.mono` twelve times with no definition anywhere, the documented
+unstyled-class fault live, healed by the move. **R5 and R3 were deliberately narrowed:** R5's own
+justification is the duplicated *measured constants*, not the documented-deliberate subprocess
+shape, so `FfmpegFrames`/`ArrivalDecimator` own the flags string and the 0.9/fps tolerance and
+the full FfmpegFrameSource rewrite is not done; R3's traversals genuinely differ per walker, so
+`FootageTree` owns the naming contract (DayOf, ParseStamp — eight day-parse sites and both stamp
+parsers converted) and the full (camera, day, tier) enumerator is deferred to ride with P8/P10,
+which restructure the same walks — one reorganization, not two.
+
 - **R1. Audit wording written twice, already drifted (the worst one).**
   `retention-changed` is written by `ConfigCommands.RecordStorageChange`
   (ConfigCommands.cs:1199-1211, with the direction clauses) and independently by the web
