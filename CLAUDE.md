@@ -2747,25 +2747,37 @@ the first time. See the rename section at the top.
 
 ## Where things stand — read this first
 
-Last updated **2026-08-24, end of the eleventh session** — the one that made the live wall
-sortable, and found that posting the order it draws would have moved the cameras it does not.
-Everything below this section is the accumulated detail; this is the state of play.
+Last updated **2026-08-24, end of the twelfth session** — the one that worked through the code
+review's findings. Everything below this section is the accumulated detail; this is the state of
+play.
 
-**A full-codebase review ran later on 2026-08-24 and its findings live in
+**A full-codebase review ran on 2026-08-24 and its findings live in
 [`CODE-REVIEW-2026-08-24.md`](CODE-REVIEW-2026-08-24.md)** — every finding adversarially
-verified against the code, with file:line and quoted evidence. Five bugs where code contradicts
-its own stated guarantee (fix those first — the sharpest is one word: the live wall's subscriber
-queue uses `DropWrite`, which makes the documented cut-loose-a-slow-viewer branch unreachable),
-plus the reuse, performance and media-speed lists, and a claim audit that confirmed 22 of 24
-documented claims exact — including running the self-test rather than reading its count. **Fix
-from that file rather than re-deriving**; it also lists what was checked and cleared as
-deliberate, so nobody "fixes" a documented decision.
+verified against the code, with file:line and quoted evidence. **Sections A (the five bugs), B
+(the eight truth drifts) and R (the twelve reuse findings) are all FIXED as of the twelfth
+session, marked so in that file** — six code commits, `c35d8c6` through `21de6b9`, each one's
+message carrying the account. **What remains of the review is sections P (performance) and M
+(media-speed wins)**, which is where a fresh session working the review picks up; the review file
+itself says which of its suggestions were deliberately narrowed and why. It also lists what was
+checked and cleared as deliberate, so nobody "fixes" a documented decision.
 
-**The site is running `98ded49`, deployed 2026-08-23 at 20:18, and five code commits are not in
-it.** Nothing is broken and nothing is urgent; the deploy stops the recorder, so it stays the
-site's call. **Count those five by classifying, not by counting `git log`** — the hand-over
-commits since touch only this file, and two previous hand-over commits are named after getting
-exactly that wrong. The one-liner that classifies them is in the state block below.
+Worth knowing from that session before trusting the review blindly: **one of its claims did not
+reproduce** — the `<\b>`/`<\i>` escapes it reported in index.html do not exist at its own pinned
+commit, and the annotation in the review file says so. The rest held. The fixes that can be seen:
+the settings page's volume buttons now fill `V:\OpenTrueView` rather than a spaced directory name
+that would have silently split the archive; a slow wall viewer is cut loose and reconnects
+cleanly instead of getting mid-GOP smear; a camera whose password will not decrypt is tried once
+and never retried; the wall's status line says *"no recorder is running"* when that is why every
+corner is amber; and `.mono` on the settings page — used twelve times, defined nowhere — renders
+in tabular Plex Mono at last. **The self-test is 766 checks**, up from 759, and the new ones were
+proven the house way: re-breaking each fix fails exactly the intended checks.
+
+**The site is running `98ded49`, deployed 2026-08-23 at 20:18, and eleven code commits are not in
+it** — the five from before the review plus the six review-fix commits. Nothing is broken and
+nothing is urgent; the deploy stops the recorder, so it stays the site's call. **Count them by
+classifying, not by counting `git log`** — the hand-over and annotation commits touch only this
+file and the review file, and two previous hand-over commits are named after getting exactly that
+wrong. The one-liner that classifies them is in the state block below.
 
 **What the eighth session did.** It took the remaining member of the installer family, backlog item
 2, and started at the only place an updater can start: *what is installed*. That question turned
@@ -3780,24 +3792,29 @@ and kept struck through so a fresh session does not re-raise them.**
 
 **If you read only three things:**
 
-1. **The site runs `98ded49`, deployed 2026-08-23 at 20:18, and five code commits are not in it.**
-   Do not count them from this line - count them from the binaries, which know:
+1. **The site runs `98ded49`, deployed 2026-08-23 at 20:18, and eleven code commits are not in
+   it.** Do not count them from this line - count them from the binaries, which know:
    `git log --oneline 98ded49..HEAD`, where `98ded49` is what `machine` reads off the installed
    `ProductVersion`. **This paragraph's ancestors were wrong three times**, which is the whole
    reason the stamp exists.
 
-   The five are **`cbae800`**, the object-detector panel finally saying that a save needs a
+   The first five are **`cbae800`**, the object-detector panel finally saying that a save needs a
    restart; **`bf31fd8`**, the audit sweep and the removal notice; **`889863a`**, a camera being
    disabled recorded on both surfaces; **`a37f2e8`**, the settings page as seven tabs; and
-   **`448bcf5`**, which makes the live wall sortable. None is worth stopping the recorder for on its
-   own; all five should go with the next thing that does. `deploy-build.ps1` prints the commits
-   going in and ends by confirming the recorder that came back is the build just installed - which
-   it did on its first real outing at 20:18.
+   **`448bcf5`**, which makes the live wall sortable. **The other six are the twelfth session's
+   review fixes**, `c35d8c6` through `21de6b9` - the five section-A bugs, the eight truth drifts,
+   and the reuse work, each commit message carrying the account. None is worth stopping the
+   recorder for on its own; all should go with the next thing that does. `deploy-build.ps1` prints
+   the commits going in and ends by confirming the recorder that came back is the build just
+   installed - which it did on its first real outing at 20:18.
 
-   **Two of the five are ones a person will notice**, because they change how this system is
+   **Two of the eleven are ones a person will notice**, because they change how this system is
    *used* rather than what the recorder does: the settings page becomes seven tabs, and the wall
    gains a Rearrange control that writes the fleet order every other page reads. Say so when the
-   deploy is offered rather than letting the site find the pages rearranged.
+   deploy is offered rather than letting the site find the pages rearranged. The review fixes are
+   invisible in ordinary use, with one small exception worth knowing: the settings page's volume
+   buttons now fill the correct `V:\OpenTrueView` - the old spelling would have silently split
+   the archive on a Save, which is the reason that one could not wait for a redesign.
 2. **This site writes about 96 GB/day per 24h of recording, and 14 days of clips fit the volume
    against a 30-day policy** - item 1. The 469.2 GB/day this file carried until 2026-08-23 was
    wrong by six times: the rate divided by a clock derived from the substream tier, which this site
@@ -3812,8 +3829,8 @@ and kept struck through so a fresh session does not re-raise them.**
    the original 30 days fit outright.
 
 The state of the site in one block, as of the end of 2026-08-24. **The install has not moved since
-2026-08-23 at 20:18** - the two sessions since have added code and not deployed any of it, which is
-deliberate and is the first thing to decide:
+2026-08-23 at 20:18** - the three sessions since have added code and not deployed any of it, which
+is deliberate and is the first thing to decide:
 
 ```
   install     C:\Program Files\OpenTrueView, the 20:13 publish, commit 98ded49
@@ -3834,14 +3851,49 @@ deliberate and is the first thing to decide:
               889863a  disabling a camera, recorded on both surfaces at last
               a37f2e8  the settings page broken into seven tabs
               448bcf5  the live wall made sortable, and the prefix trap it found
-              FIVE CODE commits, and git log --oneline 98ded49..HEAD lists more, because
-              every hand-over commit touches only CLAUDE.md - which is exactly the miscount
-              two previous hand-over commits were named after. Classify before counting:
+              c35d8c6  the review's five A-bugs fixed, two pinned by breaking them
+              5d44e62  the eight truth drifts, incl. the fatal password on the wall
+              867838c  storage/export audit wording into SiteEvents (the page's had drifted)
+              f2d9426  the reuse batch - FfmpegCapture kill, one escaper, one badge
+              fe47cfc  the shared CSS prelude, healing settings' unstyled .mono
+              21de6b9  FfmpegFrames/ArrivalDecimator and FootageTree's naming contract
+              ELEVEN CODE commits, and git log --oneline 98ded49..HEAD lists more, because
+              hand-over and review-annotation commits touch only CLAUDE.md and the review
+              file - which is exactly the miscount two previous hand-over commits were
+              named after. Classify before counting:
                 for c in $(git log --format=%h 98ded49..HEAD); do \
-                  git show --stat --format= --name-only $c | grep -qv '^CLAUDE.md$' \
+                  git show --stat --format= --name-only $c \
+                    | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    759 checks, all passing
+  selftest    766 checks, all passing
 ```
+
+**What the twelfth session did.** It worked through the review file's sections A, B and R, in
+order, with the site reviewing between chunks - the scratch-site setup from the memory notes was
+used throughout, so the live installation was untouched and every page change was driven in a
+browser before it was committed. Six code commits, and three findings of its own along the way:
+
+- **One review claim refuted by rechecking**: the `<\b>` escapes it reported in index.html do not
+  exist at the review's own pinned commit. The tags read `</b>` at `822c6ae`. Annotated in the
+  review file rather than "fixed" - working code was not changed to satisfy a report.
+- **A live unstyled-class fault found while measuring the CSS move**: settings.html used `.mono`
+  twelve times and defined it nowhere, so twelve numbers had rendered in the body face since they
+  were written. The documented fault shape, caught by checking class *usage* against class
+  *definition* for every page before moving any rule - the check that decides whether a global
+  rule changes a page.
+- **Two review suggestions deliberately narrowed**, with the reasoning in the review file: R5's
+  danger was the duplicated measured constants (now in `FfmpegFrames`/`ArrivalDecimator`), not
+  the documented-deliberate subprocess shape; R3's traversals genuinely differ per walker, so
+  `FootageTree` owns only the naming contract they must agree on, and the full enumerator waits
+  for the P8/P10 performance work so the tree is restructured once.
+
+The behavioural fixes were proven the house way. A1's cut-loose and A2's drop-counting were
+pinned by new self-test checks and then **broken on purpose in both directions** - reintroducing
+`DropOldest` fails exactly the two drop checks, refreezing MotionMap's previous-frame pointer
+fails exactly the two frozen-snapshot checks (30,750 changed pixels for one parked object, and a
+zone offered over it). T1 was driven live: a camera with a corrupted password blob produced one
+session attempt and two log lines over forty seconds of the wall being open, where the old code
+retried forever. **766 checks**, up from 759.
 
 **What the eleventh session did.** It took the one backlog item with no decision outstanding -
 **item 4, the sortable live wall** - and the first thing it did was go and read which element
@@ -3916,17 +3968,22 @@ sweeping. Two correct decisions that compound into a tree nothing will ever expi
 say it now, and the "delete it by hand" advice - which cannot succeed while the recorder holds the
 open clip - waits for the restart. **751 checks**, up from 733.
 
-**Where a fresh session should start.** Nothing is urgent and nothing is broken. The honest answer
-is **the deploy**, and it is a conversation rather than a build - see the two paragraphs below.
-After that the backlog is the only thing with code in it, and nothing on it is blocked except the
-update path.
+**Where a fresh session should start.** Nothing is urgent and nothing is broken. Two honest
+answers now, in either order: **the deploy** - eleven code commits, a conversation rather than a
+build, see the paragraph below - and **sections P and M of
+[`CODE-REVIEW-2026-08-24.md`](CODE-REVIEW-2026-08-24.md)**, which are what remain of the review
+after the twelfth session fixed A, B and R. P/M's biggest wins are `/api/clips` reading every
+sidecar in the archive to show 200 cards, `opentrueview.json` re-read and re-parsed on every request
+(33 call sites, with the mtime-memo pattern already written in `Auth.UserDirectory` to copy), and
+the wall's payload carrying a full 30-day stat-walk for privileged users. The deferred halves of
+R3 and R5 are annotated in that file and ride with P8/P10. After that, the backlog.
 
 **The deploy is the first thing to raise, and it now carries something a person will notice.**
-Three of the four undeployed commits are invisible to anybody using the site - an audit entry that
-was missing, a panel that now admits a save needs a restart. The fourth rearranges the settings
-page into seven tabs, which is the first undeployed change that alters how somebody *uses* this
-system. Mention it when the deploy is offered rather than letting the site discover the page
-rearranged; the deploy costs a few seconds of not recording and stays their call either way.
+Most of the eleven undeployed commits are invisible to anybody using the site - an audit entry
+that was missing, a panel that now admits a save needs a restart, the review's bug fixes. Two are
+not: the settings page becomes seven tabs, and the wall gains the Rearrange control. Mention both
+when the deploy is offered rather than letting the site discover the pages rearranged; the deploy
+costs a few seconds of not recording and stays their call either way.
 
 **One thing is worth raising with the site rather than acting on.** They dropped `bus` from the
 object detector's class list at 20:28 through the settings page, and **that is saved and not in
@@ -3958,14 +4015,16 @@ items the handover before last pointed at:
 
 **So a fresh session picks its own starting point. In rough order of value:**
 
-- **The next deploy**, which carries five commits and no urgency - the object-detector panel
-  finally saying that a save needs a restart, the audit sweep, the camera-disabled entry, the
-  settings page as seven tabs, and the sortable wall. The first three are invisible to anybody
-  using the site; **the last two are not**, so say so rather than letting the pages turn up
-  rearranged.
+- **The next deploy**, which carries eleven commits and no urgency - the five feature commits
+  (the object-detector panel's restart notice, the audit sweep, the camera-disabled entry, the
+  settings page as seven tabs, the sortable wall) plus the six review-fix commits. Most are
+  invisible to anybody using the site; **the tabs and the Rearrange control are not**, so say so
+  rather than letting the pages turn up rearranged.
   `deploy-build.ps1` prints the commits going in and ends by confirming the recorder that came back
   is the build just installed, which it did on its first real outing at 20:18. It stops the
   recorder, so it stays the site's call.
+- **Sections P and M of the review file** - the performance and media-speed lists, which are all
+  that remain of it. See "Where a fresh session should start" above for the three biggest wins.
 - **The rest of the update path, item 2**, which is now a much smaller item than it was. *What is
   installed* and *what is changing* are answered; **what is not** is a release channel, code
   signing, and the three modes the site asked for - and the honest first question is where an
