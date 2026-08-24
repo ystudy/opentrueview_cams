@@ -511,6 +511,11 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
     /// </summary>
     private static int Remove(string which)
     {
+        // Held for the whole of this verb, so the load and the save cannot be split by a
+        // settings-page save landing between them. Without it this is refused rather than
+        // losing anything - which is safe, and is not the same as right.
+        using var _lock = ConfigWriter.Hold();
+
         var config = OpenTrueViewConfig.Load();
         var cam = config.Find(which);
         if (cam is null) return NotFound(config, which);
@@ -591,6 +596,11 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
     /// </summary>
     private static int Reset(string target, Flags flags)
     {
+        // Held for the whole of this verb, so the load and the save cannot be split by a
+        // settings-page save landing between them. Without it this is refused rather than
+        // losing anything - which is safe, and is not the same as right.
+        using var _lock = ConfigWriter.Hold();
+
         var config = OpenTrueViewConfig.Load();
         var apply = flags.Has("apply");
         var changes = new List<string>();
@@ -728,6 +738,11 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
     private static int Order(List<string> words)
     {
+        // Held for the whole of this verb, so the load and the save cannot be split by a
+        // settings-page save landing between them. Without it this is refused rather than
+        // losing anything - which is safe, and is not the same as right.
+        using var _lock = ConfigWriter.Hold();
+
         var config = OpenTrueViewConfig.Load();
 
         if (words.Count == 0)
@@ -790,6 +805,11 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
     /// </summary>
     private static int SetEnabled(string which, bool enabled)
     {
+        // Held for the whole of this verb, so the load and the save cannot be split by a
+        // settings-page save landing between them. Without it this is refused rather than
+        // losing anything - which is safe, and is not the same as right.
+        using var _lock = ConfigWriter.Hold();
+
         var config = OpenTrueViewConfig.Load();
         var cam = config.Find(which);
         if (cam is null) return NotFound(config, which);
@@ -863,11 +883,31 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
             }
         }
 
-        Replace(config, cam with { Password = secret });
-        config.Save();
+        // The lock is taken AFTER the prompt rather than around it. A masked prompt is a person
+        // typing, and holding a cross-process lock for as long as somebody takes to choose a
+        // password would stall the settings page and every other console on the site.
+        //
+        // So what lands is the secret alone, spliced into a config re-read under the lock -
+        // anything else edited while the prompt was open survives, which writing the whole config
+        // read before the prompt would silently have undone.
+        var stored = ConfigWriter.Update<OpenTrueViewConfig?>(fresh =>
+        {
+            if (fresh.Find(cam.Id) is not { } current) return (null, null);
+
+            Replace(fresh, current with { Password = secret });
+            return (fresh, fresh);
+        });
+
+        if (stored is null)
+        {
+            Console.Error.WriteLine(
+                $"\nERROR: '{cam.Id}' was removed while that password was being entered, " +
+                "so nothing was changed.");
+            return 1;
+        }
 
         Console.WriteLine($"Updated {cam.Id}: password {secret.Describe()}");
-        WarnIfTheBootEntryCouldNotOpenThem(config, cam.Id);
+        WarnIfTheBootEntryCouldNotOpenThem(stored, cam.Id);
         return 0;
     }
 
@@ -895,6 +935,11 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
     /// </summary>
     private static int Rescope(string which, Flags flags)
     {
+        // Held for the whole of this verb, so the load and the save cannot be split by a
+        // settings-page save landing between them. Without it this is refused rather than
+        // losing anything - which is safe, and is not the same as right.
+        using var _lock = ConfigWriter.Hold();
+
         var config = OpenTrueViewConfig.Load();
 
         var toMachine = flags.Value("rescope") switch
@@ -1029,6 +1074,11 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
     /// </summary>
     private static int Set(List<string> words)
     {
+        // Held for the whole of this verb, so the load and the save cannot be split by a
+        // settings-page save landing between them. Without it this is refused rather than
+        // losing anything - which is safe, and is not the same as right.
+        using var _lock = ConfigWriter.Hold();
+
         var config = OpenTrueViewConfig.Load();
 
         switch (words.Count)

@@ -1868,6 +1868,151 @@ own 20:28 edit, and the recorder (pid 15796, build `00efc7f`) ran at **14/14 arm
 detecting** throughout. One honesty note: the scratch site's sign-in page auto-redirects to the
 wall, which twice briefly opened viewing sessions against the real fleet before being navigated
 away or stopped - transient, closed, and recorded here rather than glossed.
+## Two writers of the config could lose an update, and only the loud half was ever visible
+
+**Built 2026-08-24, and it is the thing the section below deliberately left open.** Every surface
+that changes a setting does `Load()`, modifies, then `Save()` - the settings page, the wall's new
+reorder control, `config set`, the object detector panel. Two of those at once break it **two
+ways, and only one of them says so.**
+
+The visible one was measured the day before by holding an arrow key on the wall: two POSTs to
+`/api/cameras/order` landed together and the second answered **500**, *"the process cannot access
+the file 'opentrueview.json' because it is being used by another process"* - two `File.Replace`
+calls on one target.
+
+**The invisible one is worse and is the whole reason this was worth building.** Two
+load-modify-saves that interleave **both succeed**, the second write wins whole, and the first
+change is simply gone while its response cheerfully reports the order it computed.
+
+### Why the obvious repair is exactly backwards
+
+Retry the replace on the sharing violation, the way `EventLog` already retries an append. It looks
+right and it is the wrong answer: **a retry converts the loud failure into the silent one.** Both
+writes succeed, one of them means nothing, and nothing anywhere says which. A 500 at least tells
+somebody.
+
+An append has no such problem - two appends both belong in the file - which is why the same
+technique is correct in that class and wrong in this one. Worth keeping as a rule: *a retry is
+safe where the two writers do not overwrite each other, and is a lost update everywhere else.*
+
+### Two mechanisms, because they answer different questions
+
+| | |
+|---|---|
+| **a lock file beside the config** | makes the whole load-modify-save atomic, so the interleave cannot happen at all and neither can the collision |
+| **a stamp taken at `Load`, checked at `Save`** | catches the paths that genuinely cannot hold a lock for their whole span, and refuses them |
+
+**The lock prevents; the stamp detects.** Anything going through `ConfigWriter.Update` never sees a
+conflict, because its read is inside the lock. Anything that does not is at worst **refused**, and
+never silently discarded.
+
+**It has to be cross-process, and that is the half an in-process lock cannot do.** `config set`
+writes this file from another process entirely, so a `lock` statement would close the case between
+two browser tabs and leave the case between a browser and a console wide open - which is the case
+this site is most likely to meet, because that is how it is mostly administered.
+
+### Four things in it that are decisions rather than detail
+
+- **The stamp is content, not mtime.** The whole class of failure is two writes inside a few
+  milliseconds, and filesystem timestamp granularity is coarser than that on several of the
+  filesystems this runs on - so an mtime stamp would agree with itself in **exactly the case it is
+  being asked about**. It is hashed from the very bytes that are then parsed rather than by
+  re-reading the file, or a save landing between the two would leave the instance carrying a stamp
+  for content it does not hold.
+
+- **The lock is its own file and is never read, written or deleted.** Locking the config would be
+  wrong twice over: `File.Replace` needs the target free, and a file held exclusively while it is
+  written is a file nothing else can read - the lesson the soak taught about the recorder holding
+  its own footage open. **Deleting it would be wrong quietly**: on Unix the lock belongs to the
+  inode, so a process that removed it and made another would hold a lock nobody is contending for.
+
+- **Nothing is ever left stale.** It is an ordinary exclusive file handle, so the OS releases it
+  when the handle closes, **including when the process holding it dies.** No owner recorded, no
+  expiry to get wrong, nothing to clean up after a crash. And it is bounded at ten seconds rather
+  than waited on for ever, because a settings page that hangs is worse than one that says the file
+  is busy.
+
+- **`Load` now shares for read and delete**, so reading the config can never be the reason
+  somebody else's `File.Replace` fails. That was the only remaining way a *reader* could produce
+  the sharing violation, and it is fixed by not holding the file rather than by retrying.
+
+**It is per config rather than per machine**, so two sites under different `OPENTRUEVIEW_CONFIG`
+paths do not queue behind each other and two processes on one site do. Same invariant every other
+file here follows by resolving beside the config.
+
+### The slow paths do their slow work outside the lock and splice the result in
+
+Two things on this page cannot be wrapped: **adding a camera probes it over the network first**,
+and **an encoder write takes about twenty seconds** against the camera with `--verify`. Holding a
+cross-process lock across either would stall every other writer on the site, including a console
+somebody is typing at.
+
+So they probe outside the lock and then splice **their one result** into a config re-read inside
+it. That is strictly better than refusing them: it never throws away the operator's slow work, and
+**it never clobbers whatever else was edited during those twenty seconds** - a rename, a detection
+zone - which writing the whole stale config back would have done while reporting success.
+
+`config passwd` gets the same treatment for a different reason: its prompt is **a person typing**,
+and the lock is taken after it rather than around it.
+
+### What each surface does now
+
+| | |
+|---|---|
+| the nine web endpoints that write | `ConfigWriter.Update` - read, change and write inside one lock |
+| `config set`, `order`, `disable`, `reset`, `remove`, `passwd --rescope`, `config ai` | `ConfigWriter.Hold()` at the top - one line, because these print as they go and folding them into a lambda would be a large restructure of code that works |
+| `config add`, `add-subnet`, `rescan`, `tune` | the stamp only, because each is minutes of network work. Refused rather than lost, with one clear line and exit 1 |
+
+**`config tune` is deliberately not lock-held**, and that is the same judgement the encoder
+endpoint makes: twenty seconds of measuring a camera is not twenty seconds to stall the site for.
+
+### Verified by driving it, not by reading the diff
+
+**782 checks**, up from 759.
+
+| | |
+|---|---|
+| **8 concurrent `config set` processes, before** | **1 landed, 7 refused** - safe, and not the same as right |
+| **the same 8, after** | **8 of 8 landed, zero refusals, exit 0 throughout** |
+| **16 concurrent web requests** across `/api/cameras/order` **and** `/api/cameras/{id}` | all 200, and **every one of the 8 renames survived the 8 reorders** |
+| the 500 that started this | gone - eight simultaneous reorders, no collision |
+| **another process holding the lock** | `/api/cameras/order` waits **10.1s** and answers **503**, with the file untouched and the body in the same `{errors:[...]}` shape every page already renders |
+| the lock file | zero bytes, beside the config, and no `.tmp` left behind |
+
+**Pinned apart, and both halves broken on purpose** - which is the point of having two mechanisms
+rather than one:
+
+```
+  stamp check deleted    fails EXACTLY the two interleave checks - and the detail reads
+                         "21 days", the lost update actually happening - while all 21
+                         others pass, including the 16-writer concurrency one
+
+  the read in Update     fails EXACTLY the two concurrency checks: 16 writers all
+  moved outside the      "succeed", 31 of 46 increments land and 1 of 16 name changes,
+  lock                   with no exception anywhere. The silent failure, reproduced
+```
+
+### One thing written down because it is currently unreachable
+
+**The 409 mapping in the web app cannot fire today**, and saying so is better than leaving somebody
+to wonder why it never appears. It is for a config saved *outside* `Update`, and no endpoint does
+that any more - both slow paths splice instead. It stays because `Save()` is still the obvious
+thing for the next endpoint to reach for, and it should fail as a clean 409 rather than a 500. The
+console keeps four genuine users of it.
+
+### Nothing on the live installation was touched
+
+`opentrueview.json` unchanged since the site's own 20:28 edit, `users.json` since 10:27, and **no
+lock file beside the live config** - every check ran against a scratch site through
+`OPENTRUEVIEW_CONFIG`, with its own footage root and its own account store. A `taskkill` aimed at
+the scratch web app took only that one; the live recorder and web app were left alone, and report
+no start time from an ordinary console, which is the SYSTEM-ownership fact this file already
+records.
+
+**And the documented build fault caught me once**: the scratch web app held
+`OpenTrueView.Probe.dll` open in the web project's output, so a clean rebuild failed with MSB3021
+- a deployment problem wearing a compiler's clothes, exactly as recorded. Stop the scratch app
+before rebuilding.
 
 ## The wall can be rearranged, and posting what it draws would have moved what it does not
 
@@ -1981,10 +2126,16 @@ for - so the first save came back, found the screen two moves further on, and re
 the stored order, undoing them. Measured: three presses moved a tile three places and it came back
 one. It now asks whether anything is still owed rather than whether the screen matches.
 
-### What is deliberately not fixed here, and why a retry would be the wrong answer
+### ~~What is deliberately not fixed here~~ - fixed 2026-08-24, and why a retry would have been the wrong answer
 
-**Two concurrent writers of `opentrueview.json` can still collide**, and worse than colliding they
-can lose an update: two requests that each `Load()`, modify and `Save()` interleave, the second
+**Built the next day - see "Two writers of the config could lose an update" at the top of this
+file.** It went the way this entry said it had to: a lock file beside the config so the whole
+load-modify-save is atomic and cross-process, plus a content stamp for the two paths that cannot
+hold a lock for their whole span. **8 concurrent `config set` processes go from 1 landing to 8.**
+The reasoning below is kept because it is why the obvious repair was not taken.
+
+**Two concurrent writers of `opentrueview.json` could collide**, and worse than colliding they
+could lose an update: two requests that each `Load()`, modify and `Save()` interleave, the second
 write wins whole, and the first change is gone while its response cheerfully reports the order it
 computed. That is reachable from every endpoint that saves the config, not only this one, and it
 is older than this feature.
@@ -1994,7 +2145,7 @@ retries an append - is the wrong one here, and that is the interesting part.** A
 loud refusal into a silent lost update: both writes succeed, one of them means nothing, and
 nothing anywhere says which. A 500 at least tells somebody. The real fix is serialising
 load-modify-save, and it is not an in-process lock either, because `config set` writes the same
-file from another process. Written down rather than half-done.
+file from another process. Written down rather than half-done - **and then done, the next day.**
 
 **What this feature contributes is that it can no longer cause it.** An arrow key held down is one
 request at a time; it was the only new way in.
@@ -6576,8 +6727,9 @@ question is what found both:
 | the two spellings of that same edit, four lines apart in one file | **`config disable` said nothing about a running recorder and `config set <cam> enabled false` warned** - the one-fact-two-surfaces drift this project has now met three times, arriving between two verbs on one surface. The worse of the two to be silent on, because `disable` reads as an instruction that took effect and a running recorder goes on recording a camera that has just been disabled |
 | asking a wall that draws part of the fleet to write the whole fleet's order | **`/api/cameras/order` takes a partial list as a prefix**, which is what lets `config order` send one id - and the wall renders enabled cameras only, so posting the whole of what it draws would sweep every disabled camera to the end of the fleet as a side effect of dragging one tile. Measured: slot 5 to slot 14, with nothing on screen saying so, and invisible for ever on this site because all fourteen cameras are enabled. The settings page never met it because that page draws every camera |
 | going and reading which element `zoom.js` is bound to, before designing around it | **nothing, and that is the finding** - it is bound to `#zoomPic` inside the expanded dialog and has never been bound to a tile, so the wheel-and-drag conflict this file had warned about for a day did not exist. A minute of looking retired a design constraint; the real conflict is one element along, between a drag and the click that expands a tile |
-| holding an arrow key down on the new control | **two requests rewriting `opentrueview.json` at once, and the second 500s** - every save endpoint does load-modify-save, so two of them can collide on the file or, worse, silently lose an update. Fixed where this feature caused it and deliberately *not* in the config writer: a retry there converts a loud refusal into a quiet lost update |
+| holding an arrow key down on the new control | **two requests rewriting `opentrueview.json` at once, and the second 500s** - every save endpoint does load-modify-save, so two of them can collide on the file or, worse, silently lose an update. Fixed where this feature caused it and deliberately *not* in the config writer: a retry there converts a loud refusal into a quiet lost update. **The writer itself was fixed the next day** - a lock rather than a retry, which is the row below |
 | the line marked "should never fire", firing | **a queued save is the wall being legitimately ahead of the config**, and rebuilding on that difference threw away every move made while the first request was in the air. Three presses moved a tile three places and it came back one |
+| taking the loud failure seriously enough to ask what the quiet one was | **two load-modify-saves that interleave both SUCCEED, and the second write wins whole** - so the sharing violation everybody saw was the survivable half, and the half nothing reported at all was a change vanishing while its own response cheerfully described it. The obvious repair - retry the replace, as `EventLog` already does for an append - is the one thing that must not be done here: it converts the loud failure into the silent one. Measured by racing it: **8 concurrent `config set` processes landed 1 change, and land 8 with a lock** |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine

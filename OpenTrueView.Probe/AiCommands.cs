@@ -118,6 +118,10 @@ public static class AiCommands
 
     private static int Apply(AiFlags flags)
     {
+        // Held for the whole verb, so the load and the save cannot be split by the object
+        // detector panel saving between them. See ConfigWriter.
+        using var _lock = ConfigWriter.Hold();
+
         var config = OpenTrueViewConfig.Load();
         var ai = config.Ai ?? new AiOptions();
 
@@ -186,6 +190,10 @@ public static class AiCommands
 
     private static int Off()
     {
+        // Held for the whole verb, so the load and the save cannot be split by the object
+        // detector panel saving between them. See ConfigWriter.
+        using var _lock = ConfigWriter.Hold();
+
         var config = OpenTrueViewConfig.Load();
 
         if (config.Ai is null)

@@ -140,6 +140,14 @@ builder.Services.AddOpenTrueViewAuth();
 
 var app = builder.Build();
 
+// Tell the read memo the instant any config write commits.
+//
+// Every mutating endpoint here goes through ConfigWriter.Update, which serialises load-modify-save
+// across processes. Each of them used to call ConfigDirectory.Changed() in its own hand, right
+// after its own Save(); wiring it once to the writer means a save can no longer be followed by a
+// read of the config it replaced, and an endpoint added later cannot forget to do it.
+ConfigWriter.Committed = ConfigDirectory.Changed;
+
 // Refuse to start without the pages, rather than serving 404 for every one of them.
 //
 // ASP.NET Core's own answer to a missing wwwroot is a warning in the log and a server that comes
@@ -246,6 +254,45 @@ app.UseStaticFiles(new StaticFileOptions
 });
 app.UseWebSockets();
 app.UseAuthorization();
+
+// A refused save is an answer, not a crash.
+//
+// **503** is the one that fires today. Every endpoint that changes a setting goes through
+// ConfigWriter.Update, so the ordinary two-tabs case queues rather than colliding - but the lock
+// is bounded at ten seconds rather than waited on for ever, because a settings page that hangs is
+// worse than one that says the file is busy. Measured end to end: with another process holding
+// the lock, /api/cameras/order waits 10.1s and answers 503 with nothing written.
+//
+// **409 is deliberately here and is currently unreachable from this app**, which is worth saying
+// plainly rather than leaving somebody to wonder. It fires when a config is saved outside Update -
+// loaded, modified over some slow span, and written back to a file that moved underneath. No
+// endpoint does that any more: adding a camera and writing an encoder setting both probe outside
+// the lock and then splice their one result into a config re-read inside it, which never loses
+// either change. The mapping stays because `Save()` is still the obvious thing for the next
+// endpoint to reach for, and it should fail as a clean 409 rather than as a 500. The console keeps
+// several genuine users of it - `config add`, `add-subnet`, `rescan`, `tune` - where the same
+// exception ends up as one clear line and exit 1.
+//
+// Neither is a 500, because 500 says this app is broken and it is not: somebody else's change
+// landed, or nobody's did, and repeating it works. The body is the same { errors: [...] } every
+// page already renders, so no surface needed teaching about either.
+app.Use(async (context, next) =>
+{
+    try
+    {
+        await next(context);
+    }
+    catch (ConfigChangedException ex) when (!context.Response.HasStarted)
+    {
+        context.Response.StatusCode = StatusCodes.Status409Conflict;
+        await context.Response.WriteAsJsonAsync(new { errors = new[] { ex.Message } });
+    }
+    catch (ConfigBusyException ex) when (!context.Response.HasStarted)
+    {
+        context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        await context.Response.WriteAsJsonAsync(new { errors = new[] { ex.Message } });
+    }
+});
 
 // Started here rather than lazily on the first request, so the trend is populated whether or not
 // anybody has opened the page - which is the entire difference between a monitor and a readout.
@@ -1182,7 +1229,11 @@ app.MapGet("/api/ai", () =>
 
 app.MapPost("/api/ai", (AiUpdate update, HttpContext http) =>
 {
-    var config = OpenTrueViewConfig.Load();
+    AiOptions? was = null;
+    AiOptions? now = null;
+
+    return ConfigWriter.Update<IResult>(config =>
+    {
     var before = config.Ai;
 
     // An empty command is how the page says "switch it off", and it clears the block rather than
@@ -1210,15 +1261,10 @@ app.MapPost("/api/ai", (AiUpdate update, HttpContext http) =>
     // Validate stays clear of all of it, because run exits 2 on anything Validate returns and an
     // optional classifier must never be the reason this site stops recording.
     var problems = updated.AiProblems();
-    if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+    if (problems.Count > 0) return (null, Results.BadRequest(new { errors = problems }));
 
-    updated.Save();
-
-    // Every mutating endpoint loads its own fresh copy and tells the read memo afterwards -
-    // never the other way round. See ConfigDirectory for why.
-    ConfigDirectory.Changed();
-
-    SiteEvents.AiChanged(OpenTrueView.Web.Auth.ActorOf(http), before, ai);
+    was = before;
+    now = ai;
 
     // WHAT THIS SAVE DID TO THE RUNNING RECORDER, which this panel did not say until 2026-08-23
     // and which every other settings surface already said. `config ai` at a console has always
@@ -1235,12 +1281,14 @@ app.MapPost("/api/ai", (AiUpdate update, HttpContext http) =>
     //
     // No camera is named: this block is site-wide, and a null camera resolves the one conditional
     // key to the cautious answer anyway.
-    return Results.Ok(new
+    return (updated, Results.Ok(new
     {
         saved = true,
         configured = ai is not null,
         recorder = OpenTrueView.Web.RecorderState.Notice(SettingChanges.BetweenAi(before, ai))
-    });
+    }));
+    },
+    stored: () => SiteEvents.AiChanged(OpenTrueView.Web.Auth.ActorOf(http), was, now));
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 /// The dynamic-DNS arrangement, for the settings page. The password is never in the response -
@@ -1690,75 +1738,94 @@ app.MapGet("/api/storage/check", (string path) =>
 
 app.MapPost("/api/storage", (StorageUpdate update, HttpContext http) =>
 {
-    var config = OpenTrueViewConfig.Load();
-    var check = StorageTarget.Check(update.Root, config.Storage.Root, config);
+    // The two events are built inside and written outside, so a save that was refused cannot
+    // leave an entry claiming this site's retention clock moved. That distinction matters more
+    // here than anywhere else on this page: a retention change is invisible until a sweep acts on
+    // it, and the footage that would date it is the footage it deleted.
+    // The whole config either side, not just its Storage block: SiteEvents.StorageChanged is the
+    // one writer both this page and `config set` go through, and it takes configs. Carrying the
+    // narrower pair would mean a second copy of the wording here, which is exactly the drift
+    // 867838c removed - the page's own copy had already lost the direction clause.
+    OpenTrueViewConfig? was = null;
+    OpenTrueViewConfig? now = null;
 
-    if (!check.Usable)
-        return Results.BadRequest(new { errors = check.Errors });
-
-    var updated = config with
-    {
-        Storage = config.Storage with
+    return ConfigWriter.Update<IResult>(
+        config =>
         {
-            Root = check.Path,
-            RetentionDays = update.RetentionDays,
-            ContinuousRetentionDays = update.ContinuousRetentionDays,
-            MinFreeGb = update.MinFreeGb
-        }
-    };
+            var check = StorageTarget.Check(update.Root, config.Storage.Root, config);
 
-    var problems = updated.Validate();
-    if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+            if (!check.Usable)
+                return (null, Results.BadRequest(new { errors = check.Errors }));
 
-    updated.Save();
-    ConfigDirectory.Changed();
+            var updated = config with
+            {
+                Storage = config.Storage with
+                {
+                    Root = check.Path,
+                    RetentionDays = update.RetentionDays,
+                    ContinuousRetentionDays = update.ContinuousRetentionDays,
+                    MinFreeGb = update.MinFreeGb
+                }
+            };
 
-    // One writer for both storage events, shared with `config set` - this endpoint used to carry
-    // its own copy of the wording, which had drifted: a clock lowered from this page produced an
-    // entry missing exactly the direction clause the entry exists for.
-    SiteEvents.StorageChanged(OpenTrueView.Web.Auth.ActorOf(http), config, updated);
+            var problems = updated.Validate();
+            if (problems.Count > 0) return (null, Results.BadRequest(new { errors = problems }));
 
-    // The three clocks are live and the root is not, so what to say depends entirely on which of
-    // them moved. This endpoint used to say nothing at all about the recorder, which was wrong in
-    // both directions at once: silent about a root change that needs a restart, and silent about
-    // clocks the running recorder will now adopt.
-    return Results.Ok(new
-    {
-        saved = true,
-        path = check.Path,
-        warnings = check.Warnings,
-        recorder = OpenTrueView.Web.RecorderState.Notice(
-            SettingChanges.Between(config.Storage, updated.Storage))
-    });
+            // The checked path rather than what was typed: it is normalised, and it is what the
+            // file now holds. An audit entry naming the raw input would eventually name something
+            // that is not what retention is sweeping.
+            was = config;
+            now = updated;
+
+            // The three clocks are live and the root is not, so what to say depends entirely on
+            // which of them moved. This endpoint used to say nothing at all about the recorder,
+            // which was wrong in both directions at once: silent about a root change that needs a
+            // restart, and silent about clocks the running recorder will now adopt.
+            return (updated, Results.Ok(new
+            {
+                saved = true,
+                path = check.Path,
+                warnings = check.Warnings,
+                recorder = OpenTrueView.Web.RecorderState.Notice(
+                    SettingChanges.Between(config.Storage, updated.Storage))
+            }));
+        },
+        stored: () =>
+            // One writer for both storage events, shared with `config set`. Two events and not
+            // one: moving the root orphans footage at the old location - which retention then
+            // stops expiring, silently - and that is never something to infer from a "saved" line.
+            SiteEvents.StorageChanged(OpenTrueView.Web.Auth.ActorOf(http), was!, now!));
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 app.MapPost("/api/defaults", (RecordingOverrides defaults) =>
-{
-    var stored = OpenTrueViewConfig.Load();
-    var config = stored with { Defaults = defaults };
-
-    var problems = config.Validate();
-    if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
-
-    config.Save();
-    ConfigDirectory.Changed();
-
-    // None of these is live yet - the clip timings are read when a clip opens and nothing applies
-    // them mid-run - so this will say "restart" for now. It says it through the table rather than
-    // in its own words, so the day post-roll becomes live this page changes with it.
-    return Results.Ok(new
+    ConfigWriter.Update<IResult>(stored =>
     {
-        saved = true,
-        recorder = OpenTrueView.Web.RecorderState.Notice(
-            SettingChanges.Between(stored.Defaults, defaults, "defaults."))
-    });
-}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+        var config = stored with { Defaults = defaults };
+
+        var problems = config.Validate();
+        if (problems.Count > 0) return (null, Results.BadRequest(new { errors = problems }));
+
+        // None of these is live yet - the clip timings are read when a clip opens and nothing
+        // applies them mid-run - so this will say "restart" for now. It says it through the table
+        // rather than in its own words, so the day post-roll becomes live this page changes with it.
+        return (config, Results.Ok(new
+        {
+            saved = true,
+            recorder = OpenTrueView.Web.RecorderState.Notice(
+                SettingChanges.Between(stored.Defaults, defaults, "defaults."))
+        }));
+    })
+).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update, HttpContext http) =>
 {
-    var config = OpenTrueViewConfig.Load();
+    CameraConfig? was = null;
+    CameraConfig? now = null;
+
+    return ConfigWriter.Update<IResult>(config =>
+    {
     var cam = config.Find(id);
-    if (cam is null) return Results.NotFound(new { errors = new[] { $"No camera '{id}'." } });
+    if (cam is null) return (null, Results.NotFound(new { errors = new[] { $"No camera '{id}'." } }));
 
     // Parsed before anything is changed, and a rectangle that will not parse refuses the whole
     // save. Saving the half that was understood would leave a camera watching a region somebody
@@ -1770,17 +1837,17 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update, HttpContext ht
         var zoneProblems = new List<string>();
         var regions = Mask.Parse(update.MotionIgnore, zoneProblems);
 
-        if (zoneProblems.Count > 0) return Results.BadRequest(new { errors = zoneProblems });
+        if (zoneProblems.Count > 0) return (null, Results.BadRequest(new { errors = zoneProblems }));
 
         if (regions.Count > 0 && Mask.Build(regions, 160, 90).WatchedPixels == 0)
-            return Results.BadRequest(new
+            return (null, Results.BadRequest(new
             {
                 errors = new[]
                 {
                     $"That zone covers the whole picture, so {cam.Id} would never detect motion " +
                     "again. Set motion mode to 'off' if that is what you mean."
                 }
-            });
+            }));
 
         zone = regions.Count == 0 ? null : regions.ToArray();
     }
@@ -1790,14 +1857,14 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update, HttpContext ht
     // nothing, while refusing to start the recorder over it would be the failure this whole tier
     // is shaped to avoid.
     if (!string.IsNullOrWhiteSpace(update.AiMode) && !OpenTrueViewConfig.AiMode.Known(update.AiMode))
-        return Results.BadRequest(new
+        return (null, Results.BadRequest(new
         {
             errors = new[]
             {
                 $"'{update.AiMode}' is not an object detector mode. It is one of " +
                 $"{string.Join(", ", OpenTrueViewConfig.AiMode.All)}."
             }
-        });
+        }));
 
     var tuning = (cam.Tuning ?? new RecordingOverrides()) with
     {
@@ -1852,17 +1919,10 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update, HttpContext ht
     config.Cameras[i] = updated;
 
     var problems = config.Validate();
-    if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+    if (problems.Count > 0) return (null, Results.BadRequest(new { errors = problems }));
 
-    config.Save();
-    ConfigDirectory.Changed();
-
-    // A card posts fifteen fields and only one of them decides whether this camera is recorded at
-    // all, so only that one is an event - and only when it moved, or every unrelated save of this
-    // card would write a line claiming a decision nobody made. Same writer as both console
-    // spellings, so the three cannot come to describe one change three ways.
-    if (cam.Enabled != updated.Enabled)
-        SiteEvents.CameraInService(OpenTrueView.Web.Auth.ActorOf(http), updated);
+    was = cam;
+    now = updated;
 
     // Saved is not the same as in force - and which of those two a save is depends on what it
     // moved, not on this page. A card posts fifteen fields at once, so the answer comes from
@@ -1873,10 +1933,23 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update, HttpContext ht
     // It was a single boolean until now, true whenever any recorder was running, which meant this
     // page told somebody to restart for a detection zone that had already taken effect - the very
     // drift LiveTunable exists to prevent, on the one surface that had never read it.
-    return Results.Ok(new
+    return (config, Results.Ok(new
     {
         saved = true,
         recorder = OpenTrueView.Web.RecorderState.Notice(SettingChanges.Between(cam, updated), cam.Id)
+    }));
+    },
+    // A card posts fifteen fields and only one of them decides whether this camera is recorded at
+    // all, so only that one is an event - and only when it moved, or every unrelated save of this
+    // card would write a line claiming a decision nobody made. Same writer as both console
+    // spellings, so the three cannot come to describe one change three ways.
+    //
+    // After the save rather than before it, which is what stops a refused write leaving an entry
+    // saying a camera stopped being recorded when it did not.
+    stored: () =>
+    {
+        if (was!.Enabled != now!.Enabled)
+            SiteEvents.CameraInService(OpenTrueView.Web.Auth.ActorOf(http), now);
     });
 
     static string[]? Clean(string[]? values)
@@ -2033,46 +2106,54 @@ app.MapGet("/api/cameras/{id}/audio", async (string id, CancellationToken ct) =>
 /// not be reachable from the property network without authentication in front of it.
 app.MapPost("/api/cameras/{id}/password", (string id, PasswordUpdate update, HttpContext http) =>
 {
-    var config = OpenTrueViewConfig.Load();
-    var cam = config.Find(id);
-    if (cam is null) return Results.NotFound(new { errors = new[] { $"No camera '{id}'." } });
-
     var warnings = new List<string>();
+    string? held = null;
+    string? which = null;
 
-    // An empty password is a real value on this fleet, not a missing one: the four Reolinks
-    // genuinely have none, and Secret keeps that distinction so no caller has to remember it.
-    //
-    // Null means the password could only have been written in the clear - no DPAPI, and nothing
-    // in this request saying that was intended. It is refused rather than saved with a warning
-    // attached, because a page that returns 200 with a warning has already written the file.
-    var secret = Secret.Protect(update.Password, update.MachineScope, warnings.Add);
+    return ConfigWriter.Update<IResult>(
+        config =>
+        {
+            var cam = config.Find(id);
+            if (cam is null) return (null, Results.NotFound(new { errors = new[] { $"No camera '{id}'." } }));
 
-    if (secret is null)
-        return Results.BadRequest(new { errors = warnings.ToArray() });
+            // An empty password is a real value on this fleet, not a missing one: the four
+            // Reolinks genuinely have none, and Secret keeps that distinction so no caller has to
+            // remember it.
+            //
+            // Null means the password could only have been written in the clear - no DPAPI, and
+            // nothing in this request saying that was intended. It is refused rather than saved
+            // with a warning attached, because a page that returns 200 with a warning has already
+            // written the file.
+            var secret = Secret.Protect(update.Password, update.MachineScope, warnings.Add);
 
-    var i = config.Cameras.FindIndex(c => c.Id == cam.Id);
-    config.Cameras[i] = cam with { Password = secret };
+            if (secret is null)
+                return (null, Results.BadRequest(new { errors = warnings.ToArray() }));
 
-    var problems = config.Validate();
-    if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+            var i = config.Cameras.FindIndex(c => c.Id == cam.Id);
+            config.Cameras[i] = cam with { Password = secret };
 
-    config.Save();
-    ConfigDirectory.Changed();
+            var problems = config.Validate();
+            if (problems.Count > 0) return (null, Results.BadRequest(new { errors = problems }));
 
-    // The camera and how the secret is held, never the secret. There is no field in a logged
-    // event that could carry one, and this is the endpoint where that has to stay true.
-    EventLog.Write(EventLog.CameraPasswordSet, OpenTrueView.Web.Auth.ActorOf(http), cam.Id, secret.Describe());
+            held = secret.Describe();
+            which = cam.Id;
 
-    // A password is decrypted once, when the run builds its plans, so a new one is not in force
-    // until the recorder is restarted - and this endpoint has never said so. It goes in as a key
-    // the table does not know, which is exactly how an unclassified change should be answered.
-    return Results.Ok(new
-    {
-        saved = true,
-        held = secret.Describe(),
-        warnings,
-        recorder = OpenTrueView.Web.RecorderState.Notice(["password"], cam.Id)
-    });
+            // A password is decrypted once, when the run builds its plans, so a new one is not in
+            // force until the recorder is restarted - and this endpoint has never said so. It goes
+            // in as a key the table does not know, which is exactly how an unclassified change
+            // should be answered.
+            return (config, Results.Ok(new
+            {
+                saved = true,
+                held = secret.Describe(),
+                warnings,
+                recorder = OpenTrueView.Web.RecorderState.Notice(["password"], cam.Id)
+            }));
+        },
+        // The camera and how the secret is held, never the secret. There is no field in a logged
+        // event that could carry one, and this is the endpoint where that has to stay true.
+        stored: () => EventLog.Write(
+            EventLog.CameraPasswordSet, OpenTrueView.Web.Auth.ActorOf(http), which, held));
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 /// Probes a host and adds it. One field an installer already knows - an IP - and everything else
@@ -2084,6 +2165,14 @@ app.MapPost("/api/cameras", async (CameraAdd add, HttpContext http, Cancellation
     if (string.IsNullOrWhiteSpace(add.Host))
         return Results.BadRequest(new { errors = new[] { "Give the camera's address." } });
 
+    // The probe happens against a copy and OUTSIDE the lock, because it talks to the camera over
+    // the network and can take seconds. Holding a cross-process lock across that would stall every
+    // other writer on this site - including a console somebody is typing `config set` at - which
+    // is the whole reason this path is not simply wrapped like the rest of the page.
+    //
+    // What lands is the camera it produced, spliced into a config re-read under the lock. So a
+    // fleet that changed while the probe was running keeps its change rather than being rolled
+    // back to whatever this request happened to read first.
     var config = OpenTrueViewConfig.Exists() ? OpenTrueViewConfig.Load() : new OpenTrueViewConfig();
 
     ProvisionResult result;
@@ -2112,37 +2201,53 @@ app.MapPost("/api/cameras", async (CameraAdd add, HttpContext http, Cancellation
     if (result.Camera is not { } cam)
         return Results.BadRequest(new { errors = new[] { result.Failure ?? "this host is not a usable camera" } });
 
-    var problems = config.Validate();
-    if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+    var refreshed = false;
 
-    config.Save();
-    ConfigDirectory.Changed();
-
-    SiteEvents.CameraAdded(OpenTrueView.Web.Auth.ActorOf(http), cam, result.Updated);
-
-    // A camera added while a recorder is running is not recorded until it is restarted, and
-    // nothing here has ever said so - which is the same silence as the rest of this page had, on
-    // the one change where it means a camera that looks configured and is watching nothing. The
-    // id goes in as the key, because the table does not know it (so it rounds to a restart) and
-    // because "cam-33 needs the recorder restarted" is what a person wants to read.
-    return Results.Ok(new
-    {
-        saved = true,
-        result.Updated,
-        recorder = OpenTrueView.Web.RecorderState.Notice([cam.Id]),
-        camera = new
+    return ConfigWriter.Update<IResult>(
+        stored =>
         {
-            cam.Id,
-            cam.Name,
-            cam.Host,
-            record = cam.Record?.Summary,
-            view = cam.View?.Summary,
-            hasEvents = cam.EventsUrl is not null,
-            webUi = CameraWeb.UrlFor(cam),
-            password = cam.Password.Describe()
+            // Replace-or-append, the same rule CameraProvision follows one layer down: re-adding
+            // a configured camera refreshes it in place rather than duplicating the fleet. Asked
+            // of the config as it is NOW rather than as the probe found it, so `Updated` describes
+            // what this write actually did.
+            var i = stored.Cameras.FindIndex(
+                c => string.Equals(c.Id, cam.Id, StringComparison.OrdinalIgnoreCase));
+
+            refreshed = i >= 0;
+
+            if (refreshed) stored.Cameras[i] = cam;
+            else stored.Cameras.Add(cam);
+
+            var problems = stored.Validate();
+            if (problems.Count > 0) return (null, Results.BadRequest(new { errors = problems }));
+
+            // A camera added while a recorder is running is not recorded until it is restarted,
+            // and nothing here has ever said so - which is the same silence as the rest of this
+            // page had, on the one change where it means a camera that looks configured and is
+            // watching nothing. The id goes in as the key, because the table does not know it (so
+            // it rounds to a restart) and because "cam-33 needs the recorder restarted" is what a
+            // person wants to read.
+            return (stored, Results.Ok(new
+            {
+                saved = true,
+                Updated = refreshed,
+                recorder = OpenTrueView.Web.RecorderState.Notice([cam.Id]),
+                camera = new
+                {
+                    cam.Id,
+                    cam.Name,
+                    cam.Host,
+                    record = cam.Record?.Summary,
+                    view = cam.View?.Summary,
+                    hasEvents = cam.EventsUrl is not null,
+                    webUi = CameraWeb.UrlFor(cam),
+                    password = cam.Password.Describe()
+                },
+                result.Notes
+            }));
         },
-        result.Notes
-    });
+        stored: () => SiteEvents.CameraAdded(OpenTrueView.Web.Auth.ActorOf(http), cam, refreshed),
+        orCreate: true);
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 /// The order every surface shows the fleet in.
@@ -2154,22 +2259,29 @@ app.MapPost("/api/cameras", async (CameraAdd add, HttpContext http, Cancellation
 /// of failing.
 app.MapPost("/api/cameras/order", (CameraOrder order, HttpContext http) =>
 {
-    var config = OpenTrueViewConfig.Load();
     if (order.Ids is not { Length: > 0 })
         return Results.BadRequest(new { errors = new[] { "Give the camera ids in the order you want." } });
 
-    var before = config.Cameras.Select(c => c.Id).ToList();
-    var updated = config.Reorder(order.Ids);
-    var after = updated.Cameras.Select(c => c.Id).ToList();
+    // Read, reordered and written inside one lock, which is what makes the `order` this answers
+    // with a fact about the file rather than about what this request computed. An arrow key held
+    // down was measured producing two POSTs that landed together: the second answered 500 on the
+    // sharing violation, and the pair that did NOT collide would have been worse - both writing,
+    // the second winning whole, and the first move reported as saved and gone.
+    var after = new List<string>();
 
-    if (before.SequenceEqual(after)) return Results.Ok(new { saved = false, order = after });
+    return ConfigWriter.Update<IResult>(
+        config =>
+        {
+            var before = config.Cameras.Select(c => c.Id).ToList();
+            var updated = config.Reorder(order.Ids);
 
-    updated.Save();
-    ConfigDirectory.Changed();
+            after = updated.Cameras.Select(c => c.Id).ToList();
 
-    SiteEvents.CamerasReordered(OpenTrueView.Web.Auth.ActorOf(http), after);
-
-    return Results.Ok(new { saved = true, order = after });
+            return before.SequenceEqual(after)
+                ? (null, Results.Ok(new { saved = false, order = after }))
+                : (updated, Results.Ok(new { saved = true, order = after }));
+        },
+        stored: () => SiteEvents.CamerasReordered(OpenTrueView.Web.Auth.ActorOf(http), after));
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 /// Forgets a camera. Deliberately leaves its footage alone.
@@ -2189,38 +2301,43 @@ app.MapPost("/api/cameras/order", (CameraOrder order, HttpContext http) =>
 /// it fails on exactly the newest file.
 app.MapDelete("/api/cameras/{id}", (string id, HttpContext http) =>
 {
-    var config = OpenTrueViewConfig.Load();
-    var cam = config.Find(id);
-    if (cam is null) return Results.NotFound(new { errors = new[] { $"No camera '{id}'." } });
+    CameraConfig? gone = null;
 
-    // Asked before the save, because the question is about the camera being removed and the file
-    // is about to stop mentioning it.
-    var still = OpenTrueView.Web.RecorderState.Removal(cam.Id);
+    return ConfigWriter.Update<IResult>(
+        config =>
+        {
+            var cam = config.Find(id);
+            if (cam is null) return (null, Results.NotFound(new { errors = new[] { $"No camera '{id}'." } }));
 
-    config.Cameras.RemoveAll(c => c.Id == cam.Id);
-    config.Save();
-    ConfigDirectory.Changed();
+            // Asked before the save, because the question is about the camera being removed and
+            // the file is about to stop mentioning it.
+            var still = OpenTrueView.Web.RecorderState.Removal(cam.Id);
 
-    SiteEvents.CameraRemoved(OpenTrueView.Web.Auth.ActorOf(http), cam);
+            config.Cameras.RemoveAll(c => c.Id == cam.Id);
 
-    var folder = Path.Combine(config.Storage.Root, cam.Id);
-    var kept = Directory.Exists(folder);
+            gone = cam;
 
-    return Results.Ok(new
-    {
-        removed = cam.Id,
-        footageKept = kept,
-        folder = kept ? folder : null,
-        // The "delete it by hand" half is withheld while a recorder still has the camera open,
-        // because there it is advice that cannot fully succeed - the recorder holds the clip it
-        // is writing, so the delete fails on the newest file - and because the sentence beside it
-        // says to restart first. Two instructions in tension is how somebody follows the wrong one.
-        note = kept
-            ? "Its footage is still on disk and retention will no longer expire it." +
-              (still is null ? " Delete the folder by hand when you mean to." : "")
-            : null,
-        recorder = still
-    });
+            var folder = Path.Combine(config.Storage.Root, cam.Id);
+            var kept = Directory.Exists(folder);
+
+            return (config, Results.Ok(new
+            {
+                removed = cam.Id,
+                footageKept = kept,
+                folder = kept ? folder : null,
+                // The "delete it by hand" half is withheld while a recorder still has the camera
+                // open, because there it is advice that cannot fully succeed - the recorder holds
+                // the clip it is writing, so the delete fails on the newest file - and because the
+                // sentence beside it says to restart first. Two instructions in tension is how
+                // somebody follows the wrong one.
+                note = kept
+                    ? "Its footage is still on disk and retention will no longer expire it." +
+                      (still is null ? " Delete the folder by hand when you mean to." : "")
+                    : null,
+                recorder = still
+            }));
+        },
+        stored: () => SiteEvents.CameraRemoved(OpenTrueView.Web.Auth.ActorOf(http), gone!));
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 /// Writes frame rate, keyframe interval and bitrate to the camera itself.
@@ -2252,26 +2369,50 @@ app.MapPost("/api/cameras/{id}/encoder", async (string id, EncoderUpdate update,
     if (request.Empty)
         return Results.BadRequest(new { errors = new[] { "Nothing to change - set a frame rate, keyframe interval or bitrate." } });
 
+    // Outside the lock, and for this endpoint that is not a nicety: `verify` opens the stream and
+    // measures the real keyframe spacing, which takes about twenty seconds. Holding a
+    // cross-process lock for twenty seconds would stall every other writer on the site.
     var report = await CameraTuner.ApplyAsync(config, cam, request, ct);
 
     // Saved only when something was written, and saved whatever the outcome: the config records
     // what the camera reports, so a refusal is worth persisting too.
     if (update.Apply && report.Outcome is not TuneOutcome.Skipped)
     {
-        config.Save();
-        ConfigDirectory.Changed();
-    }
+        // What ApplyAsync changed is one camera's Record or View profile, so that is all that is
+        // carried back into a config re-read under the lock. Writing the whole stale config would
+        // undo anything else edited during those twenty seconds - a rename, a detection zone -
+        // and it would report success while doing it.
+        var tuned = config.Find(cam.Id);
 
-    // Only a real write, never a dry run - the log is what was done to the fleet, and a dry run
-    // is by definition not that.
-    //
-    // The note itself moved into SiteEvents when `config tune` gained one, and moving it found
-    // that this line had been interpolating report.Plan - a List<string> - straight into the text,
-    // so every entry it would have written read "System.Collections.Generic.List`1[System.String]"
-    // where the change should be. Latent rather than live, because this site has never used the
-    // encoder panel; permanent in the audit trail if it had.
-    if (update.Apply && report.Outcome is not TuneOutcome.Skipped)
-        SiteEvents.CameraTuned(OpenTrueView.Web.Auth.ActorOf(http), report);
+        ConfigWriter.Update<bool>(
+            stored =>
+            {
+                var i = stored.Cameras.FindIndex(
+                    c => string.Equals(c.Id, cam.Id, StringComparison.OrdinalIgnoreCase));
+
+                // Removed while the camera was being tuned. Nothing to write it back into, and
+                // inventing the entry again would put back a camera somebody had just removed.
+                if (i < 0 || tuned is null) return (null, false);
+
+                stored.Cameras[i] = stored.Cameras[i] with
+                {
+                    Record = tuned.Record,
+                    View = tuned.View
+                };
+
+                return (stored, true);
+            },
+            // Only a real write, never a dry run - the log is what was done to the fleet, and a
+            // dry run is by definition not that.
+            //
+            // The note itself moved into SiteEvents when `config tune` gained one, and moving it
+            // found that this line had been interpolating report.Plan - a List<string> - straight
+            // into the text, so every entry it would have written read
+            // "System.Collections.Generic.List`1[System.String]" where the change should be.
+            // Latent rather than live, because this site has never used the encoder panel;
+            // permanent in the audit trail if it had.
+            stored: () => SiteEvents.CameraTuned(OpenTrueView.Web.Auth.ActorOf(http), report));
+    }
 
     return Results.Ok(new
     {

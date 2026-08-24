@@ -182,16 +182,48 @@ public static class ConfigWriter
     /// ordering is not a thing to leave every caller to remember.</para>
     /// </summary>
     /// <returns>Whatever <paramref name="change"/> computed alongside the config it stored.</returns>
+    /// <param name="orCreate">
+    /// Start from an empty config where there is no file yet, rather than refusing. Opt-in and
+    /// never the default: for every settings endpoint a missing config is a fault worth reporting,
+    /// and only the add-a-camera path is legitimately the thing that brings a site into existence.
+    /// </param>
+    /// <summary>
+    /// Run immediately after a write lands, before <paramref name="stored"/> and while the lock is
+    /// still held.
+    ///
+    /// <para>It exists for one caller. The web app memoises the config for reads, and that memo has
+    /// to be told the moment a write commits, or the very next request serves the copy this write
+    /// just replaced - a page that saves a setting and then reads back the value it overwrote.
+    /// Before the lock, every endpoint called <c>ConfigDirectory.Changed()</c> by hand beside its
+    /// own <c>Save()</c>; converting them to <see cref="Update"/> would have meant carrying that
+    /// call into nine separate closures, and the tenth endpoint written next year would silently
+    /// not have it. That is the "remember to add it to the list" shape this codebase inverts
+    /// everywhere else, so it is inverted here too: the invalidation belongs to the act of
+    /// writing, not to each caller's memory.</para>
+    ///
+    /// <para>A hook rather than a direct call, because the memo lives in the web app and this does
+    /// not - the recorder is referenced BY the web app and never the other way round. Null in the
+    /// recorder and in the self-test, neither of which has a memo to invalidate.</para>
+    /// </summary>
+    public static Action? Committed;
+
     public static T Update<T>(
         Func<OpenTrueViewConfig, (OpenTrueViewConfig? Store, T Result)> change,
         Action? stored = null,
-        string? path = null)
+        string? path = null,
+        bool orCreate = false)
     {
         path = Path.GetFullPath(path ?? OpenTrueViewConfig.ResolvePath());
 
         using (Acquire(path))
         {
-            var (store, result) = change(OpenTrueViewConfig.Load(path));
+            // Asked inside the lock, so "there is no config" and "I am creating one" cannot be
+            // separated by another process doing the same thing.
+            var starting = orCreate && !File.Exists(path)
+                ? new OpenTrueViewConfig()
+                : OpenTrueViewConfig.Load(path);
+
+            var (store, result) = change(starting);
 
             if (store is null) return result;
 
@@ -201,10 +233,37 @@ public static class ConfigWriter
             // which may carry no stamp at all.
             store.Write(path);
 
+            // Before `stored`, and before the result leaves this method: everything downstream -
+            // an audit entry, the response the caller is about to send - must see the config that
+            // was just written rather than the one it replaced.
+            Committed?.Invoke();
+
             stored?.Invoke();
             return result;
         }
     }
+
+    /// <summary>
+    /// Holds the lock for the whole of a command that loads, prints and saves as it goes.
+    ///
+    /// <para>This is <see cref="Update"/>'s guarantee in the shape the console verbs are actually
+    /// written in. They interleave printing with the change - explaining what they are about to
+    /// do, warning about a running recorder, listing what an override costs - so folding them into
+    /// a lambda that returns a config would be a large restructure of code that works, for no gain
+    /// over one line at the top.</para>
+    ///
+    /// <para>Without it a console command racing the settings page is <i>refused</i> rather than
+    /// losing anything, which is safe and is not the same as right: measured on 2026-08-24, eight
+    /// concurrent <c>config set</c> processes produced one write and seven refusals. With it they
+    /// queue, and all eight land.</para>
+    ///
+    /// <para>Deliberately not used by <c>config tune</c>, which spends up to twenty seconds
+    /// measuring a camera's real keyframe spacing. Holding a cross-process lock for that long
+    /// would stall the settings page and every other console on the site, so it stays on the
+    /// stamp - optimistic, and refused at the end if the ground moved.</para>
+    /// </summary>
+    public static IDisposable Hold(string? path = null) =>
+        Acquire(path ?? OpenTrueViewConfig.ResolvePath());
 
     /// <summary>
     /// Takes the lock, waiting for it. Dispose the handle to release it; so does the process
