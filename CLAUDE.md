@@ -173,6 +173,124 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## The object detector panel never said a save needed a restart, and the site met it
+
+**Found 2026-08-23 at about 20:40, ten minutes after the deploy, by reading the event log to see
+what the site had been doing.** It had been using the settings page:
+
+```
+  20:28:18  ai-changed  admin  from 127.0.0.1  console false
+            was C:\CamWatch-AI\venv\Scripts\python.exe;
+            looking for person, car, truck, bicycle, motorcycle
+  20:28:48  ai-changed  ... the same
+```
+
+**`bus` had been dropped from the object detector's class list**, twice, through the panel. The
+page said *"Saved."* and nothing else, and **the change is not in force.** It will not be until the
+recorder is restarted.
+
+### Every key in that block needs a restart, and the one beside it does not
+
+`SubjectWindow` is built **once**, when the run makes its plans, from the config loaded at
+start-up - so the detector command, its arguments, the class list, the confidence floor, the frame
+size, the rate and the window are all captured then. `RunCommand.cs:377` is the whole of it.
+
+**What makes this worse than an ordinary omission is the key sitting next to it.** `aiMode` on each
+camera card *is* live - that was built earlier the same day, and it is the one setting in this table
+whose answer is per camera. So the two halves of one feature behaved oppositely:
+
+| | |
+|---|---|
+| switching a camera to `observe` | *"In force now: the running recorder has been asked to pick up **aiMode**, without a restart."* |
+| changing what it looks for | *"Saved."* |
+
+Somebody reasonably concludes the second landed too. **That is the most misleading arrangement the
+two halves could have had**, and it is the exact failure the live-settings table exists to prevent,
+arriving through the one panel nobody had wired to it.
+
+### The console had been saying it correctly the whole time
+
+This is the sharp half. `config ai` ends in `ConfigCommands.NoteIfRecording()`, whose unclassified
+key falls through `LiveTunable.EffectOf` to `NeedsRestart` - so the CLI has always warned. Measured
+against a scratch copy of the live config, with a live heartbeat beside it:
+
+```
+  ! A recorder is running (pid 18036) and is still using the settings it
+    started with. Restart it for this to take effect.
+```
+
+**One fact, two surfaces, and only one of them telling anybody** - which is precisely the shape
+found the day before, when `config set` recorded no retention change while the settings page did.
+Same fault, opposite surface. Twice in two days is a pattern rather than an accident: **when one
+surface gains a judgement, the other one is where to go and look next.**
+
+### What was changed
+
+`SettingChanges.BetweenAi` is the diff, in the same file as the camera and storage diffs and ending
+in the same catch-all, so a field added to `AiOptions` next year is reported under a name nothing
+knows - which resolves to needing a restart. Both surfaces read it, so the console and the browser
+cannot come to describe one save two ways.
+
+**These keys are deliberately NOT in `LiveTunable.Keys`, and that is a decision rather than an
+oversight.** That table's own self-test drives every key it holds through the real `config set`,
+and this block is set by `config ai` and the panel instead - so putting them in would mean
+inventing `config set` keys nobody uses. They rely on `EffectOf` falling through to `NeedsRestart`
+for a key it does not know, which is the safe direction that fallback exists for. **It is
+load-bearing here, so it is pinned**: if it ever falls through to `Live`, this panel goes straight
+back to telling a site a change is in force when the recorder has never heard of it.
+
+**And switching the tier off gets the same treatment**, which it did not before. `config ai --off`
+printed *"The object tier is off. Nothing on this site is affected by it now."* - and the running
+recorder still has its detectors up and its `SubjectWindow` built, and goes on classifying until it
+is restarted. That was the most confident available version of exactly the wrong answer.
+
+**One thing improved on the console as a side effect:** `NoteIfRecording` now takes the list, and
+**an empty list is silence**. Saving a panel without changing anything used to warn about a restart
+for a save that moved nothing.
+
+### Verified by driving it, not by reading the diff
+
+**733 checks**, up from 724.
+
+| | |
+|---|---|
+| the console, a real change | names `aiClasses`; **and a second identical save says nothing at all** |
+| `POST /api/ai`, dropping `bus` | `needRestart: ["aiClasses"]` - the one key that moved, and no others |
+| the same POST repeated | no `recorder` field at all |
+| **the page, through the real Save button** | *"Saved, but not yet in force: **aiClasses** needs the recorder restarted. It is running (pid 18036) and still using the settings it started with."* |
+
+**The page needed its own fix beyond the endpoint**, and the ordering is the trap: `saveAi` calls
+`loadAi()`, which replaces the panel's `innerHTML`. A message inserted before that call is thrown
+away in silence - which would look exactly like this bug again while the server answered perfectly.
+It is inserted afterwards, and the comment says why.
+
+### Two things the testing itself got wrong, both mine
+
+- **A `printf`/heredoc ate the doubled backslashes** in a JSON payload, so `"C:\CamWatch-AI\..."`
+  reached the endpoint as invalid JSON and it answered **400 with an empty body** - a genuine
+  binding failure that looks exactly like a broken endpoint. Chased it as far as testing the
+  *pre-change* build, which failed identically and proved it was not the change. Use forward
+  slashes in a Windows path in test JSON; Windows accepts them and there is nothing to escape.
+- **A copied heartbeat goes stale in sixty seconds.** The first page save correctly showed no
+  notice, because `LiveNotice` had by then decided the recorder was gone - which is the staleness
+  rule working, and looked like the fix not working. Refresh the copy immediately before the save.
+
+**Nothing on the live installation was touched**: `opentrueview.json` is unchanged since the site's
+own 20:28 edit, its class list still reads `person, car, truck, bicycle, motorcycle`, and the
+recorder (pid 18036) ran at 14/14 throughout. A `taskkill` aimed at the scratch web apps reported
+killing two and left the live one alone - SYSTEM-owned processes refuse it from a standard token,
+which is the same fact that made the machine panel blind and is worth knowing in the other
+direction too.
+
+### What the site should know
+
+**The 20:28 change is saved and not in force.** Restarting the recorder applies it and costs the
+same few seconds any restart does; leaving it means `cam-17`'s `observe` sidecars go on being
+labelled against the old list, `bus` included, until the next restart for any reason. Neither is
+urgent - `observe` changes no recording decision - but the week of sidecars that the gate decision
+rests on is the thing being labelled, so it is worth doing deliberately rather than discovering
+later.
+
 ## The install has always known which build it is, and nothing ever asked
 
 **Found 2026-08-23 while starting the update path**, which is backlog item 2 and the remaining
@@ -2046,8 +2164,10 @@ the first time. See the rename section at the top.
 ## Where things stand — read this first
 
 Last updated **2026-08-23, end of the eighth session that day** — the one that started the update
-path and found the install had known which build it is all along. Everything below this section is
-the accumulated detail; this is the state of play.
+path, found the install had known which build it is all along, and deployed. Everything below this
+section is the accumulated detail; this is the state of play.
+
+**The site is running `98ded49` as of 20:18, and for the first time the deploy could prove it.**
 
 **What the eighth session did.** It took the remaining member of the installer family, backlog item
 2, and started at the only place an updater can start: *what is installed*. That question turned
@@ -2101,8 +2221,29 @@ which was wrong three times and went stale once in the act of being written down
 [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console, dry run first. It
 stops the recorder, so it stays the site's call.
 
-**Five code commits are now undeployed. Three arrived in the eighth session and one of those is a
-live defect on this site rather than a new feature.**
+~~**Five code commits are now undeployed.**~~ **Deployed 2026-08-23 at 20:18, and it is the first
+deploy this project has been able to verify rather than assume.** Eleven commits, `1d5acb6` ->
+`98ded49`, and the new check at the end of it read:
+
+```
+  the running recorder is the build just installed (98ded49)
+```
+
+That sentence had never been available before. Verified independently of the script afterwards:
+both installed DLLs stamped `98ded49`, the recorder (pid 18036) reporting the same commit in its
+own heartbeat, **14/14 armed and detecting**, the certificate fingerprint `6F:9C:96:77:…:59:2E`
+**unchanged**, the web app reading the real account store, and 29 clips written in the first
+quarter of an hour - of which the only ones without a sidecar had been written to within the
+second, which is an open clip and not a loss.
+
+**And the fault that deploy carried is gone**: `machine` sees all three processes again.
+
+**Two code commits are undeployed as of the end of the session**, both from the object-detector
+panel work that followed. Neither is urgent and neither is worth a restart on its own - but see
+"What the site should know" in that section, because **one setting the site changed at 20:28 is
+saved and not in force**, and that is true regardless of these commits.
+
+*(The list below is what was undeployed before 20:18, kept because it explains what went in.)*
 
 - **`7962b5b`** fixes `machine` being unable to see the recorder or the web app at all. It is the
   one to read first, because **the installed build has this fault right now**: run `machine` at a
@@ -2350,6 +2491,18 @@ that is the site's call rather than a build's.
   guarded neighbours around it, so both SYSTEM-owned processes were swallowed by a catch that reads
   "access denied" as "it exited". `machine` reported **OpenTrueView at 1% of this host** while
   measuring only the CLI that asked. **724 checks**, up from 701.
+- **And then all eleven commits were deployed, at 20:18, and it is the first deploy this project
+  could verify rather than assume.** `1d5acb6` -> `98ded49`, and the new check at the end read *"the
+  running recorder is the build just installed (98ded49)"* - a sentence that had never been
+  available. Confirmed independently of the script: both DLLs stamped, the recorder reporting the
+  same commit in its own heartbeat, 14/14 detecting, the certificate unchanged, and the machine
+  panel seeing all three processes again.
+- **And then reading the event log to see what the site had been doing found a third silent
+  panel.** It had dropped `bus` from the object detector's class list at 20:28 through the settings
+  page, twice, and been told *"Saved."* - **every key in that block needs a restart**, because
+  `SubjectWindow` is built once when the run makes its plans. The console had been warning about it
+  correctly the whole time, so this is the same one-fact-two-surfaces shape as the retention-logging
+  gap found the day before, with the surfaces swapped. **733 checks.**
 
 ### The recording model changed on 2026-08-21, and everything below predates it
 
@@ -2747,7 +2900,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **724 of 724** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **733 of 733** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `opentrueview` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `OpenTrueView.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -2899,7 +3052,7 @@ correctly on screen.
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
 | **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings, the substream segment length, a camera's trigger topics and object classes, and — per camera, where its substream is already open — the object detector's mode all change under a running recorder. From `config set` *and* from the settings page, which say which keys were picked up, which still want a restart, *when* a picked-up one lands, and *why* a key that is live elsewhere is not live on this camera — all of it off the one table. Everything else needs a restart and says so honestly; see item 0** |
-| Self-test | **724 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **733 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -3044,29 +3197,33 @@ and kept struck through so a fresh session does not re-raise them.**
 The state of the site in one block, as of the end of 2026-08-23:
 
 ```
-  install     C:\Program Files\OpenTrueView, the 15:45 publish (commit 1d5acb6)
-              read off the binaries rather than off this file - the SDK stamps it into
-              ProductVersion, and `machine` prints it
-  recorder    pid 19220, started 15:47, LiveTunables true
-              14 armed, 14 detecting, 14 reporting CanClassify
+  install     C:\Program Files\OpenTrueView, the 20:13 publish, commit 98ded49
+              READ OFF THE BINARIES, never off this file - the SDK stamps it into
+              ProductVersion and `machine` prints it. This line has been wrong before
+  recorder    pid 18036, started 20:18, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as 98ded49
   web app     serving on 127.0.0.1:5087, reading the real account store
   policy      clips 14 days, substream 14, free floor 20 GB
-  footage     V:\OpenTrueView, oldest 2026-08-19, 283.8 GB, ~96 GB/day per 24h of recording
-  rollback    C:\Program Files\OpenTrueView.previous - the 08:39 build, safe to delete
+  footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording
+  rollback    C:\Program Files\OpenTrueView.previous - the 15:45 build (1d5acb6)
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
-  undeployed  dadaf93 (the deploy says what is changing, and verifies its own restart took)
-              7962b5b (machine could not see the recorder or the web app AT ALL - live fault)
-              68f5154 (every build says which commit it came from)
-              d8d1604 (config set records a storage change)
-              4d0c66a (config add and config passwd warn about a scope the boot entry
-                       cannot read)
-  selftest    724 checks, all passing
+  object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
+              THE SITE DROPPED 'bus' AT 20:28 AND THAT IS SAVED, NOT IN FORCE - every key
+              in that block is captured when the run builds its plans. A restart applies it
+  undeployed  the two object-detector-panel commits from the end of the session
+              (git log --oneline 98ded49..HEAD is the honest count)
+  selftest    733 checks, all passing
 ```
 
-**Where a fresh session should start.** Nothing is urgent. **One thing is now broken on the live
-install and is fixed in the repository**: `machine` at a console cannot see the recorder or the web
-app, and reports OpenTrueView's cost measured over nothing but the CLI that asked. It costs no
-footage and misleads anybody sizing this host, and it goes away with the next deploy.
+**Where a fresh session should start.** Nothing is urgent and nothing is broken. ~~One thing is now
+broken on the live install~~ - the machine panel was, and the 20:18 deploy fixed it.
+
+**One thing is worth raising with the site rather than acting on.** They dropped `bus` from the
+object detector's class list at 20:28 through the settings page, and **that is saved and not in
+force** - the panel could not say so at the time, which is the last section's whole subject. It
+changes no recording decision (`cam-17` is on `observe`), so the only cost of leaving it is that
+its sidecars go on being labelled against the old list until the next restart for any reason. Say
+so; do not restart an NVR to tidy a label without being asked.
 
 The three items that were on this list before the deploy are all closed, and so are the two backlog
 items the handover before last pointed at:
@@ -3082,11 +3239,11 @@ items the handover before last pointed at:
 
 **So a fresh session picks its own starting point. In rough order of value:**
 
-- **The next deploy**, which now carries five commits and has a better reason than it did: one of
-  them repairs a panel that is wrong on this install today, and another means every deploy after it
-  can prove its own restart took. `deploy-build.ps1` will now print the commits going in, so the
-  decision is made against a list rather than against a number in this file. It stops the recorder,
-  so it stays the site's call.
+- **The next deploy**, which carries two commits and no urgency - the object-detector panel finally
+  saying that a save needs a restart. Worth folding in whenever something else goes; not worth
+  stopping the recorder for on its own. `deploy-build.ps1` prints the commits going in and now ends
+  by confirming the recorder that came back is the build just installed, which it did on its first
+  real outing at 20:18. It stops the recorder, so it stays the site's call.
 - **The rest of the update path, item 2**, which is now a much smaller item than it was. *What is
   installed* and *what is changing* are answered; **what is not** is a release channel, code
   signing, and the three modes the site asked for - and the honest first question is where an
@@ -3561,6 +3718,8 @@ question is what found both:
 | asking what an updater would compare, and looking for where the installed version lives | **it was in the binaries all along and nothing read it** - the SDK has stamped the source commit into every publish since the first one, so the installed files have carried `1d5acb6` the whole time while every session re-derived that hash by hand into prose, where it was wrong three times |
 | asking what that stamp says about a build made over uncommitted edits | **nothing, which makes it a claim rather than a version** - Source Link records whatever `HEAD` points at and says nothing about the working tree, so a deploy comparing installed `1d5acb6` against staged `1d5acb6` would report nothing to do while holding edits nobody had committed |
 | putting that stamp on the machine panel, and then running the machine panel | **it could not see the recorder or the web app at all** - `TotalProcessorTime` is refused for another account's process and was the unguarded first line of the method, so both SYSTEM-owned processes were caught by a `catch` that reads "access denied" as "it exited". `machine` reported OpenTrueView at 1% of this host while measuring only the CLI that asked. Three neighbouring properties were already guarded for precisely this reason |
+| reading the event log after a deploy, to see what the site had been doing with it | **the object detector panel had never said that a save needs a restart** - the site dropped a class from its list twice and was told only "Saved.", while `SubjectWindow` is built once when the run makes its plans. The console had been warning correctly all along, so it is one fact, two surfaces, and only one of them telling anybody - the same shape as `config set` not logging a retention change, with the surfaces swapped |
+| wiring that message and then pressing the real Save button | **the endpoint answered perfectly and the page threw the answer away** - `saveAi` calls `loadAi()`, which replaces the panel's `innerHTML`, so a notice inserted before it vanishes in silence and looks exactly like the bug being fixed |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -7109,7 +7268,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    724 checks + pre-roll accuracy table
+dotnet run -- selftest                    733 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio

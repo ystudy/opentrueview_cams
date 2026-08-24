@@ -1060,7 +1060,27 @@ app.MapPost("/api/ai", (AiUpdate update, HttpContext http) =>
             : $"was {before?.Command ?? "(none)"}; looking for " +
               (ai.Classes.Length == 0 ? "anything it reports" : string.Join(", ", ai.Classes)));
 
-    return Results.Ok(new { saved = true, configured = ai is not null });
+    // WHAT THIS SAVE DID TO THE RUNNING RECORDER, which this panel did not say until 2026-08-23
+    // and which every other settings surface already said. `config ai` at a console has always
+    // warned - it ends in NoteIfRecording, whose unclassified key falls through to "needs a
+    // restart" - so the console said it and the browser did not. One fact, two surfaces, and only
+    // one of them telling anybody: the same shape as `config set` not recording a retention change
+    // while the settings page did, found the day before, and inverted.
+    //
+    // It is not a cosmetic gap. Every key in this block is captured when the run builds its plans
+    // - SubjectWindow is constructed once from the config loaded at start-up - while the per-camera
+    // aiMode beside it IS live. So one half of this feature reported "picked up without a restart"
+    // and the other half silently needed one, which is the most misleading arrangement available.
+    // The site changed its class list here twice and was told only "saved".
+    //
+    // No camera is named: this block is site-wide, and a null camera resolves the one conditional
+    // key to the cautious answer anyway.
+    return Results.Ok(new
+    {
+        saved = true,
+        configured = ai is not null,
+        recorder = OpenTrueView.Web.RecorderState.Notice(SettingChanges.BetweenAi(before, ai))
+    });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 /// Pulls one live frame from a camera and puts it through the configured detector, returning the

@@ -2381,6 +2381,18 @@ async function saveAi(body) {
   // still saying there is none, and the page reads as not having taken the change.
   await loadAi();
   await boot();
+
+  // WHAT THAT SAVE DID TO THE RUNNING RECORDER, which this panel did not say at all until
+  // 2026-08-23. Every field in this block is captured when the run builds its plans, so all of
+  // them need a restart - while the aiMode select on each camera card beside it is live. So the
+  // page reported "picked up without a restart" for the mode and a bare "Saved." for the class
+  // list, which is the most misleading arrangement the two halves could have had.
+  //
+  // Inserted AFTER loadAi, not before: that call replaces this panel's innerHTML, so a message
+  // put up first is thrown away silently - which is how it would look exactly like this bug
+  // again while the server was answering perfectly.
+  const notes = recorderNotes(out.recorder);
+  if (notes.length) $('#aipanel').insertAdjacentHTML('afterbegin', notes.join(''));
 }
 
 $('#aipanel').addEventListener('click', async e => {

@@ -118,6 +118,54 @@ public static class SettingChanges
         return keys;
     }
 
+    /// <summary>
+    /// What differs between the stored object-detector block and the one about to replace it.
+    ///
+    /// <para><b>Every key here needs the recorder restarted, and none of them is in
+    /// <see cref="LiveTunable.Keys"/>.</b> That is deliberate rather than an omission: the table's
+    /// self-test drives every key it holds through the real <c>config set</c>, and this block is
+    /// not set that way - it is <c>config ai</c> and the settings panel. Putting these in the
+    /// table would mean inventing <c>config set</c> keys nobody uses, so they rely on
+    /// <see cref="LiveTunable.EffectOf(string)"/> falling through to
+    /// <see cref="SettingEffect.NeedsRestart"/> for a key it does not know - which is the safe
+    /// direction the fallback exists for, and is pinned by the self-test.</para>
+    ///
+    /// <para><b>Why they are all restart-only.</b> <c>SubjectWindow</c> is built once, when the
+    /// run makes its plans, from the config loaded at start-up - so the command, the class list,
+    /// the confidence floor, the frame size, the rate and the window are all captured then. The
+    /// per-camera <c>aiMode</c> is the exception and is live, which is exactly why this had to be
+    /// said: one half of this feature reports "picked up without a restart" and the other half
+    /// needs one, and until now the panel said nothing at all about the second.</para>
+    /// </summary>
+    public static IReadOnlyList<string> BetweenAi(AiOptions? before, AiOptions? after)
+    {
+        // Switched on or off outright, which is one fact rather than six.
+        if (before is null || after is null)
+            return before is null && after is null ? [] : ["aiDetector"];
+
+        var keys = new List<string>();
+
+        Add(keys, before.Command != after.Command, "aiDetector");
+        Add(keys, before.Arguments != after.Arguments, "aiArguments");
+        Add(keys, !Same(before.Classes, after.Classes), "aiClasses");
+        Add(keys, before.Confidence != after.Confidence, "aiConfidence");
+        Add(keys, before.Width != after.Width || before.Height != after.Height, "aiFrameSize");
+        Add(keys, before.Fps != after.Fps, "aiFps");
+        Add(keys, before.WindowSeconds != after.WindowSeconds, "aiWindow");
+
+        var rest = before with
+        {
+            Command = after.Command, Arguments = after.Arguments, Classes = after.Classes,
+            Confidence = after.Confidence, Width = after.Width, Height = after.Height,
+            Fps = after.Fps, WindowSeconds = after.WindowSeconds
+        };
+
+        // The catch-all every diff here ends in: a field added to AiOptions next year is reported
+        // under a name nothing knows, which resolves to needing a restart.
+        Add(keys, rest != after, "ai." + Unclassified);
+        return keys;
+    }
+
     private static void Add(List<string> keys, bool changed, string key)
     {
         if (changed) keys.Add(key);

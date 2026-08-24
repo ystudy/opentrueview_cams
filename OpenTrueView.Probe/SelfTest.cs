@@ -1233,6 +1233,7 @@ public static class SelfTest
 
         LiveRetentionAppliesTheClocksAndNothingElse();
         ASaveIsJudgedByWhatItMoved();
+        EveryObjectDetectorKeyNeedsARestart();
     }
 
     /// <summary>
@@ -6369,6 +6370,67 @@ public static class SelfTest
 
         Check("a sample that could price nothing reports no total rather than zero",
             none.CpuPercent is null && none.UnpricedProcesses == 2);
+    }
+
+    /// <summary>
+    /// The object-detector block: what a save moved, and that all of it needs a restart.
+    ///
+    /// <para><b>The check that matters is the last one.</b> None of these keys is in
+    /// <see cref="LiveTunable.Keys"/> - they cannot be, because that table's own check drives
+    /// every key it holds through the real <c>config set</c> and this block is set by
+    /// <c>config ai</c> instead. So they rely on <see cref="LiveTunable.EffectOf(string)"/>
+    /// falling through to <see cref="SettingEffect.NeedsRestart"/> for a key it does not know.
+    /// That fallback is the safe direction and it is load-bearing here, so it is pinned: if
+    /// somebody ever makes it fall through to Live, this panel goes back to telling a site a
+    /// change is in force when the recorder has never heard of it.</para>
+    /// </summary>
+    private static void EveryObjectDetectorKeyNeedsARestart()
+    {
+        var before = new AiOptions
+        {
+            Command = "python.exe", Arguments = "detect.py", Classes = ["person", "car"],
+            Confidence = 0.4, Width = 640, Height = 360, Fps = 2, WindowSeconds = 3
+        };
+
+        Check("a save that moved nothing says nothing",
+            SettingChanges.BetweenAi(before, before with { }).Count == 0);
+
+        // The change this site actually made: one class dropped from the list.
+        var fewer = SettingChanges.BetweenAi(before, before with { Classes = ["person"] });
+        Check("dropping a class is reported as the class list moving",
+            fewer.Count == 1 && fewer[0] == "aiClasses", string.Join(", ", fewer));
+
+        // A record with an array member compares it by reference, which would make every save
+        // look like a change - the trap TriggerFilter already met once.
+        Check("re-stating the same classes is not a change",
+            SettingChanges.BetweenAi(before, before with { Classes = ["person", "car"] }).Count == 0);
+
+        Check("the frame size is one key rather than two, because it is one field on the panel",
+            SettingChanges.BetweenAi(before, before with { Width = 416, Height = 416 }) is ["aiFrameSize"]);
+
+        Check("switching the tier off is reported, not treated as nothing",
+            SettingChanges.BetweenAi(before, null) is ["aiDetector"]
+            && SettingChanges.BetweenAi(null, before) is ["aiDetector"]);
+
+        Check("no detector before or after is silence",
+            SettingChanges.BetweenAi(null, null).Count == 0);
+
+        var everything = SettingChanges.BetweenAi(before, before with
+        {
+            Command = "other.exe", Arguments = "x", Classes = ["dog"], Confidence = 0.9,
+            Width = 1, Height = 2, Fps = 9, WindowSeconds = 99
+        });
+        Check("every field of the block has a name of its own",
+            everything.Count == 7, string.Join(", ", everything));
+
+        // THE ONE THAT KEEPS THIS HONEST. These are not in LiveTunable.Keys and must never
+        // resolve to Live by the fallback.
+        var live = everything.Where(LiveTunable.IsLive).ToList();
+        Check("not one object-detector key resolves to live - SubjectWindow is built once, at plan time",
+            live.Count == 0, live.Count == 0 ? null : string.Join(", ", live));
+
+        Check("and none of them is in the table, which is what makes the fallback load-bearing",
+            everything.All(k => !LiveTunable.Keys.ContainsKey(k.ToLowerInvariant())));
     }
 
     private static void Check(string label, bool ok, string? detail = null)

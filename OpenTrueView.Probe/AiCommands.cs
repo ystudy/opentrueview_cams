@@ -168,10 +168,15 @@ public static class AiCommands
         Console.WriteLine("\n  And nothing has checked that it works. That is 'config ai --check', or");
         Console.WriteLine("  'config ai --try <camera>' for a real picture.\n");
 
-        // The detector command itself, which running detectors were started with - so the
-        // cautious no-key form. One implementation, in ConfigCommands; this file had a second
-        // copy of it, which is how two statements of one fact start to drift.
-        ConfigCommands.NoteIfRecording();
+        // Every key in this block is captured when the run builds its plans, so all of them need
+        // a restart - but say WHICH moved rather than "something did". The no-key form was always
+        // correct and it is vague, and this is the panel where vagueness costs most: the
+        // per-camera aiMode beside it is live, so somebody who has just been told a mode was
+        // picked up without a restart needs to hear which of these was not.
+        //
+        // One diff, shared with the settings page, so the console and the browser cannot come to
+        // describe one save two ways.
+        ConfigCommands.NoteIfRecording(SettingChanges.BetweenAi(config.Ai, ai));
         return 0;
     }
 
@@ -200,10 +205,11 @@ public static class AiCommands
                               "  they resolve to off - and it means putting one back does not mean setting them\n" +
                               "  all again. 'config ai' lists them.");
 
-        // The detector command itself, which running detectors were started with - so the
-        // cautious no-key form. One implementation, in ConfigCommands; this file had a second
-        // copy of it, which is how two statements of one fact start to drift.
-        ConfigCommands.NoteIfRecording();
+        // Switching the tier off is the same question as changing it: the running recorder still
+        // has its detectors up and its SubjectWindow built, and will go on classifying until it
+        // is restarted. Saying "nothing on this site is affected by it now" and stopping there
+        // would be the most confident version of exactly the wrong answer.
+        ConfigCommands.NoteIfRecording(SettingChanges.BetweenAi(config.Ai, null));
         return 0;
     }
 

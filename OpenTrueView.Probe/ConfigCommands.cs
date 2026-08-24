@@ -1122,8 +1122,21 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
     /// whose live answer differs per camera - see <see cref="SettingEffect.PerCamera"/> - and
     /// every per-camera call site already has it.
     /// </param>
-    internal static void NoteIfRecording(string? key = null, string? camera = null)
+    internal static void NoteIfRecording(string? key = null, string? camera = null) =>
+        NoteIfRecording([key ?? SettingChanges.Unclassified], camera);
+
+    /// <summary>
+    /// The same, for a save that moved several keys at once - the object-detector block, where
+    /// every field is posted together the way a camera card's are.
+    ///
+    /// <para>An <b>empty</b> list is silence, and that is the point of taking a list rather than a
+    /// flag: a save that changed nothing should say nothing, where the single-key form has to
+    /// round an unknown to the cautious answer.</para>
+    /// </summary>
+    internal static void NoteIfRecording(IReadOnlyList<string> changed, string? camera = null)
     {
+        if (changed.Count == 0) return;
+
         try
         {
             // The judgement - which of the four things to say - is LiveNotice's, shared with the
@@ -1131,12 +1144,11 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
             // Only the wording is here, because the remedies differ: a console says "restart it",
             // a browser links to the panel that would.
             //
-            // A null key is 'config reset', which moves several at once. It goes in as one
-            // unclassified key rather than as nothing, so it rounds to the cautious answer
-            // instead of to silence.
+            // A null key is 'config reset', which moves several at once. The single-key overload
+            // turns that into one unclassified key rather than into nothing, so it rounds to the
+            // cautious answer instead of to silence.
             var notice = LiveNotice.For(
-                [key ?? SettingChanges.Unclassified], RecorderHeartbeat.Read(), DateTimeOffset.UtcNow,
-                camera);
+                changed, RecorderHeartbeat.Read(), DateTimeOffset.UtcNow, camera);
 
             if (notice.Silent) return;
 
