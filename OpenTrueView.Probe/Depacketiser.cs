@@ -100,13 +100,19 @@ public abstract class DepacketiserBase : IDepacketiser
 
         var size = frameNals.Sum(n => StartCode.Length + n.Length);
         var data = new byte[size];
+        var lengths = new int[frameNals.Count];
         var offset = 0;
-        foreach (var n in frameNals)
+        for (var i = 0; i < frameNals.Count; i++)
         {
+            var n = frameNals[i];
             StartCode.CopyTo(data, offset);
             offset += StartCode.Length;
             n.CopyTo(data, offset);
             offset += n.Length;
+
+            // Free here, and it spares the MP4 writer a scan of every byte of every frame to
+            // rediscover boundaries this loop is writing at known offsets.
+            lengths[i] = n.Length;
         }
 
         var isKey = _sawKeyframe;
@@ -114,7 +120,7 @@ public abstract class DepacketiserBase : IDepacketiser
         _sawKeyframe = false;
 
         _pendingArrival = null;
-        return new EncodedFrame(data, isKey, when, timestamp);
+        return new EncodedFrame(data, isKey, when, timestamp, lengths);
     }
 
     /// <summary>Whether this codec's NALs are HEVC, for the id parser.</summary>

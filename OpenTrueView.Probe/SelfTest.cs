@@ -17,6 +17,7 @@ public static class SelfTest
 
         EmulationPreventionIsUndoneBeforeFieldsAreRead();
         AVaryingParameterSetDoesNotAccumulate();
+        TheStartCodeRewriteWritesTheSameBytesAsTheScan();
 
         Console.WriteLine("\n== The RTP clock ==\n");
 
@@ -296,6 +297,47 @@ public static class SelfTest
         byte[] clean = [0x42, 0x01, 0x01, 0x60, 0x11, 0x22, 0x33];
         Check("a NAL with nothing to unescape is copied verbatim",
             BitReader.Unescape(clean, 2).SequenceEqual(clean.Skip(2)));
+    }
+
+    /// <summary>
+    /// The MP4 writer has two ways into length-prefixed form: rewriting the start codes of a
+    /// frame that carries the depacketiser's NAL lengths, and scanning every byte of one that
+    /// does not. They must write identical files, or which path a frame happened to take would
+    /// change what lands on disk - and only one of the two is ever exercised by a live camera.
+    /// </summary>
+    private static void TheStartCodeRewriteWritesTheSameBytesAsTheScan()
+    {
+        // cam-20's real parameter sets, off a recorded segment.
+        var sps = Convert.FromHexString("6742001ef405016c80");
+        var pps = Convert.FromHexString("68ce3c80");
+
+        // Two NALs behind four-byte start codes, exactly as the depacketiser lays a frame out.
+        byte[] nal1 = [0x65, 0x11, 0x22, 0x00, 0x00, 0x03, 0x01, 0x99];
+        byte[] nal2 = [0x41, 0x33, 0x44];
+
+        var data = new byte[4 + nal1.Length + 4 + nal2.Length];
+        data[3] = 1;
+        nal1.CopyTo(data, 4);
+        data[4 + nal1.Length + 3] = 1;
+        nal2.CopyTo(data, 8 + nal1.Length);
+
+        var at = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        byte[] Write(EncodedFrame frame)
+        {
+            var output = new MemoryStream();
+            var writer = new Fmp4Writer(output, "H264", [sps, pps]);
+            writer.WriteInitSegment();
+            writer.WriteFragment([frame], nextRtpTimestamp: 3000);
+            return output.ToArray();
+        }
+
+        var rewritten = Write(new EncodedFrame(data, true, at, 0, [nal1.Length, nal2.Length]));
+        var scanned = Write(new EncodedFrame(data, true, at, 0));
+
+        Check("the in-flight rewrite and the byte scan produce identical files",
+            rewritten.AsSpan().SequenceEqual(scanned),
+            $"{rewritten.Length} bytes vs {scanned.Length}");
     }
 
     private static void RetainsRoughlyTheWindow()

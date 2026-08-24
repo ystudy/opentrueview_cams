@@ -499,7 +499,7 @@ public sealed class Fmp4Writer
     {
         if (frames.Count == 0) return;
 
-        var samples = new List<(uint Duration, byte[] Data, bool Key)>(frames.Count);
+        var samples = new List<VideoSample>(frames.Count);
 
         for (var i = 0; i < frames.Count; i++)
         {
@@ -507,7 +507,11 @@ public sealed class Fmp4Writer
                 ? Delta(frames[i].RtpTimestamp, frames[i + 1].RtpTimestamp)
                 : nextRtpTimestamp is { } next ? Delta(frames[i].RtpTimestamp, next) : 0;
 
-            samples.Add((duration, AnnexBToLengthPrefixed(frames[i].Data), frames[i].IsKeyframe));
+            // A frame the depacketiser assembled carries its NAL lengths and is written straight
+            // from its own bytes, start codes rewritten in flight; anything else is converted
+            // here, by the scan. See VideoSample.
+            samples.Add(new VideoSample(duration, frames[i],
+                Rewritable(frames[i]) ? null : AnnexBToLengthPrefixed(frames[i].Data)));
         }
 
         // The final sample has no successor to measure against; reuse the previous interval,
@@ -529,9 +533,15 @@ public sealed class Fmp4Writer
 
         _sequence++;
 
-        var videoBytes = Concat(samples.Select(s => s.Data).ToList());
-        var audioBytes = Concat(audioSamples.Select(s => s.Data).ToList());
-        var mdat = Box("mdat", videoBytes, audioBytes);
+        long videoLength = 0;
+        foreach (var s in samples) videoLength += s.Size;
+
+        long audioLength = 0;
+        foreach (var s in audioSamples) audioLength += s.Data.Length;
+
+        // The moof describes durations, sizes and flags, never the bytes themselves.
+        var videoMeta = samples.Select(s => (s.Duration, s.Size, s.Frame.IsKeyframe)).ToList();
+        var audioMeta = audioSamples.Select(a => (a.Duration, a.Data.Length, a.Key)).ToList();
 
         // trun's data_offset is measured from the first byte of the moof, so the moof has to be
         // built once to learn its own size before the offset can be filled in. Building it
@@ -541,17 +551,79 @@ public sealed class Fmp4Writer
         // however many bytes of video went in front of it. Getting that wrong does not fail: the
         // audio track reads video bytes as audio and plays as noise, which is the single most
         // likely way this whole feature goes wrong quietly.
-        var provisional = Moof(samples, 0, audioSamples, 0);
+        var provisional = Moof(videoMeta, 0, audioMeta, 0);
         var header = provisional.Length + 8;
 
-        var moof = Moof(samples, header, audioSamples, header + videoBytes.Length);
+        var moof = Moof(videoMeta, header, audioMeta, header + (int)videoLength);
 
         _output.Write(moof);
-        _output.Write(mdat);
+
+        // The mdat is streamed, not assembled: its size is knowable from the sample sizes, so
+        // the samples go straight to the output behind an 8-byte header. This used to
+        // concatenate every sample into one buffer and then copy that again into a box - a
+        // multi-MB allocation per GOP per camera, straight onto the large-object heap, for
+        // bytes that were about to be written out and dropped.
+        _output.Write(U32((uint)(8 + videoLength + audioLength)));
+        _output.Write(Ascii("mdat"));
+
+        foreach (var s in samples) s.WriteTo(_output);
+        foreach (var s in audioSamples) _output.Write(s.Data);
         _output.Flush();
 
         foreach (var s in samples) _baseDecodeTime += s.Duration;
         foreach (var s in audioSamples) _audioBaseDecodeTime += s.Duration;
+    }
+
+    /// <summary>
+    /// One video sample of the fragment being written. <c>Converted</c> is null for the ordinary
+    /// case - a frame the depacketiser assembled, whose NAL lengths make the length-prefixed form
+    /// writable straight from the frame's own bytes - and holds the scanned conversion otherwise.
+    /// </summary>
+    private readonly record struct VideoSample(uint Duration, EncodedFrame Frame, byte[]? Converted)
+    {
+        /// <summary>
+        /// Identical either way: a four-byte start code becomes a four-byte length prefix, so a
+        /// rewritable frame's MP4 size is its Annex-B size, byte for byte.
+        /// </summary>
+        public int Size => Converted?.Length ?? Frame.Data.Length;
+
+        public void WriteTo(Stream output)
+        {
+            if (Converted is { } scanned)
+            {
+                output.Write(scanned);
+                return;
+            }
+
+            // Each start code goes out as the length of the NAL it precedes, and the NAL bytes
+            // go out of the frame's own buffer. Nothing is copied and the frame is never
+            // mutated - the same array is still sitting in the pre-roll buffer as Annex-B.
+            var data = Frame.Data;
+            var at = 0;
+            Span<byte> prefix = stackalloc byte[4];
+
+            foreach (var length in Frame.NalLengths!)
+            {
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(prefix, (uint)length);
+                output.Write(prefix);
+                output.Write(data, at + 4, length);
+                at += 4 + length;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether a frame can skip the scan: it must carry the depacketiser's NAL lengths and they
+    /// must account for every byte of the data, or it was built somewhere else - a test, a
+    /// future caller - and takes the scanning path, which handles any legal Annex-B.
+    /// </summary>
+    private static bool Rewritable(EncodedFrame frame)
+    {
+        if (frame.NalLengths is not { Length: > 0 } lengths) return false;
+
+        long total = 0;
+        foreach (var length in lengths) total += 4 + length;
+        return total == frame.Data.Length;
     }
 
     private static uint Delta(uint from, uint to)
@@ -562,8 +634,8 @@ public sealed class Fmp4Writer
         return d > uint.MaxValue / 2 ? 0 : d;
     }
 
-    private byte[] Moof(List<(uint Duration, byte[] Data, bool Key)> samples, int dataOffset,
-                        List<(uint Duration, byte[] Data, bool Key)>? audioSamples = null,
+    private byte[] Moof(List<(uint Duration, int Size, bool Key)> samples, int dataOffset,
+                        List<(uint Duration, int Size, bool Key)>? audioSamples = null,
                         int audioOffset = 0)
     {
         var video = Box("traf",
@@ -584,7 +656,7 @@ public sealed class Fmp4Writer
         return Box("moof", FullBox("mfhd", 0, 0, U32(_sequence)), video, sound);
     }
 
-    private static byte[] Trun(List<(uint Duration, byte[] Data, bool Key)> samples, int dataOffset)
+    private static byte[] Trun(List<(uint Duration, int Size, bool Key)> samples, int dataOffset)
     {
         // data-offset | sample-duration | sample-size | sample-flags
         const uint flags = 0x000001 | 0x000100 | 0x000200 | 0x000400;
@@ -598,7 +670,7 @@ public sealed class Fmp4Writer
         foreach (var s in samples)
         {
             parts.Add(U32(s.Duration));
-            parts.Add(U32((uint)s.Data.Length));
+            parts.Add(U32((uint)s.Size));
 
             // sample_depends_on = 2 means "this is an I-frame"; 1 means it references others.
             // The non-sync bit is what a player seeks by, so a wrong value here shows up as

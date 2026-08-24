@@ -5,7 +5,15 @@ namespace OpenTrueView.Probe;
 /// is to move H.264 bytes around untouched, which costs almost no CPU and keeps us out
 /// of codec-patent territory.
 /// </summary>
-public sealed record EncodedFrame(byte[] Data, bool IsKeyframe, DateTimeOffset Utc, uint RtpTimestamp = 0)
+/// <param name="NalLengths">
+/// The length of each NAL inside <paramref name="Data"/>, in order, when the depacketiser
+/// assembled the frame itself - it lays NALs out as a four-byte start code then the NAL, so
+/// with the lengths in hand the MP4 writer can turn Annex-B into length-prefixed form by
+/// rewriting each start code in place of scanning every byte of every 4K keyframe for the
+/// next one. Null on a frame built anywhere else, which takes the scanning path.
+/// </param>
+public sealed record EncodedFrame(
+    byte[] Data, bool IsKeyframe, DateTimeOffset Utc, uint RtpTimestamp = 0, int[]? NalLengths = null)
 {
     public int Size => Data.Length;
 }
