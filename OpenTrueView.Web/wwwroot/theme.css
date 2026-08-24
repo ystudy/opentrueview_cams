@@ -139,3 +139,32 @@
    listing the offenders, because the list is what gets forgotten: it was on two pages of eight
    when it was first written down, and the two it was missing from were the two that broke. */
 [hidden]{display:none !important}
+
+/* ------------------------------------------------------------------ the shared prelude
+
+   The rules below were byte-identical in every page that carried them - some in all seven -
+   and moving them here is the same argument as the palette above: a value written down seven
+   times eventually disagrees with itself, invisibly, because each copy is right where it is
+   read. What stays in a page's own <style> is what genuinely differs there: the settings
+   page's h1 and header, the sign-in page's footer, each page's own layout.
+
+   Moving .mono here fixed a live instance of the documented unstyled-class fault: the
+   settings page used it twelve times and defined it nowhere, so twelve numbers rendered in
+   the body face instead of tabular Plex Mono, quietly, since the day they were written. */
+
+p{margin:0}
+a{color:var(--confirmed)}
+
+.eyebrow{font-family:"IBM Plex Mono",monospace;font-size:.72rem;letter-spacing:.14em;
+         text-transform:uppercase;color:var(--muted);margin:0}
+.mono{font-family:"IBM Plex Mono",monospace;font-variant-numeric:tabular-nums}
+
+.titles{display:flex;flex-direction:column;gap:.25rem}
+.controls{display:flex;gap:.9rem;align-items:center;flex-wrap:wrap}
+.controls label{display:flex;align-items:center;gap:.45rem;font-size:.8rem;color:var(--ink-2)}
+
+.status{font-family:"IBM Plex Mono",monospace;font-size:.75rem;color:var(--muted)}
+.status b{color:var(--confirmed);font-weight:600}
+.status i{color:var(--refused);font-style:normal;font-weight:600}
+
+dialog::backdrop{background:rgba(8,12,16,.86)}

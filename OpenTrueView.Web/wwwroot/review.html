@@ -15,15 +15,9 @@
        -webkit-font-smoothing:antialiased}
   .wrap{max-width:1600px;margin:0 auto;padding:1.5rem 1.25rem 3rem;display:flex;flex-direction:column;gap:1.1rem}
   h1{font-family:Saira,sans-serif;font-size:1.7rem;font-weight:700;letter-spacing:-.02em;margin:0;line-height:1.1}
-  p{margin:0}
-  .eyebrow{font-family:"IBM Plex Mono",monospace;font-size:.72rem;letter-spacing:.14em;
-           text-transform:uppercase;color:var(--muted);margin:0}
-  .mono{font-family:"IBM Plex Mono",monospace;font-variant-numeric:tabular-nums}
-  a{color:var(--confirmed)}
 
   header{display:flex;flex-wrap:wrap;gap:1rem 1.5rem;align-items:flex-end;justify-content:space-between;
          border-bottom:1px solid var(--line);padding-bottom:1rem}
-  .titles{display:flex;flex-direction:column;gap:.25rem}
   /* calendar */
   .calendar{border:1px solid var(--line);border-radius:7px;background:var(--surface);
             padding:.8rem .9rem;max-width:23rem}
@@ -53,8 +47,6 @@
   .calkey i.clip{background:var(--signal)}
   .calkey i.none{background:var(--line)}
 
-  .controls{display:flex;gap:.9rem;align-items:center;flex-wrap:wrap}
-  .controls label{display:flex;align-items:center;gap:.45rem;font-size:.8rem;color:var(--ink-2)}
   select,input,button{font:inherit;font-size:.82rem;padding:.4rem .65rem;border-radius:5px;
         border:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer}
   button:hover{border-color:var(--confirmed)}
@@ -62,8 +54,6 @@
   button.on{background:var(--confirmed);border-color:var(--confirmed);color:#fff}
   select:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 
-  .status{font-family:"IBM Plex Mono",monospace;font-size:.75rem;color:var(--muted)}
-  .status b{color:var(--confirmed);font-weight:600}
 
   .stage{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:1rem;align-items:start}
   @media (max-width:1000px){ .stage{grid-template-columns:minmax(0,1fr)} }

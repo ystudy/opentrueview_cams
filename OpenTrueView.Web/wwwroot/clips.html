@@ -15,17 +15,10 @@
        -webkit-font-smoothing:antialiased}
   .wrap{max-width:1600px;margin:0 auto;padding:1.5rem 1.25rem 4rem;display:flex;flex-direction:column;gap:1.5rem}
   h1{font-family:Saira,sans-serif;font-size:1.7rem;font-weight:700;letter-spacing:-.02em;margin:0;line-height:1.1}
-  p{margin:0}
-  .eyebrow{font-family:"IBM Plex Mono",monospace;font-size:.72rem;letter-spacing:.14em;
-           text-transform:uppercase;color:var(--muted);margin:0}
-  .mono{font-family:"IBM Plex Mono",monospace;font-variant-numeric:tabular-nums}
-  a{color:var(--confirmed)}
+  /* p, a, .eyebrow, .mono, .titles, .controls, .status and dialog::backdrop live in theme.css */
 
   header{display:flex;flex-wrap:wrap;gap:1rem 1.5rem;align-items:flex-end;justify-content:space-between;
          border-bottom:1px solid var(--line);padding-bottom:1rem}
-  .titles{display:flex;flex-direction:column;gap:.25rem}
-  .controls{display:flex;gap:.9rem;align-items:center;flex-wrap:wrap}
-  .controls label{display:flex;align-items:center;gap:.45rem;font-size:.8rem;color:var(--ink-2)}
   select,input,button.ghost{font:inherit;font-size:.82rem;padding:.4rem .65rem;border-radius:5px;
         border:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer}
   input[type=date],input[type=time]{cursor:text}
@@ -59,8 +52,6 @@
   .sel{font-family:"IBM Plex Mono",monospace;font-size:.72rem;color:var(--focus)}
   select:focus-visible,button:focus-visible,input:focus-visible,.clip:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 
-  .status{font-family:"IBM Plex Mono",monospace;font-size:.75rem;color:var(--muted)}
-  .status b{color:var(--confirmed);font-weight:600}
   .status .more{color:var(--signal)}
 
   .day{display:flex;flex-direction:column;gap:.7rem}
@@ -101,7 +92,6 @@
   @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 
   dialog{border:none;padding:0;background:transparent;max-width:96vw;max-height:96vh}
-  dialog::backdrop{background:rgba(8,12,16,.86)}
   .player{background:var(--tile);border-radius:8px;overflow:hidden;border:1px solid var(--line);
           display:flex;flex-direction:column}
   .player video{max-width:92vw;max-height:66vh;display:block;background:#000}
