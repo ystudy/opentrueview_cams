@@ -76,10 +76,11 @@ public sealed class MachineMonitor : IDisposable
     {
         try
         {
-            // Reloaded each tick rather than captured once: the storage root and the camera list
+            // Re-read each tick rather than captured once: the storage root and the camera list
             // can both change under a running server, and a monitor that kept reporting the
             // volume the footage used to be on would be worse than one that reported nothing.
-            var config = OpenTrueViewConfig.Exists() ? OpenTrueViewConfig.Load() : null;
+            // The memo answers within a second of a change, which is well inside a 10s tick.
+            var config = ConfigDirectory.Current;
             var sample = _sampler.Sample(config);
 
             var free = sample.Volumes

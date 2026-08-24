@@ -197,9 +197,11 @@ app.MapGet("/api/cameras/{id}/snapshot", async (
     string id, OpenTrueView.Web.SnapshotProxy proxy, HttpContext http, CancellationToken ct,
     bool main = false, int w = 0) =>
 {
-    if (!OpenTrueViewConfig.Exists()) return Results.NotFound();
+    // Through the memo rather than Load(): this is polled several times a second per camera,
+    // and it was re-reading and re-parsing the whole config file on every poll.
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
 
-    var cam = OpenTrueViewConfig.Load().Find(id);
+    var cam = config.Find(id);
     if (cam is null) return Results.NotFound();
 
     // Clamped so a crafted query cannot ask the host to scale to something enormous.
@@ -230,9 +232,9 @@ app.Map("/api/cameras/{id}/live", async (
     if (!http.WebSockets.IsWebSocketRequest)
         return Results.BadRequest(new { errors = new[] { "This endpoint speaks WebSocket." } });
 
-    if (!OpenTrueViewConfig.Exists()) return Results.NotFound();
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
 
-    var cam = OpenTrueViewConfig.Load().Find(id);
+    var cam = config.Find(id);
     if (cam is null) return Results.NotFound();
 
     using var socket = await http.WebSockets.AcceptWebSocketAsync();
@@ -260,9 +262,7 @@ app.Map("/api/cameras/{id}/live", async (
 /// the fleet for a screen nobody is watching yet. The page walks the list itself.
 app.MapGet("/api/health/{id}", async (string id, HttpContext http, CancellationToken ct, bool wire = false) =>
 {
-    if (!OpenTrueViewConfig.Exists()) return Results.NotFound();
-
-    var config = OpenTrueViewConfig.Load();
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
     if (config.Find(id) is not { } cam) return Results.NotFound();
 
     // The wire check is the only one that costs the fleet anything - twelve seconds of main
@@ -310,9 +310,7 @@ app.MapGet("/api/health/{id}", async (string id, HttpContext http, CancellationT
 /// reading would be the one answer that is certainly not the one being asked for.
 app.MapGet("/api/clock/{id}", (string id, long at) =>
 {
-    if (!OpenTrueViewConfig.Exists()) return Results.NotFound();
-
-    var config = OpenTrueViewConfig.Load();
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
     if (config.Find(id) is not { } cam) return Results.NotFound();
 
     var moment = DateTimeOffset.FromUnixTimeMilliseconds(at).ToLocalTime();
@@ -355,9 +353,9 @@ app.MapGet("/api/clock/{id}", (string id, long at) =>
 /// they opened it, which is a claim that rots into a lie without anything changing on screen.
 app.MapGet("/api/recording", () =>
 {
-    if (!OpenTrueViewConfig.Exists()) return Results.NotFound();
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
 
-    var state = RecordingState.Read(OpenTrueViewConfig.Load());
+    var state = RecordingState.Read(config);
 
     return Results.Ok(new
     {
@@ -459,8 +457,8 @@ app.MapPost("/api/recorder/stop", (HttpContext http) =>
 /// See `Autostart.AccountBoundCameras`.
 app.MapGet("/api/autostart", () =>
 {
-    var accountBound = OpenTrueViewConfig.Exists()
-        ? Autostart.AccountBoundCameras(OpenTrueViewConfig.Load())
+    var accountBound = ConfigDirectory.Current is { } config
+        ? Autostart.AccountBoundCameras(config)
         : [];
 
     // Both entries, always. "Does this site come back on its own" is a question about the site,
@@ -587,9 +585,7 @@ static Autostart.Role RoleOf(string? key) =>
 app.MapGet("/api/clips", (string? camera, string? from, string? to,
                           string? fromTime, string? toTime, int limit = 200) =>
 {
-    if (!OpenTrueViewConfig.Exists()) return Results.NotFound();
-
-    var config = OpenTrueViewConfig.Load();
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
 
     // An unknown camera is a 404, not an empty list: "no clips" and "no such camera" are
     // different answers and the page says different things about them.
@@ -646,7 +642,8 @@ app.MapGet("/api/clips", (string? camera, string? from, string? to,
 // one thing on this page that can outlive the person who clicked it.
 app.MapPost("/api/clips/hold", (HttpContext http, string id, bool release = false, string? reason = null) =>
 {
-    var config = OpenTrueViewConfig.Load();
+    // Read-only against the config - what a hold writes is a marker beside the footage.
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
 
     // Both ids are validated by their own index against the config and the date format, so a
     // path from a URL never reaches the filesystem unexamined.
@@ -683,8 +680,8 @@ app.MapPost("/api/clips/hold", (HttpContext http, string id, bool release = fals
 app.MapGet("/api/clips/thumb", async (
     string id, OpenTrueView.Web.ClipArchive archive, HttpContext http, CancellationToken ct) =>
 {
-    if (!OpenTrueViewConfig.Exists()) return Results.NotFound();
-    if (ClipIndex.Find(OpenTrueViewConfig.Load(), id) is not { } clip) return Results.NotFound();
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
+    if (ClipIndex.Find(config, id) is not { } clip) return Results.NotFound();
 
     if (await archive.ThumbnailAsync(clip, ct) is not { } jpeg)
         return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
@@ -703,8 +700,8 @@ app.MapGet("/api/clips/thumb", async (
 /// The clip itself, range-served so the browser can seek without fetching the whole file.
 app.MapGet("/api/clips/video", (string id) =>
 {
-    if (!OpenTrueViewConfig.Exists()) return Results.NotFound();
-    if (ClipIndex.Find(OpenTrueViewConfig.Load(), id) is not { } clip) return Results.NotFound();
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
+    if (ClipIndex.Find(config, id) is not { } clip) return Results.NotFound();
 
     // enableRangeProcessing is what makes seeking work at all: without it the browser has to
     // pull a 50 MB clip from the start to show a frame in the middle.
@@ -727,9 +724,7 @@ app.MapGet("/api/clips/video", (string id) =>
 /// is the one thing this page exists to prevent.
 app.MapGet("/api/footage/days", (string camera) =>
 {
-    if (!OpenTrueViewConfig.Exists()) return Results.NotFound();
-
-    var config = OpenTrueViewConfig.Load();
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
     if (config.Find(camera) is not { } cam) return Results.NotFound(new { errors = new[] { $"No camera '{camera}'." } });
 
     var days = FootageCalendar.For(config, cam.Id);
@@ -752,9 +747,7 @@ app.MapGet("/api/footage/days", (string camera) =>
 /// One camera, one day: the segments, and the clips of the same day as markers on the same scale.
 app.MapGet("/api/continuous", (string camera, string date) =>
 {
-    if (!OpenTrueViewConfig.Exists()) return Results.NotFound();
-
-    var config = OpenTrueViewConfig.Load();
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
     if (config.Find(camera) is not { } cam) return Results.NotFound(new { errors = new[] { $"No camera '{camera}'." } });
 
     if (!DateOnly.TryParseExact(date, "yyyy-MM-dd", out var day))
@@ -789,8 +782,8 @@ app.MapGet("/api/continuous", (string camera, string date) =>
 /// A segment, range-served, exactly as a clip is: seeking inside it must not refetch it.
 app.MapGet("/api/continuous/video", (string id) =>
 {
-    if (!OpenTrueViewConfig.Exists()) return Results.NotFound();
-    if (ContinuousIndex.Find(OpenTrueViewConfig.Load(), id) is not { } segment) return Results.NotFound();
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
+    if (ContinuousIndex.Find(config, id) is not { } segment) return Results.NotFound();
 
     return Results.File(segment.Path, "video/mp4", enableRangeProcessing: true);
 }).RequireAuthorization(OpenTrueView.Web.Auth.Viewer);
@@ -801,8 +794,8 @@ app.MapGet("/api/frames", async (
     string id, double t, OpenTrueView.Web.FrameServer frames, HttpContext http, CancellationToken ct,
     int n = 8, double fps = 6, int w = 640) =>
 {
-    if (!OpenTrueViewConfig.Exists()) return Results.NotFound();
-    if (OpenTrueView.Web.FrameServer.Resolve(OpenTrueViewConfig.Load(), id) is not { } path) return Results.NotFound();
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
+    if (OpenTrueView.Web.FrameServer.Resolve(config, id) is not { } path) return Results.NotFound();
 
     // Bounded because these are process launches. The ceiling on a run is what stops one request
     // occupying a core for a minute; the floor on fps stops a run covering half an hour of
@@ -850,10 +843,8 @@ app.MapGet("/api/settings", (HttpContext http) =>
 {
     var privileged = OpenTrueView.Web.Auth.AtLeast(http.User, UserRole.Operator);
 
-    if (!OpenTrueViewConfig.Exists())
+    if (ConfigDirectory.Current is not { } config)
         return Results.Ok(new { configured = false, path = privileged ? OpenTrueViewConfig.ResolvePath() : null });
-
-    var config = OpenTrueViewConfig.Load();
 
     if (!privileged)
         return Results.Ok(new
@@ -969,9 +960,9 @@ app.MapGet("/api/settings", (HttpContext http) =>
 app.MapGet("/api/cameras/{id}/zoneframe", async (
     string id, OpenTrueView.Web.ZoneFrame frames, CancellationToken ct, bool force = false) =>
 {
-    if (!OpenTrueViewConfig.Exists()) return Results.NotFound();
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
 
-    var cam = OpenTrueViewConfig.Load().Find(id);
+    var cam = config.Find(id);
     if (cam is null) return Results.NotFound();
 
     var jpeg = await frames.GetAsync(cam, force, ct);
@@ -995,9 +986,8 @@ app.MapGet("/api/volumes", () => Results.Ok(StorageTarget.Volumes()))
 /// that put every built-in default in RecordingDefaults. `config ai --models` reads the same table.
 app.MapGet("/api/ai", () =>
 {
-    if (!OpenTrueViewConfig.Exists()) return Results.NotFound();
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
 
-    var config = OpenTrueViewConfig.Load();
     var ai = config.Ai;
 
     return Results.Ok(new
@@ -1058,6 +1048,10 @@ app.MapPost("/api/ai", (AiUpdate update, HttpContext http) =>
 
     updated.Save();
 
+    // Every mutating endpoint loads its own fresh copy and tells the read memo afterwards -
+    // never the other way round. See ConfigDirectory for why.
+    ConfigDirectory.Changed();
+
     SiteEvents.AiChanged(OpenTrueView.Web.Auth.ActorOf(http), before, ai);
 
     // WHAT THIS SAVE DID TO THE RUNNING RECORDER, which this panel did not say until 2026-08-23
@@ -1096,7 +1090,7 @@ app.MapPost("/api/ai", (AiUpdate update, HttpContext http) =>
 /// another frame's picture, which is a lie of exactly the kind this tier exists to avoid.
 app.MapPost("/api/ai/try/{id}", async (string id, CancellationToken ct) =>
 {
-    var config = OpenTrueViewConfig.Load();
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
 
     if (config.Ai is not { Configured: true } ai)
         return Results.BadRequest(new { errors = new[] { "No detector is configured." } });
@@ -1274,7 +1268,7 @@ app.MapGet("/api/machine", (OpenTrueView.Web.MachineMonitor monitor) =>
 // system drive" before Save rather than after.
 app.MapGet("/api/storage/check", (string path) =>
 {
-    var config = OpenTrueViewConfig.Exists() ? OpenTrueViewConfig.Load() : null;
+    var config = ConfigDirectory.Current;
     return Results.Ok(StorageTarget.Check(path, config?.Storage.Root, config));
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
@@ -1303,6 +1297,7 @@ app.MapPost("/api/storage", (StorageUpdate update, HttpContext http) =>
     if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
 
     updated.Save();
+    ConfigDirectory.Changed();
 
     // One writer for both storage events, shared with `config set` - this endpoint used to carry
     // its own copy of the wording, which had drifted: a clock lowered from this page produced an
@@ -1332,6 +1327,7 @@ app.MapPost("/api/defaults", (RecordingOverrides defaults) =>
     if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
 
     config.Save();
+    ConfigDirectory.Changed();
 
     // None of these is live yet - the clip timings are read when a clip opens and nothing applies
     // them mid-run - so this will say "restart" for now. It says it through the table rather than
@@ -1438,6 +1434,7 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update, HttpContext ht
     if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
 
     config.Save();
+    ConfigDirectory.Changed();
 
     // A card posts fifteen fields and only one of them decides whether this camera is recorded at
     // all, so only that one is an event - and only when it moved, or every unrelated save of this
@@ -1480,9 +1477,7 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update, HttpContext ht
 /// </summary>
 app.MapGet("/api/cameras/{id}/topics", async (string id, CancellationToken ct) =>
 {
-    if (!OpenTrueViewConfig.Exists()) return Results.NotFound();
-
-    var config = OpenTrueViewConfig.Load();
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
     if (config.Find(id) is not { } cam) return Results.NotFound();
 
     if (cam.EventsUrl is not { Length: > 0 })
@@ -1574,6 +1569,7 @@ app.MapPost("/api/cameras/{id}/password", (string id, PasswordUpdate update, Htt
     if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
 
     config.Save();
+    ConfigDirectory.Changed();
 
     // The camera and how the secret is held, never the secret. There is no field in a logged
     // event that could carry one, and this is the endpoint where that has to stay true.
@@ -1632,6 +1628,7 @@ app.MapPost("/api/cameras", async (CameraAdd add, HttpContext http, Cancellation
     if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
 
     config.Save();
+    ConfigDirectory.Changed();
 
     SiteEvents.CameraAdded(OpenTrueView.Web.Auth.ActorOf(http), cam, result.Updated);
 
@@ -1680,6 +1677,7 @@ app.MapPost("/api/cameras/order", (CameraOrder order, HttpContext http) =>
     if (before.SequenceEqual(after)) return Results.Ok(new { saved = false, order = after });
 
     updated.Save();
+    ConfigDirectory.Changed();
 
     SiteEvents.CamerasReordered(OpenTrueView.Web.Auth.ActorOf(http), after);
 
@@ -1713,6 +1711,7 @@ app.MapDelete("/api/cameras/{id}", (string id, HttpContext http) =>
 
     config.Cameras.RemoveAll(c => c.Id == cam.Id);
     config.Save();
+    ConfigDirectory.Changed();
 
     SiteEvents.CameraRemoved(OpenTrueView.Web.Auth.ActorOf(http), cam);
 
@@ -1769,7 +1768,11 @@ app.MapPost("/api/cameras/{id}/encoder", async (string id, EncoderUpdate update,
 
     // Saved only when something was written, and saved whatever the outcome: the config records
     // what the camera reports, so a refusal is worth persisting too.
-    if (update.Apply && report.Outcome is not TuneOutcome.Skipped) config.Save();
+    if (update.Apply && report.Outcome is not TuneOutcome.Skipped)
+    {
+        config.Save();
+        ConfigDirectory.Changed();
+    }
 
     // Only a real write, never a dry run - the log is what was done to the fleet, and a dry run
     // is by definition not that.

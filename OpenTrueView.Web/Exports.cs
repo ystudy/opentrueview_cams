@@ -85,7 +85,7 @@ public static class Exports
             try
             {
                 var result = await Export.WriteAsync(
-                    OpenTrueViewConfig.Load(), plan, output,
+                    ConfigDirectory.Current ?? OpenTrueViewConfig.Load(), plan, output,
                     ask.H264 ? ExportMode.H264 : ExportMode.Copy,
                     acknowledgeGaps: ask.AllowGaps,
                     by: Auth.NameOf(http.User),
@@ -130,7 +130,9 @@ public static class Exports
     /// <summary>Either a whole clip by id, or a window on a camera.</summary>
     private static ExportPlan? Resolve(ExportAsk ask)
     {
-        var config = OpenTrueViewConfig.Load();
+        // Through the memo like every other read path; falls through to Load so a missing
+        // config still surfaces as the error it always was rather than a null dereference.
+        var config = ConfigDirectory.Current ?? OpenTrueViewConfig.Load();
 
         if (ask.Id is { Length: > 0 }) return Export.PlanFor(config, ask.Id);
 
