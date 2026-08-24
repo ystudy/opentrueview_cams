@@ -290,15 +290,40 @@ the sweep and a running recorder cannot race over the same file.
 indexed the clips the *first, too-strict* version of the read-back had refused hours earlier -
 recovery recovering from the recoverer's own earlier bug, unplanned and exactly the job.
 
-### What is deliberately not done
+### Deployed the same afternoon, and the whole archive was converted at the site's instruction
 
-- **The existing archive is not rewritten by anything automatic.** Every clip recorded before
-  this stays fragmented and slow to open - about 14 days' worth at current retention.
-  **`reindex --apply` is now the one command that converts it**, when the site chooses;
-  retention otherwise retires the question by itself in a fortnight. (A dry run accidentally
-  aimed at the live config - a shell without `OPENTRUEVIEW_CONFIG`, the documented trap, caught
-  at once and read-only by design - incidentally confirmed the live archive is all fragmented,
-  as expected: its first row alone was 47 clips of cam-17's 2026-08-19.)
+**Deployed 2026-08-24 at 14:00** - recorder stopped cleanly in ~2s, heartbeat back in ~6s of not
+recording, the verify step reading *"the running recorder is the build just installed (300436d)"*,
+14/14 armed and detecting, certificate unchanged. Then the archive, in the two halves the design
+splits it into, and the numbers are worth keeping:
+
+```
+  before        9,974 of 10,054 clips fragmented - 371.94 GB, the entire archive
+  the catch-up  ~4,500 clips / ~165 GB rewritten BY THE RECORDER ITSELF in its first hour,
+                unprompted - the startup catch-up covering yesterday and today
+  reindex       5,328 more rewritten by 'reindex --apply', ~35 minutes
+  after         107 fragmented clips remain, and every one is deliberate
+```
+
+**The 107 refusals are the read-back earning its keep on its first big outing.** All of them are
+cam-17, 2026-08-19 and -20 - **the soak-era parameter-set-bloat clips** this file already records
+as files FFmpeg's concat demuxer cannot join. Their rewrite comes out unreadable (*"No start code
+is found"*, verified by hand on one), the read-back catches it, and the playable original is kept:
+a 1,205-frame original decodes perfectly while its rewrite decodes nothing. They stay fragmented,
+slow to open, and intact - and their own 14-day clock retires them around 2026-09-02.
+
+Spot-verified across the converted archive: random rewritten clips on three cameras decode at
+exactly their sidecar's frame count with zero errors (the one stderr line found was the documented
+null-muxer dts rounding on clock-repair-era Reolink footage, present on the original too). The
+recorder ran at 14/14 armed and detecting throughout the whole conversion.
+
+**One operational note from the orchestration**: the wait-for-the-catch-up poll was written to
+wait for *zero* fragmented clips in yesterday+today, and that condition can never be met right
+after a deploy - the handful of clips closed in the final minute before the restart are skipped
+as "open" by the catch-up's scan and stay fragmented until the next restart or a sweep. A stable
+count over several polls is what "catch-up finished" actually looks like.
+
+### What is deliberately not done
 - **A clip still being written stays fMP4 and still opens slowly.** That is the truncation
   safety doing its job; it is indexed the moment it closes.
 - **Continuous segments are not remuxed.** Short files, few fragments, tolerable to open - and
@@ -4085,31 +4110,30 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, the 12:04 publish, commit 00efc7f
+  install     C:\Program Files\OpenTrueView, the 13:59 publish, commit 300436d
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. This line has been wrong before
-  recorder    pid 15796, started 12:07:52, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as 00efc7f
+  recorder    pid 19540, started 14:00, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as 300436d
   web app     serving on 127.0.0.1:5087, reading the real account store
   policy      clips 14 days, substream 14, free floor 20 GB
   footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording
-  rollback    C:\Program Files\OpenTrueView.previous - the 20:13 build (98ded49)
+  rollback    C:\Program Files\OpenTrueView.previous - the 12:04 build (00efc7f)
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  TWO code commits - the clip remux-at-close and its recovery half (the startup
-              catch-up and the reindex command), built the afternoon of 2026-08-24 (see
-              "Opening a clip took half a minute" near the top). Until they are deployed,
-              clips keep opening slowly; nothing else about them is urgent. Before them, the
-              12:07 deploy had left nothing undeployed, and the verify step read "the
-              running recorder is the build just installed (00efc7f)". The
-              classify-before-counting one-liner still applies to any future gap:
+  undeployed  NOTHING - the remux-at-close pair went in at 14:00 for ~6 seconds of not
+              recording, the verify step read "the running recorder is the build just
+              installed (300436d)", and the archive was then converted (see "Opening a
+              clip took half a minute" near the top: 107 soak-era clips deliberately
+              remain fragmented). The classify-before-counting one-liner still applies
+              to any future gap:
                 for c in $(git log --format=%h <installed>..HEAD); do \
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    770 checks, all passing
+  selftest    800 checks, all passing
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every
