@@ -2887,13 +2887,17 @@ corner is amber; and `.mono` on the settings page — used twelve times, defined
 in tabular Plex Mono at last. **The self-test is 766 checks**, up from 759, and the new ones were
 proven the house way: re-breaking each fix fails exactly the intended checks.
 
-**The site is running `98ded49`, deployed 2026-08-23 at 20:18, and seventeen code commits are not
-in it** — the five from before the review, the six review-fix commits, and the thirteenth
-session's six P/M commits. Nothing is broken and nothing is urgent; the deploy stops the
-recorder, so it stays the site's call. **Count them by classifying, not by counting `git log`** —
-the hand-over and annotation commits touch only this file and the review file, and two previous
-hand-over commits are named after getting exactly that wrong. The one-liner that classifies them
-is in the state block below.
+**The site is running `00efc7f`, deployed 2026-08-24 at 12:07 at the site's instruction, and
+nothing is undeployed.** The seventeen code commits that had accumulated - the five from before
+the review, the six review-fix commits, and the thirteenth session's six P/M commits - all went
+in at once. The recorder stopped cleanly in ~2s and the heartbeat was back in ~6s, which is how
+long the property was not recorded; verified by looking rather than by the script's summary
+(both installed DLLs stamped `00efc7f`, the recorder reporting the same commit in its own
+heartbeat, 14/14 armed and detecting, certificate fingerprint `6F:9C:96:77:…:59:2E` unchanged,
+the web app reading the real account store, and of 223 clips written in the surrounding hour the
+only four without sidecars were one second old - open clips, not losses). **The deploy also
+applied the site's 20:28 `bus` change**, which had been saved-but-not-in-force since 2026-08-23:
+a restart is what applies that block, and this was one.
 
 **What the eighth session did.** It took the remaining member of the installer family, backlog item
 2, and started at the only place an updater can start: *what is installed*. That question turned
@@ -3908,30 +3912,18 @@ and kept struck through so a fresh session does not re-raise them.**
 
 **If you read only three things:**
 
-1. **The site runs `98ded49`, deployed 2026-08-23 at 20:18, and seventeen code commits are not in
-   it.** Do not count them from this line - count them from the binaries, which know:
-   `git log --oneline 98ded49..HEAD`, where `98ded49` is what `machine` reads off the installed
+1. **The site runs `00efc7f`, deployed 2026-08-24 at 12:07, and nothing is undeployed.** Do not
+   trust this line either way - count from the binaries, which know:
+   `git log --oneline 00efc7f..HEAD`, where `00efc7f` is what `machine` reads off the installed
    `ProductVersion`. **This paragraph's ancestors were wrong three times**, which is the whole
    reason the stamp exists.
 
-   The first five are **`cbae800`**, the object-detector panel finally saying that a save needs a
-   restart; **`bf31fd8`**, the audit sweep and the removal notice; **`889863a`**, a camera being
-   disabled recorded on both surfaces; **`a37f2e8`**, the settings page as seven tabs; and
-   **`448bcf5`**, which makes the live wall sortable. **The next six are the twelfth session's
-   review fixes**, `c35d8c6` through `21de6b9` - the five section-A bugs, the eight truth drifts,
-   and the reuse work - **and the last six are the thirteenth session's P/M work**, `1447e24`
-   through `749cdb3`, each commit message carrying the account. None is worth stopping the
-   recorder for on its own; all should go with the next thing that does. `deploy-build.ps1` prints
-   the commits going in and ends by confirming the recorder that came back is the build just
-   installed - which it did on its first real outing at 20:18.
-
-   **Two of the seventeen are ones a person will notice**, because they change how this system is
-   *used* rather than what the recorder does: the settings page becomes seven tabs, and the wall
-   gains a Rearrange control that writes the fleet order every other page reads. Say so when the
-   deploy is offered rather than letting the site find the pages rearranged. The review fixes are
-   invisible in ordinary use, with one small exception worth knowing: the settings page's volume
-   buttons now fill the correct `V:\OpenTrueView` - the old spelling would have silently split
-   the archive on a Save, which is the reason that one could not wait for a redesign.
+   The deploy carried seventeen code commits - the five pre-review features (the object-detector
+   panel's restart notice, the audit sweep, the camera-disabled entry, the settings page as seven
+   tabs, the sortable wall), the twelfth session's six review fixes, and the thirteenth's six P/M
+   commits. **Two of them a person will notice**: the settings page is now seven tabs, and the
+   wall has a Rearrange control that writes the fleet order every other page reads. The rest are
+   invisible in ordinary use.
 2. **This site writes about 96 GB/day per 24h of recording, and 14 days of clips fit the volume
    against a 30-day policy** - item 1. The 469.2 GB/day this file carried until 2026-08-23 was
    wrong by six times: the rate divided by a clock derived from the substream tier, which this site
@@ -3945,46 +3937,28 @@ and kept struck through so a fresh session does not re-raise them.**
    written policy one the disk can honour. **Retiring Blue Iris is the open half** and would make
    the original 30 days fit outright.
 
-The state of the site in one block, as of the end of 2026-08-24. **The install has not moved since
-2026-08-23 at 20:18** - the three sessions since have added code and not deployed any of it, which
-is deliberate and is the first thing to decide:
+The state of the site in one block, as of the end of 2026-08-24 - **deployed at 12:07 at the
+site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, the 20:13 publish, commit 98ded49
+  install     C:\Program Files\OpenTrueView, the 12:04 publish, commit 00efc7f
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. This line has been wrong before
-  recorder    pid 18036, started 20:18, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as 98ded49
+  recorder    pid 15796, started 12:07:52, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as 00efc7f
   web app     serving on 127.0.0.1:5087, reading the real account store
   policy      clips 14 days, substream 14, free floor 20 GB
   footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording
-  rollback    C:\Program Files\OpenTrueView.previous - the 15:45 build (1d5acb6)
+  rollback    C:\Program Files\OpenTrueView.previous - the 20:13 build (98ded49)
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
-              THE SITE DROPPED 'bus' AT 20:28 AND THAT IS SAVED, NOT IN FORCE - every key
-              in that block is captured when the run builds its plans. A restart applies it
-  undeployed  cbae800  the object-detector panel saying a save needs a restart
-              bf31fd8  the five missing audit entries, and the removal notice
-              889863a  disabling a camera, recorded on both surfaces at last
-              a37f2e8  the settings page broken into seven tabs
-              448bcf5  the live wall made sortable, and the prefix trap it found
-              c35d8c6  the review's five A-bugs fixed, two pinned by breaking them
-              5d44e62  the eight truth drifts, incl. the fatal password on the wall
-              867838c  storage/export audit wording into SiteEvents (the page's had drifted)
-              f2d9426  the reuse batch - FfmpegCapture kill, one escaper, one badge
-              fe47cfc  the shared CSS prelude, healing settings' unstyled .mono
-              21de6b9  FfmpegFrames/ArrivalDecimator and FootageTree's naming contract
-              1447e24  P4-P7: the recorder's per-frame paths stop paying four small costs
-              6a8e4a9  P9: the web app reads the config through a one-second mtime memo
-              5f484a4  P8/P10/M1: the archive walks go lazy, newest-first and single-pass
-              62f3a18  P11/P12/M5/M6: the pages stop per-tick and per-toggle rework
-              246c670  P1: the RTP loop stops paying for the packets it drops
-              749cdb3  P2/P3: the mdat is streamed, the start codes rewritten not rescanned
-              SEVENTEEN CODE commits, and git log --oneline 98ded49..HEAD lists more, because
-              hand-over and review-annotation commits touch only CLAUDE.md and the review
-              file - which is exactly the miscount two previous hand-over commits were
-              named after. Classify before counting:
-                for c in $(git log --format=%h 98ded49..HEAD); do \
+              the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
+              applied it, which is what that panel's notice said a restart would do
+  undeployed  NOTHING - seventeen code commits went in at 12:07 for ~6 seconds of not
+              recording, and the verify step read "the running recorder is the build just
+              installed (00efc7f)". The classify-before-counting one-liner still applies
+              to any future gap:
+                for c in $(git log --format=%h <installed>..HEAD); do \
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
@@ -4098,25 +4072,20 @@ sweeping. Two correct decisions that compound into a tree nothing will ever expi
 say it now, and the "delete it by hand" advice - which cannot succeed while the recorder holds the
 open clip - waits for the restart. **751 checks**, up from 733.
 
-**Where a fresh session should start.** Nothing is urgent and nothing is broken. ~~Sections P
-and M of the review~~ - **done, the thirteenth session, so the review is finished** - which
-leaves **the deploy** as the one honest first answer: seventeen code commits, a conversation
-rather than a build, see the paragraph below. After that, the backlog.
+**Where a fresh session should start.** Nothing is urgent, nothing is broken, and **nothing is
+undeployed** - the review is finished and the 12:07 deploy put all of it in force. The honest
+first answers are the backlog's two one-line decisions (where an update would come from, and
+authentication for a caller that is not a browser) and the overnight measurement below.
 
-**The deploy is the first thing to raise, and it now carries something a person will notice.**
-Most of the seventeen undeployed commits are invisible to anybody using the site - an audit entry
-that was missing, a panel that now admits a save needs a restart, the review's bug fixes, the
-P/M performance work. Two are not: the settings page becomes seven tabs, and the wall gains the
-Rearrange control. Mention both when the deploy is offered rather than letting the site discover
-the pages rearranged; the deploy costs a few seconds of not recording and stays their call either
-way.
+~~**The deploy is the first thing to raise**~~ - **done 2026-08-24 at 12:07 at the site's
+instruction.** Seventeen code commits for ~6 seconds of not recording; the tabs and the
+Rearrange control are live, and so is everything else. The site's next visit to the settings
+page and the wall will look different, and now this file says so in the past tense.
 
-**One thing is worth raising with the site rather than acting on.** They dropped `bus` from the
-object detector's class list at 20:28 through the settings page, and **that is saved and not in
-force** - the panel could not say so at the time, which is the last section's whole subject. It
-changes no recording decision (`cam-17` is on `observe`), so the only cost of leaving it is that
-its sidecars go on being labelled against the old list until the next restart for any reason. Say
-so; do not restart an NVR to tidy a label without being asked.
+~~**One thing is worth raising with the site rather than acting on.**~~ **Resolved by the
+deploy**: the `bus` drop of 2026-08-23 20:28 went into force with the restart, exactly as that
+panel's notice said a restart would do. `cam-17`'s sidecars are labelled against the new list
+from 12:08 onwards.
 
 ~~**And one gap this session found and deliberately did not close**~~ - **closed 2026-08-24.**
 Disabling a camera was recorded on neither surface, and building it found that it is the entry
@@ -4141,14 +4110,9 @@ items the handover before last pointed at:
 
 **So a fresh session picks its own starting point. In rough order of value:**
 
-- **The next deploy**, which carries seventeen commits and no urgency - the five feature commits
-  (the object-detector panel's restart notice, the audit sweep, the camera-disabled entry, the
-  settings page as seven tabs, the sortable wall), the six review-fix commits, and the six P/M
-  commits. Most are invisible to anybody using the site; **the tabs and the Rearrange control are
-  not**, so say so rather than letting the pages turn up rearranged.
-  `deploy-build.ps1` prints the commits going in and ends by confirming the recorder that came back
-  is the build just installed, which it did on its first real outing at 20:18. It stops the
-  recorder, so it stays the site's call.
+- ~~**The next deploy**~~ - **done 2026-08-24 at 12:07**: all seventeen commits, ~6 seconds of
+  not recording, verified by looking (see the state block). `OpenTrueView.previous` now holds
+  `98ded49` and is the way back until the site has lived with this one.
 - ~~**Sections P and M of the review file**~~ - **done 2026-08-24, the thirteenth session**, so
   the review holds nothing open. See "The review's P and M sections, worked through end to end"
   near the top.
@@ -4188,9 +4152,9 @@ items the handover before last pointed at:
 
 - **Retiring Blue Iris**, which would let clip retention go back to 30 days and fit with 439 GB
   spare. It holds ~2.0 TB on `V:\VideoStor` and is kept deliberately as a development reference.
-- **Deleting `C:\Program Files\OpenTrueView.previous`** once the 20:18 deploy has been lived with.
-  It is the way back - and note it now holds the **15:45** build (`1d5acb6`) rather than the one
-  before the most recent deploy, because `deploy-build.ps1` replaces it each time. Costs 2.8 MB.
+- **Deleting `C:\Program Files\OpenTrueView.previous`** once the 12:07 deploy has been lived with.
+  It is the way back, and since 2026-08-24 it holds the **20:13** build (`98ded49`) -
+  `deploy-build.ps1` replaces it with the outgoing install on every deploy. Costs a few MB.
 
 **0. Live adjustment without restarting the recorder — asked for 2026-08-22, and DONE as of
 2026-08-23. The threshold, the detection zone, all three retention clocks, the three clip timings,
