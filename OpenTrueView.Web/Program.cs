@@ -1352,7 +1352,7 @@ app.MapPost("/api/defaults", (RecordingOverrides defaults) =>
     });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
-app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
+app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update, HttpContext http) =>
 {
     var config = OpenTrueViewConfig.Load();
     var cam = config.Find(id);
@@ -1446,6 +1446,13 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update) =>
     if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
 
     config.Save();
+
+    // A card posts fifteen fields and only one of them decides whether this camera is recorded at
+    // all, so only that one is an event - and only when it moved, or every unrelated save of this
+    // card would write a line claiming a decision nobody made. Same writer as both console
+    // spellings, so the three cannot come to describe one change three ways.
+    if (cam.Enabled != updated.Enabled)
+        SiteEvents.CameraInService(OpenTrueView.Web.Auth.ActorOf(http), updated);
 
     // Saved is not the same as in force - and which of those two a save is depends on what it
     // moved, not on this page. A card posts fifteen fields at once, so the answer comes from

@@ -765,16 +765,52 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         return 0;
     }
 
+    /// <summary>
+    /// <c>config enable</c> and <c>config disable</c>, which are the same edit as
+    /// <c>config set &lt;camera&gt; enabled &lt;bool&gt;</c> and until 2026-08-24 behaved
+    /// differently from it.
+    ///
+    /// <para>That path ends in <see cref="NoteIfRecording(string?, string?)"/> and this one ended
+    /// in nothing, so <b>two spellings of one edit on one surface</b> disagreed about whether a
+    /// running recorder had been told - the drift this project has now found between the console
+    /// and the settings page three times, arriving between two verbs in the same file. This is the
+    /// worse of the two to be silent on, because <c>disable</c> reads as an instruction that took
+    /// effect rather than as a setting that was stored.</para>
+    /// </summary>
     private static int SetEnabled(string which, bool enabled)
     {
         var config = OpenTrueViewConfig.Load();
         var cam = config.Find(which);
         if (cam is null) return NotFound(config, which);
 
-        Replace(config, cam with { Enabled = enabled });
+        // Only when it actually moved, the same guard 'config order' makes: disabling a camera
+        // that is already disabled is not a thing that was done to this site, and an audit trail
+        // that records it twice is one somebody learns to skim.
+        if (cam.Enabled == enabled)
+        {
+            Console.WriteLine($"{cam.Id} is already {(enabled ? "enabled" : "disabled")}.");
+            return 0;
+        }
+
+        var updated = cam with { Enabled = enabled };
+        Replace(config, updated);
         config.Save();
 
+        SiteEvents.CameraInService(Actor.AtTheConsole(), updated);
+
         Console.WriteLine($"{cam.Id} is now {(enabled ? "enabled" : "disabled")}.");
+
+        // Said only on the way out, because it is the half nothing anywhere has ever mentioned and
+        // it is the difference between this and 'config remove'. A removed camera's tree stops
+        // being swept and sits there for ever; a disabled camera is still configured, so retention
+        // keeps expiring footage that nothing will replace - and a fortnight later there is
+        // nothing left to find.
+        if (!enabled)
+            Console.WriteLine(
+                "Its footage stays on disk and retention goes on expiring it on the ordinary clock, " +
+                $"\nso in {config.Storage.RetentionDays} day(s) there will be none of it left.");
+
+        NoteIfRecording("enabled", cam.Id);
         return 0;
     }
 
@@ -1441,6 +1477,13 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
         Replace(config, updated);
         config.Save();
+
+        // The one key here that decides whether a camera is recorded at all, so the one key here
+        // that is worth an audit entry. It is written by the same method 'config disable' and the
+        // settings page call, rather than by a sentence spelled out three times - the two spellings
+        // of this edit on this surface are exactly where a wording would drift first.
+        if (key.Equals("enabled", StringComparison.OrdinalIgnoreCase) && cam.Enabled != updated.Enabled)
+            SiteEvents.CameraInService(Actor.AtTheConsole(), updated);
 
         Console.WriteLine($"{cam.Id}: {key} = {(clear ? "(site default)" : value)}");
 

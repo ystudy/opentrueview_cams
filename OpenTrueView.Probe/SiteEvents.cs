@@ -68,6 +68,37 @@ public static class SiteEvents
             $"{cam.Name} at {cam.Host}; its footage stays on disk and stops being expired", path);
 
     /// <summary>
+    /// A camera taken out of service, or put back.
+    ///
+    /// <para><b>Two slugs, one method</b>, because the sentence differs and so should the filter -
+    /// see <see cref="EventLog.CameraDisabled"/> for why this is the entry that outlives the
+    /// footage it is about.</para>
+    ///
+    /// <para><b>The note says what actually happens to the footage, which is the opposite of what
+    /// a removal does and is the easier of the two to get wrong.</b> Removing a camera stops
+    /// retention sweeping its tree, so the footage sits there for ever; disabling one leaves it
+    /// configured, so the tree goes on being expired while nothing refills it. Somebody reading
+    /// these two entries side by side a year later must not have to remember which way round that
+    /// is, so each says its own half rather than relying on the reader knowing the difference
+    /// between the two verbs.</para>
+    ///
+    /// <para><b>What it deliberately does not say is that recording stopped</b>, because it did
+    /// not. A running recorder builds its plans once and goes on recording a camera that has just
+    /// been disabled, exactly as it goes on recording one that has just been removed - so an
+    /// entry claiming otherwise would be this log asserting the reverse of what the site did, in
+    /// the one place that is meant to settle such questions. The restart is the surfaces' business
+    /// and they say it at the moment somebody is deciding; what belongs here is the standing
+    /// change, and the timestamp on it is when the decision was made rather than when a recorder
+    /// next happened to be restarted.</para>
+    /// </summary>
+    public static void CameraInService(Actor by, CameraConfig cam, string? path = null) =>
+        EventLog.Write(cam.Enabled ? EventLog.CameraEnabled : EventLog.CameraDisabled, by, cam.Id,
+            $"{cam.Name} at {cam.Host}; " + (cam.Enabled
+                ? "it is recorded again from the next restart"
+                : "it stops being recorded at the next restart, and its footage goes on being " +
+                  "expired on the ordinary clock"), path);
+
+    /// <summary>
     /// An encoder write that actually happened.
     ///
     /// <para>Never a dry run: the log is what was done to the fleet, and a dry run is by

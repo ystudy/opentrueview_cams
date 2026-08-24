@@ -128,6 +128,35 @@ public static class EventLog
     public const string CamerasReordered = "cameras-reordered";
 
     /// <summary>
+    /// A camera taken out of service, or put back.
+    ///
+    /// <para><b>This is the entry that outlives its own evidence</b>, which is why it belongs in
+    /// a log that deliberately records almost nothing. A <i>removed</i> camera keeps its footage
+    /// for ever - retention only sweeps a directory whose camera is still configured - so the
+    /// tree is itself a record that the camera existed. A <b>disabled</b> one is still
+    /// configured, so retention goes on expiring it on the ordinary clock while nothing new is
+    /// ever written. One retention period later there is no footage, no folder worth opening, and
+    /// nothing anywhere on this site to say the camera was ever recording. This line is the only
+    /// thing left, and on a 14-day policy it is the only thing left within a fortnight.</para>
+    ///
+    /// <para>It is squarely inside this log's own criterion - the handful of things that are hard
+    /// to reconstruct afterwards - and it was <b>silent on both surfaces</b> until 2026-08-24.
+    /// That makes it different in kind from the five swept the day before, which were drift
+    /// between the console and the settings page: this one nobody wrote at all, so counting slugs
+    /// against the files that write them could not have found it. Symmetric silence is invisible
+    /// to a sweep aimed at asymmetry, and the only thing that finds it is asking what else meets
+    /// the criterion.</para>
+    ///
+    /// <para>Two slugs rather than one carrying a direction, unlike <see cref="AiChanged"/>: the
+    /// slug is the thing filtered on, and <i>"when did this camera stop being recorded"</i> is the
+    /// question somebody actually arrives with. It is the same split the accounts already make
+    /// between <see cref="AccountDisabled"/> and <see cref="AccountEnabled"/>, for the same
+    /// reason.</para>
+    /// </summary>
+    public const string CameraDisabled = "camera-disabled";
+    public const string CameraEnabled = "camera-enabled";
+
+    /// <summary>
     /// The object detector was pointed somewhere else, or switched off.
     ///
     /// <para>Worth a line for the same reason the storage root is: it changes what the site does

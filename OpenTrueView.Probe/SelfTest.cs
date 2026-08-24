@@ -4836,6 +4836,35 @@ public static class SelfTest
             SiteEvents.AiChanged(by, ai, null, path);
             Check("and switching it off is recorded too - what is left in the file is an absence",
                 EventLog.Read(path: path)[0].Note?.Contains("switched off") == true);
+
+            // Disabling was silent on BOTH surfaces until 2026-08-24, which is why the sweep above
+            // could not find it: that sweep counted slugs against the files that write them, and
+            // symmetric silence has no asymmetry to count. It meets this log's own criterion more
+            // sharply than the removal beside it does - see below.
+            SiteEvents.CameraInService(by, cam with { Enabled = false }, path);
+            var offNote = EventLog.Read(path: path)[0].Note ?? "";
+            Check("taking a camera out of service is recorded, under its own slug",
+                EventLog.Read(path: path)[0] is { Did: EventLog.CameraDisabled, What: "cam-32" });
+
+            // The half that makes this entry worth keeping, and the opposite of the removal note
+            // four checks up. A removed camera's tree stops being swept and sits there for ever;
+            // a disabled one is still configured, so retention keeps expiring footage nothing
+            // will replace - and one retention period later this line is the only thing on the
+            // site that says the camera was ever recording.
+            Check("and says its footage keeps expiring, which is the reverse of what a removal does",
+                offNote.Contains("goes on being expired") && !offNote.Contains("stops being expired"),
+                offNote);
+
+            // It must not claim recording stopped. A running recorder builds its plans once and
+            // goes on recording a camera that has just been disabled, exactly as it goes on
+            // recording one that has just been removed - and the settings page asserting that
+            // reverse in a confirmation dialog is the fault found the day before this.
+            Check("and never that recording stopped, because a running recorder carries on",
+                !offNote.Contains("recording stops") && !offNote.Contains("stopped"), offNote);
+
+            SiteEvents.CameraInService(by, cam with { Enabled = true }, path);
+            Check("putting it back is its own slug, because that is the question somebody filters on",
+                EventLog.Read(path: path)[0] is { Did: EventLog.CameraEnabled, What: "cam-32" });
         }
         finally
         {
@@ -4867,6 +4896,17 @@ public static class SelfTest
             Console.SetOut(new StringWriter());
             var moved = ConfigCommands.RunAsync(["config", "order", "cam-25", "1"], CancellationToken.None)
                                       .GetAwaiter().GetResult();
+
+            // Both console spellings of one edit, because until 2026-08-24 they disagreed: the
+            // 'config set' path warned about a running recorder and the dedicated verb did not.
+            // Driven in this order deliberately - the repeat in the middle is what pins the guard.
+            var off = ConfigCommands.RunAsync(["config", "disable", "cam-25"], CancellationToken.None)
+                                    .GetAwaiter().GetResult();
+            var again = ConfigCommands.RunAsync(["config", "disable", "cam-25"], CancellationToken.None)
+                                      .GetAwaiter().GetResult();
+            var on = ConfigCommands.RunAsync(["config", "set", "cam-25", "enabled", "true"], CancellationToken.None)
+                                   .GetAwaiter().GetResult();
+
             var removed = ConfigCommands.RunAsync(["config", "remove", "cam-32"], CancellationToken.None)
                                         .GetAwaiter().GetResult();
             Console.SetOut(stdout);
@@ -4880,6 +4920,23 @@ public static class SelfTest
             Check("and so does 'config remove'",
                 removed == 0 && written.Any(e => e.Did == EventLog.CameraRemoved && e.What == "cam-32"),
                 $"exit {removed}, {string.Join(", ", written.Select(e => e.Did))}");
+
+            Check("'config disable' reaches it, and it was silent on every surface until it did",
+                off == 0 && written.Any(e => e.Did == EventLog.CameraDisabled && e.What == "cam-25"),
+                $"exit {off}, {string.Join(", ", written.Select(e => e.Did))}");
+
+            // The guard, driven rather than reasoned about. Disabling something already disabled
+            // is not a thing that was done to this site, and a log that says it twice is one
+            // somebody learns to skim - which is the whole reason this log records so little.
+            Check("disabling an already-disabled camera writes nothing the second time",
+                again == 0 && written.Count(e => e.Did == EventLog.CameraDisabled) == 1,
+                $"exit {again}, {written.Count(e => e.Did == EventLog.CameraDisabled)} entr(y/ies)");
+
+            // The other spelling of the same edit, on the same surface. Two paths, one writer -
+            // and this is the pair most likely to drift, being four lines apart in one file.
+            Check("and so does the other spelling, 'config set <camera> enabled'",
+                on == 0 && written.Any(e => e.Did == EventLog.CameraEnabled && e.What == "cam-25"),
+                $"exit {on}, {string.Join(", ", written.Select(e => e.Did))}");
 
             // At the console rather than by an account, which is a different fact and not a
             // missing one - standing at this machine is strictly more power than any role grants.

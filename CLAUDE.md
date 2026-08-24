@@ -173,6 +173,124 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## Disabling a camera was silent on both surfaces, and it is the entry that outlives its evidence
+
+**Built 2026-08-24, and it is the gap the session before this one found and deliberately left
+open** - the only item on the handover list that was unambiguously code. `config disable` and the
+tick-box on the camera card both take a camera out of service, and **neither wrote anything at
+all**.
+
+### Why the sweep the day before could not have found it
+
+The five entries above were found by **counting every slug against the files that write it**, and
+that count works by spotting asymmetry: the settings page wrote `camera-added` and the console did
+not. This one has no asymmetry to spot. **Both surfaces were silent, so the slug did not exist,
+so there was nothing to count.**
+
+That is worth stating as its own rule rather than as a footnote, because the previous session's
+own closing line - *sweep the class rather than repairing the instance, and the cheap way to sweep
+is to count* - is exactly what does not work here. **A count finds drift. Only asking what else
+meets the criterion finds symmetric silence**, and the criterion was written down in `EventLog`
+years of sessions ago: the handful of things that are *hard to reconstruct afterwards*.
+
+### It meets that criterion harder than the removal beside it does
+
+This is the part that turned "worth deciding on" into "worth building", and it is a consequence of
+the two decisions the last session wrote up rather than a new one:
+
+| | what happens to the footage |
+|---|---|
+| **removed** | retention only sweeps a directory whose camera is **configured**, so the tree stops being expired and sits there for ever |
+| **disabled** | still configured, so retention **goes on expiring it** while nothing ever refills it |
+
+So a removed camera leaves its own evidence behind - the tree is a record that the camera existed.
+**A disabled one does not.** On this site's 14-day clip policy, a fortnight after somebody unticks
+that box there is no footage, no folder worth opening, and nothing anywhere on the site to say the
+camera was ever recording. **The log line is the only thing left**, which is as cleanly inside that
+criterion as anything this log carries.
+
+Both halves are read off the code rather than assumed: `Retention.cs:208` checks `config.Cameras`
+and never `Enabled`, and `RunCommand.cs:224` is the only place `Enabled` gates anything.
+
+### And the console had a second fault four lines away
+
+`config disable cam-32` and `config set cam-32 enabled false` are **the same edit in the same
+file**, and they behaved differently: the second ends in `NoteIfRecording` and the first ended in
+nothing. So one spelling warned that a running recorder had not been told and the other did not -
+the same one-fact-two-surfaces shape found three times this week, this time **between two verbs on
+one surface**, which is the shortest distance it has yet drifted.
+
+**It is the worse of the two to be silent on**, because `disable` reads as an instruction that took
+effect. It has not: `ApplyLiveSettings` builds its plans once, so a running recorder goes on
+recording a camera that has just been disabled, exactly as it goes on recording one that has just
+been removed. `enabled` is correctly `NeedsRestart` in `LiveTunable`, so the judgement existed all
+along and one of the two call sites never asked for it.
+
+```
+  cam-32 is now disabled.
+  Its footage stays on disk and retention goes on expiring it on the ordinary clock,
+  so in 14 day(s) there will be none of it left.
+
+    ! A recorder is running (pid 18036) and is still using the settings it
+      started with. Restart it for this to take effect.
+```
+
+**The footage sentence is new and is on neither surface anywhere else.** It is the clause that
+distinguishes this from `config remove`, whose own note says the opposite - *"stops being
+expired"* - and the retention figure is read from the config rather than written down, so it says
+14 here and whatever is true elsewhere.
+
+### What the entry deliberately does not say
+
+**That recording stopped.** It did not, and the settings page asserting exactly that in a
+confirmation dialog is the fault found the day before this one. The restart belongs to the
+surfaces, which say it while somebody is deciding; what belongs in the log is the standing change,
+timestamped when the decision was made rather than when a recorder next happened to be restarted.
+The self-test pins the negative, the same way the `camera-tuned` check pins *not*
+`System.Collections`.
+
+**Two slugs rather than one with a direction in the note**, unlike `ai-changed`: the slug is the
+thing filtered on, and *"when did this camera stop being recorded"* is the question somebody
+actually arrives with. Same split the accounts already make between `account-disabled` and
+`account-enabled`. Driven: `log --did camera-disabled` returns exactly those.
+
+### Verified by driving all three call sites, not by reading the diff
+
+**758 checks**, up from 751.
+
+| | |
+|---|---|
+| `config disable`, no recorder | the footage sentence, and nothing about a restart |
+| `config disable`, live heartbeat | names pid 18036 and says to restart it - **which it never did before** |
+| the repeat | *"cam-32 is already disabled."* and **no second entry** |
+| `config set cam-32 enabled true` | the other spelling, same warning, `camera-enabled` |
+| **the page, through the real tick-box and Save button** | `camera-disabled`, attributed to `admin` |
+| the same card saved again, tick-box untouched | **no entry** - a card posts fifteen fields and only one of them is a decision |
+| all three entries, `sort -u` on the note | **one distinct line**, which is the whole argument for one writer |
+
+**Pinned apart, and both halves broken on purpose.** Deleting the one call in `config disable`
+fails **exactly the two driven checks** while all four writer checks pass; re-introducing the
+removal's wording on a disable fails **exactly the two writer checks** while every driven check
+passes. That is the fourth time this pairing has earned its keep.
+
+### Two things about the verification itself
+
+- **A copied heartbeat goes stale in sixty seconds**, and this file has now recorded it catching
+  two sessions. It did not catch a third: every call that needed a recorder had the copy refreshed
+  in the same command. Worth reading as the trap working rather than as it having gone away.
+- **The `-o` build of the web app does not bring `wwwroot`**, so the scratch app refused to start
+  and named both paths. That is `Program.cs`'s start-up refusal from 2026-08-21 doing its job on a
+  case nobody had pointed it at - and it is a much better failure than the 404-everything it
+  replaced, because the message said what to copy.
+
+### Nothing on the live installation was touched
+
+`opentrueview.json` and `events.jsonl` are unchanged since the site's own 20:28 edit, `users.json`
+since 10:27, and the recorder (pid 18036) ran at **14/14 armed and detecting** throughout. Every
+verification ran against a scratch site through `OPENTRUEVIEW_CONFIG`, with its own footage root
+and its own account store. A `taskkill` aimed at the scratch web app reported **access denied** for
+the live one and killed only the scratch, again.
+
 ## Five audit entries the console never wrote, and the removal that does not stop recording
 
 **Found 2026-08-23 by following the previous section's own closing line** - *"when one surface
@@ -306,7 +424,7 @@ whether anything reaches it. That is the third time this pairing has earned its 
   sentence - which looked exactly like the feature not working. It is written down in the previous
   section as a trap and it caught me anyway. **Refresh the copy immediately before the call.**
 
-### What the sweep found that is silent on *both* surfaces, and is not fixed here
+### What the sweep found that is silent on *both* surfaces ~~and is not fixed here~~ - fixed 2026-08-24
 
 **Disabling a camera is recorded nowhere.** `config disable` and the tick-box on the camera card
 both stop a camera being recorded at the next restart, and neither writes an entry. It is
@@ -314,6 +432,10 @@ symmetric silence rather than drift, so it is out of scope for a sweep aimed at 
 camera stopped being recorded"* is squarely inside the log's own stated criterion, which is the
 handful of things that are hard to reconstruct afterwards. Worth deciding on rather than
 rediscovering.
+
+**Decided and built the next day - see "Disabling a camera was silent on both surfaces" at the top
+of this file.** It turned out to be the entry that *outlives its own evidence*, which none of the
+five above are, and the console had a second fault sitting next to it.
 
 ### Nothing on the live installation was touched
 
@@ -3066,7 +3188,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **751 of 751** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **758 of 758** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `opentrueview` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `OpenTrueView.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -3219,7 +3341,7 @@ correctly on screen.
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
 | **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings, the substream segment length, a camera's trigger topics and object classes, and — per camera, where its substream is already open — the object detector's mode all change under a running recorder. From `config set` *and* from the settings page, which say which keys were picked up, which still want a restart, *when* a picked-up one lands, and *why* a key that is live elsewhere is not live on this camera — all of it off the one table. Everything else needs a restart and says so honestly; see item 0** |
-| Self-test | **751 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **758 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -3333,16 +3455,17 @@ and kept struck through so a fresh session does not re-raise them.**
 
 **If you read only three things:**
 
-1. **The site runs `98ded49`, deployed 2026-08-23 at 20:18, and two code commits are not in it.**
+1. **The site runs `98ded49`, deployed 2026-08-23 at 20:18, and three code commits are not in it.**
    Do not count them from this line - count them from the binaries, which know:
    `git log --oneline 98ded49..HEAD`, where `98ded49` is what `machine` reads off the installed
    `ProductVersion`. **This paragraph's ancestors were wrong three times**, which is the whole
    reason the stamp exists.
 
-   The two are **`cbae800`**, the object-detector panel finally saying that a save needs a restart,
-   and **`bf31fd8`**, the audit sweep and the removal notice. Neither is worth stopping the
-   recorder for on its own; both should go with the next thing that does. `deploy-build.ps1` prints
-   the commits going in and ends by confirming the recorder that came back is the build just
+   The three are **`cbae800`**, the object-detector panel finally saying that a save needs a
+   restart; **`bf31fd8`**, the audit sweep and the removal notice; and this session's, which
+   records a camera being disabled on both surfaces. None is worth stopping the recorder for on
+   its own; all three should go with the next thing that does. `deploy-build.ps1` prints the
+   commits going in and ends by confirming the recorder that came back is the build just
    installed - which it did on its first real outing at 20:18.
 2. **This site writes about 96 GB/day per 24h of recording, and 14 days of clips fit the volume
    against a 30-day policy** - item 1. The 469.2 GB/day this file carried until 2026-08-23 was
@@ -3375,11 +3498,27 @@ The state of the site in one block, as of the end of 2026-08-23:
               in that block is captured when the run builds its plans. A restart applies it
   undeployed  cbae800  the object-detector panel saying a save needs a restart
               bf31fd8  the five missing audit entries, and the removal notice
-              TWO CODE commits. git log --oneline 98ded49..HEAD lists more than that,
+              (this)   disabling a camera, recorded on both surfaces at last
+              THREE CODE commits. git log --oneline 98ded49..HEAD lists more than that,
               because the hand-over commits after each one touch only CLAUDE.md - which
               is exactly the miscount the previous hand-over was named after
-  selftest    751 checks, all passing
+  selftest    758 checks, all passing
 ```
+
+**What the tenth session did.** It closed the one gap the ninth found and deliberately left open:
+**disabling a camera was recorded on neither surface.** Building it turned "worth deciding on" into
+something sharper - it is the entry that **outlives its own evidence**, because a removed camera
+keeps its footage for ever while a disabled one is still configured and so goes on being expired
+by a retention sweep that nothing will ever refill. A fortnight after somebody unticks that box on
+this site's 14-day policy, the log line is the only thing left that says the camera ever recorded.
+
+**And the count that found the five could not have found this one.** A slug count spots asymmetry;
+this was silence on both surfaces, so there was no slug to count. *A count finds drift; only asking
+what else meets the criterion finds symmetric silence.* The console also had a second fault four
+lines from the first - `config disable` said nothing about a running recorder while
+`config set <cam> enabled false` warned, two spellings of one edit in one file, which is the
+shortest distance this project's recurring drift has yet travelled. **758 checks**, up from 751,
+with both halves broken on purpose in both directions.
 
 **What the ninth session did.** It followed the eighth's own closing line - *"when one surface
 gains a judgement, the other one is where to go and look next"* - and **swept the class rather
@@ -3407,14 +3546,14 @@ changes no recording decision (`cam-17` is on `observe`), so the only cost of le
 its sidecars go on being labelled against the old list until the next restart for any reason. Say
 so; do not restart an NVR to tidy a label without being asked.
 
-**And one gap this session found and deliberately did not close**, because it is a decision rather
-than an oversight: **disabling a camera is recorded on neither surface.** `config disable` and the
-tick-box on the camera card both stop a camera being recorded at the next restart, and neither
-writes an event. That is symmetric silence rather than drift, so it was out of scope for a sweep
-aimed at drift - but *"a camera stopped being recorded"* is squarely inside the log's own stated
-criterion, which is the handful of things that are hard to reconstruct afterwards. It is a small
-build (one slug, two call sites, the writer already exists in `SiteEvents`) and it wants somebody
-to decide it is wanted rather than to discover it missing in a year.
+~~**And one gap this session found and deliberately did not close**~~ - **closed 2026-08-24.**
+Disabling a camera was recorded on neither surface, and building it found that it is the entry
+which *outlives its own evidence*: a removed camera keeps its footage for ever, while a disabled
+one is still configured, so retention goes on expiring a tree nothing will refill - and a
+fortnight later the log line is the only thing left that says the camera ever recorded. The
+console had a second fault four lines from the first, `config disable` being silent about a
+running recorder while `config set <cam> enabled false` warned. **758 checks.** See "Disabling a
+camera was silent on both surfaces" at the top.
 
 The three items that were on this list before the deploy are all closed, and so are the two backlog
 items the handover before last pointed at:
@@ -3430,13 +3569,12 @@ items the handover before last pointed at:
 
 **So a fresh session picks its own starting point. In rough order of value:**
 
-- **The next deploy**, which carries two commits and no urgency - the object-detector panel finally
-  saying that a save needs a restart, and the audit sweep. Worth folding in whenever something else
-  goes; not worth stopping the recorder for on its own. `deploy-build.ps1` prints the commits going
-  in and ends by confirming the recorder that came back is the build just installed, which it did
-  on its first real outing at 20:18. It stops the recorder, so it stays the site's call.
-- **Recording a camera being disabled**, the paragraph above - the smallest real item on this list
-  and the only one that is unambiguously code.
+- **The next deploy**, which carries three commits and no urgency - the object-detector panel
+  finally saying that a save needs a restart, the audit sweep, and the camera-disabled entry.
+  Worth folding in whenever something else goes; not worth stopping the recorder for on its own.
+  `deploy-build.ps1` prints the commits going in and ends by confirming the recorder that came back
+  is the build just installed, which it did on its first real outing at 20:18. It stops the
+  recorder, so it stays the site's call.
 - **The rest of the update path, item 2**, which is now a much smaller item than it was. *What is
   installed* and *what is changing* are answered; **what is not** is a release channel, code
   signing, and the three modes the site asked for - and the honest first question is where an
@@ -3917,6 +4055,8 @@ question is what found both:
 | counting every event slug against the files that write it, instead of checking one | **five entries the settings page records and the console never has** - camera added, removed, tuned, reordered, and the object detector configured. So a site administered from the console, which is the only way one can be administered before an account exists, left no trace of any of it. Same fault as `config set` not logging a retention change, found the day before and repaired for the storage keys alone. *Sweep the class rather than the instance, and the cheap way to sweep is to count* |
 | moving that wording into one writer before it had a second caller | **the page interpolated a `List<string>` straight into the note**, so every `camera-tuned` entry it would ever have written read the name of a collection type where the change should be. Latent only because this site has never used the encoder panel |
 | asking what a removed camera's folder does next | **the recorder goes on recording it and retention has just stopped sweeping it** - two decisions that are each correct and that compound into a tree nothing will ever expire. The settings page's confirmation said the reverse in as many words, *"Recording stops."*, and both surfaces advised deleting a folder by hand that cannot be deleted while the recorder holds its open clip |
+| asking what else meets the log's own criterion, having counted slugs the day before | **disabling a camera was recorded on neither surface**, so the count that found five others could not find it - there was no slug to count. It is the entry that **outlives its own evidence**: a removed camera keeps its footage for ever, a disabled one is still configured and goes on being expired by a sweep nothing refills, so a fortnight later the log line is all that says the camera ever recorded. *A count finds drift; only the criterion finds symmetric silence* |
+| the two spellings of that same edit, four lines apart in one file | **`config disable` said nothing about a running recorder and `config set <cam> enabled false` warned** - the one-fact-two-surfaces drift this project has now met three times, arriving between two verbs on one surface. The worse of the two to be silent on, because `disable` reads as an instruction that took effect and a running recorder goes on recording a camera that has just been disabled |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -7465,7 +7605,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    751 checks + pre-roll accuracy table
+dotnet run -- selftest                    758 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
