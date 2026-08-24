@@ -1192,6 +1192,13 @@ app.MapGet("/api/machine", (OpenTrueView.Web.MachineMonitor monitor) =>
         // so the CLI and the panel cannot come to different answers about the same two numbers.
         hostCpuPercent = s.HostCpuPercent,
         openTrueViewShareOfHost = s.OpenTrueViewShareOfHost,
+
+        // How many of those processes are in the table and not in the total. Sent even though it
+        // is normally zero here - this app runs as SYSTEM on this site and can therefore price the
+        // processes an ordinary console is refused - because "normally zero on this install" is
+        // exactly the kind of assumption that made the console wrong for a day: a site running the
+        // web app as an ordinary user sees precisely what the console saw.
+        unpricedProcesses = s.UnpricedProcesses,
         processes = s.Processes.Select(p => new
         {
             p.Name,

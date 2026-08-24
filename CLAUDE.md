@@ -294,6 +294,125 @@ git history produces, which has to read as *does not know* and never as a versio
 something. The product reports unstamped where somebody is looking, the same way
 `FfmpegProbe.ForAService` reports null off Windows rather than failing.
 
+## And putting a line on the machine panel found that it could not see the recorder
+
+**Found 2026-08-23, immediately after the section above**, and it is a live defect on this site
+rather than a design note. The build stamp goes on `machine`, so `machine` was run - and it listed
+**one** OpenTrueView process: the throwaway CLI that had just asked. The recorder and the web app
+were not in it.
+
+```
+  process         pid     cpu   working   private  handles  threads  up
+  --------------  ------  ----  --------  -------  -------  -------  --
+  OpenTrueView.Probe   10184  0.1%     34 MB    10 MB      305       12  0m   <- this command
+
+  whole machine   13.6%   of which OpenTrueView is 1%
+```
+
+**"OpenTrueView is 1% of this host", measured over nothing but the process asking the question**,
+while the recorder it was not counting held 376 MB, 598 handles and 37 threads. It is this file's
+oldest shape once more - a figure correct about what it measured and silent about the question
+anybody reads it for - and this time the missing half was the entire product.
+
+**It is pre-existing and it is not mine.** The installed build at `C:\Program Files\OpenTrueView`
+does exactly the same thing, which is how it was confirmed rather than assumed.
+
+### The cause is one unguarded line, with three guarded ones around it
+
+`MachineSampler.Measure` reads a process. `TotalProcessorTime` needs `PROCESS_QUERY_INFORMATION`
+and is **refused for a process owned by another account** - and both live processes have run as
+SYSTEM since 2026-08-22. It was the **first statement in the method**, so it threw before anything
+else could be read, and the caller's catch filed the whole process under *it exited*:
+
+```
+    // A process that exits while it is being read throws on every property. It is
+    // gone; that is the answer, not an error.
+```
+
+**That diagnosis is what hid it.** The comment is true of one cause and was applied to two, and the
+other one is permanent rather than transient. Measured rather than guessed, by reflection so that
+PowerShell could not swallow it into a null:
+
+```
+  TotalProcessorTime   -> THROWS Win32Exception: Access is denied
+  StartTime            -> THROWS Win32Exception: Access is denied
+  WorkingSet64, PrivateMemorySize64, HandleCount, Threads.Count, ProcessorAffinity  -> all fine
+```
+
+**The sharpest part is that the fix already existed three times over, one line away.** `StartTime`
+directly below it is wrapped in `try/catch` with the comment *"a process we may not query that
+far"*; `SafeHandles` is guarded; `AffinityCores` is guarded and even carries a paragraph about
+answering null rather than guessing. Somebody knew this whole class of failure. The one property
+that was not guarded was the one that ran first, so it took the other three down with it.
+
+### So it is the fourth thing the move to SYSTEM cost
+
+The move to a boot entry on 2026-08-22 has now cost four things, every one of them silent, and this
+file already listed three: the camera passwords, `users.json`, and FFmpeg not being resolvable.
+**The machine panel is the fourth**, and it is the mildest - nothing stopped recording - but it is
+the one that made the other three harder to see, because "what is OpenTrueView doing on this host"
+was answering about a CLI.
+
+### What it now says, and the part that had to be added rather than fixed
+
+Guarding the read makes the processes appear. It does **not** make the total right, and stopping
+there would have replaced a missing row with a worse number: a sum over the processes this account
+happened to be allowed to price, under a name claiming all of them.
+
+```
+  OpenTrueView.Probe   19220     -    376 MB   406 MB      598       37  ?
+  OpenTrueView.Probe   10796  0.2%     34 MB     9 MB      305       12  0m   <- this command
+  OpenTrueView.Web    9896     -     23 MB    56 MB      612       38  ?
+
+  whole machine   12.3%   of which OpenTrueView is at least 2%
+
+  ! The cpu column is blank for 2 processes above, and they are not in that
+    total. They run as another account - SYSTEM, for anything started by the
+    boot entry - so this console can read their memory and is refused their
+    processor time. Try an elevated console, or read the machine page, which
+    runs as SYSTEM itself.
+```
+
+**A dash in a row is honest on its own; a total is not, because a total does not look like it has
+anything missing.** `MachineSample.UnpricedProcesses` is the count, both surfaces read it, and both
+say **"at least"** rather than quietly understating.
+
+**And "not measured" still never collapses to "idle"**, which is the rule `CpuPercent` already
+stated and which now has a second case to obey: a sample that could price nothing at all reports no
+total rather than zero.
+
+### Verified on both surfaces, against the live fleet, without touching it
+
+**724 checks**, up from 718.
+
+| | |
+|---|---|
+| the console, before | the installed build lists **1** process - the comparison that proved it pre-existing |
+| the console, after | **3** processes, 2 unpriced, the note printed, `at least 2%` |
+| `/api/machine` | `unpricedProcesses: 2`, and all three processes present |
+| the page | *"everything on this host — Open True View is **at least** 2% of it"*, with `—` in the cpu column for both SYSTEM-owned rows |
+
+Driven against a scratch config with a throwaway administrator, so the live site was untouched
+throughout - `opentrueview.json` unchanged since 16:54, `users.json` since 10:27, and the site's own
+recorder (pid 19220) at 14/14 the whole time.
+
+**Pinned on the record rather than by measuring a real process**, because the fault was never in
+the reading: `CpuSeconds` was not nullable, so the only thing `Measure` could do with a refused
+answer was throw. What stops it recurring is that the type can now hold *seen but not priced* at
+all, and that the total says when it is holding one.
+
+### Two things deliberately left unverified, and they are honest gaps
+
+- **That an elevated console can price them.** UAC was declined when this was tried, so the remedy
+  the message offers is reasoned and not measured. It is worded as *try* rather than as a promise
+  for exactly that reason - this file already records what a message that explains an error it has
+  not read costs.
+- **That the live web app is unaffected.** It runs as SYSTEM, so it should price everything and
+  report zero unpriced, which would mean `/machine.html` was right all along and only the console
+  was blind - and would explain why nobody noticed. **That was not confirmed**: the scratch
+  instance used to drive the page runs as an ordinary user, so what it demonstrated is the fix, not
+  the live page's innocence. Reading `/machine.html` on the live site settles it in one look.
+
 ## The storage rate was measured against a clock that had stopped
 
 **Found 2026-08-23 by the site asking a one-line question**: *"469 GB/day? are you saying that
@@ -2500,7 +2619,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **701 of 701** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **724 of 724** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `opentrueview` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `OpenTrueView.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -2652,7 +2771,7 @@ correctly on screen.
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
 | **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings, the substream segment length, a camera's trigger topics and object classes, and — per camera, where its substream is already open — the object detector's mode all change under a running recorder. From `config set` *and* from the settings page, which say which keys were picked up, which still want a restart, *when* a picked-up one lands, and *why* a key that is live elsewhere is not live on this camera — all of it off the one table. Everything else needs a restart and says so honestly; see item 0** |
-| Self-test | **701 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **724 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -3295,6 +3414,9 @@ question is what found both:
 | exercising the uninstaller's legal-hold refusal | **the footage root and the holds can come from two different sites** - one is read from the config and the other by running the installed build, so a stray `OPENTRUEVIEW_CONFIG` makes `-DeleteFootage` check one site and delete another's video |
 | writing the installer's FFmpeg check the obvious way | **`config check` needs a config**, and a machine being installed for the first time has none - so the check that would have prevented the six-camera outage would have printed "could not read a verdict" on the only case that matters |
 | two PowerShell variables four letters apart | **names are case-insensitive**, so `$probe` holding a page of output clobbered `$Probe` holding a path, and the next step tried to run the text as a command |
+| asking what an updater would compare, and looking for where the installed version lives | **it was in the binaries all along and nothing read it** - the SDK has stamped the source commit into every publish since the first one, so the installed files have carried `1d5acb6` the whole time while every session re-derived that hash by hand into prose, where it was wrong three times |
+| asking what that stamp says about a build made over uncommitted edits | **nothing, which makes it a claim rather than a version** - Source Link records whatever `HEAD` points at and says nothing about the working tree, so a deploy comparing installed `1d5acb6` against staged `1d5acb6` would report nothing to do while holding edits nobody had committed |
+| putting that stamp on the machine panel, and then running the machine panel | **it could not see the recorder or the web app at all** - `TotalProcessorTime` is refused for another account's process and was the unguarded first line of the method, so both SYSTEM-owned processes were caught by a `catch` that reads "access denied" as "it exited". `machine` reported OpenTrueView at 1% of this host while measuring only the CLI that asked. Three neighbouring properties were already guarded for precisely this reason |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -6825,7 +6947,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    701 checks + pre-roll accuracy table
+dotnet run -- selftest                    724 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio

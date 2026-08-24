@@ -336,7 +336,12 @@ async function load() {
            ? 'measuring…'
            : m.openTrueViewShareOfHost == null
              ? `everything running on this host`
-             : `everything on this host — Open True View is ${m.openTrueViewShareOfHost.toFixed(0)}% of it`,
+             // "at least" whenever a process is in the table and not in the total. This app runs
+             // as SYSTEM here so it normally prices everything, but a site running it as an
+             // ordinary user gets exactly what the console got: a share computed over the
+             // processes it was allowed to read, under a name claiming all of them.
+             : `everything on this host — Open True View is ${m.unpricedProcesses > 0 ? 'at least ' : ''}`
+               + `${m.openTrueViewShareOfHost.toFixed(0)}% of it`,
          h.map(p => p.hostCpuPercent), { floorRange: 10 },
          'Machine total CPU',
          `Everything running on this host, not just Open True View - the same number Task Manager puts `

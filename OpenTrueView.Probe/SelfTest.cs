@@ -137,6 +137,7 @@ public static class SelfTest
         AHealthyFleetDoesNotLookLikeALeak();
         CpuIsARateAndTheFirstSampleHasNothingToRateAgainst();
         TheHostsOwnNumbersAreReadPerPlatform();
+        AProcessCanBeSeenAndNotPriced();
 
         Console.WriteLine("\n== The event log ==\n");
 
@@ -6306,6 +6307,68 @@ public static class SelfTest
         Check("no recorder at all is its own answer and is not an alarm",
             Build.CompareTo(null) is
                 { Agreement: BuildAgreement.NotRunning, WorthSaying: false });
+    }
+
+    /// <summary>
+    /// A process this account may see and may not price.
+    ///
+    /// <para>Pinned on the record rather than by measuring a real process, because the fault was
+    /// never in the reading - it was that an unpriced process had nowhere to be. <c>CpuSeconds</c>
+    /// was not nullable, so the only thing <c>Measure</c> could do with a refused
+    /// <c>TotalProcessorTime</c> was throw, and the caller's catch filed it under "it exited". The
+    /// property that stops that recurring is that the type can hold the answer at all, and that
+    /// the total says when it is missing something.</para>
+    /// </summary>
+    private static void AProcessCanBeSeenAndNotPriced()
+    {
+        var now = DateTimeOffset.Now;
+
+        ProcessSample Proc(string name, int pid, double? cpuSeconds, double? percent) =>
+            new(name, pid, 100_000_000, 90_000_000, 500, 30, cpuSeconds, now)
+            { CpuPercent = percent };
+
+        MachineSample With(params ProcessSample[] processes) =>
+            new(now, "host", "os", 24, TimeSpan.FromHours(1),
+                new MemorySample(0, 0), processes.ToList(), 0, 0,
+                new ConnectionSample(0, [], 0), [], null)
+            { HostCpuPercent = 10.0 };
+
+        // The site this was found on: an ordinary console, a recorder and a web app owned by
+        // SYSTEM, and the CLI that asked.
+        var mixed = With(
+            Proc("OpenTrueView.Probe", 19220, null, null),
+            Proc("OpenTrueView.Probe", 10796, 3.0, 4.8),
+            Proc("OpenTrueView.Web", 9896, null, null));
+
+        Check("a process whose processor time is refused is still reported",
+            mixed.Processes.Count == 3);
+
+        Check("and is counted as unpriced rather than as idle",
+            mixed.UnpricedProcesses == 2);
+
+        // The half that made the old number wrong under the same name: a sum over what could be
+        // read, labelled as what OpenTrueView is using.
+        Check("the total is still offered, because two thirds of an answer beats none",
+            mixed.CpuPercent is { } p && Math.Abs(p - 4.8) < 0.001);
+
+        var everything = With(
+            Proc("OpenTrueView.Probe", 19220, 900.0, 20.0),
+            Proc("OpenTrueView.Probe", 10796, 3.0, 4.8));
+
+        Check("a console that can price everything says nothing about unpriced processes",
+            everything.UnpricedProcesses == 0);
+
+        Check("and its total is the sum of all of them",
+            everything.CpuPercent is { } q && Math.Abs(q - 24.8) < 0.001);
+
+        // Nothing readable at all must stay null rather than collapsing to zero - "not measured"
+        // and "idle" have to draw differently, which is the rule CpuPercent already states.
+        var none = With(
+            Proc("OpenTrueView.Probe", 19220, null, null),
+            Proc("OpenTrueView.Web", 9896, null, null));
+
+        Check("a sample that could price nothing reports no total rather than zero",
+            none.CpuPercent is null && none.UnpricedProcesses == 2);
     }
 
     private static void Check(string label, bool ok, string? detail = null)

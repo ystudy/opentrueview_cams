@@ -14,7 +14,7 @@ public sealed record ProcessSample(
     long PrivateBytes,
     int Handles,
     int Threads,
-    double CpuSeconds,
+    double? CpuSeconds,
     DateTimeOffset? Started)
 {
     /// <summary>
@@ -83,6 +83,24 @@ public sealed record MachineSample(
     public double? CpuPercent => Processes.Any(p => p.CpuPercent is not null)
         ? Processes.Sum(p => p.CpuPercent ?? 0)
         : null;
+
+    /// <summary>
+    /// OpenTrueView processes this account can see but may not price - another account's, so their
+    /// CPU time is refused. Their memory, handles and threads are all readable; only the cost is
+    /// not.
+    ///
+    /// <para><b>It exists because the sum above would otherwise be a smaller number under the same
+    /// name.</b> On any site whose recorder runs as SYSTEM - which is any site that took the boot
+    /// entry, and is the arrangement this whole project recommends - an ordinary console can see
+    /// the recorder and cannot read its processor time. Summing what is left and labelling it
+    /// "what OpenTrueView is using" is the shape this file has paid for more than any other: a
+    /// figure correct about what it measured and silent about the question it is read for. So the
+    /// count is published, and both surfaces say so beside the number rather than quietly
+    /// understating it.</para>
+    ///
+    /// <para>Zero is the ordinary answer, and is what an elevated console sees.</para>
+    /// </summary>
+    public int UnpricedProcesses => Processes.Count(p => p.CpuSeconds is null);
 
     /// <summary>
     /// What the <b>whole machine</b> is doing, 0-100, already a share of every processor - so
@@ -234,6 +252,15 @@ public sealed class MachineSampler
                 {
                     // A process that exits while it is being read throws on every property. It is
                     // gone; that is the answer, not an error.
+                    //
+                    // THAT DIAGNOSIS WAS WRONG FOR A YEAR AND IS WHY THE BUG ABOVE WENT UNSEEN.
+                    // It is not the only reason a property throws: a process owned by another
+                    // account refuses some of them permanently, and it was this catch - reading
+                    // "access denied" as "already exited" - that made the recorder and the web app
+                    // silently vanish from the panel rather than show up wrong. Everything inside
+                    // Measure that can be refused is guarded individually now, so what reaches
+                    // here really is a process that went away. Do not widen it back: a catch that
+                    // swallows two unrelated failures reports the harmless one.
                 }
             }
         }
@@ -266,7 +293,18 @@ public sealed class MachineSampler
 
     private ProcessSample Measure(Process process, DateTimeOffset now)
     {
-        var cpuSeconds = process.TotalProcessorTime.TotalSeconds;
+        // GUARDED, AND IT WAS NOT UNTIL 2026-08-23, WHICH COST THIS PANEL BOTH LIVE PROCESSES.
+        // TotalProcessorTime needs PROCESS_QUERY_INFORMATION and is refused for a process owned by
+        // another account, exactly as StartTime below it is - and since both live processes moved
+        // to SYSTEM on 2026-08-22, that is the recorder and the web app. Unguarded and first in
+        // this method, it threw before anything else could be read, and the caller's catch filed
+        // the whole process under "it exited". So `machine` reported OpenTrueView at 1% of this
+        // host while measuring nothing but the throwaway CLI that had asked, with a 411 MB
+        // recorder and a web app invisible beside it. Three neighbours here were already guarded
+        // for this precise reason; this one was not, and it was the one that ran first.
+        double? cpuSeconds = null;
+        try { cpuSeconds = process.TotalProcessorTime.TotalSeconds; }
+        catch { /* another account's process. We can see it; we may not price it. */ }
 
         DateTimeOffset? started = null;
         try { started = process.StartTime; } catch { /* a process we may not query that far */ }
@@ -275,17 +313,20 @@ public sealed class MachineSampler
 
         lock (_gate)
         {
-            if (_previous.TryGetValue(process.Id, out var last))
+            if (cpuSeconds is { } seconds)
             {
-                var elapsed = (now - last.At).TotalSeconds;
+                if (_previous.TryGetValue(process.Id, out var last))
+                {
+                    var elapsed = (now - last.At).TotalSeconds;
 
-                // A sample taken immediately after another divides by very nearly nothing and
-                // reports a number in the thousands. Below a quarter second, say nothing.
-                if (elapsed >= 0.25)
-                    percent = Math.Max(0, 100.0 * (cpuSeconds - last.CpuSeconds) / elapsed);
+                    // A sample taken immediately after another divides by very nearly nothing and
+                    // reports a number in the thousands. Below a quarter second, say nothing.
+                    if (elapsed >= 0.25)
+                        percent = Math.Max(0, 100.0 * (seconds - last.CpuSeconds) / elapsed);
+                }
+
+                _previous[process.Id] = (seconds, now);
             }
-
-            _previous[process.Id] = (cpuSeconds, now);
         }
 
         return new ProcessSample(

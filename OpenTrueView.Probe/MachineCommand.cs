@@ -134,8 +134,26 @@ public static class MachineCommand
             if (s.HostCpuPercent is { } host)
                 Console.WriteLine($"\n  whole machine   {host,4:0.0}%"
                                   + (s.OpenTrueViewShareOfHost is { } share
-                                      ? $"   of which OpenTrueView is {share:0}%"
+                                      ? $"   of which OpenTrueView is {(s.UnpricedProcesses > 0 ? "at least " : "")}{share:0}%"
                                       : ""));
+
+            // WHAT IS NOT IN THAT NUMBER, SAID BESIDE IT RATHER THAN LEFT TO BE ASSUMED. A process
+            // owned by another account can be seen and cannot be priced, so on any site whose
+            // recorder runs as SYSTEM - which is any site that took the boot entry - the sum above
+            // is the CLI that asked and nothing else. It read 1% on this host while the recorder
+            // it was not counting held 356 MB and 37 threads. The row is there with a dash in the
+            // cpu column, which is honest on its own; the total underneath it was not, because a
+            // total does not look like it has anything missing.
+            if (s.UnpricedProcesses > 0)
+            {
+                var them = s.UnpricedProcesses == 1 ? "one process" : $"{s.UnpricedProcesses} processes";
+                Console.WriteLine(
+                    $"\n  ! The cpu column is blank for {them} above, and they are not in that\n" +
+                    "    total. They run as another account - SYSTEM, for anything started by the\n" +
+                    "    boot entry - so this console can read their memory and is refused their\n" +
+                    "    processor time. Try an elevated console, or read the machine page, which\n" +
+                    "    runs as SYSTEM itself.");
+            }
 
             // "Nothing is pinned to a core" was written as a fact and is one about this host only.
             // It is the answer to the question a surprising CPU figure prompts, so it is read off
