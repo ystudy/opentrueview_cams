@@ -1134,7 +1134,7 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         updated.Save();
         Console.WriteLine($"{key} = {value}");
 
-        RecordStorageChange(config, updated);
+        SiteEvents.StorageChanged(Actor.AtTheConsole(), config, updated);
 
         if (key.Equals("defaults.preRoll", StringComparison.OrdinalIgnoreCase))
             Console.WriteLine("Remember the GOP: a clip can only start on a keyframe, so the real reach back " +
@@ -1149,67 +1149,9 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
         return 0;
     }
 
-    /// <summary>
-    /// The two storage events, written whichever surface made the change.
-    ///
-    /// <para><b>The settings page wrote these and <c>config set</c> did not</b>, so a retention
-    /// clock lowered at the console left no trace at all - found on 2026-08-23 by lowering this
-    /// site's clip retention from 30 days to 14 and then looking for it in <c>log</c>. Two
-    /// surfaces, one fact, and only one of them recording it: the same shape as a default written
-    /// down twice, except it is a behaviour written down once and missing from the other path.</para>
-    ///
-    /// <para>These are exactly the entries the log exists for. It deliberately records very
-    /// little - retention sweeps and reconnects are the job, not events - and what it keeps is
-    /// the handful of things that are <i>hard to reconstruct afterwards</i>. A retention clock is
-    /// the sharpest of them: the change is invisible until a sweep acts on it, what it then
-    /// deletes does not come back, and the footage that would have answered "when was this
-    /// shortened" is the footage it deleted.</para>
-    ///
-    /// <para>Shared by both storage keys rather than written per case, so a fourth storage
-    /// setting is covered by existing and not by somebody remembering. Never throws: an audit
-    /// trail that can refuse the action it is auditing is worse than none.</para>
-    /// </summary>
-    /// <param name="path">
-    /// Where to write, for the self-test only. Null is the resolved log, which is what every real
-    /// caller wants - and the reason this is a parameter at all is that a test writing into the
-    /// live audit trail is a worse fault than the one it is testing for. That happened once: the
-    /// self-test put 120 fabricated <c>certificate-replaced</c> entries into this site's own log.
-    /// </param>
-    internal static void RecordStorageChange(
-        OpenTrueViewConfig before, OpenTrueViewConfig after, string? path = null)
-    {
-        var was = before.Storage;
-        var now = after.Storage;
-
-        // Moving the root orphans footage at the old location, which retention then stops
-        // expiring - silently. Its own entry, never something to infer from a settings line.
-        if (!string.Equals(was.Root, now.Root, StringComparison.OrdinalIgnoreCase))
-            EventLog.Write(EventLog.StorageRootMoved, Actor.AtTheConsole(), now.Root,
-                $"was {was.Root}; footage already there is not moved and stops being expired", path);
-
-        if (was.RetentionDays == now.RetentionDays &&
-            was.ContinuousRetentionDays == now.ContinuousRetentionDays &&
-            was.MinFreeGb == now.MinFreeGb) return;
-
-        // Which direction, and by which mechanism, because a reader a year from now should not
-        // have to subtract two numbers to find out whether this entry is the one that explains
-        // the missing footage. Both directions of "deletes more" are here: a shortened clock
-        // expires footage by age, and a raised floor sends the space pass after the oldest
-        // regardless of age. Different halves of Retention.Sweep, same consequence.
-        var why = new List<string>();
-
-        if (now.RetentionDays < was.RetentionDays || now.ContinuousRetentionDays < was.ContinuousRetentionDays)
-            why.Add("a clock was lowered, so the next sweep expires footage that has not expired until now");
-
-        if (now.MinFreeGb > was.MinFreeGb)
-            why.Add("the free floor is higher, so the space pass takes the oldest footage sooner");
-
-        EventLog.Write(EventLog.RetentionChanged, Actor.AtTheConsole(), null,
-            $"clips {was.RetentionDays} -> {now.RetentionDays} days, " +
-            $"continuous {was.ContinuousRetentionDays} -> {now.ContinuousRetentionDays} days, " +
-            $"free floor {was.MinFreeGb} -> {now.MinFreeGb} GB" +
-            (why.Count > 0 ? " - " + string.Join("; ", why) : ""), path);
-    }
+    // The two storage events moved to SiteEvents.StorageChanged on 2026-08-24: this method
+    // hardcoded Actor.AtTheConsole(), so the settings page grew its own copy of the wording -
+    // which had already drifted, dropping the direction clauses. One writer, both surfaces, now.
 
     /// <summary>
     /// Says so when a setting has been written to a file a running recorder has already read.

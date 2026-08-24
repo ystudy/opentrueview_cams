@@ -4697,10 +4697,10 @@ public static class SelfTest
 
             // Nothing moved, so there is nothing to say. A log that records non-changes is a log
             // whose real entries are buried in them.
-            ConfigCommands.RecordStorageChange(thirty, thirty, path);
+            SiteEvents.StorageChanged(Actor.AtTheConsole(),thirty, thirty, path);
             Check("an unchanged storage block records nothing", EventLog.Read(path: path).Count == 0);
 
-            ConfigCommands.RecordStorageChange(thirty, With(14, 14, 20), path);
+            SiteEvents.StorageChanged(Actor.AtTheConsole(),thirty, With(14, 14, 20), path);
 
             var lowered = EventLog.Read(path: path);
             Check("lowering a clock at the console is recorded",
@@ -4712,23 +4712,23 @@ public static class SelfTest
             Check("and says it was lowered, which is the direction that destroys something",
                 lowered[0].Note?.Contains("lowered") == true, lowered[0].Note ?? "(no note)");
 
-            ConfigCommands.RecordStorageChange(With(14, 14, 20), With(30, 14, 20), path);
+            SiteEvents.StorageChanged(Actor.AtTheConsole(),With(14, 14, 20), With(30, 14, 20), path);
             Check("raising one is recorded without that warning",
                 EventLog.Read(path: path)[0].Note?.Contains("lowered") == false);
 
             // The other half of Retention.Sweep. A higher floor sends the space pass after the
             // oldest footage regardless of age, which is the same consequence by another route -
             // and it had no warning at all until it was asked for explicitly.
-            ConfigCommands.RecordStorageChange(With(30, 14, 20), With(30, 14, 40), path);
+            SiteEvents.StorageChanged(Actor.AtTheConsole(),With(30, 14, 20), With(30, 14, 40), path);
             Check("raising the free floor warns too, because the space pass takes the oldest",
                 EventLog.Read(path: path)[0].Note?.Contains("space pass") == true,
                 EventLog.Read(path: path)[0].Note ?? "(no note)");
 
-            ConfigCommands.RecordStorageChange(With(30, 14, 40), With(30, 14, 10), path);
+            SiteEvents.StorageChanged(Actor.AtTheConsole(),With(30, 14, 40), With(30, 14, 10), path);
             Check("and lowering the floor does not, because that is the safe direction",
                 EventLog.Read(path: path)[0].Note?.Contains("space pass") == false);
 
-            ConfigCommands.RecordStorageChange(thirty, thirty with { Storage = thirty.Storage with { Root = "W:\\Other" } }, path);
+            SiteEvents.StorageChanged(Actor.AtTheConsole(),thirty, thirty with { Storage = thirty.Storage with { Root = "W:\\Other" } }, path);
             Check("moving the footage root is its own entry, never something to infer",
                 EventLog.Read(path: path)[0].Did == EventLog.StorageRootMoved);
         }
@@ -4949,6 +4949,28 @@ public static class SelfTest
             SiteEvents.CameraInService(by, cam with { Enabled = true }, path);
             Check("putting it back is its own slug, because that is the question somebody filters on",
                 EventLog.Read(path: path)[0] is { Did: EventLog.CameraEnabled, What: "cam-32" });
+
+            // The export note lived twice - verbatim in the page and the CLI - until 2026-08-24,
+            // which is one drift away from the two surfaces describing one export two ways. The
+            // splice clause is the half that matters: an export acknowledged across gaps must
+            // say so in the audit trail, because the file itself is what leaves the building.
+            var spliced = new ExportPlan
+            {
+                Camera = "cam-32",
+                From = DateTimeOffset.Parse("2026-08-20T03:36:00Z"),
+                To = DateTimeOffset.Parse("2026-08-20T04:16:00Z"),
+                Gaps = [new ExportGap(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddSeconds(5))]
+            };
+            SiteEvents.Exported(by, spliced,
+                new ExportResult { Seconds = 545.6, Bytes = 27_000_000, Mode = ExportMode.Copy },
+                reason: "claim 2026-114", path);
+            var exported = EventLog.Read(path: path)[0];
+
+            Check("an export across a gap says SPLICED in the log, whichever surface took it",
+                exported is { Did: EventLog.Exported, What: "cam-32" }
+                && exported.Note?.Contains("SPLICED across 1 gap(s)") == true
+                && exported.Note.Contains("claim 2026-114"),
+                exported.Note ?? "(no note)");
         }
         finally
         {

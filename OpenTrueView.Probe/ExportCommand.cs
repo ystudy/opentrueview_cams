@@ -101,11 +101,7 @@ public static class ExportCommand
                 reason: Value(args, "--reason"),
                 ct: ct);
 
-            EventLog.Write(EventLog.Exported, Actor.AtTheConsole(), plan.Camera,
-                $"{plan.From.LocalDateTime:yyyy-MM-dd HH:mm:ss} to {plan.To.LocalDateTime:HH:mm:ss}, " +
-                $"{result.Seconds:0.#}s, {result.Bytes / 1024.0 / 1024:0.#} MB, {result.Mode}" +
-                (plan.Gaps.Count > 0 ? $", SPLICED across {plan.Gaps.Count} gap(s)" : "") +
-                (Value(args, "--reason") is { Length: > 0 } why ? $" - {why}" : ""));
+            SiteEvents.Exported(Actor.AtTheConsole(), plan, result, Value(args, "--reason"));
 
             Console.WriteLine($"\nWrote {result.Path}");
 

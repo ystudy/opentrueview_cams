@@ -135,4 +135,78 @@ public static class SiteEvents
                 ? $"switched off; was {was?.Command ?? "(none)"}"
                 : $"was {was?.Command ?? "(none)"}; looking for " +
                   (now.Classes.Length == 0 ? "anything it reports" : string.Join(", ", now.Classes)), path);
+
+    /// <summary>
+    /// The storage block changed - the root moved, a clock, or the free floor.
+    ///
+    /// <para>These are exactly the entries the log exists for. It deliberately records very
+    /// little - retention sweeps and reconnects are the job, not events - and what it keeps is
+    /// the handful of things that are <i>hard to reconstruct afterwards</i>. A retention clock is
+    /// the sharpest of them: the change is invisible until a sweep acts on it, what it then
+    /// deletes does not come back, and the footage that would have answered "when was this
+    /// shortened" is the footage it deleted.</para>
+    ///
+    /// <para>Shared by both storage keys rather than written per case, so a fourth storage
+    /// setting is covered by existing and not by somebody remembering. <b>And shared by both
+    /// surfaces since 2026-08-24</b>: this lived in <c>ConfigCommands</c> with the actor
+    /// hardcoded to the console, so the settings page grew its own copy - which had already
+    /// drifted, dropping the direction clauses below. A clock lowered from the page produced an
+    /// entry missing exactly the warning the entry exists for.</para>
+    /// </summary>
+    /// <param name="path">
+    /// Where to write, for the self-test only. Null is the resolved log, which is what every real
+    /// caller wants - and the reason this is a parameter at all is that a test writing into the
+    /// live audit trail is a worse fault than the one it is testing for. That happened once: the
+    /// self-test put 120 fabricated <c>certificate-replaced</c> entries into this site's own log.
+    /// </param>
+    public static void StorageChanged(
+        Actor by, OpenTrueViewConfig before, OpenTrueViewConfig after, string? path = null)
+    {
+        var was = before.Storage;
+        var now = after.Storage;
+
+        // Moving the root orphans footage at the old location, which retention then stops
+        // expiring - silently. Its own entry, never something to infer from a settings line.
+        if (!string.Equals(was.Root, now.Root, StringComparison.OrdinalIgnoreCase))
+            EventLog.Write(EventLog.StorageRootMoved, by, now.Root,
+                $"was {was.Root}; footage already there is not moved and stops being expired", path);
+
+        if (was.RetentionDays == now.RetentionDays &&
+            was.ContinuousRetentionDays == now.ContinuousRetentionDays &&
+            was.MinFreeGb == now.MinFreeGb) return;
+
+        // Which direction, and by which mechanism, because a reader a year from now should not
+        // have to subtract two numbers to find out whether this entry is the one that explains
+        // the missing footage. Both directions of "deletes more" are here: a shortened clock
+        // expires footage by age, and a raised floor sends the space pass after the oldest
+        // regardless of age. Different halves of Retention.Sweep, same consequence.
+        var why = new List<string>();
+
+        if (now.RetentionDays < was.RetentionDays || now.ContinuousRetentionDays < was.ContinuousRetentionDays)
+            why.Add("a clock was lowered, so the next sweep expires footage that has not expired until now");
+
+        if (now.MinFreeGb > was.MinFreeGb)
+            why.Add("the free floor is higher, so the space pass takes the oldest footage sooner");
+
+        EventLog.Write(EventLog.RetentionChanged, by, null,
+            $"clips {was.RetentionDays} -> {now.RetentionDays} days, " +
+            $"continuous {was.ContinuousRetentionDays} -> {now.ContinuousRetentionDays} days, " +
+            $"free floor {was.MinFreeGb} -> {now.MinFreeGb} GB" +
+            (why.Count > 0 ? " - " + string.Join("; ", why) : ""), path);
+    }
+
+    /// <summary>
+    /// An export - the artefact that leaves the building, so the entry that matters most in the
+    /// whole log: who took what, when, and - crucially - whether they acknowledged that it was
+    /// spliced across time nothing was recorded. The note was duplicated verbatim between the
+    /// page and the CLI until 2026-08-24, which is one drift away from the two surfaces
+    /// describing one export two ways.
+    /// </summary>
+    public static void Exported(
+        Actor by, ExportPlan plan, ExportResult result, string? reason, string? path = null) =>
+        EventLog.Write(EventLog.Exported, by, plan.Camera,
+            $"{plan.From.LocalDateTime:yyyy-MM-dd HH:mm:ss} to {plan.To.LocalDateTime:HH:mm:ss}, " +
+            $"{result.Seconds:0.#}s, {result.Bytes / 1024.0 / 1024:0.#} MB, {result.Mode}" +
+            (plan.Gaps.Count > 0 ? $", SPLICED across {plan.Gaps.Count} gap(s)" : "") +
+            (reason is { Length: > 0 } ? $" - {reason}" : ""), path);
 }

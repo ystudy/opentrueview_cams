@@ -1302,22 +1302,10 @@ app.MapPost("/api/storage", (StorageUpdate update, HttpContext http) =>
 
     updated.Save();
 
-    var actor = OpenTrueView.Web.Auth.ActorOf(http);
-
-    // Two events, not one. Moving the storage root is the change that orphans footage at the old
-    // location - which retention then stops expiring, silently - and it should never be something
-    // somebody has to infer from a "settings saved" line.
-    if (!string.Equals(check.Path, config.Storage.Root, StringComparison.OrdinalIgnoreCase))
-        EventLog.Write(EventLog.StorageRootMoved, actor, check.Path,
-            $"was {config.Storage.Root}; footage already there is not moved and stops being expired");
-
-    if (update.RetentionDays != config.Storage.RetentionDays ||
-        update.ContinuousRetentionDays != config.Storage.ContinuousRetentionDays ||
-        update.MinFreeGb != config.Storage.MinFreeGb)
-        EventLog.Write(EventLog.RetentionChanged, actor, null,
-            $"clips {config.Storage.RetentionDays} -> {update.RetentionDays} days, " +
-            $"continuous {config.Storage.ContinuousRetentionDays} -> {update.ContinuousRetentionDays} days, " +
-            $"free floor {config.Storage.MinFreeGb} -> {update.MinFreeGb} GB");
+    // One writer for both storage events, shared with `config set` - this endpoint used to carry
+    // its own copy of the wording, which had drifted: a clock lowered from this page produced an
+    // entry missing exactly the direction clause the entry exists for.
+    SiteEvents.StorageChanged(OpenTrueView.Web.Auth.ActorOf(http), config, updated);
 
     // The three clocks are live and the root is not, so what to say depends entirely on which of
     // them moved. This endpoint used to say nothing at all about the recorder, which was wrong in
