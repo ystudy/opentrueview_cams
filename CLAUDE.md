@@ -285,6 +285,222 @@ OpenTrueView prints **decimal** GB (`/1e9`) and Windows, PowerShell and File Exp
 239.3 of the second. The free-space floor `storage.minFreeGb` is decimal too, so a 20 GB floor is
 18.6 GiB as Explorer would show it.
 
+## An installer and an uninstaller, and the guard the installer found a hole in
+
+Built 2026-08-23, and it is backlog items 7 and 8 - which are one family, as that entry said.
+[`deploy/install.ps1`](deploy/install.ps1) and [`deploy/uninstall.ps1`](deploy/uninstall.ps1),
+beside `deploy-build.ps1`, which was already two thirds of both.
+
+**Before this there was no installer and no uninstaller.** What existed was pieces:
+`deploy-build.ps1` *replaces* an install and refuses outright if there is not one already,
+`autostart --install` does the two boot entries, `autostart --grant-system` does two ACLs,
+`config init` does the file. **A first install was somebody following prose**, and every step of
+that prose has cost this site something at least once - which is the whole argument for the item
+and is why the ordering rather than the copying is the difficult part.
+
+### The hole it found before a line of it was written
+
+**`Autostart.Blockers` refuses to arm a start-up entry over cameras SYSTEM cannot open, and it
+asks that of the fleet that exists at the moment somebody installs. A first install is the one
+state in which that question has no answer.** No cameras, so nothing to refuse over, so the entry
+is created - honestly and correctly. Every camera added afterwards then takes a `dpapi-user`
+password by **default**, which is exactly the scope the check would have refused, and nothing
+anywhere says so.
+
+```
+  install (0 cameras)   autostart --install       ok, armed
+  then                  config add 192.168.20.28  password dpapi-user, silence
+  then, at boot         recorder starts as SYSTEM, skips cam-28, arms the rest
+```
+
+On a fresh site that is fourteen skips, *"Nothing left to record"*, exit 1, **no heartbeat and a
+grey light** - the fourth time this file has met *an install indistinguishable from no install*.
+On this site today it would be one camera that silently never records, among thirteen that do.
+
+**Two fixes, and they are pinned apart because they fail differently.**
+
+**The install refuses over an empty fleet.** Adding the cameras first is not an inconvenience; it
+is what lets the existing refusal do its job at all. At log on there is nothing to be wrong about
+- the account that will read those secrets is the account that will write them - so that variant
+is untouched, and neither is the web entry, which reads no camera passwords.
+
+**And the question is asked again at the only other moment its answer can change: when a password
+is written.** `config add`, `config add-subnet` and `config passwd` all consult it. Same inversion
+as `Auth.UnreachableLoginAssets` and `UndecidedEndpoints`: *when correctness depends on somebody
+remembering to re-run a check, run it at the point of change instead.*
+
+### "Cannot tell" is neither silence nor the full warning
+
+**A task created from an elevated console cannot be queried by an ordinary one**, which is the
+state this host is in - so the console where somebody types `config add` usually cannot see the
+entry it is about to undermine. Warning anyway, on every add, for ever, is the crying-wolf
+direction this file already rejects for the retention warning.
+
+What settles it without Task Scheduler is **the rest of the fleet**: a site holding its other
+camera passwords at machine scope made that choice deliberately, and the only reason to make it is
+an entry that runs as SYSTEM. Measured against a scratch copy of the live config, that inference
+is what fires here:
+
+```
+  Updated cam-25: password (DPAPI, this user)
+
+  !  This site holds its other camera passwords at machine scope, which is
+     only ever done for a recorder that starts at boot as SYSTEM, and this
+     console cannot read the entry to be certain either way. These were just
+     stored so that only the account that saved them can open them, and SYSTEM
+     is not that account:
+
+         cam-25
+
+     After the next restart the recorder would skip this one camera and go on
+     reporting the others as armed - a site that looks like it is working,
+     with a camera that never records.
+
+     Move them without retyping anything:
+
+         config passwd cam-25 --rescope machine --apply
+```
+
+**A list rather than a camera, so `add-subnet` says it once.** Fourteen copies of that is the
+crying-wolf shape again, and the remedy for fourteen cameras is `--rescope all` rather than
+fourteen commands. **`plain` and `env` never warn**, because an empty password in the clear and a
+vault variable both open for SYSTEM - which is also why a fleet of Reolinks carries no signal
+either way and the inference is a fallback rather than the answer.
+
+**The report gained `AtBoot`** rather than having the judgement read `Trigger`, which is prose
+meant for a person and says *"when MPMS-CAM\Camera logs on"*. A judgement matched on that string
+is a judgement that changes when somebody improves the wording.
+
+**701 checks**, up from 678, and the two halves are pinned apart deliberately. Verified by breaking
+both on purpose: **deleting the call site fails exactly one check** - the one driven through the
+real command - **while all twenty-two judgement checks pass**, which is the whole argument for
+separating them. `Autostart.PretendBootEntry` exists for that one check, because a check that reads
+this host's own Task Scheduler passes or fails for reasons that have nothing to do with the code.
+
+### The installer, and the three things it will not do
+
+```
+    (elevated)
+    powershell.exe -NoProfile -ExecutionPolicy Bypass ^
+      -File "...\deploy\install.ps1" ^
+      -Staging "...\otv-stage" -Footage V:\OpenTrueView [-Autostart logon|boot] [-Apply]
+```
+
+Everything checkable is checked before anything is created, the same shape as the two scripts
+beside it. What it refuses to decide is the point of it:
+
+| | |
+|---|---|
+| **the password scope and the boot variant** | `-Autostart` is `none` unless somebody says otherwise, and anything else runs `autostart --install` **from the install directory** and lets it refuse. A refusal there is this working |
+| **the first administrator** | that account is the site's, and the first-run form is loopback-only by construction |
+| **"it worked"** | it verifies with `config check` from the *installed* build and prints what it found. The copy succeeding is not evidence that anything records |
+
+**`-Footage` is required on a first install and has no default**, because `config init` seeds
+`C:\OpenTrueView\clips` and footage does not belong on the system drive. It is validated by
+`config set`, which writes a file to it - inspecting permissions proves nothing.
+
+**Elevation is two specific requirements rather than one blanket rule**: `C:\Program Files` is not
+writable otherwise, and a scheduled task cannot be created from a standard token. Whether the
+first applies is decided **by attempting to write there**, which is the rule `StorageTarget`
+already follows - and it is what makes the script something somebody can exercise before trusting
+it with a property.
+
+### The FFmpeg check had to change to be worth having
+
+The obvious implementation is `deploy-build.ps1`'s, which reads the verdict out of `config check`.
+**`config check` needs a config**, and a machine being installed for the first time is a machine
+without one - so on the only case that matters it would have printed *"could not read an FFmpeg
+verdict"* and carried on. That is the check that would have prevented the six-camera outage,
+silently absent from the first install.
+
+It runs against the **scratch config the script already creates for the self-test**, because what
+`Ffmpeg.Probe` reports is a fact about the machine and the account rather than about the fleet, so
+a config with no cameras in it gives the same answer instantly and touches nothing.
+
+### The uninstaller, and the one hard decision in it
+
+Same ordering backwards, and the ordering was never the difficulty: **remove the boot entries
+first** so nothing restarts onto paths about to vanish, **stop the recorder with a stop file and
+never a kill**, then remove.
+
+**Keeping the footage is the default and deleting it is a separate flag** - removing software must
+not remove evidence as a side effect, which is the rule `config remove` already follows. That flag
+**refuses while anything is on legal hold**, and names it. **The event log is copied out before
+the directory holding it goes**, because an uninstaller that erases the record of who did what is
+a convenience for exactly the wrong person. The FFmpeg PATH entry is left alone - this cannot know
+whether it put it there - and so is `C:\CamWatch-AI`, which is outside the product by design.
+
+### Running them found two bugs, and the second is the one to keep
+
+**The first was small and mine.** PowerShell variable names are case-insensitive, so `$probe`
+holding the config-check output clobbered `$Probe` holding the path to the installed executable,
+and the next step tried to run a page of text as a command.
+
+**The second is structural. `-Data` was a parameter for something the product does not let you
+choose.** Config resolution is three ordered rules and the third is compiled in - which is exactly
+what a scheduled task depends on, because it cannot set an environment variable. So `-Data` only
+changed where the script *looked* while every command it ran resolved the real path.
+
+Pointed at a scratch directory on this machine it concluded there was no config, ran `config init`
+and `config set`, and **pointed the live site's footage root at a temp directory** - reporting the
+scratch path throughout. It also **sailed past its own "a recorder is running here" refusal**,
+because that check was looking for a heartbeat at the scratch path too. *One structural error, two
+symptoms*, and it is the same fault the script's own precondition warns about arriving through the
+script rather than through the product.
+
+**A parameter for something that cannot actually be chosen is a parameter that silently does
+something else.** `$Data` is derived in both scripts now, so the class is gone by construction
+rather than by a guard. What remains guarded is the two resolution rules that genuinely can be
+wrong: `OPENTRUEVIEW_CONFIG` set, and a stray `opentrueview.json` in the **working directory** -
+which applies to a script exactly as it applies to a task.
+
+**On the uninstaller those two are sharper still**, and this was demonstrated rather than argued.
+The footage root is read from the config; the legal holds are read by running the installed build,
+which resolves the config the ordinary way. Exercising the hold refusal with `OPENTRUEVIEW_CONFIG`
+pointed at a scratch site did exactly what that implies - reported **283.8 GB at `V:\OpenTrueView`
+and asked the scratch site whether anything was held.** It refused, because the scratch site had a
+hold. It would equally have proceeded on a scratch site that had none, and deleted the other one.
+
+### What is exercised here, and what is not
+
+| | |
+|---|---|
+| both scripts | parse clean under PowerShell's own parser |
+| the installer's preconditions | driven against this machine, **including the two refusals that matter most**: over a running recorder, and over a `C:\Program Files` this account cannot write |
+| its self-test of the staged build | **701 checks**, from a real `dotnet publish` of both projects |
+| its FFmpeg check | run, and it names both copies on this host |
+| **its create-a-config branch** | **dry run only**, because this host has a site and the script correctly refuses to install over one. The two commands in it were driven separately against scratch sites |
+| the uninstaller's dry run | driven against this machine, unchanged afterwards |
+| **its legal-hold refusal** | driven against a scratch site with a **real hold** on it - the branch most worth having and the one nothing else would ever run |
+
+### And it cost this site one wrong line in its audit trail
+
+**Written up rather than tidied away, because that is what this file does with a gap.** The
+`-Data` bug moved the live footage root at **16:52:53** and it was moved back at **16:54:07**,
+about seventy seconds later. Nothing was lost and nothing went astray: `storage.root` is
+**restart-only** by design, the recorder (pid 19220) was never restarted, `LiveRetention` merges
+rather than swaps and deliberately never adopts a root, and the scratch directory was never
+written to. The recorder was at 14/14 detecting throughout and writing to `V:\OpenTrueView` two
+minutes later.
+
+**But the log now carries one true entry and no correction:**
+
+```
+  16:52:53  storage-root-moved  ...\scratchpad\fakefootage
+                                was V:\OpenTrueView; footage already there is not moved
+                                and stops being expired
+```
+
+The move *back* is not there, and the reason is `d8d1604` - **the commit that makes `config set`
+record a storage change is committed and not deployed.** The scratch build that did the damage has
+it; the installed build that repaired it does not. So the log's last word on the storage root is
+wrong until something moves it again.
+
+**It is not being back-filled.** An invented entry with a timestamp is a worse fault than a gap -
+this file already records the self-test putting 120 fabricated `certificate-replaced` lines into
+this site's log - and this is the honest place for it. **`opentrueview.json` is the authority:
+`V:\OpenTrueView`, and it has been since 16:54.**
+
 ## Clip retention is 14 days, and setting it found the log's own blind spot
 
 **Set 2026-08-23 at 16:10 at the site's instruction**, immediately after the deploy, and it is the
@@ -1510,14 +1726,25 @@ the first time. See the rename section at the top.
 
 ## Where things stand — read this first
 
-Last updated **2026-08-23, end of the sixth session that day** — the one that deployed. Everything
-below this section is the accumulated detail; this is the state of play.
+Last updated **2026-08-23, end of the seventh session that day** — the one that built an installer.
+Everything below this section is the accumulated detail; this is the state of play.
 
 **The site is running what this file describes, and the storage decision is half made.** That is
 new: for most of this week `master` ran ahead of the install and the storage numbers were wrong.
 Both are now settled.
 
-**What this session did, in order.** It began with the handover's own instruction - re-run
+**What the seventh session did.** It picked the backlog's installer/uninstaller family, which the
+previous handover flagged as the one with the most design already written down. **Asking what an
+installer would have to arm found a hole in a guard first**: `autostart --install` refuses a
+start-up entry over camera passwords SYSTEM cannot open, and it asks that of the fleet that exists
+when somebody installs — so on a **first** install there is nothing to refuse and the entry is
+armed over nothing. Every camera added afterwards then takes exactly the scope it would have
+refused, silently. Fixed at both ends, pinned apart, **701 checks**. Then the two scripts, and
+running them found two more things — one of which briefly moved this site's own footage root. See
+"An installer and an uninstaller" near the top; the incident and its one wrong line in the audit
+trail are written up at the end of it.
+
+**What the sixth session did, in order.** It began with the handover's own instruction - re-run
 `retention --drill` at the corrected rate - and **the rate turned out to be the smaller half of
 what was wrong with it**: the drill wrote a substream tier for every camera every day whatever the
 config said, and that is the tier the space pass sheds first. Same trap as the storage rate, one
@@ -1539,13 +1766,25 @@ which was wrong three times and went stale once in the act of being written down
 [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1) from an elevated console, dry run first. It
 stops the recorder, so it stays the site's call.
 
-**One code commit is already undeployed, and it is worth knowing which.** `d8d1604` makes
-`config set` record a retention change in the event log. The **running** build does not, so a clock
-changed from the console right now still leaves no trace - the **settings page does log it**, and
-that path is running, so there is a working way to make the change recorded. Not urgent, and not
-worth six seconds of not recording on its own; fold it into the next deploy.
+**Two code commits are now undeployed, and it is worth knowing which and why one of them matters
+more than it did.**
 
-**The second thing: distrust any storage figure in this file dated 2026-08-21 or 2026-08-22.**
+- **`d8d1604`** makes `config set` record a storage or retention change in the event log. The
+  **running** build does not — and that stopped being merely untidy this session: the `-Data` bug
+  moved this site's footage root at 16:52:53 using a build that *has* the fix, and it was moved
+  back at 16:54:07 using the installed build that does *not*. So **the log records the move out
+  and not the move back**, and its last word on the storage root is wrong until something moves it
+  again. `opentrueview.json` is the authority: `V:\OpenTrueView`, and it has been since 16:54.
+  Nothing was lost — `storage.root` is restart-only, the recorder never restarted, and it was at
+  14/14 detecting throughout.
+- **`4d0c66a`** makes `config add` and `config passwd` say so when a password is stored in a scope
+  the boot entry cannot read. Until it is deployed, adding a fifteenth camera to this site from the
+  console stores a `dpapi-user` password in silence, and that camera would never record after a
+  reboot.
+
+Neither is worth six seconds of not recording on its own; fold both into the next deploy.
+
+**The third thing: distrust any storage figure in this file dated 2026-08-21 or 2026-08-22.**
 Soak-era figures (2026-08-19/20) are sound. See "The storage rate was measured against a clock that
 had stopped" for which is which and why — **and note that "soak-era figures are sound" is a
 statement about what they measured, not about what they can be re-used for.** The drill was quoting
@@ -1728,14 +1967,21 @@ that is the site's call rather than a build's.
   one elevated command with a dry run in front of it rather than six typed while nothing records.
 - **Eight new backlog items** arrived and are at the top of the backlog, unprioritised: a phone
   app, an update path, tabs on the settings page, a sortable wall, Home Assistant, themes, an
-  installer and an uninstaller. **There is no installer and no uninstaller today** - what exists
-  is pieces, and a first install is somebody following prose.
+  installer and an uninstaller. ~~**There is no installer and no uninstaller today**~~ - **two of
+  the eight are now built**; the other six are untouched.
 - **A real fault fixed**: the Record audio box on the camera card was never sent, so ticking it did
   nothing and every unrelated save of that card silently switched audio off.
-- **And the day ended with the site running all of it.** Deployed at 15:47 for six seconds of not
+- **The day ended with the site running all of it.** Deployed at 15:47 for six seconds of not
   recording; clip retention set to 14 days at 16:10, which deletes nothing today; and one code
   commit (`d8d1604`, the retention-logging fix) left committed and undeployed on purpose, because
   it is not worth stopping the recorder for on its own.
+- **And then a seventh session built the installer and the uninstaller**, backlog items 7 and 8 -
+  and asking what an installer would have to arm found that **a start-up entry armed on a site
+  with no cameras yet is armed over nothing**, because the guard that refuses one has nothing to
+  refuse. Two fixes, **701 checks**, both halves verified by breaking them on purpose. Running the
+  scripts rather than reading them found two more, one of which moved this site's own footage root
+  for seventy seconds and left the audit trail with one wrong line. See "An installer and an
+  uninstaller" near the top.
 
 ### The recording model changed on 2026-08-21, and everything below predates it
 
@@ -2133,7 +2379,7 @@ the difference between answering the question and answering something next to it
 
 | | |
 |---|---|
-| Self-test | **678 of 678** (465 of 465 on both platforms as of the Linux run) |
+| Self-test | **701 of 701** (465 of 465 on both platforms as of the Linux run) |
 | `config check` | passes against the four Reolinks from the VM — ONVIF on port 8000, SDP codec on the wire |
 | Recording | 7 minutes as the `opentrueview` service user: rotation exact, pre-roll 10.7s, every file decoding |
 | `OpenTrueView.Web` | serves from an arbitrary working directory, and refuses correctly off loopback |
@@ -2220,9 +2466,19 @@ because another install would face the same move and because it documents the or
 other two directories under `deploy/`, this one has actually been executed. And
 [`deploy/deploy-build.ps1`](deploy/deploy-build.ps1), written 2026-08-23, which is the ordinary
 version of the same thing: replace the installed build with a staged one, keeping the old install
-beside it. **Run against this host the same day and it cost six seconds of not recording** - so
-both PowerShell scripts under `deploy/` have now been executed here, and the two directories have
-not.
+beside it. **Run against this host the same day and it cost six seconds of not recording.**
+
+And [`deploy/install.ps1`](deploy/install.ps1) and
+[`deploy/uninstall.ps1`](deploy/uninstall.ps1), written 2026-08-23, which are the other two
+members of that family - a first install, and taking one off again. **Both have been run against
+this machine and both correctly refuse to do anything to it**, which is the honest state: the
+installer refuses over a running recorder and points at `deploy-build.ps1`, and the uninstaller is
+a dry run unless asked. What is exercised and what is not is set out under "An installer and an
+uninstaller" - the short version is that the create-a-config branch is dry run only here, because
+this host has a site.
+
+So **all four PowerShell scripts under `deploy/` have now been executed here, and neither of the
+two directories has.**
 **Zero NuGet dependencies**, and worth keeping that way — the
 authentication, export, HTTPS, the whole Linux port and now the object tier all held that line,
 using `Rfc2898DeriveBytes`, ASP.NET's own cookie scheme, `CertificateRequest`,
@@ -2275,7 +2531,7 @@ correctly on screen.
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
 | **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings, the substream segment length, a camera's trigger topics and object classes, and — per camera, where its substream is already open — the object detector's mode all change under a running recorder. From `config set` *and* from the settings page, which say which keys were picked up, which still want a restart, *when* a picked-up one lands, and *why* a key that is live elsewhere is not live on this camera — all of it off the one table. Everything else needs a restart and says so honestly; see item 0** |
-| Self-test | **678 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **701 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -2397,6 +2653,13 @@ and kept struck through so a fresh session does not re-raise them.**
    makes `aiMode` answerable per camera on this site instead of always "restart it". The next
    session measures against `1d5acb6`: `git log --oneline 1d5acb6..HEAD`. See "The deploy of
    2026-08-23 at 15:47".
+
+   **Two code commits have accumulated since.** `d8d1604` makes `config set` record a storage or
+   retention change — and this session found out what its absence costs, because the log now
+   carries a footage-root move with no record of the move back. `4d0c66a` makes `config add` and
+   `config passwd` say so when a password is stored in a scope this site's boot entry cannot read.
+   Neither is worth stopping the recorder for on its own; both should go with the next thing that
+   does.
 2. **This site writes about 96 GB/day per 24h of recording, and 14 days of clips fit the volume
    against a 30-day policy** - item 1. The 469.2 GB/day this file carried until 2026-08-23 was
    wrong by six times: the rate divided by a clock derived from the substream tier, which this site
@@ -2418,13 +2681,16 @@ The state of the site in one block, as of the end of 2026-08-23:
               14 armed, 14 detecting, 14 reporting CanClassify
   web app     serving on 127.0.0.1:5087, reading the real account store
   policy      clips 14 days, substream 14, free floor 20 GB
-  footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording
+  footage     V:\OpenTrueView, oldest 2026-08-19, 283.8 GB, ~96 GB/day per 24h of recording
   rollback    C:\Program Files\OpenTrueView.previous - the 08:39 build, safe to delete
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
+  undeployed  d8d1604 (config set records a storage change) and 4d0c66a (config add and
+              config passwd warn about a scope the boot entry cannot read)
 ```
 
-**Where a fresh session should start.** Nothing is urgent and nothing is broken, which is the first
-time that has been true here. The three that were on this list are all closed:
+**Where a fresh session should start.** Nothing is urgent and nothing is broken. The three items
+that were on this list before the deploy are all closed, and so are the two backlog items the last
+handover pointed at:
 
 1. ~~**Ask the site whether to deploy.**~~ **Done 2026-08-23 at 15:47** - sixteen commits, six
    seconds of not recording, verified from the new heartbeat rather than from the copy.
@@ -2432,16 +2698,21 @@ time that has been true here. The three that were on this list are all closed:
    of what was wrong with it** - the drill was also writing a substream tier this site stopped
    keeping on 2026-08-21, which is the tier the space pass sheds first. **Day 15 and 15 days of
    clips, with 14 days fitting**, against day 9 and 7.
-3. ~~**Then the backlog.**~~ **Started**: the CSS is one file and the theme switch is built, which
-   was most of item 6 and the prerequisite for item 3.
+3. ~~**Then the backlog.**~~ **Item 6's prerequisite and most of item 6 are done** (one stylesheet,
+   then the theme switch), and **items 7 and 8 are built** - the installer and the uninstaller.
 
 **So a fresh session picks its own starting point. In rough order of value:**
 
-- **The backlog**, where seven of the site's eight items are untouched and unprioritised. Read the
-  paragraph above them first - they overlap three ways, and two of the overlaps have now been paid
-  off by the CSS work. **The installer/updater/uninstaller family is the one with the most already
-  written down about it**, because `deploy-build.ps1` has now been run twice and its ordering is
-  the design.
+- **The next deploy**, which now carries two commits rather than one and has a reason it did not
+  have this morning: `4d0c66a` is the warning that stops a camera added from the console getting a
+  password this site's boot entry cannot read. Still not worth six seconds of not recording on its
+  own; worth folding in the next time anything else goes.
+- **The backlog**, where **six of the site's eight items are untouched**. Read the paragraph above
+  them first - they overlap three ways, and two of the three overlaps have now been paid off (the
+  CSS is one file, and `install.ps1`/`uninstall.ps1` exist). **The update path, item 2, is the
+  obvious next one of the family**: it shares the pre-flight, the stop-and-start ordering and the
+  rule that everything checkable is checked before the recorder stops, and all three of those are
+  now written down in three scripts that have been run.
 - **The overnight run (next-step 3)**, which is still the most valuable *measurement* on the list
   and now has more to confirm than ever: seven changes a short test cannot see, plus a week of
   `cam-17` sidecars that `observe` exists to produce, plus the first real check of whether 14 days
@@ -2898,6 +3169,11 @@ question is what found both:
 | setting this site's retention to 14 days and then looking for it in `log` | **it was not there** - the settings page wrote `retention-changed` and `config set` wrote nothing, so a clock lowered at the console left no trace at all. The entry the log most needs: the change is invisible until a sweep acts on it, and the footage that would date it is the footage it deleted |
 | writing that warning, and asking what else deletes unexpired footage | **raising `storage.minFreeGb` does** - by the space pass rather than by age - and it got no warning. Different halves of `Retention.Sweep`, same consequence |
 | a clean rebuild, after an incremental one said `0 Warning(s)` | **a CS8604 of my own** on a project whose bar is zero - `WebRootPath` is nullable. The same shape as the session that checked a build with a grep for `error` and hid five |
+| asking what an installer would have to arm, and in what order | **a boot entry armed over no cameras is armed over nothing** - the guard that refuses one over passwords SYSTEM cannot open asks that of the fleet that exists when somebody installs, and a first install is the one state where there is nothing to refuse. Every camera added afterwards defaults to exactly the scope it would have refused |
+| running the installer instead of reading it | **a `-Data` parameter for something the product does not let you choose** - config resolution's third rule is compiled in, so it changed only where the script *looked* while every command read the real path. Pointed at a scratch directory it "created" a config and moved the **live** site's footage root to a temp folder, and sailed past its own running-recorder refusal for the same reason |
+| exercising the uninstaller's legal-hold refusal | **the footage root and the holds can come from two different sites** - one is read from the config and the other by running the installed build, so a stray `OPENTRUEVIEW_CONFIG` makes `-DeleteFootage` check one site and delete another's video |
+| writing the installer's FFmpeg check the obvious way | **`config check` needs a config**, and a machine being installed for the first time has none - so the check that would have prevented the six-camera outage would have printed "could not read a verdict" on the only case that matters |
+| two PowerShell variables four letters apart | **names are case-insensitive**, so `$probe` holding a page of output clobbered `$Probe` holding a path, and the next step tried to run the text as a command |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
@@ -2916,6 +3192,13 @@ because they overlap three ways: the phone app and Home Assistant both want auth
 caller that is not a browser and a decision about exposure beyond loopback; the settings page and
 the themes are the same seven `<style>` blocks; and the update path, the installer and the
 uninstaller are one family that `deploy/deploy-build.ps1` is already two thirds of.
+
+**Two of the eight are now built** - the installer and the uninstaller, on 2026-08-23. That leaves
+the **update path** as the remaining member of that family, and it is a much easier item than it
+was: the pre-flight, the stop-and-start ordering, the "everything checkable before the recorder
+stops" rule and the verify-by-heartbeat ending now exist in **four** scripts under `deploy/` that
+have all been run here, rather than in a paragraph. Most of the CSS overlap has been paid off too.
+**Six left.**
 
 **The phone app is the one with a design already decided**, and it is not a narrower wall: a list
 of camera icons, one camera at a time, and the camera picked is what defines every clip and every
@@ -2953,6 +3236,23 @@ the staged build **before** it stops anything, keeps the old install at
 through their scheduled tasks, and then **verifies by reading the new heartbeat** - `LiveTunables`,
 the armed count, the detecting count, and whether the web app read the account store rather than
 offering to create a first administrator. It says how many seconds the property was not recorded.
+
+**On a machine that has no install yet, that script is the wrong one** - it refuses, deliberately,
+because replacing an install and creating one are different jobs and only the first needs a way
+back. [`deploy/install.ps1`](deploy/install.ps1) is the other one, and it takes the same staging
+folder:
+
+```
+    (elevated)
+    powershell.exe -NoProfile -ExecutionPolicy Bypass ^
+      -File "...\deploy\install.ps1" ^
+      -Staging "<staging>" -Footage V:\OpenTrueView [-Autostart logon|boot] [-Apply]
+```
+
+It will not choose the camera password scope, the boot variant or the first administrator, and it
+verifies with `config check` from the build it just installed rather than reporting that the copy
+worked. [`deploy/uninstall.ps1`](deploy/uninstall.ps1) takes it off again, keeps the footage unless
+told otherwise, and refuses to delete any that is on legal hold.
 
 The by-hand equivalent, if the script is ever not the answer:
 
@@ -3319,13 +3619,18 @@ host, which has egress, and not fine on an isolated network or a site that block
 adds more remote fonts multiplies that, and every theme should fall back to a system stack rather
 than to whatever the browser picks by default.
 
-#### 7. An installer
+#### 7. An installer  -  BUILT 2026-08-23
 
-Asked 2026-08-23, after the plain question "is there an installer and an uninstaller?" - and the
-answer was **no** to both. What exists is pieces: `deploy-build.ps1` **replaces** an install and
-refuses outright if there is not one already, `autostart --install` does the two boot entries,
-`autostart --grant-system` does two ACLs, `config init` does the file. A first install today is
-somebody following prose.
+**Done - [`deploy/install.ps1`](deploy/install.ps1). See "An installer and an uninstaller" near
+the top of this file for what it does, the three things it refuses to decide, and the two bugs
+running it found.** The table below is the reasoning it was built from and every row of it is in
+the script; it is kept because those are the reasons the script looks as it does.
+
+**One thing about it is unexercised and worth knowing**: the create-a-config branch is dry run
+only on this host, because this host has a site and the script correctly refuses to install over
+one. Everything else - the preconditions, the self-test of the staged build, the FFmpeg check and
+both refusals - was driven against this machine.
+
 
 **Every step of that prose has cost this site something at least once**, which is the whole
 argument for the item - the list below is not a design, it is this file's own scar tissue in
@@ -3357,9 +3662,19 @@ order:
 executed here, an MSI is a new toolchain, and nothing about this product wants a wizard. Make it
 idempotent, the way `config add` refreshes a camera in place rather than duplicating it.
 
-#### 8. An uninstaller, and the one hard decision in it
+#### 8. An uninstaller, and the one hard decision in it  -  BUILT 2026-08-23
 
-Nothing today removes the install, `C:\ProgramData\OpenTrueView`, or the two scheduled tasks.
+**Done - [`deploy/uninstall.ps1`](deploy/uninstall.ps1).** Everything below is what it does, and
+the hard decision was resolved the way this entry proposed: keeping the footage is the default,
+deleting it is a separate flag, and that flag **refuses while anything is on legal hold**. That
+refusal was driven against a scratch site with a real hold on it, which is the branch nothing else
+would ever have run.
+
+**And it found something this entry did not anticipate**: the footage root is read from the config
+while the legal holds are read by running the installed build, so a stray `OPENTRUEVIEW_CONFIG` or
+a stray `opentrueview.json` in the working directory makes `-DeleteFootage` check one site for
+holds and delete another site's video. Both are refusals now. See the section near the top.
+
 
 **The ordering is already established** by the migration script and is not the difficulty: remove
 the boot entries **first**, so nothing restarts onto paths that are about to vanish; stop the
@@ -6301,7 +6616,7 @@ on the config being an account of what the cameras *are*, not what they were whe
 
 ## Current state
 
-`OpenTrueView.Probe` — builds clean, **678 self-test checks pass**, and has now run twelve hours
+`OpenTrueView.Probe` — builds clean, **701 self-test checks pass**, and has now run twelve hours
 against the whole fleet without leaking anything. Commands:
 
 ```
@@ -6389,7 +6704,7 @@ dotnet run -- discover [seconds]          WS-Discovery (multicast; blocked acros
 dotnet run -- scan 192.168.20             TCP sweep a /24 for RTSP / vendor ports
 dotnet run -- probe <cam|host> [u] [p]     device info, MAC, profiles, stream URLs, event topics
 dotnet run -- events <host> [user] [pass] [secs]   live ONVIF event stream
-dotnet run -- selftest                    678 checks + pre-roll accuracy table
+dotnet run -- selftest                    701 checks + pre-roll accuracy table
 dotnet run -- stream <cam|rtsp-url> [secs] [--audio]
                                             pull live video, depacketise, report GOP, the RTP clock
                                             and every media section the camera offered. --audio
