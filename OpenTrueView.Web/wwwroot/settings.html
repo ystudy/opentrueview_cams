@@ -80,6 +80,27 @@
   button.ghost{font:inherit;font-size:.85rem;padding:.55rem .9rem;border-radius:5px;
                border:1px solid var(--line);background:transparent;color:var(--ink-2);cursor:pointer}
 
+  /* The tab bar. This page was one slab of seven panels - storage, recording defaults, fourteen
+     camera cards, accounts, start-up, the detector and the log - so reaching the accounts meant
+     scrolling past every camera on the fleet.
+
+     It WRAPS rather than scrolling sideways. A horizontally scrolling tab strip hides tabs off
+     the right-hand edge with nothing to say they are there, and a settings page that conceals
+     where the accounts live is the same class of fault as footage that exists and cannot be
+     found. Two rows of tabs is ugly and honest. */
+  .tabs{display:flex;flex-wrap:wrap;gap:.4rem;border-bottom:1px solid var(--line);
+        padding-bottom:.75rem;margin-bottom:.5rem}
+  .tabs button{font:inherit;font-size:.82rem;padding:.45rem .8rem;border-radius:5px;
+               border:1px solid transparent;background:transparent;color:var(--muted);cursor:pointer}
+  .tabs button:hover{color:var(--ink-2);border-color:var(--line-soft)}
+
+  /* Selected is carried by aria-selected rather than by a class, so the thing a screen reader is
+     told and the thing that is drawn cannot come apart - the same reasoning that made the
+     recorder light stop deciding its action from its own colour. */
+  .tabs button[aria-selected="true"]{color:var(--ink);border-color:var(--line);
+                                     background:var(--surface);font-weight:600}
+  .tabs button:focus-visible{outline:2px solid var(--signal);outline-offset:2px}
+
   /* estimate strip */
   .est{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:1px;
        background:var(--line);border:1px solid var(--line);border-radius:6px;overflow:hidden}
@@ -246,8 +267,34 @@
 
   <main id="app" hidden>
 
+    <!-- The tabs are labelled with each section's own eyebrow - Storage, Recording, Cameras,
+         Accounts, Starting up, Recognising things, History - rather than with shorter names
+         invented for the bar. A tab that says something the panel it opens does not is a second
+         vocabulary for one thing, and this file's oldest lesson is what happens to those.
+
+         data-tab on the button and on the section is the whole mechanism: nothing holds a list
+         of which tabs exist, so a panel added next year is a tab by having the attribute and
+         cannot be added to one half and forgotten in the other. -->
+    <nav class="tabs" id="tabs" role="tablist" aria-label="Settings sections">
+      <button type="button" role="tab" data-tab="storage">Storage</button>
+      <button type="button" role="tab" data-tab="recording">Recording</button>
+      <button type="button" role="tab" data-tab="cameras">Cameras</button>
+      <button type="button" role="tab" data-tab="accounts">Accounts</button>
+      <!-- The token is `autostart` and the label is "Starting up", which is the split this project
+           already makes between the name a person reads and the name a machine matches on.
+           machine.html has linked to /settings.html#autostart since that panel was built, and
+           there has never been an element with that id - so the link landed at the top of the
+           page and scrolled nowhere, which looked like it worked because the panel was visible
+           further down the slab. Tabs would have turned that into a link that shows the wrong
+           panel, so the tab takes the name the link already uses, and the CLI, the API and the
+           event slug all spell it that way too. -->
+      <button type="button" role="tab" data-tab="autostart">Starting up</button>
+      <button type="button" role="tab" data-tab="detector">Recognising things</button>
+      <button type="button" role="tab" data-tab="history">History</button>
+    </nav>
+
     <!-- ========== STORAGE ========== -->
-    <section>
+    <section data-tab="storage">
       <div class="sec-head">
         <p class="eyebrow">Storage</p>
         <h2>Where footage is written</h2>
@@ -333,7 +380,7 @@ Read the line underneath before agreeing to it. Lowering either clock does not m
     </section>
 
     <!-- ========== DEFAULTS ========== -->
-    <section>
+    <section data-tab="recording">
       <div class="sec-head">
         <p class="eyebrow">Recording</p>
         <h2>Site defaults</h2>
@@ -380,7 +427,7 @@ The numbers come from the recorder itself rather than from a copy kept by this p
     </section>
 
     <!-- ========== CAMERAS ========== -->
-    <section>
+    <section data-tab="cameras">
       <div class="sec-head">
         <p class="eyebrow">Cameras</p>
         <h2 id="camcount">Per-camera overrides</h2>
@@ -426,7 +473,7 @@ The numbers come from the recorder itself rather than from a copy kept by this p
     </section>
 
     <!-- ========== ACCOUNTS ========== -->
-    <section>
+    <section data-tab="accounts">
       <div class="sec-head">
         <p class="eyebrow">Accounts</p>
         <h2 id="usercount">Who can sign in</h2>
@@ -476,7 +523,7 @@ The numbers come from the recorder itself rather than from a copy kept by this p
       footage root - and not a reading of what the host is doing right now. The machine page keeps
       a one-line readout of the answer and links here.
     -->
-    <section>
+    <section data-tab="autostart">
       <div class="sec-head">
         <p class="eyebrow">Starting up</p>
         <h2 data-info-title="How Open True View starts" data-info="These are processes. Unless something on this host starts them, a power cut at four in the morning stops the property being recorded and nothing says so until somebody looks.
@@ -506,7 +553,7 @@ Worth knowing: &quot;as a service&quot; is a scheduled task with a start-up trig
       fetched is doing anything. Hence the links, and hence Try it, which puts a real frame from a
       real camera through it and draws what came back.
     -->
-    <section>
+    <section data-tab="detector">
       <div class="sec-head">
         <p class="eyebrow">Recognising things</p>
         <h2 data-info-title="The object detector" data-info="Motion detection answers &quot;something moved&quot;. It cannot tell a person from a palm tree in the wind, from a car on the road beyond the fence, or from a car-park light on a timer. An object detector answers what moved.
@@ -525,7 +572,7 @@ Licence, which is the part that matters: use an Apache-2.0 or MIT model. Ultraly
       <div class="panel" id="aipanel"></div>
     </section>
 
-    <section>
+    <section data-tab="history">
       <div class="sec-head">
         <p class="eyebrow">History</p>
         <h2 data-info-title="The event log" data-info="Sign-ins, holds, exports, and every change made to this site - who did it, when, and from where.
@@ -542,7 +589,6 @@ What is here is the set of things that are hard to reconstruct afterwards: a hol
       <div class="panel">
         <div class="row">
           <button class="ghost" id="openlog">Open the log</button>
-          <span class="hint" id="logsummary">&nbsp;</span>
         </div>
       </div>
     </section>
@@ -565,6 +611,11 @@ What is here is the set of things that are hard to reconstruct afterwards: a hol
           </select>
         </label>
         <input type="search" id="logfilter" placeholder="who or what" size="14">
+        <!-- The count lives beside the box that changes it. It used to be written to a span on
+             the page behind this dialog, where the modal backdrop covers it - so it was only
+             ever updated while it could not be read, and was left stale once the dialog closed.
+             A number written where nobody can see it is this file's oldest shape, in miniature. -->
+        <span class="hint" id="logsummary"></span>
         <button class="ghost" id="logreload" type="button">Reload</button>
         <span class="otv-gap" style="flex:1 1 auto"></span>
         <button class="ghost" id="logclose" type="button">Close</button>
@@ -2120,9 +2171,67 @@ const openLog = () => { $('#logdlg').showModal(); loadLog(); };
 
 $('#openlog').addEventListener('click', openLog);
 
-// /log.html redirects here with #log, so an old link lands on the log rather than merely on the
-// page that now contains it.
-if (location.hash === '#log') openLog();
+/* ---------------------------------------------------------------- tabs
+
+   This page was one slab: storage, recording defaults, fourteen camera cards, accounts,
+   start-up, the detector and the log, in that order, so reaching the accounts panel meant
+   scrolling past the whole fleet.
+
+   The tabs are derived from the DOM rather than from a list kept here. Nothing enumerates the
+   seven names in this file: a section is a tab because it carries data-tab, and a button opens
+   it because it carries the same one. A panel added next year cannot be added to one half and
+   forgotten in the other, which is the shape of drift this project keeps paying for.
+
+   `#log` is deliberately NOT a tab name. It is the deep link /log.html has redirected to since
+   the log moved onto this page, it is in CLAUDE.md and in commit messages, and it means "open
+   the log", not "show the History panel". So it selects History *and* opens the dialog - which
+   is exactly what it did when the page was one slab, and is the reason this is written out
+   rather than folded into the tab lookup. */
+const tabs = [...document.querySelectorAll('#tabs button[data-tab]')];
+const panels = [...document.querySelectorAll('section[data-tab]')];
+
+// The first tab is the default, so "which panel do people see first" is the order of the markup
+// rather than a name repeated somewhere it can disagree with the bar.
+const FIRST = tabs[0]?.dataset.tab;
+
+function showTab(name, { scroll = true } = {}) {
+  // An unknown hash falls back rather than showing nothing. A settings page that renders empty
+  // because somebody kept a stale bookmark is indistinguishable from one that failed to load.
+  const wanted = panels.some(p => p.dataset.tab === name) ? name : FIRST;
+
+  for (const p of panels) p.hidden = p.dataset.tab !== wanted;
+  for (const t of tabs) t.setAttribute('aria-selected', String(t.dataset.tab === wanted));
+
+  // Switching from deep inside the camera list to a one-panel tab would otherwise leave the
+  // viewport scrolled past the end of the new panel, looking like an empty page.
+  if (scroll) window.scrollTo({ top: 0 });
+
+  return wanted;
+}
+
+function fromHash({ scroll = false } = {}) {
+  const hash = location.hash.slice(1);
+  const wantsLog = hash === 'log';
+  showTab(wantsLog ? 'history' : hash, { scroll });
+  return wantsLog;
+}
+
+for (const t of tabs) {
+  t.addEventListener('click', () => {
+    const shown = showTab(t.dataset.tab);
+
+    // replaceState rather than assigning location.hash: the tab is which panel is on screen, not
+    // somewhere the browser navigated to. Setting the hash would stack seven entries behind the
+    // Back button and stop it doing the one thing anybody expects it to, which is leave. The URL
+    // still names the panel, so it is still a link somebody can send.
+    history.replaceState(null, '', '#' + shown);
+  });
+}
+
+// Back, Forward, and a link into this page from elsewhere while it is already open.
+window.addEventListener('hashchange', () => { if (fromHash({ scroll: true })) openLog(); });
+
+if (fromHash()) openLog();
 $('#logclose').addEventListener('click', () => $('#logdlg').close());
 $('#logdays').addEventListener('change', loadLog);
 $('#logreload').addEventListener('click', loadLog);

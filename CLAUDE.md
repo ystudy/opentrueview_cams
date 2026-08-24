@@ -173,6 +173,135 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## The settings page is seven tabs, and splitting it found a link that had never worked
+
+**Built 2026-08-24, and it is backlog item 3** - the one the site asked for that was pure code with
+no decision outstanding. The page was one slab: storage, recording defaults, **fourteen camera
+cards**, accounts, start-up, the object detector and the log, in that order.
+
+**Measured before touching it, because "it is long" is not a number:**
+
+```
+  cameras     62,430 characters   87 %       312 inputs, 213 buttons
+  detector     3,292               5 %
+  storage      2,058               3 %
+  autostart    1,452               2 %
+  accounts     1,111               2 %   <- reaching this meant scrolling past all of the above
+  recording      783               1 %
+  history        227               0 %
+```
+
+**Accounts is 1.6% of the page and sat behind 87% of it.** That is the whole item, and it is why
+"cameras" is the tab that has to be good - it is not one panel of seven, it is six sevenths of the
+page.
+
+### The mechanism is the DOM, so the two halves cannot drift
+
+Nothing anywhere holds a list of the seven names. A `<section>` is a tab because it carries
+`data-tab`, and a button opens it because it carries the same one - so a panel added next year is
+a tab by having the attribute, and **cannot be added to one half and forgotten in the other**.
+That is the same argument as `LiveTunable.Keys` being the vocabulary both `config set` switches
+dispatch through, and as `Auth.UndecidedEndpoints` checking for an absence rather than trusting a
+list.
+
+**The hash is the selector**, so the deep link works by construction rather than by a special
+case: `#cameras`, `#accounts`, `#storage`. An unknown hash **falls back to the first tab rather
+than showing nothing** - a settings page that renders empty because somebody kept a stale bookmark
+is indistinguishable from one that failed to load.
+
+**`#log` is deliberately not a tab name.** It is what `/log.html` has redirected to since the log
+moved onto this page, it is in this file and in commit messages, and it means *open the log*
+rather than *show the History panel*. So it selects History **and** opens the dialog, which is
+exactly what it did when the page was one slab. Driven both ways: `/log.html` still lands on an
+open log, and so does `/settings.html#log`.
+
+**`replaceState`, not `location.hash`.** A tab is which panel is on screen, not somewhere the
+browser went. Assigning the hash would stack seven entries behind the Back button and stop it
+doing the one thing anybody expects, which is leave. Measured: `history.length` is **unchanged
+across all seven clicks**, and the URL still names the panel, so it is still a link somebody can
+send.
+
+### The trap this page has twice been killed by was already disarmed
+
+`section{display:flex}` is in this page's own `<style>`, and **a rule that sets its own `display`
+beats the browser's `[hidden]{display:none}`** - which is exactly the fault that left the wall
+captioning fourteen good pictures *"no picture"* on 2026-08-21. Hiding six of seven sections would
+have hidden nothing at all.
+
+It works because that session's fix was `[hidden]{display:none !important}` in `theme.css`, and
+`!important` beats a plain rule whatever the specificity. **Verified rather than assumed**: a
+hidden section computes `display:none` and measures 0px tall while the shown one computes `flex`.
+A guard written for one page paying off on another, three days later.
+
+**The other two documented traps were checked before rendering**: no backticks in any `data-info`
+(that has emptied this page of all fourteen cameras twice), and every class used is defined -
+`.tabs` here, `.hint`, `.row` and `.panel` already.
+
+### And the cross-page link had never worked
+
+`machine.html` has linked to `/settings.html#autostart` since that panel was built, and **there
+has never been an element with `id="autostart"` in this page** - checked against the commit before
+this one as well as after. So the link landed at the top of the settings page and scrolled
+nowhere, and it *looked* like it worked because the panel was visible further down the slab.
+
+**Tabs would have made it worse rather than exposing it**: a merely imprecise link becomes one
+that lands on Storage with the start-up panel hidden entirely. So the tab takes the name the link
+already uses - **the token is `autostart` and the label is "Starting up"** - which is the split
+this file already draws between the name a person reads and the name a machine matches on, and it
+is what `config autostart`, `/api/autostart` and the `autostart-changed` slug all spell it.
+
+Verified by clicking the real link on the real machine page: it now lands on the start-up panel,
+which it has never done.
+
+### A number written where nobody could read it
+
+Found while moving the log card. `#logsummary` - *"12 entries of 40"* - was updated by `renderLog`,
+which only ever runs **while the dialog is open**, and the element sat on the page **behind the
+modal backdrop**. So it was only written when it could not be seen, and once the dialog closed it
+kept a stale count of the last filter.
+
+Harmless, latent, and the smallest possible instance of this file's oldest shape. It is in the
+dialog head now, beside the search box that changes it - measured on screen at *"2 entries of 4"*
+while filtering.
+
+### The tab labels are the page's own eyebrows
+
+**Storage, Recording, Cameras, Accounts, Starting up, Recognising things, History** - taken
+verbatim from the `class="eyebrow"` already above each panel rather than shortened for the bar. A
+tab that says something the panel it opens does not is a second vocabulary for one thing, which is
+the same reason a refusal quotes the label rather than describing the control.
+
+**The bar wraps rather than scrolling sideways.** A horizontally scrolling tab strip hides tabs off
+the right edge with nothing to say they are there, and a settings page that conceals where the
+accounts live is the footage-that-cannot-be-found fault in another costume. Measured at 375px: it
+wraps to **three rows, no tab off the right edge, and neither the bar nor the page scrolls
+sideways**.
+
+### Verified by driving it, and the tripwire held
+
+| | |
+|---|---|
+| **the documented tripwire** | **14 cards, 336 inputs** - the count this page has twice rendered as zero |
+| all seven tabs, clicked | exactly one panel visible each time, hash correct each time |
+| `history.length` across those seven | **unchanged** |
+| `[hidden]` against `section{display:flex}` | `display:none`, 0px, while the shown panel is `flex` |
+| `#log` and `/log.html` | dialog open, History underneath, count readable **inside** it |
+| `#accounts` cold | that panel, with the real account in it |
+| `#somethingstale` | falls back to Storage rather than a blank page |
+| `hashchange` while open | follows, so Back and Forward work |
+| **machine.html's real link** | lands on the start-up panel, which it never did |
+| **a camera card saved through the tabs** | writes the config *and* the `camera-disabled` entry from the commit before |
+| contrast, computed in all three themes | selected **13.31-19.68**, unselected **4.88-11.42**, all clear of 4.5 |
+| console | no errors across any of it |
+
+### One honest gap
+
+**Nobody has looked at it.** The browser pane would not composite, so every check above is
+structural or numerical rather than a screenshot - which is the stronger kind of evidence for
+"exactly one panel is visible" and the weaker kind for "it looks right". The contrast ratios are
+computed from what the browser actually rendered, so the palette is measured rather than eyeballed;
+what is unverified is the aesthetic, and it is one glance to settle.
+
 ## Disabling a camera was silent on both surfaces, and it is the entry that outlives its evidence
 
 **Built 2026-08-24, and it is the gap the session before this one found and deliberately left
@@ -3327,7 +3456,7 @@ correctly on screen.
 | **Clocks** | **14 of 14 within six seconds**, from three cameras 3,130-7,748 days out - `config time` |
 | **Legal hold** | **`hold <clip>` - retention will not delete it, by age or under space pressure** |
 | **Export** | **`export` and an Export button: one MP4 with its provenance written into it, and it refuses to close a gap up quietly** |
-| Settings | storage, retention, per-camera recording, motion mode, passwords, add/remove, encoder controls, trigger topics - and the **measured** GB/day beside the predicted one |
+| Settings | **seven tabs** - storage, recording, cameras, accounts, starting up, the detector, history - carrying retention, per-camera recording, motion mode, passwords, add/remove, encoder controls, trigger topics, and the **measured** GB/day beside the predicted one. The hash names the tab, so `/settings.html#accounts` is a link |
 | **Getting back to the defaults** | **`config reset` and a button on each panel - one table of built-in settings, and retention says what putting it back would delete** |
 | **Soaked** | **12 hours, whole fleet, 2026-08-19/20: clean shutdown, nothing leaked, 1,523 clips and 2,004 segments, 88.6 GB** |
 | **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass, at this fleet's own measured rate and with only the tiers it actually writes** |
@@ -3455,18 +3584,23 @@ and kept struck through so a fresh session does not re-raise them.**
 
 **If you read only three things:**
 
-1. **The site runs `98ded49`, deployed 2026-08-23 at 20:18, and three code commits are not in it.**
+1. **The site runs `98ded49`, deployed 2026-08-23 at 20:18, and four code commits are not in it.**
    Do not count them from this line - count them from the binaries, which know:
    `git log --oneline 98ded49..HEAD`, where `98ded49` is what `machine` reads off the installed
    `ProductVersion`. **This paragraph's ancestors were wrong three times**, which is the whole
    reason the stamp exists.
 
-   The three are **`cbae800`**, the object-detector panel finally saying that a save needs a
-   restart; **`bf31fd8`**, the audit sweep and the removal notice; and this session's, which
-   records a camera being disabled on both surfaces. None is worth stopping the recorder for on
-   its own; all three should go with the next thing that does. `deploy-build.ps1` prints the
-   commits going in and ends by confirming the recorder that came back is the build just
-   installed - which it did on its first real outing at 20:18.
+   The four are **`cbae800`**, the object-detector panel finally saying that a save needs a
+   restart; **`bf31fd8`**, the audit sweep and the removal notice; **`889863a`**, a camera being
+   disabled recorded on both surfaces; and this session's, which breaks the settings page into
+   seven tabs. None is worth stopping the recorder for on its own; all four should go with the
+   next thing that does. `deploy-build.ps1` prints the commits going in and ends by confirming the
+   recorder that came back is the build just installed - which it did on its first real outing at
+   20:18.
+
+   **The tabs are the one a person will notice**, since it changes how the settings page is used
+   rather than what the recorder does - worth mentioning to the site when the deploy happens
+   rather than letting them find the page rearranged.
 2. **This site writes about 96 GB/day per 24h of recording, and 14 days of clips fit the volume
    against a 30-day policy** - item 1. The 469.2 GB/day this file carried until 2026-08-23 was
    wrong by six times: the rate divided by a clock derived from the substream tier, which this site
@@ -3498,14 +3632,31 @@ The state of the site in one block, as of the end of 2026-08-23:
               in that block is captured when the run builds its plans. A restart applies it
   undeployed  cbae800  the object-detector panel saying a save needs a restart
               bf31fd8  the five missing audit entries, and the removal notice
-              (this)   disabling a camera, recorded on both surfaces at last
-              THREE CODE commits. git log --oneline 98ded49..HEAD lists more than that,
+              889863a  disabling a camera, recorded on both surfaces at last
+              (this)   the settings page broken into seven tabs
+              FOUR CODE commits. git log --oneline 98ded49..HEAD lists more than that,
               because the hand-over commits after each one touch only CLAUDE.md - which
               is exactly the miscount the previous hand-over was named after
   selftest    758 checks, all passing
 ```
 
-**What the tenth session did.** It closed the one gap the ninth found and deliberately left open:
+**What the tenth session did, second half.** With the backlog's only decision-free code item
+outstanding, it took **item 3 and broke the settings page into seven tabs.** Measured first,
+because "it is long" is not a number: the camera cards are **87% of the page** and the accounts
+panel is **1.6%**, sitting behind all of it. The tabs are derived from `data-tab` on the sections
+themselves rather than from a list, so a panel cannot be added to one half and forgotten in the
+other, and the hash is the selector so the `#log` deep link keeps working by construction.
+
+**Two things fell out of it.** `machine.html` has linked to `/settings.html#autostart` since that
+panel was built and **there has never been an element with that id** - a dead anchor that looked
+fine because the panel was visible further down the slab, and which tabs would have turned into a
+link showing the wrong panel. And the log's *"12 entries of 40"* count was being written to an
+element **behind the modal backdrop**, so it was only ever updated while it could not be read.
+Both fixed. The `[hidden]` trap that would have made this refactor a no-op was already disarmed by
+the `!important` written for the wall three days earlier.
+
+**What the tenth session did, first half.** It closed the one gap the ninth found and deliberately
+left open:
 **disabling a camera was recorded on neither surface.** Building it turned "worth deciding on" into
 something sharper - it is the entry that **outlives its own evidence**, because a removed camera
 keeps its footage for ever while a disabled one is still configured and so goes on being expired
@@ -3582,7 +3733,7 @@ items the handover before last pointed at:
   site before any of it is built: an updater with no signed source to fetch from is a scheduled
   task with write access to `C:\Program Files` running as SYSTEM, which is a liability rather than
   a feature.
-- **The backlog otherwise**, where **five of the site's eight items are untouched**. Read the
+- **The backlog otherwise**, where **four of the site's eight items are untouched**. Read the
   paragraph above them first - they overlap three ways, and two of the three overlaps have now been
   paid off (the CSS is one file, and `install.ps1`/`uninstall.ps1` exist).
 - **The overnight run (next-step 3)**, which is still the most valuable *measurement* on the list
@@ -4056,6 +4207,8 @@ question is what found both:
 | moving that wording into one writer before it had a second caller | **the page interpolated a `List<string>` straight into the note**, so every `camera-tuned` entry it would ever have written read the name of a collection type where the change should be. Latent only because this site has never used the encoder panel |
 | asking what a removed camera's folder does next | **the recorder goes on recording it and retention has just stopped sweeping it** - two decisions that are each correct and that compound into a tree nothing will ever expire. The settings page's confirmation said the reverse in as many words, *"Recording stops."*, and both surfaces advised deleting a folder by hand that cannot be deleted while the recorder holds its open clip |
 | asking what else meets the log's own criterion, having counted slugs the day before | **disabling a camera was recorded on neither surface**, so the count that found five others could not find it - there was no slug to count. It is the entry that **outlives its own evidence**: a removed camera keeps its footage for ever, a disabled one is still configured and goes on being expired by a sweep nothing refills, so a fortnight later the log line is all that says the camera ever recorded. *A count finds drift; only the criterion finds symmetric silence* |
+| splitting the settings page, then looking for who links into it | **`machine.html` has linked to `/settings.html#autostart` since that panel was built, and there has never been an element with that id** - so it landed at the top and scrolled nowhere, and looked like it worked because the panel was visible further down the slab. Tabs would have turned a merely imprecise link into one that shows the wrong panel, so the tab took the token the link and the CLI and the API already use |
+| moving the log's card while splitting that page | **the "12 entries of 40" count was written to a span behind the modal backdrop** - updated only by `renderLog`, which only runs while the dialog is open, so it was written exclusively at the moments it could not be read, and kept a stale filter count afterwards. The oldest shape in this file, in miniature |
 | the two spellings of that same edit, four lines apart in one file | **`config disable` said nothing about a running recorder and `config set <cam> enabled false` warned** - the one-fact-two-surfaces drift this project has now met three times, arriving between two verbs on one surface. The worse of the two to be silent on, because `disable` reads as an instruction that took effect and a running recorder goes on recording a camera that has just been disabled |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
@@ -4076,7 +4229,9 @@ caller that is not a browser and a decision about exposure beyond loopback; the 
 the themes are the same seven `<style>` blocks; and the update path, the installer and the
 uninstaller are one family that `deploy/deploy-build.ps1` is already two thirds of.
 
-**Two of the eight are now built** - the installer and the uninstaller, on 2026-08-23. That leaves
+**Three of the eight are now built** - the installer and the uninstaller on 2026-08-23, and
+**breaking up the settings page on 2026-08-24**, which is item 3 and is now seven tabs. That
+leaves
 the **update path** as the remaining member of that family, and it is a much easier item than it
 was: the pre-flight, the stop-and-start ordering, the "everything checkable before the recorder
 stops" rule and the verify-by-heartbeat ending now exist in **four** scripts under `deploy/` that
@@ -4084,7 +4239,9 @@ have all been run here, rather than in a paragraph. Most of the CSS overlap has 
 
 **And the update path was started on 2026-08-23**, which closes the two questions that had to come
 before any of it: what is installed, and what would change. What remains of it is a decision about
-where an update comes from rather than code — see item 2. **Five and a half left.**
+where an update comes from rather than code — see item 2. **Four and a half left**: the phone app,
+the update path's remaining decision, the sortable wall, Home Assistant, and the fun half of
+themes.
 
 **The phone app is the one with a design already decided**, and it is not a narrower wall: a list
 of camera icons, one camera at a time, and the camera picked is what defines every clip and every
@@ -4366,7 +4523,14 @@ The constraints are already written down and they are unusually specific for som
   change to the site. An update applied is exactly the kind of fact that is hard to reconstruct
   afterwards, which is the test that decides what belongs in that log.
 
-#### 3. Break up the settings page
+#### 3. Break up the settings page  -  BUILT 2026-08-24
+
+**Done - seven tabs. See "The settings page is seven tabs" near the top of this file** for what it
+cost, the measurement that justified it (cameras is **87%** of the page and accounts is 1.6%), the
+`[hidden]` trap that was already disarmed by a fix written for the wall three days earlier, and the
+`machine.html` link to `#autostart` that turned out never to have worked. The three constraints
+below were the right three and every one of them is honoured; they are kept because they are the
+reasons it looks as it does.
 
 It is one slab: storage, retention, site defaults, fourteen camera cards, accounts, the object
 detector, autostart, and the log dialog. Tabs, or a sidebar - the shape is a judgement, and three
