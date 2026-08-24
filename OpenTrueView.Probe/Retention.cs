@@ -188,9 +188,18 @@ public static class Retention
         return new SweepResult(removed, freed, notes);
     }
 
+    /// <summary>
+    /// <c>Size</c> is lazy, and that is the whole cost model of a sweep: the size of a folder is
+    /// only ever consumed when the folder is actually deleted (or would be, on a dry run), while
+    /// the enumeration used to stat every file in the archive on every sweep - candidates or not.
+    /// The ordinary sweep, which finds nothing to do, is now a directory listing and no stats.
+    /// </summary>
     private sealed record TierFolder(
-        string Path, string CameraId, DateTime Date, bool IsContinuous, long Bytes, int Files)
+        string Path, string CameraId, DateTime Date, bool IsContinuous, Lazy<(long Bytes, int Files)> Size)
     {
+        public long Bytes => Size.Value.Bytes;
+        public int Files => Size.Value.Files;
+
         public string Label => IsContinuous
             ? $"{CameraId}/{Date:yyyy-MM-dd}/{OpenTrueViewConfig.ContinuousFolder}"
             : $"{CameraId}/{Date:yyyy-MM-dd}";
@@ -216,16 +225,15 @@ public static class Retention
                 var continuousDir = Path.Combine(dayDir, OpenTrueViewConfig.ContinuousFolder);
 
                 if (Directory.Exists(continuousDir))
-                {
-                    var (contBytes, contFiles) = Measure(continuousDir);
-                    yield return new TierFolder(continuousDir, cameraId, date, true, contBytes, contFiles);
-                }
+                    yield return new TierFolder(continuousDir, cameraId, date, true,
+                        new Lazy<(long, int)>(() => Measure(continuousDir)));
 
                 // Clip bytes are the day folder's own files only - the continuous subfolder is
                 // accounted separately, or the space pass would double-count it and think it
                 // had freed twice what it did.
-                var (bytes, files) = Measure(dayDir, recurse: false);
-                yield return new TierFolder(dayDir, cameraId, date, false, bytes, files);
+                var clipDir = dayDir;
+                yield return new TierFolder(dayDir, cameraId, date, false,
+                    new Lazy<(long, int)>(() => Measure(clipDir, recurse: false)));
             }
         }
     }
@@ -237,10 +245,19 @@ public static class Retention
 
         var option = recurse ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
 
-        foreach (var file in Directory.EnumerateFiles(dir, "*", option))
+        try
         {
-            files++;
-            try { bytes += new FileInfo(file).Length; } catch { }
+            foreach (var file in Directory.EnumerateFiles(dir, "*", option))
+            {
+                files++;
+                try { bytes += new FileInfo(file).Length; } catch { }
+            }
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // Measurement is lazy now, so the folder can legitimately be gone by the time it is
+            // asked for - another sweep, or somebody tidying by hand. Nothing there is zero bytes.
+            return (0, 0);
         }
 
         return (bytes, files);
@@ -267,10 +284,14 @@ public static class Retention
             return new Removal(true, true, folder.Bytes, 0);
         }
 
+        // Materialised before the delete, or the lazy measurement would be asked to walk a
+        // directory that is already gone.
+        var bytes = folder.Bytes;
+
         try
         {
             Directory.Delete(folder.Path, recursive: true);
-            return new Removal(true, true, folder.Bytes, 0);
+            return new Removal(true, true, bytes, 0);
         }
         catch (Exception ex)
         {

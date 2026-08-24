@@ -165,6 +165,12 @@ public static class ClipIndex
             .Select(c => c.Id)
             .ToList();
 
+        // Day folders first, across every camera, before a single file is opened. Reading an
+        // entry costs a sidecar parse and a hold check, and the default listing - no window at
+        // all, capped at a couple of hundred - used to pay that for every clip in the archive
+        // and then throw most of them away. Walking the days newest-first lets it stop.
+        var days = new List<(DateOnly Day, string Name, string Dir, string CameraId)>();
+
         foreach (var id in cameras)
         {
             var cameraDir = System.IO.Path.Combine(config.Storage.Root, id);
@@ -179,15 +185,34 @@ public static class ClipIndex
                 if (from is { } f && day < f) continue;
                 if (to is { } t && day > t) continue;
 
-                // The time window is applied here rather than by the caller, and that is the
-                // whole point of it being a parameter: the limit below is a cap on what comes
-                // back, so a page that filtered afterwards would be filtering what survived the
-                // cap. On this archive the newest 200 clips can be a single noisy night on one
-                // camera, and the thing being looked for would already have been thrown away.
-                foreach (var file in Directory.EnumerateFiles(dayDir, "*.mp4"))
+                days.Add((day, name, dayDir, id));
+            }
+        }
+
+        days.Sort((a, b) => b.Day.CompareTo(a.Day));
+
+        // A time-of-day window disables the early stop: it drops entries after they are read, so
+        // a count reached says nothing about how many days still hold matches. The whole point of
+        // filtering in the store is that the cap is spent on clips that matched.
+        var stoppable = fromTime is null && toTime is null && limit > 0;
+
+        // The day on which the limit was met. One more day is read past it, because a clip is
+        // filed by the day its trigger fired while its footage - and its sidecar's Started -
+        // reaches a pre-roll earlier: a clip filed just after midnight starts before it, so the
+        // next-older folder can still hold an entry newer than one already collected. A folder
+        // two or more days older cannot, and is never opened.
+        DateOnly? enough = null;
+
+        foreach (var group in days.GroupBy(d => d.Day))
+        {
+            if (enough is { } e && group.Key < e.AddDays(-1)) break;
+
+            foreach (var (_, name, dir, id) in group)
+                foreach (var file in Directory.EnumerateFiles(dir, "*.mp4"))
                     if (Read(file, id, name) is { } entry && Within(entry, fromTime, toTime))
                         results.Add(entry);
-            }
+
+            if (stoppable && enough is null && results.Count >= limit) enough = group.Key;
         }
 
         results.Sort((a, b) => b.Started.CompareTo(a.Started));

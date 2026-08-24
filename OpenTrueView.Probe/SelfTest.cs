@@ -199,6 +199,7 @@ public static class SelfTest
 
         TheArchiveListsClipsWithAndWithoutAnIndexEntry();
         TheArchiveNarrowsByTimeOfDay();
+        TheNewestFirstListingReadsOneDayPastItsLimit();
         AudioIsReadAndWrittenCorrectly();
         WhetherAnythingIsActuallyBeingRecorded();
         TheTimelineMeasuresSegmentsAndKeepsTheGaps();
@@ -2413,6 +2414,70 @@ public static class SelfTest
         finally
         {
             try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// The unwindowed listing walks day folders newest-first and stops once the limit is met -
+    /// but always reads <b>one more day</b> past the folder that met it. A clip is filed by the
+    /// day its trigger fired while its sidecar's Started reaches a pre-roll earlier, so a clip
+    /// filed just after midnight starts before it, and the next-older folder can hold an entry
+    /// newer than one already collected. Remove the slack and this check fails on exactly that
+    /// clip.
+    /// </summary>
+    private static void TheNewestFirstListingReadsOneDayPastItsLimit()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"opentrueview-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new OpenTrueViewConfig
+            {
+                Storage = new StorageOptions { Root = root },
+                Cameras = { new CameraConfig { Id = "cam-22", Host = "192.168.20.22" } }
+            };
+
+            var today = DateTime.Today;
+            var yesterday = today.AddDays(-1);
+
+            // Filed today: one ordinary clip, and one whose trigger fired seconds after midnight
+            // so its pre-roll puts its Started at 23:59:52 the day before.
+            Write(config, today, "080000", started: today.AddHours(8));
+            Write(config, today, "000003", started: today.AddSeconds(-8));
+
+            // Filed yesterday: a clip that started *after* that pre-rolled one.
+            Write(config, yesterday, "235958", started: yesterday.AddHours(23).AddMinutes(59).AddSeconds(58));
+
+            // And an older day the limited listing has no reason ever to open.
+            Write(config, today.AddDays(-2), "120000", started: today.AddDays(-2).AddHours(12));
+
+            var top = ClipIndex.Query(config, limit: 2);
+
+            Check("the newest two include the clip from the folder past the limit",
+                top.Count == 2 &&
+                top[0].Started.LocalDateTime.Hour == 8 &&
+                top[1].Started.LocalDateTime is { Hour: 23, Minute: 59, Second: 58 },
+                string.Join(" ", top.Select(c => c.Started.LocalDateTime.ToString("MM-dd HH:mm:ss"))));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+
+        static void Write(OpenTrueViewConfig config, DateTime day, string hms, DateTime started)
+        {
+            var dir = Path.Combine(config.Storage.Root, "cam-22", day.ToString("yyyy-MM-dd"));
+            Directory.CreateDirectory(dir);
+
+            var path = Path.Combine(dir, $"192_168_20_22-{day:yyyyMMdd}-{hms}.mp4");
+            File.WriteAllBytes(path, new byte[128]);
+            File.SetLastWriteTime(path, DateTime.Now.AddHours(-1));
+
+            ClipIndex.WriteSidecar(new ClipResult(path, new DateTimeOffset(started),
+                Frames: 10, Fragments: 1, Bytes: 128, Trigger: "pixel")
+            {
+                Length = TimeSpan.FromSeconds(30)
+            });
         }
     }
 

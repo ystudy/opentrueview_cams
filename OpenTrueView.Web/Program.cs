@@ -582,6 +582,22 @@ static Autostart.Role RoleOf(string? key) =>
         ? Autostart.Role.Web
         : Autostart.Role.Recorder;
 
+// The poster strip is a face per camera, not a result - see the comment inside the endpoint -
+// and finding one costs two directory listings per camera per request. Memoised briefly: a
+// poster only changes when a newer clip closes, and ten seconds of staleness on a thumbnail id
+// is invisible, where fourteen cameras' listings per archive refresh are not.
+var posterCache = new System.Collections.Concurrent.ConcurrentDictionary<string, (string? Id, DateTime At)>();
+
+string? PosterOf(OpenTrueViewConfig config, string cameraId)
+{
+    if (posterCache.TryGetValue(cameraId, out var hit) && DateTime.UtcNow - hit.At < TimeSpan.FromSeconds(10))
+        return hit.Id;
+
+    var id = ClipIndex.Poster(config, cameraId);
+    posterCache[cameraId] = (id, DateTime.UtcNow);
+    return id;
+}
+
 app.MapGet("/api/clips", (string? camera, string? from, string? to,
                           string? fromTime, string? toTime, int limit = 200) =>
 {
@@ -617,7 +633,7 @@ app.MapGet("/api/clips", (string? camera, string? from, string? to,
         // disappear the moment somebody narrows the listing to a different camera - which is
         // exactly when they need the others to still be recognisable enough to switch to.
         cameras = config.Cameras.Where(c => c.Enabled)
-            .Select(c => new { c.Id, c.Name, poster = ClipIndex.Poster(config, c.Id) }),
+            .Select(c => new { c.Id, c.Name, poster = PosterOf(config, c.Id) }),
 
         // So the page can say "showing the newest 200 of these" rather than quietly ending. A
         // listing that stops at its cap with no mark looks identical to one that ran out of
@@ -896,7 +912,6 @@ app.MapGet("/api/settings", (HttpContext http) =>
             }
         },
         problems = config.Validate(),
-        estimate = Estimate(config),
         cameras = config.Cameras.Select(c => new
         {
             c.Id,
@@ -950,6 +965,19 @@ app.MapGet("/api/settings", (HttpContext http) =>
         })
     });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Viewer);
+
+/// The storage estimate and the measured usage, on their own endpoint.
+///
+/// This used to ride inside /api/settings, which the wall and the health page both fetch on
+/// every load - so an operator or admin opening the wall paid a stat-walk over the whole
+/// measured archive to draw fourteen tiles that show none of it. Only the settings page reads
+/// these numbers, so only the settings page fetches them.
+app.MapGet("/api/storage/estimate", () =>
+{
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
+
+    return Results.Ok(new { estimate = Estimate(config) });
+}).RequireAuthorization(OpenTrueView.Web.Auth.Operator);
 
 /// One frame of a camera's substream, in the geometry pixel detection works in, to draw a
 /// detection zone on. Admin, because it is part of changing how the site records.

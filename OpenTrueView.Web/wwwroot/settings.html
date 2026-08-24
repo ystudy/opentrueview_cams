@@ -636,9 +636,12 @@ let S = null, volumes = [], checkTimer = null;
 const gb = n => n >= 1000 ? (n/1000).toFixed(2) + ' TB' : Math.round(n) + ' GB';
 
 async function boot() {
-  const [settings, vols] = await Promise.all([
+  const [settings, vols, est] = await Promise.all([
     fetch('/api/settings').then(r => r.json()),
-    fetch('/api/volumes').then(r => r.json())
+    fetch('/api/volumes').then(r => r.json()),
+    // On its own endpoint rather than inside /api/settings: the wall and the health page fetch
+    // that too, and the measured half is a stat-walk over the archive that only this page shows.
+    fetch('/api/storage/estimate').then(r => r.ok ? r.json() : null).catch(() => null)
   ]);
 
   volumes = vols;
@@ -652,6 +655,7 @@ async function boot() {
   }
 
   S = settings;
+  S.estimate = est?.estimate;
   $('#boot').hidden = true;
   $('#app').hidden = false;
 
@@ -789,6 +793,7 @@ async function checkPath() {
 
 function renderEstimate() {
   const e = S.estimate;
+  if (!e) { $('#est').innerHTML = ''; $('#measured').hidden = true; return; }
   const m = e.measured;
 
   // Predicted first, because it is what a site has before it has run. The measured row replaces

@@ -189,6 +189,13 @@ public static class StorageUsage
         var byDay = new Dictionary<DateOnly, StorageDay>();
         var byCamera = new Dictionary<string, StorageCamera>();
 
+        // How many cameras wrote continuous footage each day - the divisor that turns a segment
+        // count into recording time. Recorded here, where the walk is already counting each
+        // camera's segments, rather than re-walked afterwards: the old CamerasWithSegments helper
+        // re-enumerated every continuous folder twice per day over directories this loop had
+        // already visited, which doubled the whole measurement.
+        var writersByDay = new Dictionary<DateOnly, int>();
+
         // Only configured cameras, matching the rule retention and the archive already follow: a
         // directory that is not a camera we know about is somebody else's data.
         foreach (var cam in config.Cameras)
@@ -258,6 +265,11 @@ public static class StorageUsage
                     Clips = mine.Clips + clips,
                     Segments = mine.Segments + segments
                 };
+
+                // Cameras that actually wrote segments that day, not cameras configured: a camera
+                // added yesterday must not make last week look like it was recorded by fifteen.
+                if (segments > 0)
+                    writersByDay[day] = writersByDay.GetValueOrDefault(day) + 1;
             }
         }
 
@@ -267,16 +279,14 @@ public static class StorageUsage
         // the site default is the right thing to measure a fleet-wide rate against.
         var segmentMinutes = config.Defaults.SegmentMinutes ?? 5;
 
-        // Cameras that actually wrote something that day, not cameras configured: a camera added
-        // yesterday must not make last week look like it was recorded by fifteen.
         var now = DateTime.Now;
 
         var hours = use.Sum(d => d.RecordedHours(
-            CamerasWithSegments(config, root, d.Day), segmentMinutes, now));
+            writersByDay.GetValueOrDefault(d.Day), segmentMinutes, now));
 
         // The weakest clock any day with footage used. A window that is partly spans is only as
         // good as the spans in it.
-        var measured = use.Select(d => d.MeasuredFrom(CamerasWithSegments(config, root, d.Day)))
+        var measured = use.Select(d => d.MeasuredFrom(writersByDay.GetValueOrDefault(d.Day)))
                           .Where(m => m != RecordedFrom.Nothing)
                           .DefaultIfEmpty(RecordedFrom.Nothing)
                           .Max();
@@ -300,29 +310,6 @@ public static class StorageUsage
             TotalBytes = use.Sum(d => d.Bytes),
             FreeBytes = Free(root)
         };
-    }
-
-    /// <summary>
-    /// How many cameras wrote continuous footage on a given day - the divisor that turns a segment
-    /// count into recording time. Cameras that were added later, or that have continuous recording
-    /// switched off, must not be counted or the day looks shorter than it was.
-    /// </summary>
-    private static int CamerasWithSegments(OpenTrueViewConfig config, string root, DateOnly day)
-    {
-        var count = 0;
-
-        foreach (var cam in config.Cameras)
-        {
-            var dir = Path.Combine(root, cam.Id, day.ToString("yyyy-MM-dd"), OpenTrueViewConfig.ContinuousFolder);
-
-            try
-            {
-                if (Directory.Exists(dir) && Directory.EnumerateFiles(dir, "*.mp4").Any()) count++;
-            }
-            catch (IOException) { }
-        }
-
-        return count;
     }
 
     /// <summary>
