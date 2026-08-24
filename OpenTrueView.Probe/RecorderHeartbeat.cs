@@ -64,6 +64,32 @@ public sealed record Heartbeat
     /// </summary>
     public bool LiveTunables { get; init; }
 
+    /// <summary>
+    /// Which build is <b>actually recording</b> - the commit the running process was compiled
+    /// from, stated by that process rather than inferred about it.
+    ///
+    /// <para><b>Why the recorder has to be the one to say it.</b> The obvious way to answer this
+    /// is to find the recorder's process and read the version off its executable, and on this site
+    /// that returns nothing: both live processes run as SYSTEM, and CLAUDE.md already records
+    /// <c>Get-Process().Path</c> failing for exactly that reason. So the question would be
+    /// unanswerable on the only installation it matters for. The process that knows says so, the
+    /// way it already says <see cref="HeartbeatCamera.Detecting"/>.</para>
+    ///
+    /// <para><b>What it makes visible is a state nothing could see before.</b> A deploy replaces
+    /// the files and then restarts the recorder, and those are two steps. If the second one
+    /// silently fails - or somebody copies a build in by hand and forgets - the install directory
+    /// holds the new code and the property is still being recorded by the old, with every surface
+    /// reporting a healthy site because it is one. It is simply not the site anybody thinks they
+    /// are looking at. Compared against <see cref="OpenTrueView.Probe.Build.Current"/> that becomes a sentence
+    /// instead of a surprise; see <c>MachineState</c>, which is where it is said.</para>
+    ///
+    /// <para>Null means a recorder built before this existed, and no reader treats that as a
+    /// fault - the same rule as <see cref="HeartbeatCamera.Detecting"/> and
+    /// <see cref="LiveTunables"/>. It is exactly the state this site's own recorder is in until
+    /// the next deploy, which is the honest demonstration of why the rule is there.</para>
+    /// </summary>
+    public BuildStamp? Build { get; init; }
+
     public TimeSpan Age(DateTimeOffset now) => now - At;
 }
 

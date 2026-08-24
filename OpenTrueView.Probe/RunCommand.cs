@@ -1004,6 +1004,11 @@ public static class RunCommand
                     Pid = pid,
                     StartedAt = started,
                     LiveTunables = true,
+
+                    // What is actually recording, said by the thing that is doing it. Nothing
+                    // else on this host can answer it: both live processes run as SYSTEM, so a
+                    // process query for their executable path is refused.
+                    Build = OpenTrueView.Probe.Build.Current,
                     At = DateTimeOffset.Now,
                     Cameras = plans
                         .Select(p => new HeartbeatCamera(

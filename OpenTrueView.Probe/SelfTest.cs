@@ -165,6 +165,12 @@ public static class SelfTest
         AStartUpEntryArmedOverNothingIsAnEntryOverNothing();
         FfmpegIsCheckedRatherThanAssumed();
 
+        Console.WriteLine("\n== Which build this is ==\n");
+
+        AVersionStringIsReadRatherThanAssumed();
+        ABuildThatCannotSayWhatItContainsMatchesNothing();
+        ARecorderThatDoesNotSayIsNotARecorderThatAgrees();
+
         Console.WriteLine("\n== The object tier ==\n");
 
         OneLinePerFrameIsWhatKeepsTheTwoSidesInStep();
@@ -6180,6 +6186,126 @@ public static class SelfTest
             try { stub.StandardInput.Close(); } catch { }
             try { if (!stub.WaitForExit(2000)) stub.Kill(entireProcessTree: true); } catch { }
         }
+    }
+
+    /// <summary>
+    /// Pulling the commit out of an informational version.
+    ///
+    /// <para>Pinned as a parser rather than by asserting that <i>this</i> build is stamped,
+    /// deliberately. A check that demanded a stamp would fail on any source copy with no git
+    /// history - every developer machine that got the code without a repository - and a check
+    /// that fails where nothing is wrong is one people learn to skip. The product reports
+    /// unstamped where somebody is looking instead, the same way <c>FfmpegProbe.ForAService</c>
+    /// reports null off Windows rather than failing.</para>
+    /// </summary>
+    private static void AVersionStringIsReadRatherThanAssumed()
+    {
+        var real = Build.Parse("1.0.0+1d5acb62901961a7da51e28d00356f4a9320e56b");
+        Check("a stamped version yields the commit, and the short form a person writes",
+            real is { Commit: "1d5acb62901961a7da51e28d00356f4a9320e56b", Dirty: false }
+            && real.Short == "1d5acb6", real.Describe());
+
+        // The shape a build with no git history produces. It must read as "does not know" and
+        // never as a version that agrees with something.
+        var bare = Build.Parse("1.0.0");
+        Check("a version with no commit in it is unstamped rather than invented",
+            bare is { Stamped: false, Dirty: false });
+
+        Check("nothing at all is unstamped rather than an exception",
+            !Build.Parse(null).Stamped && !Build.Parse("").Stamped);
+
+        var dirty = Build.Parse("1.0.0+0c5ad54fec03e37fff512fe668618fcb8f4985b5.dirty");
+        Check("the dirty marker is read off the metadata and does not corrupt the commit",
+            dirty is { Dirty: true, Commit: "0c5ad54fec03e37fff512fe668618fcb8f4985b5" }
+            && dirty.Short == "0c5ad54");
+
+        // A toolchain that starts writing something else here must read as unstamped rather than
+        // have a branch name printed beside the word "commit".
+        Check("metadata that is not a hex sha is not reported as one",
+            !Build.Parse("1.0.0+release-candidate").Stamped
+            && !Build.Parse("1.0.0+abc").Stamped
+            && !Build.Parse("1.0.0+").Stamped);
+
+        Check("a dirty build with unreadable metadata is still known to be dirty",
+            Build.Parse("1.0.0+not-a-sha.dirty") is { Stamped: false, Dirty: true });
+
+        Check("an unstamped build still describes itself rather than rendering blank",
+            bare.Describe().Length > 0 && bare.Describe() != real.Describe());
+    }
+
+    /// <summary>
+    /// The one judgement in this: whether two builds are certainly the same code.
+    ///
+    /// <para>It is only ever asked to decide whether a deploy would change something, so the
+    /// direction that must never be guessed is "no change". A build that cannot prove what it
+    /// contains therefore matches nothing, <b>including an identical copy of itself</b> - which
+    /// looks pedantic written down and is the whole point: two dirty builds of one commit are two
+    /// different sets of uncommitted edits as far as anything here can tell.</para>
+    /// </summary>
+    private static void ABuildThatCannotSayWhatItContainsMatchesNothing()
+    {
+        var a = new BuildStamp("1d5acb62901961a7da51e28d00356f4a9320e56b", false);
+        var b = new BuildStamp("0c5ad54fec03e37fff512fe668618fcb8f4985b5", false);
+
+        Check("two clean builds of one commit are the same code",
+            a.SameCodeAs(a with { }));
+
+        Check("two clean builds of different commits are not",
+            !a.SameCodeAs(b) && !b.SameCodeAs(a));
+
+        var dirty = a with { Dirty = true };
+        Check("a dirty build never matches, not even the clean build of its own commit",
+            !dirty.SameCodeAs(a) && !a.SameCodeAs(dirty));
+
+        Check("a dirty build does not even match itself",
+            !dirty.SameCodeAs(dirty with { }));
+
+        var unstamped = new BuildStamp(null, false);
+        Check("an unstamped build matches nothing, including another unstamped one",
+            !unstamped.SameCodeAs(unstamped with { }) && !unstamped.SameCodeAs(a)
+            && !a.SameCodeAs(unstamped));
+    }
+
+    /// <summary>
+    /// Comparing what is running against what is asking - the deploy question.
+    ///
+    /// <para>The check worth reading is the third one. Everywhere else in this codebase a field an
+    /// older recorder did not report is treated as saying nothing, because there it meant "may
+    /// well be doing the right thing and unable to mention it". This field is written by every
+    /// recorder that has it, so its absence is <b>evidence</b>: the process predates it, therefore
+    /// the code differs. Reading that as "nothing to say" would hide the exact state this exists
+    /// to catch, on every site that has not yet deployed it - which is every site.</para>
+    /// </summary>
+    private static void ARecorderThatDoesNotSayIsNotARecorderThatAgrees()
+    {
+        var mine = new BuildStamp("1d5acb62901961a7da51e28d00356f4a9320e56b", false);
+        var other = new BuildStamp("0c5ad54fec03e37fff512fe668618fcb8f4985b5", false);
+
+        Check("a recorder running this build is agreed with, and not worth saying",
+            Build.Compare(mine, mine with { }) is
+                { Agreement: BuildAgreement.Same, WorthSaying: false });
+
+        var differs = Build.Compare(mine, other);
+        Check("a recorder running a different build is named, and both commits are in the note",
+            differs is { Agreement: BuildAgreement.Differs, WorthSaying: true }
+            && differs.Note.Contains("0c5ad54") && differs.Note.Contains("1d5acb6"),
+            differs.Note);
+
+        var unnamed = Build.Compare(mine, null);
+        Check("a recorder that reported no build at all is older, and that is evidence not silence",
+            unnamed is { Agreement: BuildAgreement.OlderUnnamed, WorthSaying: true });
+
+        Check("an unprovable comparison is reported rather than rounded to agreement",
+            Build.Compare(mine with { Dirty = true }, mine) is
+                { Agreement: BuildAgreement.Unprovable, WorthSaying: true }
+            && Build.Compare(mine, mine with { Dirty = true }) is
+                { Agreement: BuildAgreement.Unprovable }
+            && Build.Compare(new BuildStamp(null, false), mine) is
+                { Agreement: BuildAgreement.Unprovable });
+
+        Check("no recorder at all is its own answer and is not an alarm",
+            Build.CompareTo(null) is
+                { Agreement: BuildAgreement.NotRunning, WorthSaying: false });
     }
 
     private static void Check(string label, bool ok, string? detail = null)

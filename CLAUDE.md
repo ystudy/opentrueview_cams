@@ -173,6 +173,127 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## The install has always known which build it is, and nothing ever asked
+
+**Found 2026-08-23 while starting the update path**, which is backlog item 2 and the remaining
+member of the installer family. The first thing an updater has to answer is *what is installed*,
+and this file's own account of that is the sharpest possible argument for why it needed building:
+
+> The install is the **15:45 publish**, staged from **`1d5acb6`** - so `git log --oneline
+> 1d5acb6..HEAD` is the honest count of what is not running, rather than a number in this file,
+> **which was wrong three times and went stale once in the act of being written down**.
+
+**That hash was already on disk, in the binaries, and had been since the first publish.** The .NET
+SDK bundles Source Link and writes the source commit into `AssemblyInformationalVersion` on every
+build. Read off the installed files rather than off this file:
+
+```
+  OpenTrueView.Probe.dll   1.0.0+1d5acb62901961a7da51e28d00356f4a9320e56b
+  OpenTrueView.Web.dll     1.0.0+1d5acb62901961a7da51e28d00356f4a9320e56b
+```
+
+Both agree, and they agree with what CLAUDE.md says the install is - so the prose was right this
+time. It was right by somebody re-deriving it correctly, which is exactly the thing that failed
+three times. **A fact re-derived by a person on every reading is a fact that drifts**, which is the
+same argument that put every built-in default in `RecordingDefaults` and every live-setting verdict
+in `LiveTunable`, applied to the one fact the product knows about itself and had never been asked.
+
+### The stamp is not new. The half that had to be built is the half that stops it lying
+
+Source Link stamps whatever `HEAD` points at and says **nothing whatever about the working tree**,
+so a build made over uncommitted edits reports a clean commit it does not contain. That is a number
+correct about what it measured and silent about the question it is read for - this file's oldest
+shape, and it would land in the one place it does most damage: a deploy comparing *installed
+1d5acb6* against *staged 1d5acb6* would report nothing to do while holding edits nobody committed.
+
+`Directory.Build.props` asks git and appends `.dirty`. Proved by building against this session's
+own uncommitted work rather than by reading:
+
+```
+  ProductVersion : 1.0.0+0c5ad54fec03e37fff512fe668618fcb8f4985b5.dirty
+  HEAD           : 0c5ad54fec03e37fff512fe668618fcb8f4985b5
+  git status     : 2 line(s) dirty
+```
+
+**It degrades to the stamp rather than to a false negative.** Where git is absent or this is not a
+repository - a source copy, a container - the `Exec` fails, nothing is appended, and the answer is
+the plain commit exactly as before. What must never happen is the reverse, so the suffix is only
+added on a git that ran, exited 0 and printed something.
+
+**Untracked files count as dirty.** They are gitignore-filtered already, so what is left is a real
+`.cs` that will be compiled in and is in no commit. Counting them errs towards *cannot prove what
+this contains*, which is the safe direction for a field whose whole job is refusing to claim two
+builds are the same code.
+
+**And `IncludeSourceRevisionInInformationalVersion` is pinned in that file although it is already
+the default**, which changes nothing about this build and is the entire reason to write it down. An
+SDK upgrade that flipped it would take the stamp away silently, every surface would start reporting
+*not stamped*, and it would read as a product regression rather than a toolchain one. Same
+reasoning as the line pinning `Secret.DpapiEntropy`: a value that must not move gets a line saying
+so.
+
+### The heartbeat carries it, because on this site nothing else can
+
+The obvious way to ask what build a running recorder is would be to find its process and read the
+version off its executable. **On this installation that returns nothing**, and this file already
+recorded why on 2026-08-22: both live processes run as SYSTEM, and `Get-Process().Path` is refused
+for them from an ordinary token. So the question would be unanswerable on the only kind of
+installation it matters for.
+
+So the recorder states its own build, the way it already states `Detecting` and `CanClassify`: the
+process that knows is the one that says, and no reader needs a privilege to hear it.
+
+**What that makes visible is a state nothing could see before.** A deploy is two steps - replace the
+files, restart the recorder. If the second silently fails, or somebody copies a build in meaning to
+restart it later, the install holds the new code and the property goes on being recorded by the old
+one. **Every surface reports a healthy site, because it is one.** It is simply not the site anybody
+believes they are looking at, and that is the same shape as the six blind cameras and the boot entry
+armed over nothing - invisible rather than hard to see. `machine` now says it:
+
+```
+  == OpenTrueView ==
+
+    this build    0c5ad54 plus uncommitted changes
+
+    !  The recorder that is running was built before it could say which build
+    !  it is, so it is certainly not this one. Restart it to pick this build up.
+```
+
+### A missing stamp is evidence here, and that reverses this file's usual rule
+
+Everywhere else - `Detecting`, `CanClassify`, `LiveTunables` - **what an older recorder did not say
+is not evidence of anything**, because there silence meant *possibly doing the right thing and
+unable to mention it*, and crying wolf at a working site is the worse fault.
+
+This field is different and the difference is worth stating rather than discovering. It is written
+**unconditionally** by every recorder that has it, so its absence is not silence: it is proof the
+running process predates it, and therefore proof the code differs. The one thing it cannot say is
+*which* build, hence `OlderUnnamed` rather than a guess.
+
+That is not a hypothetical distinction - **it is the state this site is in right now**, and will be
+until the next deploy. A rule of "absence says nothing" would have hidden the exact thing this
+exists to catch, on every site that has not yet deployed it, which is every site.
+
+**And uncertain is reported rather than rounded to agreement.** A dirty or unstamped build on either
+side gives `Unprovable` and is still worth saying, because *these might be the same* is precisely
+the answer somebody needs to go and settle before trusting a deploy. Rounding it to "same" would be
+the reassuring direction on the one question this exists to answer. So `SameCodeAs` refuses to match
+a dirty build against **an identical copy of itself** - which looks pedantic written down and is the
+point: two dirty builds of one commit are two different sets of uncommitted edits as far as anything
+here can tell.
+
+### Verified, and pinned as a parser rather than as an assertion about this build
+
+**718 checks**, up from 701.
+
+The obvious check - *this build is stamped* - is deliberately **not** written. It would fail on any
+source copy with no git history, which is every developer machine that got the code without a
+repository, and a check that fails where nothing is wrong is one people learn to skip. The parsing
+is pinned instead, including the shape that must never be misread: the plain `1.0.0` a build with no
+git history produces, which has to read as *does not know* and never as a version that agrees with
+something. The product reports unstamped where somebody is looking, the same way
+`FfmpegProbe.ForAService` reports null off Windows rather than failing.
+
 ## The storage rate was measured against a clock that had stopped
 
 **Found 2026-08-23 by the site asking a one-line question**: *"469 GB/day? are you saying that

@@ -90,6 +90,20 @@ public static class MachineCommand
 
         Console.WriteLine("\n== OpenTrueView ==\n");
 
+        // Which build this is, and whether it is the one recording. Printed above the process
+        // table rather than as a column in it, because it is one fact about two things and the
+        // interesting case is precisely when they disagree - a column would put the answer in a
+        // row somebody is scanning past.
+        Console.WriteLine($"  this build    {Build.Current.Describe()}");
+
+        var against = Build.CompareTo(RecorderHeartbeat.Read());
+        if (against.WorthSaying)
+        {
+            Console.WriteLine();
+            foreach (var line in Wrap(against.Note, 72)) Console.WriteLine($"  !  {line}");
+            Console.WriteLine();
+        }
+
         if (s.Processes.Count == 0)
         {
             Console.WriteLine("  Nothing is running. Neither the recorder nor the web app is up.");
@@ -305,6 +319,28 @@ public static class MachineCommand
          ?? s.Volumes.FirstOrDefault())?.FreeBytes / 1024.0 / 1024 / 1024 ?? 0;
 
     private static string Mb(long bytes) => $"{bytes / 1024.0 / 1024:0} MB";
+    /// <summary>
+    /// Break a sentence across lines at word boundaries. Local rather than shared: the two other
+    /// wraps in this codebase indent rather than fold, so folding them into one helper would mean
+    /// a parameter deciding which of two behaviours a caller wanted, which is more to keep right
+    /// than three small methods.
+    /// </summary>
+    private static IEnumerable<string> Wrap(string text, int width)
+    {
+        var line = new System.Text.StringBuilder();
+        foreach (var word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (line.Length > 0 && line.Length + 1 + word.Length > width)
+            {
+                yield return line.ToString();
+                line.Clear();
+            }
+            if (line.Length > 0) line.Append(' ');
+            line.Append(word);
+        }
+        if (line.Length > 0) yield return line.ToString();
+    }
+
     private static string Gb(long bytes) => $"{bytes / 1024.0 / 1024 / 1024:0.0} GB";
     private static string Trim(string s, int n) => s.Length <= n ? s : s[..(n - 1)] + "…";
 

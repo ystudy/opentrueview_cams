@@ -1,0 +1,69 @@
+<Project>
+
+  <!--
+    Which commit a build came from, and whether that commit is the whole truth about it.
+
+    THE STAMP ITSELF IS NOT NEW AND WAS NEVER READ. The .NET SDK bundles Source Link and has been
+    writing the source commit into AssemblyInformationalVersion on every publish since the first
+    one - the binaries installed at C:\Program Files\OpenTrueView have carried 1d5acb6 since
+    2026-08-23, which is exactly what CLAUDE.md says the install is. Nothing in OpenTrueView had
+    ever asked them, so every session re-derived that hash by hand and wrote it into prose, where
+    CLAUDE.md records it being wrong three times and going stale once while being written down.
+    See Build.cs.
+
+    IT IS PINNED HERE RATHER THAN INHERITED. IncludeSourceRevisionInInformationalVersion defaults
+    to true today, so this line changes nothing about this build - which is the entire reason to
+    write it down. An SDK upgrade that flipped that default would take the stamp away silently,
+    every surface would start reporting "not stamped", and the failure would look like a product
+    regression rather than a toolchain one. This is the same reasoning that pins Secret's DPAPI
+    entropy: a value that must not move gets a line saying so.
+  -->
+  <PropertyGroup>
+    <IncludeSourceRevisionInInformationalVersion>true</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+
+  <!--
+    THE DIRTY MARKER IS THE HALF THAT HAD TO BE ADDED, AND IT IS THE DIFFERENCE BETWEEN A VERSION
+    AND A CLAIM. Source Link stamps whatever HEAD points at and says nothing whatever about the
+    working tree, so a build made over uncommitted edits reports a clean commit it does not
+    contain. That is a number correct about what it measured and silent about the question it is
+    read for, which is the oldest and most expensive shape in this project - the storage rate, the
+    frames written that never decoded, the clock check about the wrong clock. A deploy script
+    comparing "installed 1d5acb6" against "staged 1d5acb6" would report nothing to do while
+    holding a build containing edits nobody had committed.
+
+    IT DEGRADES TO THE STAMP RATHER THAN TO A FALSE NEGATIVE. Where git is absent or this is not a
+    repository - a source copy, a container build - the Exec fails, nothing is appended, and the
+    answer is the plain commit exactly as it is today. What must never happen is the reverse: a
+    dirty tree that reports clean because the check quietly failed. So the suffix is only ever
+    added on a git that ran, exited 0 and printed something, and every other outcome leaves the
+    stamp alone.
+
+    UNTRACKED FILES COUNT. They are gitignore-filtered already, so what is left is a real .cs file
+    that will be compiled in and is in no commit. Counting them errs towards "cannot prove what
+    this contains", which is the safe direction for a field whose whole job is refusing to claim
+    two builds are the same code.
+  -->
+  <Target Name="MarkDirtyWorkingTree"
+          DependsOnTargets="InitializeSourceControlInformation"
+          BeforeTargets="AddSourceRevisionToInformationalVersion"
+          Condition="'$(SourceRevisionId)' != '' AND !$(SourceRevisionId.EndsWith('.dirty'))">
+
+    <Exec Command="git status --porcelain"
+          WorkingDirectory="$(MSBuildThisFileDirectory)"
+          ConsoleToMSBuild="true"
+          StandardOutputImportance="low"
+          StandardErrorImportance="low"
+          ContinueOnError="true"
+          IgnoreExitCode="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_OtvGitStatus" />
+      <Output TaskParameter="ExitCode" PropertyName="_OtvGitExit" />
+    </Exec>
+
+    <PropertyGroup Condition="'$(_OtvGitExit)' == '0' AND '$(_OtvGitStatus)' != ''">
+      <SourceRevisionId>$(SourceRevisionId).dirty</SourceRevisionId>
+    </PropertyGroup>
+
+  </Target>
+
+</Project>
