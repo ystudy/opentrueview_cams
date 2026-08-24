@@ -154,14 +154,18 @@ public abstract class DepacketiserBase : IDepacketiser
     /// </summary>
     private void AddParameterSet(byte[] nal)
     {
+        // Same parameter set, byte-identical: the ordinary case, on every keyframe. Checked
+        // before the id is parsed, because parsing unescapes and walks the whole NAL and a
+        // repeat needs none of that - identical bytes always carry the identical key, so
+        // returning here is exactly what the keyed lookup below would have concluded.
+        for (var i = 0; i < _paramSets.Count; i++)
+            if (_paramSets[i].AsSpan().SequenceEqual(nal)) return;
+
         var key = Key(nal);
 
         for (var i = 0; i < _paramSets.Count; i++)
         {
             if (_paramKeys[i] != key) continue;
-
-            // Same parameter set, byte-identical: the ordinary case, on every keyframe.
-            if (_paramSets[i].AsSpan().SequenceEqual(nal)) return;
 
             _paramSets[i] = nal;
             return;

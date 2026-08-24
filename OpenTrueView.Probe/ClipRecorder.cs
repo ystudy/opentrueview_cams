@@ -707,9 +707,14 @@ public sealed class ClipRecorder(
                             // window the video buffer keeps.
                             audioBuffer.Add(au);
 
+                            // The buffer is time-ordered, so only a prefix can ever be
+                            // expired: count it and take it off in one move rather than
+                            // testing every held unit on every arrival.
                             var cutoff = arrived - (options.PreRoll + TimeSpan.FromSeconds(10));
-                            if (audioBuffer.Count > 0 && audioBuffer[0].Utc < cutoff)
-                                audioBuffer.RemoveAll(a => a.Utc < cutoff);
+                            var expired = 0;
+                            while (expired < audioBuffer.Count && audioBuffer[expired].Utc < cutoff)
+                                expired++;
+                            if (expired > 0) audioBuffer.RemoveRange(0, expired);
                         }
                         else audioPending.Add(au);
                     }

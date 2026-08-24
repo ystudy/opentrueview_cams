@@ -230,6 +230,14 @@ public sealed class ContinuousRecorder(
                 lastFrameUtc = frame.Utc;
                 FrameReceived?.Invoke(frame);
 
+                // Watching without keeping. Everything above this line has already happened -
+                // the frame was depacketised, its clock corrected and handed to the detector -
+                // so the substream costs exactly what it did before and leaves nothing behind.
+                // Bailing here also skips the space check below: a tier that never writes has
+                // no business polling the disk, or logging "PAUSED" about footage it does not
+                // keep at exactly the moment somebody is diagnosing a full volume.
+                if (!options.Keep) { FramesNotKept++; continue; }
+
                 // Checked on a timer rather than per frame: DriveInfo is a syscall and this
                 // loop runs at the substream's full frame rate for every camera at once.
                 if (DateTimeOffset.UtcNow >= nextSpaceCheck)
@@ -253,11 +261,6 @@ public sealed class ContinuousRecorder(
                         }
                     }
                 }
-
-                // Watching without keeping. Everything above this line has already happened -
-                // the frame was depacketised, its clock corrected and handed to the detector -
-                // so the substream costs exactly what it did before and leaves nothing behind.
-                if (!options.Keep) { FramesNotKept++; continue; }
 
                 if (paused) { FramesNotWritten++; continue; }
 

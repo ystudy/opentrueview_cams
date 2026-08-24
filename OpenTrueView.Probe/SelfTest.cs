@@ -32,6 +32,7 @@ public static class SelfTest
         AlwaysStartsOnAKeyframe();
         SurvivesRequestsOlderThanTheBuffer();
         RespectsTheMemoryCeiling();
+        LeadInDeltasBeforeTheFirstKeyframeAreStillEvicted();
 
         Console.WriteLine("\n== Event classification ==\n");
 
@@ -340,6 +341,31 @@ public static class SelfTest
         // The cap is enforced per whole GOP, so allow one GOP of slack over the ceiling.
         Check("honours the byte ceiling", buffer.Bytes <= 4 * 1024 * 1024 + 50 * 30_000,
             $"{buffer.Bytes / 1024 / 1024.0:0.0} MB");
+    }
+
+    /// <summary>
+    /// A stream joined mid-GOP opens on delta frames whose keyframe was never held. They are
+    /// undecodable, so they must not sit in memory once expired - and since the trim caches
+    /// its eviction boundary rather than searching for it, the lead-in case is its own branch
+    /// and gets its own check.
+    /// </summary>
+    private static void LeadInDeltasBeforeTheFirstKeyframeAreStillEvicted()
+    {
+        var buffer = new PreRollBuffer(TimeSpan.FromSeconds(10));
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        // Two seconds of orphaned deltas, then ordinary 2s GOPs for half a minute.
+        for (var i = 0; i < 750; i++)
+        {
+            var isKey = i >= 50 && (i - 50) % 50 == 0;
+            buffer.Add(new EncodedFrame(new byte[1000], isKey, start.AddSeconds(i / 25.0)));
+        }
+
+        var span = buffer.Span.TotalSeconds;
+        Check("the orphaned lead-in is evicted once expired", span <= 10 + 2 + 0.5, $"span={span:0.0}s");
+
+        var clip = buffer.Since(start.AddSeconds(-3600));
+        Check("and what remains still starts on a keyframe", clip.Count > 0 && clip[0].IsKeyframe);
     }
 
     private static void MeasureOvershoot(double gopSeconds)

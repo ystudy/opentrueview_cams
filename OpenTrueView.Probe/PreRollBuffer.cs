@@ -25,6 +25,12 @@ public sealed class PreRollBuffer(TimeSpan window, long maxBytes = 256L * 1024 *
     private readonly Lock _gate = new();
     private long _bytes;
 
+    // The oldest keyframe held and the one after it. Trim needs the eviction boundary on
+    // every Add, inside the lock, and walking the list to find it is O(GOP) per frame -
+    // cached, the walk happens once per evicted GOP instead.
+    private LinkedListNode<EncodedFrame>? _firstKey;
+    private LinkedListNode<EncodedFrame>? _secondKey;
+
     public TimeSpan Window { get; } = window;
 
     public int Count { get { lock (_gate) return _frames.Count; } }
@@ -45,7 +51,12 @@ public sealed class PreRollBuffer(TimeSpan window, long maxBytes = 256L * 1024 *
     {
         lock (_gate)
         {
-            _frames.AddLast(frame);
+            var node = _frames.AddLast(frame);
+            if (frame.IsKeyframe)
+            {
+                if (_firstKey is null) _firstKey = node;
+                else _secondKey ??= node;
+            }
             _bytes += frame.Size;
             Trim(frame.Utc);
         }
@@ -62,25 +73,34 @@ public sealed class PreRollBuffer(TimeSpan window, long maxBytes = 256L * 1024 *
 
         while (true)
         {
-            // Find the second keyframe. Everything before it is a complete, expired GOP.
-            var node = _frames.First;
-            if (node is null) return;
+            var first = _frames.First;
+            if (first is null) return;
 
-            LinkedListNode<EncodedFrame>? secondKey = null;
-            for (var n = node.Next; n is not null; n = n.Next)
-                if (n.Value.IsKeyframe) { secondKey = n; break; }
+            // The eviction boundary is the first keyframe strictly after the front of the
+            // buffer: everything before it is a complete, expired GOP - or, when the buffer
+            // opens on delta frames whose keyframe was never held, undecodable lead-in.
+            var boundary = ReferenceEquals(first, _firstKey) ? _secondKey : _firstKey;
+            if (boundary is null) return;  // only one GOP held; it is all still needed
 
-            if (secondKey is null) return;  // only one GOP held; it is all still needed
-
-            var overTime = secondKey.Value.Utc <= cutoff;
+            var overTime = boundary.Value.Utc <= cutoff;
             var overSize = _bytes > maxBytes;
             if (!overTime && !overSize) return;
 
-            while (_frames.First is not null && !ReferenceEquals(_frames.First, secondKey))
+            while (_frames.First is not null && !ReferenceEquals(_frames.First, boundary))
             {
                 _bytes -= _frames.First.Value.Size;
                 _frames.RemoveFirst();
             }
+
+            if (ReferenceEquals(boundary, _secondKey))
+            {
+                _firstKey = boundary;
+                _secondKey = null;
+                for (var n = boundary.Next; n is not null; n = n.Next)
+                    if (n.Value.IsKeyframe) { _secondKey = n; break; }
+            }
+            // else the boundary was _firstKey: only lead-in deltas were dropped, and the
+            // keyframe bookkeeping is already right.
         }
     }
 
@@ -118,6 +138,6 @@ public sealed class PreRollBuffer(TimeSpan window, long maxBytes = 256L * 1024 *
 
     public void Clear()
     {
-        lock (_gate) { _frames.Clear(); _bytes = 0; }
+        lock (_gate) { _frames.Clear(); _firstKey = null; _secondKey = null; _bytes = 0; }
     }
 }
