@@ -2750,6 +2750,16 @@ Last updated **2026-08-24, end of the eleventh session** — the one that made t
 sortable, and found that posting the order it draws would have moved the cameras it does not.
 Everything below this section is the accumulated detail; this is the state of play.
 
+**A full-codebase review ran later on 2026-08-24 and its findings live in
+[`CODE-REVIEW-2026-08-24.md`](CODE-REVIEW-2026-08-24.md)** — every finding adversarially
+verified against the code, with file:line and quoted evidence. Five bugs where code contradicts
+its own stated guarantee (fix those first — the sharpest is one word: the live wall's subscriber
+queue uses `DropWrite`, which makes the documented cut-loose-a-slow-viewer branch unreachable),
+plus the reuse, performance and media-speed lists, and a claim audit that confirmed 22 of 24
+documented claims exact — including running the self-test rather than reading its count. **Fix
+from that file rather than re-deriving**; it also lists what was checked and cleared as
+deliberate, so nobody "fixes" a documented decision.
+
 **The site is running `98ded49`, deployed 2026-08-23 at 20:18, and five code commits are not in
 it.** Nothing is broken and nothing is urgent; the deploy stops the recorder, so it stays the
 site's call. **Count those five by classifying, not by counting `git log`** — the hand-over
