@@ -3988,6 +3988,20 @@ a **loopback port** as the one to test a forward against, because "the first bin
 exposed binding" stopped being the same value. Found and fixed the same day, pinned three ways
 - see "The report was naming a port that can never be forwarded" at the top.
 
+**What the site is waiting on, and it is the only live thread**: the **router forward** for
+port 5444. Everything on this side is armed and measured; nothing from the internet arrives until
+that forward exists, and whether it works is only testable from outside the router. **No phone has
+scanned a pairing QR yet** - jsQR decodes the served code exactly, but the first real camera scan
+is the last inch. Two documents are ready to hand to whoever builds the app:
+[`PHONE-APP-BRIEF.md`](PHONE-APP-BRIEF.md) (the authority - wire contract, every endpoint, live
+video) and [`PHONE-APP-CONNECT.md`](PHONE-APP-CONNECT.md) (only the live facts the brief predates:
+build, port, base URL, the fingerprint in both forms, and the first-request recipe). **No token is
+in either, deliberately.**
+
+**And one decision is cheaper now than it will ever be again**: reissuing the certificate to name
+`mpms.aptcams.com`. It changes the fingerprint, so it has to happen **before** any phone is paired.
+See the paragraph above and §18.1 of the brief.
+
 **Where a fresh session starts now**: the phone-app groundwork is **done on this side** - the
 plan is **option 3** in the 2026-08-25 conversation: the app (built on the site's own dev
 machine, never in this repository) pairs by the **QR code on the settings page's Pairing tab**
