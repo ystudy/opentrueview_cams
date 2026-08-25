@@ -240,12 +240,23 @@ step for either. What is still open for both is the **exposure decision** - the 
 plus HTTPS-off-loopback, and a phone off the property or an HA container still needs a route in
 (VPN, or a binding on the property network), which is next-step 6 and is the site's call.
 
-**Nothing on the live installation was touched**: every verification ran against a scratch site
-through `OPENTRUEVIEW_CONFIG` with its own account store, the live `users.json` is unchanged since
-12:13 the day before, and the recorder (pid 7908) ran at 14/14 detecting throughout. The one
+**Nothing on the live installation was touched while building it**: every verification ran
+against a scratch site through `OPENTRUEVIEW_CONFIG` with its own account store, the live
+`users.json` unchanged throughout, and the recorder (pid 7908) at 14/14 detecting. The one
 honesty note repeats an earlier session's: signing into the scratch app redirects to the wall,
 which briefly opened viewing sessions against the real fleet before the tab was navigated to the
 settings page - transient, ordinary viewing, recorded here rather than glossed.
+
+### Deployed 2026-08-25 at 08:18, at the site's instruction
+
+Together with the camera-rescanned audit entry: `fa02493` -> `b836ecf`, ~6 seconds of not
+recording, verified by looking rather than by the script's summary - both installed DLLs
+stamped, the recorder (pid 3300) reporting `b836ecf` in its own heartbeat at 14/14 armed and
+detecting, the tokens panel present in the installed page, the certificate unchanged, and open
+clips growing within a minute of the restart (their directory listing reads 0 bytes while held
+open - NTFS metadata lags; a shared-read handle shows the real length). **The bearer scheme is
+live**, so `users token add` credentials work against the running site from now on. No token has
+been issued on the live site; that happens when an integration actually wants one.
 
 ## The first weekday, measured - and the gate evidence arrived saying no
 
@@ -4510,26 +4521,31 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, the 13:59 publish, commit 300436d
+  install     C:\Program Files\OpenTrueView, deployed 2026-08-25 08:18, commit b836ecf
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. This line has been wrong before
-  recorder    pid 19540, started 14:00, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as 300436d
-  web app     serving on 127.0.0.1:5087, reading the real account store
+  recorder    pid 3300, started 08:17:57, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as b836ecf
+  web app     serving on 127.0.0.1:5087, reading the real account store - and the
+              bearer token scheme is live, so `users token add` credentials work now
   policy      clips 14 days, substream 14, free floor 20 GB
-  footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording
-  rollback    C:\Program Files\OpenTrueView.previous - bc82fc7, recreated by the a7bbe20
-              deploy (the script sets the outgoing install aside every time; the site had
-              deleted the previous copy earlier the same evening)
+  footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording on the
+              weekend and ~140 on a weekday - see "The first weekday, measured"
+  rollback    C:\Program Files\OpenTrueView.previous - fa02493, recreated by this deploy
+              (the script sets the outgoing install aside every time)
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  TWO commits - d69be9d (the camera-rescanned audit entry, 2026-08-24 late
-              evening) and 427a35d (API tokens, 2026-08-25). Together they are worth a
-              deploy when the site next wants one - the tokens do nothing until the web
-              app restart puts the bearer scheme in force. Before them, NOTHING was
-              undeployed:
+  undeployed  NOTHING - deployed 2026-08-25 at 08:18 at the site's instruction:
+              fa02493 -> b836ecf, five commits (the camera-rescanned audit entry and
+              API tokens; the other three are documentation), recorder stopped cleanly
+              in ~2s, heartbeat back in ~6s, verified by looking - both installed DLLs
+              stamped b836ecf, the recorder (pid 3300) reporting the same commit in its
+              own heartbeat, 14/14 armed and detecting, the tokens panel in the
+              installed settings page, certificate unchanged, and open clips growing
+              within a minute of the restart. Before this deploy, NOTHING was
+              undeployed either:
               main-stream video in the zoom (fa02493) went in at the site's
               instruction the same evening, ~6 seconds of not recording, verified by
               looking (DLL stamps, the recorder reporting fa02493 in its own heartbeat,
