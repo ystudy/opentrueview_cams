@@ -1,6 +1,24 @@
 namespace OpenTrueView.Probe;
 
 /// <summary>
+/// One payload type a media section offers, resolved through its rtpmap.
+///
+/// <para>Video sections and microphone tracks offer exactly one of these, which is why nothing
+/// here needed the idea until now. A <b>backchannel</b> offers a menu: cam-24 lists
+/// <b>thirty-one</b> - L16, PCMA, PCMU, G.726 and AAC at five rates each - and expects the client
+/// to pick one and send that payload type. A reader that keeps only the last rtpmap it sees ends
+/// up on whichever entry the camera happened to print last, and on that camera the last five are
+/// <c>a=rtpmap:122 /0</c> padding with no encoding name and no rate at all.</para>
+/// </summary>
+public sealed record SdpFormat(int PayloadType, string? Codec, int ClockRate, int Channels = 1)
+{
+    /// <summary>Whether this entry names something. The <c>/0</c> padding does not.</summary>
+    public bool IsUsable => !string.IsNullOrWhiteSpace(Codec) && ClockRate > 0;
+
+    public string Summary => $"{Codec ?? "?"}/{ClockRate}" + (Channels > 1 ? $"/{Channels}" : "");
+}
+
+/// <summary>
 /// One media section of an SDP body. We care about very little of SDP - the codec, its
 /// clock rate, the control URL to SETUP, and the out-of-band parameter sets, which are the
 /// only way to know how to decode the first frames before an in-band SPS arrives.
@@ -47,6 +65,31 @@ public sealed record SdpMedia(
         return null;
     }
 
+    /// <summary>
+    /// The direction attribute on this media section - <c>sendonly</c>, <c>recvonly</c>,
+    /// <c>sendrecv</c> - or null where the camera stated none.
+    ///
+    /// <para>Video never needed it, because a camera that offers video is offering to send it.
+    /// It matters for audio and only for audio: an ONVIF <b>backchannel</b> - the track a client
+    /// pushes voice up to a camera's speaker - appears as an extra audio section carrying one of
+    /// these, and it is the only thing in the SDP that distinguishes it from the microphone track
+    /// sitting next to it. Which spelling means which way round is genuinely easy to get
+    /// backwards, so nothing here interprets it: it is reported, and the backchannel is detected
+    /// by asking twice and diffing, which cannot be got backwards.</para>
+    /// </summary>
+    public string? Direction { get; init; }
+
+    /// <summary>
+    /// Every payload type this section offers, in the order the <c>m=</c> line lists them - which
+    /// RFC 4566 makes the offerer's order of preference.
+    ///
+    /// <para><see cref="Codec"/> and the fields beside it are the <b>first usable</b> entry, which
+    /// is the same answer as before for every section that offers one format, and a correct answer
+    /// instead of a junk one for a backchannel that offers thirty. Choosing <i>which</i> of a menu
+    /// to actually send is not a parsing decision and is deliberately not made here.</para>
+    /// </summary>
+    public IReadOnlyList<SdpFormat> Formats { get; init; } = [];
+
     public string Summary => $"{Codec ?? "?"} {ClockRate} Hz" + (Channels > 1 ? $", {Channels} ch" : "");
 }
 
@@ -61,12 +104,11 @@ public static class Sdp
         var media = new List<SdpMedia>();
 
         string? kind = null;
-        var payloadType = -1;
-        string? codec = null;
-        var clockRate = 90000;
-        var channels = 1;
+        var offered = new List<int>();                  // the m= line's payload types, in order
+        var maps = new Dictionary<int, SdpFormat>();    // what each rtpmap said about one of them
         string? control = null;
         string? fmtp = null;
+        string? direction = null;
         var paramSets = new List<byte[]>();
         string? sessionControl = null;
 
@@ -74,14 +116,41 @@ public static class Sdp
         {
             if (kind is null) return;
 
-            media.Add(new SdpMedia(kind, payloadType, codec, clockRate, control ?? sessionControl, paramSets)
+            // Resolved in the m= line's order, which RFC 4566 makes the offerer's preference.
+            // An entry with no rtpmap falls back to the RFC 3551 static table - that is not a
+            // contradiction of the rule below it, which says an rtpmap beats the table; here
+            // there is no rtpmap to beat it with, and the table is the only thing that knows.
+            var formats = new List<SdpFormat>();
+
+            foreach (var pt in offered)
             {
-                Channels = channels,
-                Fmtp = fmtp
+                if (maps.TryGetValue(pt, out var mapped))
+                {
+                    if (mapped.IsUsable) formats.Add(mapped);
+                }
+                else if (Static(pt) is { } known) formats.Add(known);
+            }
+
+            var primary = formats.FirstOrDefault();
+
+            media.Add(new SdpMedia(
+                kind,
+                primary?.PayloadType ?? (offered.Count > 0 ? offered[0] : -1),
+                primary?.Codec,
+                primary?.ClockRate ?? 90000,
+                control ?? sessionControl,
+                paramSets)
+            {
+                Channels = primary?.Channels ?? 1,
+                Fmtp = fmtp,
+                Direction = direction,
+                Formats = formats
             });
 
-            kind = null; payloadType = -1; codec = null; clockRate = 90000; channels = 1;
-            control = null; fmtp = null;
+            kind = null;
+            offered = [];
+            maps = [];
+            control = null; fmtp = null; direction = null;
             paramSets = [];
         }
 
@@ -96,10 +165,13 @@ public static class Sdp
             {
                 case 'm':
                     Flush();
-                    // "video 0 RTP/AVP 96"
+                    // "audio 0 RTP/AVP 97 100 101 8 0" - every format after the transport, not
+                    // just the first. A backchannel puts its whole menu here.
                     var mp = value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
                     kind = mp.Length > 0 ? mp[0] : "?";
-                    payloadType = mp.Length > 3 && int.TryParse(mp[3], out var pt) ? pt : -1;
+
+                    for (var i = 3; i < mp.Length; i++)
+                        if (int.TryParse(mp[i], out var pt)) offered.Add(pt);
                     break;
 
                 case 'a':
@@ -108,10 +180,12 @@ public static class Sdp
                         // "rtpmap:96 H265/90000"
                         var rest = value["rtpmap:".Length..];
                         var sp = rest.IndexOf(' ');
-                        if (sp > 0)
+                        if (sp > 0 && int.TryParse(rest[..sp].Trim(), out var mappedPt))
                         {
                             var enc = rest[(sp + 1)..].Split('/');
-                            codec = enc[0].Trim();
+                            var name = enc[0].Trim();
+                            var rate = 0;
+                            var chans = 1;
 
                             // The rate on the rtpmap wins over anything implied by the payload
                             // type, always. cam-23 on this fleet declares payload type 0 at
@@ -121,8 +195,10 @@ public static class Sdp
                             // as Media1 reporting an H.265 encoder as H264, and the same rule:
                             // what the camera says it is about to send beats what a table says
                             // it must be.
-                            if (enc.Length > 1 && int.TryParse(enc[1], out var cr)) clockRate = cr;
-                            if (enc.Length > 2 && int.TryParse(enc[2], out var ch) && ch > 0) channels = ch;
+                            if (enc.Length > 1 && int.TryParse(enc[1], out var cr)) rate = cr;
+                            if (enc.Length > 2 && int.TryParse(enc[2], out var ch) && ch > 0) chans = ch;
+
+                            maps[mappedPt] = new SdpFormat(mappedPt, name, rate, chans);
                         }
                     }
                     else if (value.StartsWith("control:", StringComparison.OrdinalIgnoreCase))
@@ -140,6 +216,13 @@ public static class Sdp
 
                         ReadParameterSets(value, paramSets);
                     }
+                    else if (value.Equals("sendonly", StringComparison.OrdinalIgnoreCase)
+                          || value.Equals("recvonly", StringComparison.OrdinalIgnoreCase)
+                          || value.Equals("sendrecv", StringComparison.OrdinalIgnoreCase)
+                          || value.Equals("inactive", StringComparison.OrdinalIgnoreCase))
+                    {
+                        direction = value.ToLowerInvariant();
+                    }
                     break;
             }
         }
@@ -147,6 +230,37 @@ public static class Sdp
         Flush();
         return media;
     }
+
+    /// <summary>
+    /// The RFC 3551 static payload types, for a section that offers one and describes it with no
+    /// rtpmap - which is legal, and which cam-24's backchannel menu relies on for PCMU and PCMA.
+    ///
+    /// <para>This does not weaken the rule stated at the rtpmap above. That rule is that a camera's
+    /// own rtpmap beats the table when the two disagree, and it stays: this is consulted only for a
+    /// payload type the camera declared and then said nothing else about.</para>
+    /// </summary>
+    private static SdpFormat? Static(int pt) => pt switch
+    {
+        0  => new SdpFormat(0,  "PCMU", 8000),
+        3  => new SdpFormat(3,  "GSM",  8000),
+        4  => new SdpFormat(4,  "G723", 8000),
+        5  => new SdpFormat(5,  "DVI4", 8000),
+        6  => new SdpFormat(6,  "DVI4", 16000),
+        7  => new SdpFormat(7,  "LPC",  8000),
+        8  => new SdpFormat(8,  "PCMA", 8000),
+        9  => new SdpFormat(9,  "G722", 8000),
+        10 => new SdpFormat(10, "L16",  44100, 2),
+        11 => new SdpFormat(11, "L16",  44100),
+        14 => new SdpFormat(14, "MPA",  90000),
+        15 => new SdpFormat(15, "G728", 8000),
+        18 => new SdpFormat(18, "G729", 8000),
+        26 => new SdpFormat(26, "JPEG", 90000),
+        31 => new SdpFormat(31, "H261", 90000),
+        32 => new SdpFormat(32, "MPV",  90000),
+        33 => new SdpFormat(33, "MP2T", 90000),
+        34 => new SdpFormat(34, "H263", 90000),
+        _  => null
+    };
 
     /// <summary>
     /// H.264 carries its parameter sets in one comma-separated "sprop-parameter-sets"; H.265

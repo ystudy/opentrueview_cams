@@ -26,6 +26,7 @@ try
         ["clips", ..] => Clips_(args),
         ["reindex", ..] => ReindexCommand.Run(args, cts.Token),
         ["triggers", ..] => Triggers_(args),
+        ["audio", ..] => await AudioCommand.RunAsync(args, cts.Token),
         ["hold", ..] => Hold_(args),
         ["users", ..] => UserCommands.Run(args),
         ["cert", ..] => CertCommand.Run(args),

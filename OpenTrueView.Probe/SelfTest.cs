@@ -2094,6 +2094,70 @@ public static class SelfTest
 
         Check("and the channel count is read when the camera gives one", stereo.Channels == 2);
 
+        // ---- a backchannel offers a menu, not a format ---------------------------------
+        //
+        // cam-24's own shape, cut down: thirty-one payload types on the m= line, the last five
+        // of them "a=rtpmap:122 /0" padding with no encoding name and no rate. A reader that
+        // keeps the last rtpmap it sees lands on the padding and reports the camera as offering
+        // nothing at 0 Hz - which is what this did, and which reads exactly like a camera with a
+        // broken backchannel rather than like a parser that stopped one line too late.
+        var menu = Sdp.Parse(string.Join("\r\n",
+            "m=audio 0 RTP/AVP 97 8 0 122",
+            "a=control:trackID=5",
+            "a=rtpmap:97 L16/8000",
+            "a=rtpmap:8 PCMA/8000",
+            "a=rtpmap:0 PCMU/8000",
+            "a=rtpmap:122 /0",
+            "a=sendonly")).Single();
+
+        Check("a backchannel's whole menu is kept, and its padding entries are not",
+            menu.Formats.Count == 3 && menu.Formats.All(f => f.IsUsable),
+            string.Join(", ", menu.Formats.Select(f => f.Summary)));
+
+        Check("the menu keeps the m= line's order, which is the camera's preference",
+            menu.Formats[0].Summary == "L16/8000" && menu.Formats[2].Summary == "PCMU/8000");
+
+        Check("and the section's headline format is the first usable one, not the last seen",
+            menu is { Codec: "L16", ClockRate: 8000, PayloadType: 97 },
+            menu.Codec + "/" + menu.ClockRate);
+
+        Check("a backchannel is marked with the direction the camera gave it",
+            menu.Direction == "sendonly", menu.Direction ?? "(none)");
+
+        // A payload type the camera declares and then says nothing else about. Legal, and cam-24
+        // relies on it - so the RFC 3551 table is the only thing that knows what PT 8 is. This
+        // does not contradict the check above it: there is no rtpmap here to be beaten by.
+        var silent = Sdp.Parse(string.Join("\r\n",
+            "m=audio 0 RTP/AVP 8 0",
+            "a=sendonly")).Single();
+
+        Check("a payload type with no rtpmap falls back to the RFC 3551 table",
+            silent is { Codec: "PCMA", ClockRate: 8000 } && silent.Formats.Count == 2,
+            silent.Codec + "/" + silent.ClockRate);
+
+        // The whole point of asking two questions: a camera can offer one half and not the other,
+        // and reporting the conjunction as either half alone is how a feature gets built against
+        // hardware that cannot run it.
+        Check("a backchannel with no speaker behind it is not talkback",
+            !new CameraAudioReport("cam-x", "x", "10.0.0.1")
+            {
+                Backchannel = true,
+                OutputsUnknown = "the camera refused the question"
+            }.CanTalk);
+
+        Check("and neither is a speaker with no backchannel",
+            !new CameraAudioReport("cam-x", "x", "10.0.0.1")
+            {
+                Outputs = [new AudioOutput("AudioOutputToken", 50)]
+            }.CanTalk);
+
+        Check("both halves together are",
+            new CameraAudioReport("cam-x", "x", "10.0.0.1")
+            {
+                Backchannel = true,
+                Outputs = [new AudioOutput("AudioOutputToken", 50)]
+            }.CanTalk);
+
         // G.711: the payload is the samples, nothing else.
         var g711 = AudioDepacketiser.For(odd)!;
         var unit = g711.Push(new byte[640], 1000, DateTimeOffset.Now).Single();

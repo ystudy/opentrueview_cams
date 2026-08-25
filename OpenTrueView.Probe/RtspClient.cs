@@ -114,15 +114,44 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
     public Task<RtspResponse> OptionsAsync(CancellationToken ct = default) =>
         SendAsync("OPTIONS", Url.ToString(), null, ct);
 
-    public async Task<List<SdpMedia>> DescribeAsync(CancellationToken ct = default)
+    /// <param name="backchannel">
+    /// Ask the camera to include its <b>audio backchannel</b> - the track a client pushes voice
+    /// up to the camera's speaker - by sending ONVIF's Require header.
+    ///
+    /// <para>It is a <c>Require:</c> rather than a hint, and that is the point: RFC 2326 obliges a
+    /// server that does not understand a Require option to answer <b>551 Option not supported</b>
+    /// rather than ignoring it. So a camera with no backchannel says so in a status code instead
+    /// of quietly returning its ordinary SDP and leaving a caller to conclude from an absence -
+    /// which is the difference between "this camera has no speaker" and "we asked wrongly", and
+    /// this fleet has already taught the cost of not being able to tell those apart.</para>
+    /// </param>
+    public async Task<List<SdpMedia>> DescribeAsync(CancellationToken ct = default, bool backchannel = false)
     {
-        var resp = await SendAsync("DESCRIBE", Url.ToString(),
-            new Dictionary<string, string> { ["Accept"] = "application/sdp" }, ct);
+        var headers = new Dictionary<string, string> { ["Accept"] = "application/sdp" };
+
+        if (backchannel) headers["Require"] = "www.onvif.org/ver20/backchannel";
+
+        var resp = await SendAsync("DESCRIBE", Url.ToString(), headers, ct);
 
         if (resp.Status != 200) throw new RtspException($"DESCRIBE failed: {resp.Status} {resp.Reason}");
 
         _contentBase = resp.Header("Content-Base") ?? resp.Header("Content-Location");
         return Sdp.Parse(resp.Body);
+    }
+
+    /// <summary>The SDP as it arrived, for looking at when the parsed form is surprising.</summary>
+    public async Task<string> DescribeBodyAsync(CancellationToken ct = default, bool backchannel = false)
+    {
+        var headers = new Dictionary<string, string> { ["Accept"] = "application/sdp" };
+
+        if (backchannel) headers["Require"] = "www.onvif.org/ver20/backchannel";
+
+        var resp = await SendAsync("DESCRIBE", Url.ToString(), headers, ct);
+
+        if (resp.Status != 200) throw new RtspException($"DESCRIBE failed: {resp.Status} {resp.Reason}");
+
+        _contentBase = resp.Header("Content-Base") ?? resp.Header("Content-Location");
+        return resp.Body;
     }
 
     /// <summary>

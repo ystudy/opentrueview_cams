@@ -12,6 +12,9 @@ public sealed record StreamProfile(
 /// <summary>
 /// The handful of ONVIF calls that matter when you are deciding how to record a camera.
 /// </summary>
+/// <summary>One of a camera's audio outputs - a speaker, or a socket for one.</summary>
+public sealed record AudioOutput(string Token, int? Level);
+
 public sealed class OnvifDevice(string deviceServiceUrl, string user, string pass)
 {
     public string DeviceServiceUrl { get; } = deviceServiceUrl;
@@ -458,6 +461,66 @@ public sealed class OnvifDevice(string deviceServiceUrl, string user, string pas
     /// The topic set is the interesting part: it is where a camera advertises whether it can
     /// tell you "person" or "vehicle" rather than only "something moved".
     /// </summary>
+    /// <summary>
+    /// The camera's <b>audio outputs</b> - a speaker, or a line out to one. Empty means this
+    /// camera has nothing to play sound through, so no amount of client work makes talkback
+    /// possible on it.
+    ///
+    /// <para>Asked over Media ver10, because <c>GetAudioOutputs</c> never moved to ver20 and the
+    /// Reolinks on this fleet expose no ver20 media service at all. A camera without the feature
+    /// answers a SOAP fault, which is a clean no rather than an error - the caller treats it as
+    /// an empty list and says which of the two it was.</para>
+    ///
+    /// <para>Children are matched on <b>local name</b>, not on namespace. That is not laziness:
+    /// <see cref="MacFrom"/> is on this class because <c>GetNetworkInterfaces</c> returns its
+    /// wrapper in the device WSDL namespace and everything inside it in the schema namespace, and
+    /// reading the lot as one namespace found nothing <i>on every camera</i> - indistinguishable
+    /// from a fleet that refuses the call. A survey whose whole job is to answer "does this exist"
+    /// must not be able to fail that way.</para>
+    /// </summary>
+    public async Task<List<AudioOutput>> GetAudioOutputsAsync(CancellationToken ct = default)
+    {
+        var media = MediaUrl ?? throw new InvalidOperationException("Media service not resolved.");
+
+        var body = await Soap.CallAsync(media, new XElement(Soap.Trt + "GetAudioOutputs"),
+            user, pass, "http://www.onvif.org/ver10/media/wsdl/GetAudioOutputs", ct);
+
+        var outputs = body.Descendants()
+            .Where(e => e.Name.LocalName == "AudioOutputs")
+            .Select(e => e.Attribute("token")?.Value)
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .Distinct()
+            .Select(t => new AudioOutput(t!, null))
+            .ToList();
+
+        if (outputs.Count == 0) return outputs;
+
+        // The level is best-effort and never load-bearing: a camera that lists an output and
+        // refuses to describe its configuration still has an output.
+        try
+        {
+            var cfg = await Soap.CallAsync(media, new XElement(Soap.Trt + "GetAudioOutputConfigurations"),
+                user, pass, "http://www.onvif.org/ver10/media/wsdl/GetAudioOutputConfigurations", ct);
+
+            var levels = cfg.Descendants()
+                .Where(e => e.Name.LocalName == "Configurations")
+                .Select(e => (
+                    Output: e.Descendants().FirstOrDefault(c => c.Name.LocalName == "OutputToken")?.Value,
+                    Level: e.Descendants().FirstOrDefault(c => c.Name.LocalName == "OutputLevel")?.Value))
+                .Where(x => x.Output is not null)
+                .ToDictionary(x => x.Output!, x => ParseInt(x.Level));
+
+            for (var i = 0; i < outputs.Count; i++)
+                if (levels.TryGetValue(outputs[i].Token, out var level))
+                    outputs[i] = outputs[i] with { Level = level };
+        }
+        catch (SoapFaultException) { }
+        catch (InvalidOperationException) { }
+        catch (HttpRequestException) { }
+
+        return outputs;
+    }
+
     public async Task<List<string>> GetEventTopicsAsync(CancellationToken ct = default)
     {
         var events = EventsUrl ?? throw new InvalidOperationException("Events service not resolved.");
