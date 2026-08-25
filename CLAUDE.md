@@ -233,6 +233,13 @@ a file view** - a backgrounded tab throttles timers and renders video black, whi
 hour of chasing a "dead" stream that was playing fine. Front the tab before believing a video
 screenshot.
 
+### Deployed the same evening
+
+At the site's instruction: `fa02493`, ~6 seconds of not recording, verified by looking - both
+installed DLLs stamped, the recorder (pid 7908) reporting the same commit in its own heartbeat,
+14/14 armed and detecting, `main=true` present in the installed page, certificate unchanged.
+`OpenTrueView.previous` holds `a7bbe20`.
+
 ### What this leaves
 
 - **The other nine HEVC cameras zoom to the still**, exactly as before, until somebody switches
@@ -4348,12 +4355,12 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  ONE code commit - main-stream live video in the expanded view's zoom (see
-              "OFFICE 1 encodes H.264 now" at the top). Until it is deployed the live wall
-              zooms to the still on every camera, OFFICE 1 included, and the site is
-              waiting on exactly this. ALSO: cam-17's encoder is H.264 as of this evening
-              (the site's own switch, rescanned into the live config) - that half is in
-              force now regardless of any deploy. Before this commit, the OFFICE 1
+  undeployed  NOTHING - main-stream video in the zoom (fa02493) went in at the site's
+              instruction the same evening, ~6 seconds of not recording, verified by
+              looking (DLL stamps, the recorder reporting fa02493 in its own heartbeat,
+              pid 7908, 14/14 armed and detecting, certificate unchanged). cam-17's
+              encoder is H.264 as of the same evening - the site's own switch, rescanned
+              into the live config. Before it, the OFFICE 1
               main-still fix (a7bbe20) went in at the site's
               instruction the same evening, ~6 seconds of not recording, verified by
               looking (DLL stamps, the recorder reporting a7bbe20 in its own heartbeat,
