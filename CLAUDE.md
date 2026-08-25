@@ -173,6 +173,58 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## A name that follows the address: dynamic DNS, kept current by the recorder
+
+**Built 2026-08-25 as `b489e2e`, from the site asking whether Dynu's dynamic-DNS updating could be
+built in.** It could, and the reason it is worth having is the pairing story the remote-access
+plan rests on: a phone paired with a bare IP stops finding home the day the ISP moves the address,
+and a hostname survives. **The protocol Dynu speaks is dyndns2** - one authenticated GET, one word
+back - which No-IP and most others speak too, so OpenTrueView implements the standard rather than
+the brand.
+
+```
+  config ddns                            is the record right, right now - resolves the name and
+                                         asks STUN, side by side
+  config ddns --host <name> --user <u>   set up (password masked or --password-env; --url for
+                                         any other dyndns2 provider, Dynu's is the default)
+  config ddns --try                      one real update now, to prove the credential
+  config ddns --off                      stop keeping it current
+```
+
+**The recorder keeps the record current while it runs**, on a 10-minute check built from two
+answers nobody has to remember: what DNS says the name points at, and what a STUN server says this
+site is - the discovery from `8fc7d26`, reused. Equal means nothing to do; different means one
+update. Self-healing with no stored state, and it is also what keeps the provider happy, since
+hammering no-op updates is how the protocol's own `abuse` answer gets earned. A push the loop just
+made is trusted over a disagreeing DNS answer for an hour, because that disagreement is only the
+record's TTL still serving the old address.
+
+- **A refused credential stops the loop for good** - `badauth` every ten minutes forever is a
+  blocked provider account, the retry-forever client the token work already declined to log. Said
+  loudly once; comes back when the recorder does. Pinned: no refusal, and no word this build does
+  not know, is ever read as success.
+- **The credential travels in the Authorization header, never in the URL** - URLs land in logs on
+  both ends. Pinned.
+- **The password is stored machine-scoped by default**, because the presenter is the recorder,
+  which starts at boot as SYSTEM - the camera-password lesson, applied before it bit this time.
+- **`ddns-changed` is in the event log, both directions**, hostname and never the credential -
+  a standing arrangement with something outside the site is squarely the log's criterion, and
+  `ai-changed` was once the slug that did not exist.
+- **`machine --internet` prints the hostname beside the public address it should equal**, marked
+  right or STALE, because the name is what anything should pair with.
+
+**878 self-test checks, up from 852.** Driven against a scratch site end to end: set up, the
+status view ("the name does not resolve / this site is X / they disagree"), **one real update sent
+to api.dynu.com with a throwaway credential and the real `badauth` answer parsed and explained**,
+switched off, both audit entries present, plaintext in neither the config nor the log, and the
+live installation untouched (no ddns block in the live config; recorder pid 3300 at 14/14).
+
+**What is deliberately not done**: no settings-page panel (console-only - the next surface sweep
+should remember this one), and the loop has not run inside a live recorder yet, since no real Dynu
+account exists - setting one up is the site's, and `config ddns --try` is the first thing to run
+with the real credential. It also does not open any port: the forward at the router is still the
+one thing only the router can do.
+
 ## Can the internet reach this site, and should it - both answerable now
 
 **Built 2026-08-25 as `8fc7d26`, from the site asking exactly those two questions.** Before it, the
@@ -4596,13 +4648,16 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  ONE commit as of later on 2026-08-25: 8fc7d26, the internet-exposure
-              check (machine --internet and the Ask button on the machine page).
-              Not worth six seconds of not recording on its own - fold it into the
-              next deploy. Until it lands, the installed machine page has no Ask
-              button and the installed CLI no --internet; the report above was
-              verified from the repository build against a scratch site.
-              Before it, NOTHING was undeployed - deployed 2026-08-25 at 08:18 at
+  undeployed  TWO commits as of later on 2026-08-25: 8fc7d26 (the internet-exposure
+              check - machine --internet and the Ask button on the machine page) and
+              b489e2e (dynamic DNS - config ddns, and the recorder keeping the record
+              current). Neither is worth six seconds of not recording on its own -
+              fold both into the next deploy. Until then the installed build has
+              none of it; everything was verified from the repository build against
+              a scratch site. Note the ddns loop only runs in a recorder that has
+              the commit, so setting up a real Dynu account before deploying gets a
+              record that goes stale until the deploy.
+              Before these, NOTHING was undeployed - deployed 2026-08-25 at 08:18 at
               the site's instruction:
               fa02493 -> b836ecf, five commits (the camera-rescanned audit entry and
               API tokens; the other three are documentation), recorder stopped cleanly
@@ -4637,7 +4692,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    852 checks, all passing
+  selftest    878 checks, all passing
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every
