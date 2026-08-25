@@ -220,10 +220,28 @@ switched off, both audit entries present, plaintext in neither the config nor th
 live installation untouched (no ddns block in the live config; recorder pid 3300 at 14/14).
 
 **What is deliberately not done**: no settings-page panel (console-only - the next surface sweep
-should remember this one), and the loop has not run inside a live recorder yet, since no real Dynu
-account exists - setting one up is the site's, and `config ddns --try` is the first thing to run
-with the real credential. It also does not open any port: the forward at the router is still the
+should remember this one). It also does not open any port: the forward at the router is still the
 one thing only the router can do.
+
+### And it is live on this site: mpms.aptcams.com, since 2026-08-25 ~10:25
+
+The site set it up the same morning - Dynu account, hostname **`mpms.aptcams.com`**, username
+`ystudy`, the credential stored `dpapi-machine`. **Getting the credential right took three
+goes and the sequence is worth keeping**: the email address as username -> `badauth`; the Dynu
+username with the account password -> `badauth`; the username with the **IP Update Password** ->
+`good 76.80.33.243`. Dynu refuses the account password for updates once an IP Update Password
+exists, so on an account that already runs another updater (this one runs bpl.aptcams.com from
+another machine), **the IP Update Password is the only credential the update API accepts**.
+Verified end-state: the name resolves to the site's public address, `config ddns` reads "They
+agree", and the recorder (pid 25136, `383d0b8`, 14/14) is running the ten-minute loop.
+
+**The restart that started the loop cost ~2 minutes of not recording, not the usual ~6 seconds,
+and the cause was mine**: an elevated stop-and-start passed through `Start-Process -ArgumentList
+'-Command', $inner` had its embedded double quotes stripped by command-line reconstruction, so
+the stop half ran and the `schtasks /run` half died - a recorder down with nothing to restart it
+until a second UAC prompt. **Pass elevated one-liners as `-EncodedCommand`** (base64 of the
+script), which nothing can re-quote; the deploy script never hits this because it is a `-File`
+invocation. Recorded rather than glossed, per the standing rule.
 
 ## Can the internet reach this site, and should it - both answerable now
 
@@ -4635,8 +4653,11 @@ site's instruction, so the site runs everything this repository holds**:
   install     C:\Program Files\OpenTrueView, deployed 2026-08-25 ~09:56, commit 383d0b8
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. This line has been wrong before
-  recorder    pid 2848, started ~09:56, LiveTunables true
+  recorder    pid 25136, started ~10:25, LiveTunables true
               14 armed, 14 detecting, and it reports its own build as 383d0b8
+  ddns        mpms.aptcams.com -> this site, kept current by the recorder's
+              10-minute loop; the credential is Dynu's IP Update Password
+              (the account password is refused for updates), stored dpapi-machine
   web app     serving on 127.0.0.1:5087, reading the real account store - and the
               bearer token scheme is live, so `users token add` credentials work now
   policy      clips 14 days, substream 14, free floor 20 GB
