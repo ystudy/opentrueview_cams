@@ -75,6 +75,7 @@ public static class SettingChanges
         Add(keys, a.Continuous != b.Continuous, prefix + "continuous");
         Add(keys, a.RecordAudio != b.RecordAudio, prefix + "recordAudio");
         Add(keys, a.ListenAudio != b.ListenAudio, prefix + "listenAudio");
+        Add(keys, a.TalkAudio != b.TalkAudio, prefix + "talkAudio");
         Add(keys, a.MotionMode != b.MotionMode, prefix + "motionMode");
         Add(keys, a.MotionThreshold != b.MotionThreshold, prefix + "motionThreshold");
         Add(keys, !Same(a.MotionIgnore, b.MotionIgnore), prefix + "motionIgnore");

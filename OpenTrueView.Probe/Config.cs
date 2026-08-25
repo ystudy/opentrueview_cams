@@ -194,6 +194,23 @@ public sealed record RecordingOverrides
     /// </summary>
     public bool? ListenAudio { get; init; }
 
+    /// <summary>
+    /// Let somebody <b>talk through</b> this camera's speaker. <b>Off unless explicitly set</b>,
+    /// per camera, no site default - and the most consequential of the three audio switches.
+    ///
+    /// <para>Recording and listening both take sound <i>out</i> of a space. This one puts sound
+    /// <b>into</b> it: it is the only setting in Open True View that does anything a person
+    /// standing in the property can hear, and the only one whose misuse is a voice in an empty car
+    /// park at three in the morning. A site default would be a way to arm that on fourteen cameras
+    /// with one edit, which is exactly the shape this project refuses for the other two.</para>
+    ///
+    /// <para>It also needs hardware. Nine of the fourteen cameras here cannot do it at all - no
+    /// speaker, no backchannel, or neither - so <c>audio</c> is what says which five can, and
+    /// switching it on for a camera that cannot is refused at the moment somebody tries rather
+    /// than silently accepted.</para>
+    /// </summary>
+    public bool? TalkAudio { get; init; }
+
     /// <summary>Length of each continuous file. Shorter costs more files; longer loses more to a power cut.</summary>
     public int? SegmentMinutes { get; init; }
 
@@ -251,7 +268,7 @@ public sealed record RecordingOverrides
         PreRollSeconds is null && PostRollSeconds is null &&
         MergeWindowSeconds is null && MaxClipMinutes is null &&
         Continuous is null && SegmentMinutes is null && RecordAudio is null &&
-        ListenAudio is null &&
+        ListenAudio is null && TalkAudio is null &&
         MotionMode is null && MotionThreshold is null && AiMode is null &&
         (MotionIgnore is null || MotionIgnore.Length == 0);
 }
@@ -292,6 +309,9 @@ public static class RecordingDefaults
 
     /// <summary>Never inherited from the site either. See RecordingOverrides.ListenAudio.</summary>
     public const bool ListenAudio = false;
+
+    /// <summary>Nor this. The one setting that puts sound into the property rather than taking it out.</summary>
+    public const bool TalkAudio = false;
 
     public const string MotionMode = "auto";
 
@@ -513,6 +533,13 @@ public sealed record OpenTrueViewConfig
     /// <see cref="RecordingOverrides.ListenAudio"/> for why those are two decisions.
     /// </summary>
     public bool ListenEnabledFor(CameraConfig cam) => cam.Tuning?.ListenAudio ?? RecordingDefaults.ListenAudio;
+
+    /// <summary>
+    /// Whether somebody may talk through this camera. Defaults to <b>false</b> and takes no
+    /// site-wide default - see <see cref="RecordingOverrides.TalkAudio"/>. Whether the camera can
+    /// physically do it is a separate question and is answered by the camera, not by this.
+    /// </summary>
+    public bool TalkEnabledFor(CameraConfig cam) => cam.Tuning?.TalkAudio ?? RecordingDefaults.TalkAudio;
 
     /// <summary>
     /// Whether this camera <b>keeps</b> its substream, as opposed to only watching it for motion.

@@ -1066,6 +1066,10 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                                                   unless set, per camera, no site default - and
                                                   separate from recordAudio, because listening
                                                   keeps nothing and recording keeps everything
+                                  talkAudio       let somebody talk through this camera's
+                                                  speaker. Off unless set, per camera, no site
+                                                  default - the only setting that puts sound INTO
+                                                  the property. 'audio' says which cameras can
                                   objectClasses   e.g. Human,Vehicle   ('any' to clear)
                                   triggerTopics   e.g. CrossLineDetection   ('auto' to clear)
                                   aiMode          off | observe | gate. What the outside
@@ -1300,6 +1304,9 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
             case "listenaudio":
                 updated = cam with { Tuning = tuning with { ListenAudio = clear ? null : Bool(value) } }; break;
+
+            case "talkaudio":
+                updated = cam with { Tuning = tuning with { TalkAudio = clear ? null : Bool(value) } }; break;
             case "segmentminutes":
                 updated = cam with { Tuning = tuning with { SegmentMinutes = clear ? null : Int(value) } }; break;
             case "motionmode":

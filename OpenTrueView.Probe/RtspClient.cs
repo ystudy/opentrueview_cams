@@ -485,6 +485,47 @@ public sealed class RtspClient(Uri url, string? user, string? pass, bool keepali
     }
 
 
+    /// <summary>
+    /// Sends one RTP packet <b>to</b> the camera on an interleaved channel - the talkback
+    /// direction, and the first time anything in this project has written media rather than read
+    /// it.
+    ///
+    /// <para>Framing is the same four bytes the reader already understands: <c>$</c>, the channel,
+    /// and a 16-bit length. It goes through the same write lock as every request, for the reason
+    /// the keepalive already needed one - two half-written frames interleaved on this socket would
+    /// desynchronise the session permanently, and now there is a second writer running at fifty
+    /// packets a second alongside it.</para>
+    ///
+    /// <para>The channel is the one the camera GRANTED at SETUP, never the one we asked for.
+    /// Asking for 4-5 and being given 6-7 is legal, and writing to the requested pair would be
+    /// talking into a channel nothing is listening on - silently, since nothing answers.</para>
+    /// </summary>
+    public async Task SendInterleavedAsync(int channel, ReadOnlyMemory<byte> packet, CancellationToken ct = default)
+    {
+        var stream = _stream ?? throw new InvalidOperationException("Not connected.");
+
+        if (packet.Length > ushort.MaxValue)
+            throw new RtspException($"An interleaved frame cannot exceed {ushort.MaxValue} bytes.");
+
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            var header = new byte[4];
+            header[0] = 0x24;                                  // '$'
+            header[1] = (byte)channel;
+            header[2] = (byte)(packet.Length >> 8);
+            header[3] = (byte)packet.Length;
+
+            await stream.WriteAsync(header, ct);
+            await stream.WriteAsync(packet, ct);
+            await stream.FlushAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
     private void ReadChallenge(RtspResponse resp)
     {
         var header = resp.Header("WWW-Authenticate");

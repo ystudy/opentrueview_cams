@@ -99,6 +99,23 @@ public static class SiteEvents
                   "expired on the ordinary clock"), path);
 
     /// <summary>
+    /// A voice that went into the property.
+    ///
+    /// <para><b>Written when the talking ends rather than when it starts</b>, and only when at
+    /// least one packet actually reached the camera. The distinction is deliberate: an entry
+    /// written at the start would record an intention, and a session that failed to negotiate a
+    /// backchannel would leave a line saying somebody talked through a camera that never played
+    /// anything. What this log is for is what happened.</para>
+    ///
+    /// <para>The cost of that choice is a session lost to a crash leaving no entry, which is the
+    /// same gap every other entry here has and the cheaper of the two ways to be wrong.</para>
+    /// </summary>
+    public static void Talked(Actor by, CameraConfig cam, TimeSpan spoke, string format, string? path = null) =>
+        EventLog.Write(EventLog.Talked, by, cam.Id,
+            $"{cam.Name} at {cam.Host}; {spoke.TotalSeconds:0.0}s of {format} through its speaker. " +
+            "Nothing about it is recorded, so this entry is the only record of it", path);
+
+    /// <summary>
     /// An encoder write that actually happened.
     ///
     /// <para>Never a dry run: the log is what was done to the fleet, and a dry run is by

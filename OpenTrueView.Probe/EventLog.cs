@@ -194,6 +194,17 @@ public static class EventLog
     /// arrangement with something outside the site, hard to reconstruct afterwards.</summary>
     public const string DdnsChanged = "ddns-changed";
 
+    /// <summary>
+    /// Somebody talked through a camera's speaker.
+    ///
+    /// <para>This one meets the log's criterion harder than anything else it carries. A hold
+    /// leaves a marker on disk, an export leaves a file, a config change leaves the config - but
+    /// talkback deliberately records nothing, so <b>this entry is the only evidence anywhere that
+    /// a voice went into the property at all</b>. Without it the act is unreconstructable by
+    /// construction rather than by accident.</para>
+    /// </summary>
+    public const string Talked = "talked";
+
     public const string WebStarted = "web-started";
     public const string CertificateReplaced = "certificate-replaced";
 

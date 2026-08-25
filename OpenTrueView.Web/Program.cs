@@ -132,6 +132,7 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 builder.Services.AddSingleton<OpenTrueView.Web.SnapshotProxy>();
 builder.Services.AddSingleton<OpenTrueView.Web.ZoneFrame>();
 builder.Services.AddSingleton<OpenTrueView.Web.LiveStreamHub>();
+builder.Services.AddSingleton<OpenTrueView.Web.TalkStreamHub>();
 builder.Services.AddSingleton<OpenTrueView.Web.ClipArchive>();
 builder.Services.AddSingleton<OpenTrueView.Web.FrameServer>();
 builder.Services.AddSingleton<OpenTrueView.Web.MachineMonitor>();
@@ -334,6 +335,37 @@ app.Map("/api/cameras/{id}/live", async (
     await hub.ServeAsync(cam, main, listening, socket, ct);
     return Results.Empty;
 }).RequireAuthorization(OpenTrueView.Web.Auth.Viewer);
+
+/// Talking through a camera's speaker. The only endpoint in this app that emits anything into
+/// the property, which is why it is operator work rather than a viewer's: a viewer may watch and
+/// listen to everything here, and this is the line between observing a place and acting on it.
+app.Map("/api/cameras/{id}/talk", async (
+    string id, OpenTrueView.Web.TalkStreamHub talk, HttpContext http, CancellationToken ct) =>
+{
+    if (!http.WebSockets.IsWebSocketRequest)
+        return Results.BadRequest(new { errors = new[] { "This endpoint speaks WebSocket." } });
+
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
+
+    var cam = config.Find(id);
+    if (cam is null) return Results.NotFound();
+
+    using var socket = await http.WebSockets.AcceptWebSocketAsync();
+
+    // Refused after the upgrade, like the live path, so a client hears why on the socket it has
+    // rather than having to infer it from a status code it cannot see.
+    if (!config.TalkEnabledFor(cam))
+    {
+        await OpenTrueView.Web.LiveStreamHub.CloseAsync(socket,
+            "Talking through this camera is not switched on. It is off by default and per camera: " +
+            "'config set " + cam.Id + " talkAudio true', on a camera that has a speaker.",
+            fatal: true);
+        return Results.Empty;
+    }
+
+    await talk.ServeAsync(cam, socket, OpenTrueView.Web.Auth.ActorOf(http), ct);
+    return Results.Empty;
+}).RequireAuthorization(OpenTrueView.Web.Auth.Operator);
 
 // ---------------------------------------------------------------- health
 

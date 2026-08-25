@@ -254,7 +254,12 @@ public static class LiveTunable
             // Deliberately NOT beside recordAudio, which needs one: that one decides whether a
             // second RTP track is set up on a session the recorder opened at start-up, and this
             // one decides whether a listener may open a session of their own.
-            ["listenaudio"] = SettingEffect.NotTheRecorder
+            ["listenaudio"] = SettingEffect.NotTheRecorder,
+
+            // Talkback likewise: the web app opens a session of its own to the camera's
+            // backchannel while somebody is holding the button, and the recorder is not involved
+            // in it at any point.
+            ["talkaudio"] = SettingEffect.NotTheRecorder
         };
 
     /// <summary>

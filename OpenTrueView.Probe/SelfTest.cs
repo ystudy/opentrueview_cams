@@ -1196,6 +1196,7 @@ public static class SelfTest
             ["continuous"] = "false",
             ["recordaudio"] = "false",
             ["listenaudio"] = "false",
+            ["talkaudio"] = "false",
             ["motionmode"] = "pixel",
             ["motionthreshold"] = "0.0025",
             ["motionignore"] = "0.5,0.5,0.25,0.25",
@@ -1790,7 +1791,7 @@ public static class SelfTest
             {
                 PreRollSeconds = 1, PostRollSeconds = 2, MergeWindowSeconds = 3,
                 MaxClipMinutes = 4, SegmentMinutes = 5, Continuous = true, RecordAudio = true,
-                ListenAudio = true,
+                ListenAudio = true, TalkAudio = true,
                 MotionMode = "pixel", MotionThreshold = 0.5,
                 MotionIgnore = [new MotionRegion(0, 0, 0.1, 0.1)], AiMode = "observe"
             }
@@ -2152,6 +2153,95 @@ public static class SelfTest
             {
                 Outputs = [new AudioOutput("AudioOutputToken", 50)]
             }.CanTalk);
+
+        // ---- talking back: G.711 the other way round ----------------------------------
+        //
+        // Spot values confirmed against FFmpeg's own encoder rather than asserted from the
+        // standard by eye - the same move as settling the QR encoder with jsQR. Ours agrees with
+        // it on ten of these eleven; -1 differs by one code, which is the known symmetric-versus-
+        // asymmetric rounding split at the bottom of the scale and is inaudible.
+        Check("silence encodes to the G.711 idle codes",
+            G711.ToMuLaw(0) == 0xFF && G711.ToALaw(0) == 0xD5);
+
+        Check("and full scale encodes to the rails",
+            G711.ToMuLaw(32767) == 0x80 && G711.ToALaw(32767) == 0xAA);
+
+        // THE ONE THAT MATTERS. -(-32768) does not fit in a short, so an encoder written in short
+        // leaves the magnitude negative and reads every field out of a still-signed number. The
+        // sample comes back as full scale of the WRONG SIGN - a 65535-count error, an audible
+        // click - and it survives any fixture that never happens to contain the rail. This one
+        // does contain it.
+        Check("the negative rail does not overflow into the wrong sign",
+            G711.ToMuLaw(-32768) == 0x00 && G711.ToALaw(-32768) == 0x2A,
+            $"mu 0x{G711.ToMuLaw(-32768):X2}, A 0x{G711.ToALaw(-32768):X2}");
+
+        Check("a value past the clip point encodes as the clip point",
+            G711.ToMuLaw(-32768) == G711.ToMuLaw(-32635)
+            && G711.ToALaw(-32768) == G711.ToALaw(-32635));
+
+        Check("the sign bit is the only difference between a sample and its negation",
+            G711.ToMuLaw(1000) == 0xCE && G711.ToMuLaw(-1000) == 0x4E);
+
+        // Half a sample is not a sample. Padding it would put a click at every packet boundary.
+        Check("an odd trailing byte is dropped rather than padded",
+            G711.Encode(new byte[] { 0, 0, 0 }, AudioKind.Pcmu).Length == 1);
+
+        // ---- which of a menu to send ---------------------------------------------------
+        //
+        // cam-24's real shape: it leads with L16, which is uncompressed and would be 128 kbit/s
+        // up from a phone. Taking the camera's first preference is the obvious implementation and
+        // it is wrong on this fleet twice over - cam-26 leads with AAC, which would need an
+        // encoder this project has never had.
+        var offered = Sdp.Parse(string.Join("\r\n",
+            "m=audio 0 RTP/AVP 97 100 8 0",
+            "a=rtpmap:97 L16/8000",
+            "a=rtpmap:100 MPEG4-GENERIC/16000",
+            "a=rtpmap:8 PCMA/8000",
+            "a=rtpmap:0 PCMU/8000",
+            "a=sendonly")).Single();
+
+        var chosen = Backchannel.Choose(offered);
+
+        Check("G.711 is chosen over L16 and AAC, whatever the camera prefers",
+            chosen is { Law: AudioKind.Pcma or AudioKind.Pcmu },
+            chosen?.Summary ?? "(nothing)");
+
+        // cam-23 wants 16 kHz and nothing else, so the rate is the camera's and never a constant.
+        var sixteen = Sdp.Parse(string.Join("\r\n",
+            "m=audio 0 RTP/AVP 0",
+            "a=rtpmap:0 PCMU/16000",
+            "a=sendonly")).Single();
+
+        Check("the rate comes from the camera, not from an assumption that G.711 means 8 kHz",
+            Backchannel.Choose(sixteen)?.Rate == 16000);
+
+        // A backchannel this cannot drive is a real answer. Sending a format the camera never
+        // offered and calling that support is the alternative.
+        var unusable = Sdp.Parse(string.Join("\r\n",
+            "m=audio 0 RTP/AVP 97",
+            "a=rtpmap:97 L16/48000",
+            "a=sendonly")).Single();
+
+        Check("a backchannel offering nothing sendable is refused rather than guessed at",
+            Backchannel.Choose(unusable) is null);
+
+        // ---- the RTP header -------------------------------------------------------------
+        var rtp = Backchannel.Packet(0, 0x1234, 0xDEADBEEF, 0xCAFEF00D, [0x11, 0x22], marker: true);
+
+        Check("the RTP header is version 2 with the marker and payload type where they belong",
+            rtp[0] == 0x80 && rtp[1] == 0x80,
+            $"0x{rtp[0]:X2} 0x{rtp[1]:X2}");
+
+        Check("and the sequence, timestamp and SSRC are big-endian in the right places",
+            rtp[2] == 0x12 && rtp[3] == 0x34
+            && rtp[4] == 0xDE && rtp[7] == 0xEF
+            && rtp[8] == 0xCA && rtp[11] == 0x0D
+            && rtp[12] == 0x11 && rtp[13] == 0x22 && rtp.Length == 14);
+
+        // The marker means "a talkspurt starts here" and nothing else. Setting it on every packet
+        // says every packet begins one, which is the same as saying nothing.
+        Check("the marker is off unless this is the start of a burst",
+            (Backchannel.Packet(8, 1, 0, 0, [0])[1] & 0x80) == 0);
 
         Check("both halves together are",
             new CameraAudioReport("cam-x", "x", "10.0.0.1")
