@@ -173,6 +173,75 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## OFFICE 1's "main stream" still was a quarter of the camera, and Blue Iris was right to look better
+
+**Found 2026-08-24 from the site narrowing its own report** - *"the others zoom ok but the
+office 1 camera is not so good. but it still seems better on blue iris"* - **and fixed the same
+day.** Both halves of that sentence were correct, and measuring them is the whole diagnosis.
+
+### The measurement, which is the whole diagnosis
+
+The expanded view's "main stream" picture is the camera's own JPEG snapshot, and the snapshot
+path and the video path are independent encoders that need not agree. Asked for `main=true`:
+
+```
+  cam-17  OFFICE 1    1024 x  480     records 4096 x 1944   <- a quarter of the linear detail
+  cam-22              3840 x 2160     records 3840 x 2160
+  cam-25              2560 x 1440     records 2560 x 1440
+```
+
+**The irony is worth keeping: cam-17 is the one camera on this fleet that honours the profile on
+a snapshot request** - the well-behaved one for the tile path, where everything else ignores the
+profile and returns a 4K picture nobody asked for. That same "ignore the profile" fault is what
+made every *other* camera's expanded still good, and cam-17's JPEG encoder tops out at 1024x480
+however it is asked. So its "main stream" still was a small picture wearing a big label, zooming
+it had nothing to magnify - and **Blue Iris looked better because it decodes the camera's real
+4096x1944 H.265 stream**, which is simply the correct thing to do.
+
+### The fix: when the snapshot undersells the stream, pull a frame off the stream
+
+`SnapshotProxy` now parses the dimensions out of the JPEG the camera actually returned
+(`JpegImage.Dimensions`, a marker walk that never touches the entropy data) and, on a full-size
+main request where the snapshot is **at or under half the recorded width**
+(`JpegImage.Undersells` - half the linear resolution is a quarter of the pixels, where the label
+has stopped being true), grabs a keyframe off the **record** stream over RTSP and decodes it at
+its own size (`SubstreamFrame.GrabRecordAsync` / `RenderNativeAsync` - the zone-frame machinery
+pointed at the other profile, one grab implementation for both). The decisions in it:
+
+- **Decided by measuring the picture that came back, never by camera model** - the standing rule.
+  A firmware update that fixes cam-17's snapshot ends the grabs by itself, and the next camera
+  with this fault gets the fix without anybody knowing it has it.
+- **A failed grab serves the camera's own JPEG** - small beats none, the same direction as every
+  fallback in the proxy.
+- **The session cost is bounded by the pacing that already existed.** The grab is timed as the
+  camera's own work, so the proxy's 2x-service-time interval paces the expensive path: measured
+  668 ms cold, so an expanded OFFICE 1 costs one short RTSP session every ~1.3s at most, however
+  fast the page polls - and the per-variant gate means two viewers share one grab. The session is
+  opened and torn down per grab, on the camera already carrying the most sessions on the fleet;
+  said here so nobody discovers it in a session count.
+- **A snapshot merely a little under is left alone** - a 3840 snapshot of a 4096 stream is not
+  worth an RTSP session against a camera that is also recording.
+
+### Verified by driving it, and pinned
+
+**812 self-test checks**, up from 800 - the JPEG parser in both directions (baseline, progressive,
+APP0 stepped over, truncation, PNG magic, scan-before-frame) and the undersells judgement with
+cam-17's own numbers, including exactly-half and just-over-half.
+
+| | |
+|---|---|
+| cam-17 `main=true` | **4096x1944**, 1.3 MB, 668 ms cold, **15 ms cached**, poll-after 1294 ms |
+| cam-22 `main=true` | 3840x2160 unchanged - its snapshot never undersold, no grab |
+| cam-17 substream | 1024x480 unchanged - the tile path never grabs |
+| the expanded view, driven | opens on video, swaps at 2.4x to a **4096x1944** still, smoothed at 4.8x (source magnification 0.77 - the screen still has fewer pixels than the source) |
+| the live recorder | pid 6976, **14/14 detecting throughout** the grabs against its own camera |
+
+### Nothing on the live installation was touched
+
+Scratch site through `OPENTRUEVIEW_CONFIG` as always; the grabs were read-only sessions against
+cam-17's record stream, torn down each time. **Committed and undeployed** until the site says
+deploy - the live wall still serves OFFICE 1's small still.
+
 ## Zooming the expanded view pixelated the one picture that had the detail
 
 **Found 2026-08-24 from the site asking one question** - *"zooming in ... just gets pixelated a
@@ -4205,7 +4274,10 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING - the zoom fix (bc82fc7) went in at the site's instruction later on
+  undeployed  ONE code commit - the OFFICE 1 main-still fix (snapshot undersells the stream,
+              so a frame is grabbed off the record stream instead; see the section at the
+              top). Worth deploying soon: it is the second half of the site's zoom report.
+              Before it, the zoom fix (bc82fc7) went in at the site's instruction later on
               2026-08-24 for ~6 more seconds of not recording, verified the same way: both
               installed DLLs and the recorder's own heartbeat stamped bc82fc7, pid 6976,
               14/14 armed and detecting, certificate unchanged, the previous install
@@ -4220,7 +4292,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    800 checks, all passing
+  selftest    812 checks, all passing
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every

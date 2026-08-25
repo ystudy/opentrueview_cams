@@ -29,10 +29,26 @@ public static class SubstreamFrame
     /// a picture somebody is about to draw on - or a picture a classifier is about to be judged
     /// by - should look like the scene rather than like the moment a session opened.</para>
     /// </summary>
-    public static async Task<(byte[] AnnexB, bool Hevc)?> GrabAsync(
-        CameraConfig cam, Action<string>? log, CancellationToken ct)
+    public static Task<(byte[] AnnexB, bool Hevc)?> GrabAsync(
+        CameraConfig cam, Action<string>? log, CancellationToken ct) =>
+        GrabFromAsync(cam, cam.View?.Uri, log, ct);
+
+    /// <summary>
+    /// The same grab off the <b>record</b> profile - the full-resolution stream the clips are cut
+    /// from. It exists for one measured reason: a camera's snapshot path and its video path are
+    /// independent encoders, and on cam-17 the JPEG encoder tops out at 1024x480 while the stream
+    /// records 4096x1944 - so a "main stream" still served from the snapshot was a quarter of the
+    /// detail the camera actually has. The caller decides *when* this is worth an RTSP session
+    /// (see <see cref="JpegImage.Undersells"/>); this only knows how.
+    /// </summary>
+    public static Task<(byte[] AnnexB, bool Hevc)?> GrabRecordAsync(
+        CameraConfig cam, Action<string>? log, CancellationToken ct) =>
+        GrabFromAsync(cam, cam.Record?.Uri, log, ct);
+
+    private static async Task<(byte[] AnnexB, bool Hevc)?> GrabFromAsync(
+        CameraConfig cam, string? streamUri, Action<string>? log, CancellationToken ct)
     {
-        if (cam.View?.Uri is not { Length: > 0 } uri) return null;
+        if (streamUri is not { Length: > 0 } uri) return null;
 
         var pass = cam.Password.Reveal(w => log?.Invoke(w));
         if (pass is null) return null;
@@ -102,6 +118,22 @@ public static class SubstreamFrame
             $"-hide_banner -loglevel error -flags low_delay -probesize 32 -analyzeduration 500000 " +
             $"-f {(hevc ? "hevc" : "h264")} -i pipe:0 -frames:v 1 " +
             $"-vf scale={width}:{height} -q:v 4 -f mjpeg pipe:1",
+            TimeSpan.FromSeconds(15), ct, stdin: annexB);
+
+        return run is { ProducedOutput: true } ? run.Output : null;
+    }
+
+    /// <summary>
+    /// Decodes to a JPEG at the stream's own size - no scaling at all, because this render exists
+    /// to be zoomed into and every resampling step before the viewer is detail spent for nothing.
+    /// The 15-second ceiling covers a 4K HEVC frame several times over (measured at ~300-400 ms
+    /// on this host); past it the process is wedged, not slow.
+    /// </summary>
+    public static async Task<byte[]?> RenderNativeAsync(byte[] annexB, bool hevc, CancellationToken ct)
+    {
+        var run = await FfmpegCapture.RunAsync(
+            $"-hide_banner -loglevel error -flags low_delay -probesize 32 -analyzeduration 500000 " +
+            $"-f {(hevc ? "hevc" : "h264")} -i pipe:0 -frames:v 1 -q:v 3 -f mjpeg pipe:1",
             TimeSpan.FromSeconds(15), ct, stdin: annexB);
 
         return run is { ProducedOutput: true } ? run.Output : null;

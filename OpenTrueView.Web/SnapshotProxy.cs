@@ -119,8 +119,25 @@ public sealed class SnapshotProxy
             var fresh = await FetchAsync(cam, mainStream, ct);
             if (fresh is null) return null;
 
-            // Timed around the camera fetch only. Scaling is our cost, not the camera's, and
-            // charging it to the camera's budget would throttle a fast camera for our own work.
+            // The full-size main request is the expanded view asking for detail, and one camera
+            // here cannot answer it from its snapshot path: cam-17's JPEG encoder tops out at
+            // 1024x480 while its stream records 4096x1944, so its "main stream" still was a
+            // quarter of the detail the camera has - and Blue Iris, which decodes the stream,
+            // was visibly better. Decided by measuring the picture that actually came back,
+            // never by camera model, so a firmware update that fixes the snapshot ends the
+            // grabs by itself. A failed grab serves the camera's own JPEG - small beats none.
+            if (mainStream && maxWidth == 0 && cam.Record is { Width: > 0 } record
+                && JpegImage.Dimensions(fresh) is { } dims
+                && JpegImage.Undersells(dims.Width, record.Width)
+                && await GrabRecordFrameAsync(cam, ct) is { } streamFrame)
+                fresh = streamFrame;
+
+            // Timed around the camera's own work - the snapshot fetch, plus the stream grab
+            // where the snapshot undersold - and not around our scaling below. The grab is an
+            // RTSP session against a camera that is also recording, which is exactly the load
+            // the pacing exists to bound: at ~1-2s of service time the interval lands at the
+            // 5s ceiling, so an expanded OFFICE 1 costs one short session every few seconds
+            // rather than one per poll.
             _serviceTimes[key] = DateTimeOffset.UtcNow - started;
 
             if (maxWidth > 0 && fresh.Length > ScaleAboveBytes
@@ -194,6 +211,28 @@ public sealed class SnapshotProxy
         }
         catch
         {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// One frame off the record stream, decoded at its own size - the fallback for a snapshot
+    /// that undersells what the camera records. Serialised per variant by the gate in GetAsync,
+    /// so two viewers expanding the same camera share one session rather than opening two
+    /// against a camera already carrying five.
+    /// </summary>
+    private static async Task<byte[]?> GrabRecordFrameAsync(CameraConfig cam, CancellationToken ct)
+    {
+        try
+        {
+            if (await SubstreamFrame.GrabRecordAsync(cam, null, ct) is not { } grab) return null;
+
+            var jpeg = await SubstreamFrame.RenderNativeAsync(grab.AnnexB, grab.Hevc, ct);
+            return JpegImage.Dimensions(jpeg) is null ? null : jpeg;
+        }
+        catch
+        {
+            // The camera's own picture beats none, and the caller still has it.
             return null;
         }
     }

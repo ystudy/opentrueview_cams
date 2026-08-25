@@ -19,6 +19,12 @@ public static class SelfTest
         AVaryingParameterSetDoesNotAccumulate();
         TheStartCodeRewriteWritesTheSameBytesAsTheScan();
 
+        Console.WriteLine("\n== Reading a picture ==\n");
+
+        AJpegStatesItsOwnDimensions();
+        WhatIsNotAJpegHasNoDimensions();
+        ASnapshotFarUnderTheRecordedWidthUndersells();
+
         Console.WriteLine("\n== The RTP clock ==\n");
 
         AWorkingRtpClockIsNeverTouched();
@@ -7217,6 +7223,84 @@ public static class SelfTest
             ClipRemux.Executable = realExe;
             try { Directory.Delete(root, recursive: true); } catch { }
         }
+    }
+
+    // -------------------------------------------------------------- reading a picture
+
+    /// <summary>A JPEG frame header carrying cam-17's real main-stream size, hand-built.</summary>
+    private static byte[] JpegWithSof(byte sofMarker, int width, int height, bool app0First = false)
+    {
+        var bytes = new List<byte> { 0xFF, 0xD8 };
+
+        if (app0First)
+        {
+            // An APP0 the walker has to step over, the way every real camera JPEG starts.
+            bytes.AddRange(new byte[] { 0xFF, 0xE0, 0x00, 0x10 });
+            bytes.AddRange("JFIF\0"u8.ToArray());
+            bytes.AddRange(new byte[9]);
+        }
+
+        bytes.AddRange(new byte[]
+        {
+            0xFF, sofMarker, 0x00, 0x11, 0x08,
+            (byte)(height >> 8), (byte)height, (byte)(width >> 8), (byte)width,
+            0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+            0xFF, 0xD9
+        });
+
+        return bytes.ToArray();
+    }
+
+    private static void AJpegStatesItsOwnDimensions()
+    {
+        Check("a baseline JPEG's frame header yields its size",
+            JpegImage.Dimensions(JpegWithSof(0xC0, 4096, 1944)) == (4096, 1944));
+
+        Check("a progressive one (SOF2) yields it too",
+            JpegImage.Dimensions(JpegWithSof(0xC2, 1024, 480)) == (1024, 480));
+
+        Check("an APP0 segment in front is stepped over, not read as the frame",
+            JpegImage.Dimensions(JpegWithSof(0xC0, 3840, 2160, app0First: true)) == (3840, 2160));
+    }
+
+    private static void WhatIsNotAJpegHasNoDimensions()
+    {
+        Check("null and empty answer null",
+            JpegImage.Dimensions(null) is null && JpegImage.Dimensions([]) is null);
+
+        Check("a PNG magic answers null rather than misreading",
+            JpegImage.Dimensions([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A]) is null);
+
+        Check("a JPEG truncated inside its frame header answers null",
+            JpegImage.Dimensions([0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x07]) is null);
+
+        Check("a scan with no frame header before it answers null",
+            JpegImage.Dimensions([0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0x00, 0x00]) is null);
+    }
+
+    /// <summary>
+    /// The judgement behind the expanded view's stream grab, pinned with cam-17's own numbers:
+    /// its JPEG encoder tops out at 1024x480 while it records 4096x1944, so its "main stream"
+    /// snapshot was a quarter of the detail the camera has. The rule has to be *far* under -
+    /// a snapshot merely a little under the recorded width must not cost an RTSP session
+    /// against a camera that is also recording.
+    /// </summary>
+    private static void ASnapshotFarUnderTheRecordedWidthUndersells()
+    {
+        Check("cam-17's 1024 snapshot of a 4096 stream undersells",
+            JpegImage.Undersells(1024, 4096));
+
+        Check("a snapshot at the recorded width does not",
+            !JpegImage.Undersells(2560, 2560));
+
+        Check("a snapshot a little under does not - those pixels are not worth a session",
+            !JpegImage.Undersells(3840, 4096));
+
+        Check("exactly half still undersells, and just over half does not",
+            JpegImage.Undersells(2048, 4096) && !JpegImage.Undersells(2049, 4096));
+
+        Check("an unknown size on either side never asks for a session",
+            !JpegImage.Undersells(0, 4096) && !JpegImage.Undersells(1024, 0));
     }
 
     private static void Check(string label, bool ok, string? detail = null)
