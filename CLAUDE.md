@@ -4632,11 +4632,11 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-08-25 08:18, commit b836ecf
+  install     C:\Program Files\OpenTrueView, deployed 2026-08-25 ~09:56, commit 383d0b8
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. This line has been wrong before
-  recorder    pid 3300, started 08:17:57, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as b836ecf
+  recorder    pid 2848, started ~09:56, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as 383d0b8
   web app     serving on 127.0.0.1:5087, reading the real account store - and the
               bearer token scheme is live, so `users token add` credentials work now
   policy      clips 14 days, substream 14, free floor 20 GB
@@ -4648,17 +4648,21 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  TWO commits as of later on 2026-08-25: 8fc7d26 (the internet-exposure
-              check - machine --internet and the Ask button on the machine page) and
-              b489e2e (dynamic DNS - config ddns, and the recorder keeping the record
-              current). Neither is worth six seconds of not recording on its own -
-              fold both into the next deploy. Until then the installed build has
-              none of it; everything was verified from the repository build against
-              a scratch site. Note the ddns loop only runs in a recorder that has
-              the commit, so setting up a real Dynu account before deploying gets a
-              record that goes stale until the deploy.
-              Before these, NOTHING was undeployed - deployed 2026-08-25 at 08:18 at
-              the site's instruction:
+  undeployed  NOTHING - deployed 2026-08-25 at ~09:56 at the site's instruction:
+              b836ecf -> 383d0b8, five commits (the internet-exposure check 8fc7d26
+              and dynamic DNS b489e2e; the other three are documentation), recorder
+              stopped cleanly in ~2s, heartbeat back in ~6s of not recording,
+              verified by looking - both installed DLLs stamped 383d0b8, the
+              recorder (pid 2848) reporting the same commit in its own heartbeat at
+              14/14 armed and detecting, the Ask button in the installed machine
+              page, the installed CLI answering `config ddns`, footage growing 25s
+              after the restart, certificate unchanged. So `machine --internet`,
+              the Ask button and `config ddns` are all live now; the ddns loop
+              waits only for a real provider account (`config ddns --host ...`,
+              then `--try`, then restart the recorder to start the loop).
+              OpenTrueView.previous holds b836ecf, recreated by this deploy.
+              Before this, NOTHING was undeployed either - deployed 2026-08-25 at
+              08:18 at the site's instruction:
               fa02493 -> b836ecf, five commits (the camera-rescanned audit entry and
               API tokens; the other three are documentation), recorder stopped cleanly
               in ~2s, heartbeat back in ~6s, verified by looking - both installed DLLs
