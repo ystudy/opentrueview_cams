@@ -170,6 +170,18 @@ public static class SiteEvents
                   (now.Classes.Length == 0 ? "anything it reports" : string.Join(", ", now.Classes)), path);
 
     /// <summary>
+    /// The dynamic-DNS arrangement changed. The note names both ends - what it was and what it is
+    /// - because the question a reader arrives with is "when did this site stop answering at that
+    /// name", and the credential is never here, only whose account and which hostname.
+    /// </summary>
+    public static void DdnsChanged(Actor by, DdnsOptions? was, DdnsOptions? now, string? path = null) =>
+        EventLog.Write(EventLog.DdnsChanged, by, now?.Hostname,
+            now is null
+                ? $"switched off; was {was?.Hostname ?? "(none)"} - the record keeps its last value"
+                : $"was {was?.Hostname ?? "(none)"}; the recorder keeps it pointed at this site's " +
+                  "public address from its next start", path);
+
+    /// <summary>
     /// An API token issued - a standing credential for a caller that is not a browser.
     ///
     /// <para>The label and the cap go in because they are the two things somebody reading this in

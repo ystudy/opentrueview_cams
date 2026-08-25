@@ -38,6 +38,7 @@ public static class ConfigCommands
             "check" => await CheckAsync(Opt(rest, 2), flags, ct),
             "time" => await TimeAsync(Opt(rest, 2) ?? "all", flags, ct),
             "ai" => await AiCommands.RunAsync(args, ct),
+            "ddns" => await DdnsCommands.RunAsync(args[2..], ct),
             var other => Unknown(other)
         };
     }
@@ -100,6 +101,16 @@ public static class ConfigCommands
         """);
 
         AiCommands.Usage();
+
+        Console.WriteLine("""
+          config ddns                           is a dynamic-DNS hostname being kept pointed at
+                                                this site, and is the record right now
+          config ddns --host <name> --user <u>  set it up - the recorder then keeps the record
+                                                current  [--url <endpoint>] for any dyndns2
+                                                provider; Dynu's is the default
+          config ddns --try                     send one update now, to prove the credential
+          config ddns --off                     stop keeping it current
+        """);
     }
 
     // ------------------------------------------------------------------ init / path

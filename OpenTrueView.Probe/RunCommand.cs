@@ -275,6 +275,12 @@ public static class RunCommand
         tasks.Add(AuditLoopAsync(plans, width, life.Token));
         tasks.Add(HeartbeatLoopAsync(plans, retention, life));
 
+        // Read once at start-up like everything else the run captures - a ddns change is
+        // NeedsRestart, and both surfaces say so. Not configured means the task returns at once.
+        if (config.Ddns is { Configured: true })
+            tasks.Add(DynamicDns.LoopAsync(config.Ddns,
+                m => Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {m}"), life.Token));
+
         // Clips a previous run left fragmented - a power cut, a hard kill, a crash mid-rewrite -
         // get their index now rather than never. Yesterday and today only; the deep archive is
         // 'reindex', at somebody's instruction. The scan is two directory listings per camera,

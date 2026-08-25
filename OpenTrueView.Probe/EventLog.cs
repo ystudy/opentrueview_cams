@@ -189,6 +189,11 @@ public static class EventLog
     /// </summary>
     public const string AiChanged = "ai-changed";
 
+    /// <summary>The dynamic-DNS arrangement changed - which name follows this site's address, or
+    /// that none does any more. Inside the log's criterion the same way ai-changed is: a standing
+    /// arrangement with something outside the site, hard to reconstruct afterwards.</summary>
+    public const string DdnsChanged = "ddns-changed";
+
     public const string WebStarted = "web-started";
     public const string CertificateReplaced = "certificate-replaced";
 

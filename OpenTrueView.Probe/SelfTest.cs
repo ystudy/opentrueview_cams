@@ -139,6 +139,7 @@ public static class SelfTest
         TheInstalledPathsAreWritableAndSeparate();
         APreviewMustNotBeWrongInTheReassuringDirection();
         AForwardIsOnlyVisibleFromOutsideTheRouter();
+        ADnsRecordIsRewrittenOnlyWhenTwoAnswersDisagree();
         ALinkToACameraNeverCarriesItsCredential();
         ACameraSaysWhichCameraItIs();
         WeakPasswordsAndAmbiguousNamesAreRefused();
@@ -4764,6 +4765,117 @@ public static class SelfTest
         // The wildcard binding is exactly what somebody hands this check, and Uri cannot parse it.
         Check("a wildcard binding still yields its port",
             WebServerInfo.PortOf("https://+:5443") == 5443 && WebServerInfo.PortOf("https://*:5443/") == 5443);
+    }
+
+    /// <summary>
+    /// Dynamic DNS: the loop that keeps a hostname pointed at this site. The two directions it
+    /// must not be wrong in: it must never read a provider's refusal - or a word it does not know
+    /// - as success, and it must never hammer updates the record does not need, because the
+    /// protocol's own <c>abuse</c> answer is how a provider account gets blocked. And the
+    /// credential must never appear in the URL, because URLs land in logs on both ends.
+    /// </summary>
+    private static void ADnsRecordIsRewrittenOnlyWhenTwoAnswersDisagree()
+    {
+        // The provider's one-word answers, including the ones that must stop a loop for good.
+        Check("good and nochg are the two happy answers, with the raw word kept",
+            DynamicDns.ParseAnswer("good 203.0.113.7").Answer == DdnsAnswer.Updated &&
+            DynamicDns.ParseAnswer("nochg 203.0.113.7").Answer == DdnsAnswer.Unchanged);
+
+        Check("and they read however the provider cases and pads them",
+            DynamicDns.ParseAnswer("  GOOD 203.0.113.7\r\n").Answer == DdnsAnswer.Updated);
+
+        foreach (var word in new[] { "badauth", "nohost", "notfqdn", "abuse", "badagent" })
+            Check($"'{word}' stops a loop for good rather than being retried into a blocked account",
+                DynamicDns.ParseAnswer(word).Answer == DdnsAnswer.RefusedForGood);
+
+        foreach (var word in new[] { "911", "dnserr", "servererror" })
+            Check($"'{word}' is the provider's trouble, worth retrying",
+                DynamicDns.ParseAnswer(word).Answer == DdnsAnswer.TryAgainLater);
+
+        Check("a word this build does not know is never read as success",
+            DynamicDns.ParseAnswer("flibber").Answer == DdnsAnswer.TryAgainLater &&
+            DynamicDns.ParseAnswer("").Answer == DdnsAnswer.TryAgainLater);
+
+        // The request: name and address in the query, credential in the header and nowhere else.
+        var ddns = new DdnsOptions { Hostname = "example.dynu.net", Username = "somebody" };
+
+        using var request = DynamicDns.UpdateRequest(ddns, "203.0.113.7", "hunter-two");
+        var url = request.RequestUri!.ToString();
+
+        Check("the update names the host and the address",
+            url.Contains("hostname=example.dynu.net") && url.Contains("myip=203.0.113.7"));
+
+        Check("and the default endpoint is Dynu's",
+            url.StartsWith(DynamicDns.DynuUpdateUrl, StringComparison.Ordinal));
+
+        Check("the credential is never in the URL",
+            !url.Contains("hunter-two") && !url.Contains("somebody"));
+
+        Check("it is in the Authorization header, as the dyndns2 protocol wants",
+            request.Headers.Authorization is { Scheme: "Basic" } auth &&
+            System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(auth.Parameter!))
+                == "somebody:hunter-two");
+
+        using var custom = DynamicDns.UpdateRequest(
+            ddns with { UpdateUrl = "https://elsewhere.example/update?zone=z" }, "203.0.113.7", "x");
+        Check("a provider whose endpoint already carries a query is joined rather than broken",
+            custom.RequestUri!.ToString().Contains("?zone=z&hostname="));
+
+        // The judgement: update only when the name and the site disagree, and not even then if
+        // this loop just pushed the same address - that is DNS lag, not a stale record.
+        Check("agreement means nothing to do",
+            !DynamicDns.ShouldUpdate("203.0.113.7", "203.0.113.7", null, null));
+
+        Check("no public address means no business rewriting DNS records",
+            !DynamicDns.ShouldUpdate("198.51.100.1", null, null, null));
+
+        Check("a stale record earns an update",
+            DynamicDns.ShouldUpdate("198.51.100.1", "203.0.113.7", null, null));
+
+        Check("and so does a name that does not resolve, which is what a typo answers as nohost",
+            DynamicDns.ShouldUpdate(null, "203.0.113.7", null, null));
+
+        Check("but a push made minutes ago is trusted over lagging DNS",
+            !DynamicDns.ShouldUpdate("198.51.100.1", "203.0.113.7", "203.0.113.7", TimeSpan.FromMinutes(5)));
+
+        Check("while one made long ago is not",
+            DynamicDns.ShouldUpdate("198.51.100.1", "203.0.113.7", "203.0.113.7", TimeSpan.FromHours(2)));
+
+        // The block survives the config round trip, so the recorder reads what the console wrote.
+        var temp = Path.Combine(Path.GetTempPath(), $"otv-ddns-{Guid.NewGuid():N}.json");
+        var log = Path.Combine(Path.GetTempPath(), $"otv-ddns-{Guid.NewGuid():N}.jsonl");
+
+        try
+        {
+            var config = new OpenTrueViewConfig
+            {
+                Ddns = ddns with { Password = Secret.Plain("") }
+            };
+            config.Save(temp);
+
+            var back = OpenTrueViewConfig.Load(temp);
+            Check("the ddns block round-trips through the config file",
+                back.Ddns is { Configured: true, Hostname: "example.dynu.net", Username: "somebody" });
+
+            Check("and an absent block reads as not configured rather than as anything else",
+                new OpenTrueViewConfig().Ddns is null);
+
+            // The audit entry, with what must not be in it.
+            SiteEvents.DdnsChanged(Actor.AtTheConsole(),
+                null, ddns with { Password = Secret.Plain("super-secret-value") }, log);
+
+            var written = File.ReadAllText(log);
+            Check("changing the arrangement is recorded, by hostname",
+                written.Contains(EventLog.DdnsChanged) && written.Contains("example.dynu.net"));
+
+            Check("and the credential never reaches the log",
+                !written.Contains("super-secret-value"));
+        }
+        finally
+        {
+            try { File.Delete(temp); } catch { }
+            try { File.Delete(log); } catch { }
+        }
     }
 
     /// <summary>

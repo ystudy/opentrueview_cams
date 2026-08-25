@@ -284,6 +284,18 @@ public static class MachineCommand
             ? $"\n  public address   {seen.Address}   (as seen by {seen.Server})"
             : "");
 
+        // A dynamic-DNS name outlives the address, so when the site has one it is the thing to
+        // pair anything with - and whether it is right belongs beside the address it names.
+        if (OpenTrueViewConfig.Exists() && OpenTrueViewConfig.Load().Ddns is { Configured: true } ddns)
+        {
+            var dnsSays = await DynamicDns.ResolveAsync(ddns.Hostname!, ct);
+
+            Console.WriteLine($"  hostname         {ddns.Hostname} -> {dnsSays ?? "does not resolve"}" +
+                (seen.Address is null ? "" :
+                 dnsSays == seen.Address ? "   (right - use the name, it survives an IP change)"
+                                         : "   (STALE - a running recorder corrects it within 10 minutes)"));
+        }
+
         Console.WriteLine($"\n  {report.CanBeSaidFromHere}");
 
         if (report.TestUrl is not null)

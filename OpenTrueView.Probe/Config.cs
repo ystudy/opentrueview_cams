@@ -372,6 +372,14 @@ public sealed record OpenTrueViewConfig
     public AiOptions? Ai { get; init; }
 
     /// <summary>
+    /// The dynamic-DNS arrangement, if the site has one - a hostname the recorder keeps pointed
+    /// at this site's public address, so the address a phone paired with survives the ISP
+    /// changing the IP underneath it. Site-wide for the same reason <see cref="Ai"/> is: it is a
+    /// fact about the site, not about a camera. See <see cref="DynamicDns"/>.
+    /// </summary>
+    public DdnsOptions? Ddns { get; init; }
+
+    /// <summary>
     /// The fleet, <b>in the order it should be shown in</b>.
     ///
     /// <para>There is deliberately no separate position field. The list already had an order -
