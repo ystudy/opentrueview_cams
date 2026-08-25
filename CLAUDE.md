@@ -4665,11 +4665,11 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-08-25 ~09:56, commit 383d0b8
+  install     C:\Program Files\OpenTrueView, deployed 2026-08-25 ~10:40, commit b03a54f
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. This line has been wrong before
-  recorder    pid 25136, started ~10:25, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as 383d0b8
+  recorder    pid 4816, started ~10:40, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as b03a54f
   ddns        mpms.aptcams.com -> this site, kept current by the recorder's
               10-minute loop; the credential is Dynu's IP Update Password
               (the account password is refused for updates), stored dpapi-machine
@@ -4684,14 +4684,17 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  ONE commit as of later on 2026-08-25: ffedc7c, the Dynamic DNS
-              settings tab (the eighth tab; console and page share one writer and
-              one diff). Not worth a restart on its own - fold it into the next
-              deploy, after which the settings page gains the tab. The ddns
-              arrangement itself is already live and running regardless: the
-              recorder loop does not care which surface configured it.
-              Before ffedc7c, NOTHING was undeployed - deployed 2026-08-25 at
-              ~09:56 at the site's instruction:
+  undeployed  NOTHING - deployed 2026-08-25 at ~10:40 at the site's instruction:
+              383d0b8 -> b03a54f, four commits (the Dynamic DNS settings tab
+              ffedc7c; the rest documentation), ~6 seconds of not recording,
+              verified by looking - both installed DLLs stamped b03a54f, the
+              recorder (pid 4816) reporting the same commit in its own heartbeat
+              at 14/14 armed and detecting, data-tab="ddns" present in the
+              installed settings page, footage growing 18s after the restart,
+              mpms.aptcams.com still resolving to this site, certificate
+              unchanged. OpenTrueView.previous holds 383d0b8. Before this,
+              NOTHING was undeployed either - deployed 2026-08-25 at ~09:56 at
+              the site's instruction:
               b836ecf -> 383d0b8, five commits (the internet-exposure check 8fc7d26
               and dynamic DNS b489e2e; the other three are documentation), recorder
               stopped cleanly in ~2s, heartbeat back in ~6s of not recording,
