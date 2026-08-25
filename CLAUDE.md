@@ -239,8 +239,10 @@ cam-17's own numbers, including exactly-half and just-over-half.
 ### Nothing on the live installation was touched
 
 Scratch site through `OPENTRUEVIEW_CONFIG` as always; the grabs were read-only sessions against
-cam-17's record stream, torn down each time. **Committed and undeployed** until the site says
-deploy - the live wall still serves OFFICE 1's small still.
+cam-17's record stream, torn down each time. **Deployed the same day at the site's instruction**
+- recorder stopped cleanly in ~2s, heartbeat back in ~6s, and verified by looking: both installed
+DLLs and the recorder's own heartbeat stamped `a7bbe20` (pid 8488), **14/14 armed and detecting**,
+certificate unchanged. `OpenTrueView.previous` holds `bc82fc7` again - the deploy recreates it.
 
 ## Zooming the expanded view pixelated the one picture that had the detail
 
@@ -4267,17 +4269,18 @@ site's instruction, so the site runs everything this repository holds**:
   web app     serving on 127.0.0.1:5087, reading the real account store
   policy      clips 14 days, substream 14, free floor 20 GB
   footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording
-  rollback    NONE on disk - OpenTrueView.previous was deleted 2026-08-24 evening at the
-              site's instruction. Rolling back means re-publishing the wanted commit
-              through deploy-build.ps1
+  rollback    C:\Program Files\OpenTrueView.previous - bc82fc7, recreated by the a7bbe20
+              deploy (the script sets the outgoing install aside every time; the site had
+              deleted the previous copy earlier the same evening)
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  ONE code commit - the OFFICE 1 main-still fix (snapshot undersells the stream,
-              so a frame is grabbed off the record stream instead; see the section at the
-              top). Worth deploying soon: it is the second half of the site's zoom report.
-              Before it, the zoom fix (bc82fc7) went in at the site's instruction later on
+  undeployed  NOTHING - the OFFICE 1 main-still fix (a7bbe20) went in at the site's
+              instruction the same evening, ~6 seconds of not recording, verified by
+              looking (DLL stamps, the recorder reporting a7bbe20 in its own heartbeat,
+              14/14 armed and detecting, certificate unchanged). Before it, the zoom fix
+              (bc82fc7) went in at the site's instruction later on
               2026-08-24 for ~6 more seconds of not recording, verified the same way: both
               installed DLLs and the recorder's own heartbeat stamped bc82fc7, pid 6976,
               14/14 armed and detecting, certificate unchanged, the previous install
