@@ -3902,10 +3902,23 @@ Last updated **2026-08-25, after the phone-app groundwork** — the remote-acces
 "can the internet reach this site" and built dynamic DNS end to end (`mpms.aptcams.com` follows
 this site's address, kept current by the recorder); the session after it built **all three
 things the phone-app plan asked of this repository**: the QR pairing surface, the per-address
-sign-in limiter, and the API-only exposed binding. **The install is `b03a54f`, and those three
-commits are undeployed** - the state block below is current, and the sections at the very top
-of this file carry the detail. Everything below this section is the accumulated history; this
-is the state of play.
+sign-in limiter, and the API-only exposed binding - **and all of it was deployed at ~12:05 at
+the site's instruction, so the install is `d276b76` and nothing is undeployed.** The state block
+below is current, and the sections at the very top of this file carry the detail. Everything
+below this section is the accumulated history; this is the state of play.
+
+**Nothing about this site is exposed by that deploy**, which is worth saying plainly: the
+web app is still started without `--api-urls` and there is still no router forward, so the
+API-only binding is a capability the site now *has* rather than one it is using.
+
+**One decision is now worth making before the first phone is paired**, and it came out of the
+phone-app brief rather than from this side: **the certificate does not name `mpms.aptcams.com`.**
+Its names are `localhost, MPMS-CAM, 192.168.20.19, ::1, 127.0.0.1`, so ordinary hostname
+verification fails against the DDNS name before the fingerprint pin is ever consulted. Either
+the app replaces hostname verification with the pin - the stronger claim anyway, and what the
+brief tells it to do - or the certificate is reissued naming the hostname, **which changes the
+fingerprint and re-pairs every phone**. Cheap to decide now, expensive after phones are paired.
+See [`PHONE-APP-BRIEF.md`](PHONE-APP-BRIEF.md).
 
 **One thing to read first if you touch the exposure report**: the API-only work left it naming
 a **loopback port** as the one to test a forward against, because "the first binding" and "the
@@ -4999,11 +5012,16 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-08-25 ~10:40, commit b03a54f
+  install     C:\Program Files\OpenTrueView, deployed 2026-08-25 ~12:05, commit d276b76
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. This line has been wrong before
-  recorder    pid 4816, started ~10:40, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as b03a54f
+  recorder    pid 8916, started ~12:05, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as d276b76
+  phone app   the groundwork is LIVE: the settings page has a Pairing tab, the sign-in
+              limits per address as well as per account, and --api-urls serves a
+              token-only port. What is NOT set up is any of the site's own half -
+              no router forward, and the web app is still started without --api-urls,
+              so nothing is exposed by this deploy
   ddns        mpms.aptcams.com -> this site, kept current by the recorder's
               10-minute loop; the credential is Dynu's IP Update Password
               (the account password is refused for updates), stored dpapi-machine
@@ -5012,13 +5030,30 @@ site's instruction, so the site runs everything this repository holds**:
   policy      clips 14 days, substream 14, free floor 20 GB
   footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording on the
               weekend and ~140 on a weekday - see "The first weekday, measured"
-  rollback    C:\Program Files\OpenTrueView.previous - fa02493, recreated by this deploy
+  rollback    C:\Program Files\OpenTrueView.previous - b03a54f, recreated by this deploy
               (the script sets the outgoing install aside every time)
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  FOUR code commits, all built 2026-08-25 after the ~10:40 deploy - the
+  undeployed  NOTHING - deployed 2026-08-25 at ~12:05 at the site's instruction:
+              b03a54f -> d276b76, eight commits (the phone-app groundwork: the QR
+              pairing surface 419bf6f, the per-address sign-in limiter 4be734a, the
+              API-only binding b06e935, and the forward-port fix 6d6a39c; the other
+              four are documentation, including the phone-app brief). Recorder stopped
+              cleanly in ~2s, heartbeat back in ~6s of not recording. Verified by
+              looking rather than by the script's summary: both installed DLLs stamped
+              d276b76 (not dirty), the recorder (pid 8916) reporting the same commit in
+              its own heartbeat at 14/14 armed and detecting with LiveTunables true,
+              data-tab="pairing" present in the installed settings page and the
+              API-only row in the installed machine page, the INSTALLED build passing
+              its own 932 checks including every new one, the certificate unchanged
+              (6F:9C:96:77:...:59:2E), the web app reading the real account store,
+              mpms.aptcams.com still resolving to this site, and 24 clips across 7
+              cameras written within six minutes of the restart - every sidecar-less
+              one of them written 0-1s ago, which is an open clip and not a loss.
+              OpenTrueView.previous holds b03a54f. Before this deploy there were
+              FOUR code commits, all built 2026-08-25 after the ~10:40 deploy - the
               phone-app groundwork, complete: the QR pairing surface (the Pairing tab,
               /api/pair, the QR encoder), the per-address sign-in limiter
               (AddressThrottle, and the exposure report's gap line moved to standing),
