@@ -1,5 +1,218 @@
 # Open True View
 
+## Sound goes both ways now, and five of these cameras have a speaker
+
+**Built 2026-08-25, from the site asking whether the phone app can get sound from the server and
+send voice to it.** The answer was no on both counts and is now yes on both, in three commits -
+`fd1f198` the survey, `37e0f2c` listening, `b726a60` talking. **Undeployed**; the live site gains
+all of it at the next deploy, and nothing on it is switched on either way.
+
+**Half of it was a fact nobody had, so that was measured before a line was written.** This project
+could record a camera's microphone from the day audio was built, and the fleet's inbound tracks
+were surveyed on the wire in August - but *the other direction had never been put to a camera at
+all*, and "these cameras probably have no speaker" is the shape of assumption this fleet has
+punished four times over. A talkback feature written against it would have been a week of work
+aimed at hardware that may not exist.
+
+```
+  audio [camera] [--sdp]     what each camera will send us, and what it will accept from us
+```
+
+```
+  camera    name              microphone                          speaker   talk back
+  cam-17    OFFICE 1          PCMU 8000 Hz [substream+main]       1         YES
+  cam-21    PARKING 1         none                                1         YES
+  cam-22    GARAGE 2          PCMU 8000 Hz, recvonly [main]       1         YES
+  cam-23    PARKING 2         PCMU 16000 Hz [substream+main]      ?         maybe
+  cam-24    DRIVE ENTRY       PCMA 8000 Hz [substream+main]       1         YES
+  cam-26    FRONT ENTRY       PCMA 8000 Hz [sub], PCMU 8000 [main] 1        YES
+  cam-27 cam-45 cam-29 cam-30 cam-20 cam-25 cam-31 cam-32          -        no
+```
+
+**Eleven of fourteen have a microphone**, all in formats this can already record - seven G.711,
+four AAC. **Five can be talked through.** `cam-23` is the interesting one: it offers a backchannel
+over RTSP and its ONVIF *denies having an audio output*, so it reads **maybe** rather than no.
+
+### Two questions, asked separately, and both have to be yes
+
+An ONVIF audio output says the camera has something to play sound through; an RTSP backchannel says
+it will accept sound over the protocol we already speak. **A camera can have either without the
+other** - cam-23 is exactly that today - and reporting the conjunction from one half is how a
+feature gets built against hardware that cannot run it.
+
+**Nothing is inferred from an absence.** The backchannel is asked for with a `Require` header
+precisely because RFC 2326 obliges a server that does not understand one to answer **551** rather
+than ignoring it - so "no backchannel" arrives as a status code instead of a silence somebody has
+to interpret. And the plain DESCRIBE is taken first and diffed against the second, so *"the
+backchannel is the section that appeared"* needs no opinion about which SDP direction attribute
+ONVIF chose. **Every camera here marks it `sendonly`**, which reads like the opposite of what it
+means, because SDP directions are written from the point of view of whoever composed the SDP.
+
+A camera that refuses the ONVIF question is reported as refusing it, **in its own words**, rather
+than as having no speaker.
+
+### And it found a real parser bug: a backchannel offers a menu, not a format
+
+**cam-24 lists thirty-one payload types** - L16, PCMA, PCMU, G.726 and AAC at five rates each - and
+expects the client to pick one. `Sdp` kept only the last rtpmap it saw, and **the last five entries
+on that camera are `a=rtpmap:122 /0`** padding with no encoding name and no rate. So the survey
+reported cam-24 as offering `""` at **0 Hz**, which reads exactly like a camera with a broken
+backchannel rather than like a reader that stopped one line too late - and would have sent somebody
+to look at the camera.
+
+`SdpMedia.Formats` is the fix: every payload type the `m=` line offers, in the order it offers them,
+which RFC 4566 makes the camera's preference order. `Codec`/`ClockRate`/`PayloadType` are now the
+**first usable** entry rather than the last one seen - the same answer as before for every section
+offering one format, and a correct one instead of junk for a menu.
+
+**A payload type declared with no rtpmap now falls back to the RFC 3551 static table.** That does
+*not* weaken the rule four lines above it, which says a camera's own rtpmap beats the table when
+the two disagree - cam-23 declares PT 0 at 16000 where the standard says 8000, and it still wins.
+The table is consulted only for a type the camera declared and then said nothing else about.
+
+## Listening: `?audio=true`, and it is not the same switch as recording
+
+`LiveStream` took the video media section out of the SDP and dropped the rest, so a phone watching
+a camera got silence whatever the config said. It carries the microphone as a **second track in the
+same fragmented MP4** now, on request.
+
+Everything the muxing needed already existed and had only ever been used by the recorder:
+`Fmp4Writer` has written two tracks since audio was built, `RtspClient.SetupAsync` already takes a
+channel and locks SSRC per channel, and `AudioDepacketiser` already handles all three formats. The
+audio track is set up **after** video on channel 2, in the same order and with the same
+construction as `ClipRecorder` - a second way of doing this is a second thing to get subtly wrong
+on a track whose failure sounds like noise rather than looking like a broken picture.
+
+### `listenAudio` is its own key, and that is the decision
+
+Per camera, off by default, no site default - the same rules as `recordAudio` and **deliberately
+not the same key**. They are different exposures and the difference runs the way that matters:
+recording **keeps** what the microphone heard, on a fourteen-day clock, in a file somebody can be
+made to hand over; listening plays it once and keeps nothing. In a two-party-consent state those
+are not the same act, and **a site may be permitted the second and not the first** - so gating
+listening on recording would force a site that wants to listen into the *worse* legal position in
+order to do it. One switch would have been simpler in the wrong direction.
+
+The recorder never reads it, so it is `NotTheRecorder` and no restart applies it - deliberately
+apart from `recordAudio`, which does need one.
+
+**Its own session, keyed like `main` is.** A stream with audio and one without produce different
+init segments and cannot share a fan-out. Affordable because listening is inherently the
+one-camera case: it costs one more RTSP session *while somebody is actually listening*, and the
+five-second linger takes it away.
+
+**Three answers, not two.** `Listening` is an enum because *"did not ask"* and *"asked and this
+camera is not switched on"* are different answers and a caller can act on only one of them. The
+ready frame reports what the stream **actually contains** and says why when it contains no sound -
+naming the tier, because "no microphone" and "ask the other stream" are different problems and
+cam-22 is exactly that camera.
+
+**G.711 is named honestly in the codec string.** `ulaw` and `alaw` are the real MP4 sample entry
+types and no browser MSE decodes either, so a page appending one will have `addSourceBuffer` throw.
+That is correct: the alternative is naming something the file is not, which turns a clean refusal
+at the door into a decoder failure halfway through. It is why this lands for the native app first.
+
+### Verified by decoding, against the real fleet
+
+| | |
+|---|---|
+| cam-17 substream | `avc1.64001E,ulaw` - h264 768x360 + pcm_mulaw 8000 mono, **zero decode errors**, and **real sound: mean -29.7 dB, peak -1.0 dB** |
+| sync | audio 19.759s against video 19.700s over 20s, and the audio track starts at **0.079s** rather than at zero - `StartAudioAt` refusing to pretend they began together |
+| cam-22 main | `hvc1.1.6.L153,ulaw` - **4K HEVC + G.711 in one stream**, zero errors, mean -27.2 dB |
+| not opted in | *"listening is not switched on for this camera"* |
+| no mic on that tier | *"this camera offers no audio on its substream"* |
+| not asking | byte-identical to the old behaviour |
+
+## Talking: the first thing in this product that emits
+
+```
+  /api/cameras/{id}/talk      operator, WebSocket, 16-bit PCM in
+```
+
+**Everything else here reads.** This writes into a room, and every decision follows from that:
+**operator** not viewer, because the line is between observing a place and acting on it; **off per
+camera** (`talkAudio`), because a site default is a way to arm a voice on fourteen cameras with one
+edit; **one talker per camera, refused not queued**, because two RTP streams into one decoder is
+noise; and **written to the event log**.
+
+**The log entry is the only evidence it ever happened.** A hold leaves a marker, an export leaves a
+file, a config change leaves the config - talkback deliberately records nothing, so without
+`talked` the act is unreconstructable *by construction*. Written when the talking **ends** and only
+when a packet actually reached the camera, and it reports how much **audio** went in rather than
+how long the socket was held. That was wrong first time and the log said 8.0s for 6.0s of speech.
+
+**PCM in, not G.711.** Which law a camera takes varies - cam-17 offers both, cam-23 wants µ-law at
+**16 kHz** - so a client that encoded would have to know each camera's menu and would be wrong the
+first time a camera was replaced. The rate is **named** in the ready frame for the same reason.
+
+**G.711 is chosen, never the camera's first preference.** cam-24 leads with **L16 at 8 kHz** -
+uncompressed, 128 kbit/s up from a phone - and cam-26 leads with **AAC**, which would need an
+encoder this path has never had and would put a patent-encumbered codec on the sending side.
+
+### The bug the fixture caught, which is the one worth reading
+
+The G.711 encoder was written in `short`, and **`-(-32768)` does not fit in a short**: it is
+-32768 again. The magnitude stays negative, every field after is read out of a still-signed
+number, and the sample decodes to **full scale of the wrong sign** - a 65535-count error and an
+audible click that reads as a bad microphone rather than as a bad encoder. **It survives any
+fixture that never happens to contain the rail.**
+
+Found by putting the rails in the fixture on purpose and comparing against FFmpeg: **SNR 34.87 dB
+before, 38.49 dB after, against FFmpeg's own 38.52 dB** with an identical worst-case sample error.
+
+**Conformance settled against an independent encoder**, the same move as settling the QR encoder
+with jsQR: ours and FFmpeg's differ on 1.4% of µ-law bytes and **never by more than one code** -
+the known symmetric-versus-asymmetric rounding split, inaudible - and agree exactly on ten of
+eleven spot values including both rails. The spot values are pinned; the byte-for-byte comparison
+is recorded here rather than in the self-test, which must run where there is no FFmpeg.
+
+### Driven against a real camera, and it worked first time
+
+| | |
+|---|---|
+| cam-17 | negotiated **PCMA 8000 Hz on channel 6** - the camera granted a different pair than was asked for, which the granted-channel handling caught. Writing to the requested pair is talking into a channel nothing listens on |
+| pacing | 300 packets over exactly **6.0s** - 50/sec, 20 ms each, and the camera held the session open throughout |
+| a second talker | *"Somebody else is already talking through this camera."* |
+| switched off | refused, naming the exact command to switch it on |
+| no backchannel | refused, `fatal`, so a client does not retry a camera that never can |
+| a viewer token | **403** at the upgrade |
+
+### The honest gap: every packet so far has been silence
+
+**No audible sound has been sent through a camera on this site.** The software path is proved end
+to end - negotiation, encoding, pacing, the camera accepting it - but sending a tone puts a real
+noise into a real occupied office, and that is the site's call rather than a build's. It is the
+same shape as the pairing QR that jsQR decodes and no phone camera has ever scanned.
+
+**cam-17 has a microphone in the same room as its speaker**, so talking a tone into it while
+listening on it is a complete end-to-end proof, available in one command whenever the site wants
+it.
+
+**963 self-test checks**, up from 943. Broken on purpose to prove they hold: reintroducing the
+`short` fails **exactly** the rail check and the clip-point check beside it and prints the
+wrong-sign value; making the SDP padding filter accept everything fails **exactly** the menu check
+and names the junk entry.
+
+**Nothing on the live installation was touched.** Scratch site throughout, the live recorder
+(pid 18612) at 14/14 armed and detecting, `opentrueview.json` unchanged and holding neither new
+key, and the live event log holding no `talked` entry. The scratch web app was killed by matching
+its executable path, so the SYSTEM-owned live one was never a candidate.
+
+### What is left
+
+- **Deploy it.** Three commits, undeployed, and nothing is switched on either way - so the deploy
+  changes no behaviour until somebody sets a key. The site's call.
+- **The audible test**, above. One command, and it makes a noise in OFFICE 1.
+- **No UI.** Neither switch is on the settings page and there is no listen or talk control on the
+  wall - both are CLI and API only. The settings page work is a camera card with three audio rows;
+  the wall work is a listen toggle on the expanded view and a hold-to-talk button, and it wants the
+  half-duplex rule (mute the listen stream while talking, or the speaker feeds back into the
+  microphone in the same room).
+- **[`PHONE-APP-BRIEF.md`](PHONE-APP-BRIEF.md) §8a** carries the whole wire contract for both
+  directions and is the thing to hand whoever builds the app.
+
+## The product
+
 Self-hosted NVR and web viewer for the property-management cameras. Started 2026-08-18 as
 **CamWatch**, renamed 2026-08-22. Information site: **opentrueview.com** (not stood up yet).
 
@@ -3956,6 +4169,14 @@ found them.
 
 ## Where things stand — read this first
 
+**Newest first: sound now goes both ways** - `audio` says which cameras have a speaker (five of
+fourteen), `?audio=true` on the live socket carries a camera's microphone to a listener, and
+`/api/cameras/{id}/talk` puts an operator's voice through a camera's speaker. Three commits,
+**undeployed**, and nothing is switched on. Read the section at the top of this file; the wire
+contract for the app is [`PHONE-APP-BRIEF.md`](PHONE-APP-BRIEF.md) §8a. The honest gap is that
+**every talkback packet so far has been silence** - the software path is proved and no audible
+sound has been put into the property yet.
+
 Last updated **2026-08-25, after the phone-app groundwork** — the remote-access day answered
 "can the internet reach this site" and built dynamic DNS end to end (`mpms.aptcams.com` follows
 this site's address, kept current by the recorder); the session after it built **all three
@@ -5121,7 +5342,19 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING - deployed 2026-08-25 at ~12:40 at the site's instruction:
+  undeployed  THREE CODE COMMITS, all built 2026-08-25 after the ~12:40 deploy -
+              sound in both directions, which is a feature the site asked for
+              after that deploy went in:
+                fd1f198  the `audio` survey - five cameras have a speaker
+                37e0f2c  listening: /api/cameras/{id}/live?audio=true
+                b726a60  talking:   /api/cameras/{id}/talk
+              NOTHING IS SWITCHED ON either way - listenAudio and talkAudio are
+              per camera, off by default, absent from the live config - so the
+              deploy changes no behaviour at all until somebody sets a key.
+              No UI yet: both are CLI and API only. See the section at the top
+              of this file, and PHONE-APP-BRIEF.md section 8a for the app.
+              Before them, NOTHING was undeployed - deployed 2026-08-25 at
+              ~12:40 at the site's instruction:
               d276b76 -> 726cc5e, two commits (the boot entry carrying its binding,
               and the pairing panel's port hint). ~6 seconds of not recording,
               recorder pid 18612 reporting 726cc5e in its own heartbeat at 14/14,
@@ -5212,7 +5445,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    943 checks, all passing (11 of them undeployed - see undeployed)
+  selftest    963 checks, all passing (31 of them undeployed - see undeployed)
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every

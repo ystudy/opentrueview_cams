@@ -231,7 +231,9 @@ Everything else is a **uniform empty 401**: no body, no hint which rule it tripp
 
 ## 7. The endpoints
 
-Everything the app needs is `viewer`, except holds and export, which are `operator`.
+Everything the app needs is `viewer`, except holds, export and **talking through a camera**,
+which are `operator`. That last one is the only endpoint in this product that puts something into
+the property rather than taking something out of it, and the role split is exactly that line.
 
 | method | path | role | what |
 |---|---|---|---|
@@ -240,7 +242,8 @@ Everything the app needs is `viewer`, except holds and export, which are `operat
 | GET | `/api/recorder` | viewer | is anything recording — one bit plus counts |
 | GET | `/api/recording` | viewer | per camera: writing / watching / not detecting |
 | GET | `/api/cameras/{id}/snapshot` | viewer | a JPEG still |
-| WS | `/api/cameras/{id}/live` | viewer | live video as fragmented MP4 |
+| WS | `/api/cameras/{id}/live` | viewer | live video as fragmented MP4 — `?audio=true` adds sound |
+| WS | `/api/cameras/{id}/talk` | **operator** | talk through the camera's speaker — see §8a |
 | GET | `/api/clips` | viewer | the clip listing, and the poster strip |
 | GET | `/api/clips/thumb` | viewer | one clip's thumbnail |
 | GET | `/api/clips/video` | viewer | the clip, range-served |
@@ -369,6 +372,106 @@ The zoomed view may pull the record stream — up to **4096x1944** on cam-17. Th
 session on a camera that is also recording, torn down 5 s after you stop. **Only open it while the
 user is actually zoomed in**, and close it when they leave. Do not open it to make the first paint
 prettier.
+---
+
+## 8a. Sound, both ways
+
+Added 2026-08-25, after the site asked whether the app can hear a camera and talk through it. It
+can do both, on the cameras a site has switched on — and **both are off everywhere until somebody
+switches them on**, per camera, so the first thing the app must do is ask rather than assume.
+
+**Three switches, three different acts.** Do not conflate them; the API does not.
+
+| | what it is | who |
+|---|---|---|
+| `recordAudio` | the microphone is **kept**, in the clip, on the retention clock | not the app's business |
+| `listenAudio` | the microphone is **played live** and kept nowhere | any viewer |
+| `talkAudio` | your voice comes **out of the camera's speaker** | operator only |
+
+They are separate because they are separate exposures. Recording keeps what was heard in a file
+somebody can be made to hand over; listening keeps nothing; talking puts a sound into a room.
+Several states are two-party consent, and a site may be permitted one and not another.
+
+### Listening: `?audio=true` on the live socket
+
+```
+GET (upgrade)  /api/cameras/{id}/live?audio=true
+```
+
+The microphone arrives as a **second track in the same fragmented MP4** you are already appending.
+Nothing about the message discipline changes; there is simply an audio track in the init segment.
+
+**The ready frame tells you what you actually got**, which is not necessarily what you asked for:
+
+```json
+{"type":"ready","codec":"avc1.64001E,ulaw","width":768,"height":360,"fps":20,
+ "audio":{"codec":"pcmu","rate":8000,"channels":1},"audioUnavailable":null}
+```
+
+- `audio` is **null** when the stream carries none, and `audioUnavailable` then says why in words.
+  There are three reasons and they need different handling: *"listening is not switched on for this
+  camera"* (ask the site), *"this camera offers no audio on its substream"* (try `main=true` — cam-22
+  is exactly this), and *"this camera offers no audio on this stream"* on a camera with no
+  microphone at all (three of the fourteen).
+- The codec string gains `,ulaw`, `,alaw` or `,mp4a.40.2`. **Seven of the eleven microphones here
+  are G.711**, which is `ulaw`/`alaw` — those are the real MP4 sample entry types and are what the
+  file contains.
+
+**`/api/settings` tells you before you connect.** Each camera carries `listen: true|false`, so the
+listen control can be drawn correctly on the first paint instead of after a failed attempt.
+
+**It costs one more RTSP session on that camera while somebody is listening** — audio keys its own
+session, exactly as `?main=true` does. Open it when the user asks to hear, close it when they stop.
+Never open it for a wall of tiles: nobody wants fourteen cameras talking at once, and the phone
+shows one camera at a time anyway.
+
+**A note for anyone porting this to a browser:** no browser's Media Source decodes `ulaw` or
+`alaw`, so `addSourceBuffer` will throw on a G.711 camera. That is deliberate and correct — the
+alternative is naming something the file is not. A native app has no such restriction; decoding
+G.711 is a 256-entry lookup table, and iOS and Android both have it built in.
+
+### Talking: `/api/cameras/{id}/talk`
+
+```
+GET (upgrade)  /api/cameras/{id}/talk        operator only
+```
+
+Send **16-bit PCM, mono, little-endian, at the rate the ready frame names**. Not G.711 — the
+server encodes, because which law a camera takes varies across this fleet and a client that
+encoded would have to know each camera's menu.
+
+```json
+{"type":"ready","send":"pcm_s16le","rate":8000,"channels":1,"packetMs":20,"codec":"PCMA"}
+```
+
+Send binary frames of samples, paced in real time. Any size is accepted; the server cuts them into
+`packetMs` packets. **Pace them** — do not dump a recorded buffer. Anything beyond 400 ms of
+backlog is dropped oldest-first, because this is somebody's voice and a gap beats a delay.
+
+Five things to design around:
+
+- **Only one person can talk through a camera at a time.** A second gets
+  `{"type":"error","message":"Somebody else is already talking through this camera.","fatal":true}`.
+  Show it. Do not retry.
+- **`fatal: true` means never retry this camera.** No speaker, no backchannel, not switched on, a
+  password that will not decrypt — none of those improve on the next attempt.
+- **Five of the fourteen cameras can do this at all**, and it is hardware: cam-17 OFFICE 1, cam-21
+  PARKING 1, cam-22 GARAGE 2, cam-24 DRIVE ENTRY, cam-26 FRONT ENTRY. The rest have no speaker, no
+  backchannel, or neither. `audio` on the console is what says so.
+- **Every session is written to the event log** as `talked`, with who, which camera and how many
+  seconds of sound. Nothing about talkback is recorded as audio, so that entry is the only evidence
+  it happened — which is worth telling the user, because they are on the record.
+- **Half-duplex is the honest design.** The camera's speaker and its microphone are in the same
+  room, so listening while talking is a feedback loop. Mute the listen stream while the talk button
+  is held.
+
+### What has not been proved yet
+
+**No audible sound has been sent through a camera on this site.** The whole software path is
+verified end to end against cam-17 — negotiation, encoding, pacing, the camera holding the session
+open — but every packet so far has been silence, because sending a tone puts a real noise into a
+real occupied office and that is the site's call. Treat talkback as working and unheard, the same
+way the pairing QR was decoded by jsQR and never by a phone camera.
 
 ---
 
