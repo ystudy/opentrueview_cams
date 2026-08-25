@@ -70,13 +70,25 @@ public sealed class LiveStreamHub(ILogger<LiveStreamHub> log)
     /// </summary>
     public static bool SupportsMain(CameraConfig cam) => cam.Record is { Uri.Length: > 0 };
 
-    public async Task ServeAsync(CameraConfig cam, bool main, WebSocket socket, CancellationToken ct)
+    /// <param name="audio">
+    /// Carry the camera's microphone as a second track in the same fragmented MP4.
+    ///
+    /// <para><b>Its own session, deliberately.</b> A stream with audio and one without produce
+    /// different init segments and cannot share a fan-out, so this keys a session of its own -
+    /// which is exactly what <c>main</c> beside it already does, and for the same reason. That is
+    /// affordable because listening is inherently the one-camera case: nobody wants fourteen tiles
+    /// talking at once, and the phone shows one camera at a time. It costs one more RTSP session
+    /// on that camera <i>while somebody is actually listening</i>, and the five-second linger
+    /// takes it away again.</para>
+    /// </param>
+    public async Task ServeAsync(CameraConfig cam, bool main, Listening listening, WebSocket socket, CancellationToken ct)
     {
         Subscriber? sub = null;
 
         // Keyed per tier as well as per camera: the expanded view watching the main stream must
-        // not be handed the substream session the tiles share, or vice versa.
-        var key = $"{cam.Id}|{(main ? "main" : "sub")}";
+        // not be handed the substream session the tiles share, or vice versa. And per audio, for
+        // the reason above - the init segments differ, so these are not the same stream.
+        var key = $"{cam.Id}|{(main ? "main" : "sub")}{(listening == Listening.Allowed ? "|listen" : "")}";
 
         // The stream can be shutting down between the lookup and the join, so take whatever the
         // dictionary holds and try again once if it has already closed its doors.
@@ -88,7 +100,7 @@ public sealed class LiveStreamHub(ILogger<LiveStreamHub> log)
             {
                 if (!_streams.TryGetValue(key, out var existing) || existing.Stopped)
                 {
-                    existing = new CameraStream(cam, main, log);
+                    existing = new CameraStream(cam, main, listening, log);
 
                     // Identity, not id: a stream that ends after its replacement is already in
                     // the dictionary must not evict the replacement on its way out.
@@ -149,6 +161,26 @@ public sealed class LiveStreamHub(ILogger<LiveStreamHub> log)
 }
 
 /// <summary>
+/// What a caller asked for in the way of sound, and whether the site allows it.
+///
+/// <para>Three values rather than a bool, because <b>"did not ask"</b> and <b>"asked and the site
+/// has not switched this camera on"</b> are different answers and a caller can act on only one of
+/// them. Collapsing them is how a phone app ends up showing a listen button that does nothing and
+/// says nothing.</para>
+/// </summary>
+public enum Listening
+{
+    /// <summary>No audio was requested. The stream is byte-identical to what it always was.</summary>
+    NotAsked,
+
+    /// <summary>Requested, and this camera is opted in.</summary>
+    Allowed,
+
+    /// <summary>Requested, and this camera is not opted in. Video is still served.</summary>
+    NotEnabled
+}
+
+/// <summary>
 /// Raised when retrying cannot help: a camera that can never be played in a browser, or a stored
 /// password that will not open until somebody re-enters it - as opposed to the ordinary case of
 /// a session that failed and will probably work on the next try. The distinction reaches the page,
@@ -160,7 +192,7 @@ internal sealed class LiveUnsupportedException(string message) : Exception(messa
 /// One camera's RTSP session - the substream for the tiles, or the record stream for an expanded
 /// view that zoomed in - turned into fragmented MP4 and fanned out to whoever is watching.
 /// </summary>
-internal sealed class CameraStream(CameraConfig cam, bool main, ILogger log)
+internal sealed class CameraStream(CameraConfig cam, bool main, Listening listening, ILogger log)
 {
     /// <summary>The profile this session pulls. Chosen once; a stream is one tier for its life.</summary>
     private ProfileRef Profile => (main ? cam.Record : cam.View)!;
@@ -286,7 +318,12 @@ internal sealed class CameraStream(CameraConfig cam, bool main, ILogger log)
         using var client = new RtspClient(new Uri(Profile.Uri), cam.Username, pass);
         await client.ConnectAsync(ct);
 
-        var video = (await client.DescribeAsync(ct)).FirstOrDefault(m => m.IsVideo)
+        // The whole SDP is kept, not just the video section. Described ONCE: asking a second
+        // time after SETUP to go and find the audio track is what cost cam-24 every clip it
+        // should have recorded - Dahua enforces the RTSP state machine and answers 455.
+        var media = await client.DescribeAsync(ct);
+
+        var video = media.FirstOrDefault(m => m.IsVideo)
             ?? throw new RtspException("No video media in the SDP.");
 
         // The SDP is ground truth and the config is a hint - ONVIF has been caught on this fleet
@@ -307,10 +344,52 @@ internal sealed class CameraStream(CameraConfig cam, bool main, ILogger log)
         depack.SeedParameterSets(video.ParameterSets);
 
         await client.SetupAsync(video, ct);
+
+        // Audio after video, so video keeps channel 0 and nothing about the existing path moves.
+        // The same order, the same channel and the same construction as ClipRecorder, because a
+        // second way of doing this is a second thing to get subtly wrong on a track whose failure
+        // sounds like noise rather than looking like a broken picture.
+        AudioDepacketiser? audioDepack = null;
+        var audioChannel = -1;
+        Fmp4Writer.AudioTrack? audioTrack = null;
+        string? audioRefused = null;
+
+        if (listening == Listening.NotEnabled)
+        {
+            audioRefused = "listening is not switched on for this camera";
+        }
+        else if (listening == Listening.Allowed)
+        {
+            var audioMedia = media.FirstOrDefault(m => m.IsAudio);
+
+            // Which tier, in words, because it is the difference between "this camera has no
+            // microphone" and "ask the other stream" - cam-22 on this fleet offers audio on its
+            // main stream and none at all on its substream.
+            if (audioMedia is null)
+                audioRefused = $"this camera offers no audio on its {(main ? "main stream" : "substream")}";
+            else if (AudioDepacketiser.For(audioMedia) is not { } made)
+                audioRefused = $"this camera's audio is {audioMedia.Codec ?? "an unknown format"}, " +
+                               "which is not one this can carry";
+            else
+            {
+                audioDepack = made;
+                await client.SetupAsync(audioMedia, ct, channel: 2);
+                audioChannel = client.Interleaved[audioMedia];
+
+                audioTrack = new Fmp4Writer.AudioTrack(
+                    made.Kind, (uint)made.ClockRate, made.Channels,
+                    (made as AacDepacketiser)?.Config ?? []);
+            }
+
+            if (audioRefused is not null)
+                log.LogInformation("live {Camera}: listening asked for, but {Why}", cam.Id, audioRefused);
+        }
+
         await client.PlayAsync(ct);
 
-        log.LogInformation("live {Camera}: {Codec} {Width}x{Height} {Tier} session open",
-            cam.Id, video.Codec, Profile.Width, Profile.Height, main ? "main-stream" : "substream");
+        log.LogInformation("live {Camera}: {Codec} {Width}x{Height} {Tier} session open{Audio}",
+            cam.Id, video.Codec, Profile.Width, Profile.Height, main ? "main-stream" : "substream",
+            audioTrack is null ? "" : $", listening in {audioDepack!.Kind} {audioDepack.ClockRate} Hz");
 
         // Fmp4Writer writes to a stream; here that stream is a buffer we drain after every call,
         // so each write becomes one WebSocket message. The init segment and each fragment are
@@ -324,10 +403,31 @@ internal sealed class CameraStream(CameraConfig cam, bool main, ILogger log)
         // 4 fps Reolink - which is a fair price for a timeline that does not slide.
         EncodedFrame? pending = null;
 
+        // Audio accumulated since the last fragment went out, and where the track begins.
+        //
+        // Anything that arrives before the first video keyframe is dropped rather than held: the
+        // file has no timeline until the writer exists, and audio cannot be placed before the
+        // picture it belongs beside. A listener therefore starts hearing at the same moment they
+        // start seeing, which is the only honest place to start.
+        var audioPending = new List<AudioFrame>();
+        var audioStarted = false;
+        DateTimeOffset videoStart = default;
+
         try
         {
         await foreach (var packet in client.ReadPacketsAsync(ct))
         {
+            // Audio first, and never through the video depacketiser. The two arrive on one
+            // socket and are told apart by the interleaved channel the camera granted.
+            if (packet.Channel == audioChannel && audioDepack is not null)
+            {
+                if (writer is not null)
+                    foreach (var au in audioDepack.Push(packet.Payload, packet.Timestamp, DateTimeOffset.UtcNow))
+                        audioPending.Add(au);
+
+                continue;
+            }
+
             if (depack.Push(packet.Payload, packet.Marker, packet.Timestamp, DateTimeOffset.UtcNow)
                 is not { } frame) continue;
 
@@ -338,12 +438,14 @@ internal sealed class CameraStream(CameraConfig cam, bool main, ILogger log)
                 // init segment with no SPS in it.
                 if (!frame.IsKeyframe) continue;
 
-                writer = new Fmp4Writer(buffer, hevc ? "H265" : "H264", depack.ParameterSets);
+                writer = new Fmp4Writer(buffer, hevc ? "H265" : "H264", depack.ParameterSets,
+                                        audio: audioTrack);
                 if (writer.Width == 0 || writer.Height == 0) { writer = null; continue; }
 
+                videoStart = frame.Utc;
                 writer.WriteInitSegment();
 
-                var mse = CodecString(depack.ParameterSets, hevc);
+                var mse = CodecString(depack.ParameterSets, hevc) + AudioCodecString(audioTrack);
 
                 // Logged because it is the one value here that a browser can reject outright: a
                 // wrong RFC 6381 string makes addSourceBuffer throw and the tile never starts, and
@@ -351,13 +453,23 @@ internal sealed class CameraStream(CameraConfig cam, bool main, ILogger log)
                 log.LogInformation("live {Camera}: offering {Codec} as {Mse}", cam.Id, video.Codec, mse);
 
                 var init = Drain(buffer);
+                // What the stream actually contains, not what was asked for. A client that
+                // asked to listen and got a camera with no microphone must be able to say so
+                // rather than waiting for sound that is never coming.
                 var ready = JsonSerializer.Serialize(new
                 {
                     type = "ready",
                     codec = mse,
                     width = writer.Width,
                     height = writer.Height,
-                    fps = Profile.Fps
+                    fps = Profile.Fps,
+                    audio = audioTrack is null ? null : new
+                    {
+                        codec = audioDepack!.Kind.ToString().ToLowerInvariant(),
+                        rate = audioDepack.ClockRate,
+                        channels = audioDepack.Channels
+                    },
+                    audioUnavailable = audioRefused
                 });
 
                 lock (_gate)
@@ -370,7 +482,19 @@ internal sealed class CameraStream(CameraConfig cam, bool main, ILogger log)
 
             if (pending is { } previous)
             {
-                writer.WriteFragment([previous], frame.RtpTimestamp);
+                // Where the audio track begins on the timeline, set once. Both tracks start at
+                // zero unless told otherwise, so audio that really began a fraction of a second
+                // after the first picture would otherwise be pulled forward to sit under it -
+                // silently, and permanently out of step by that much.
+                if (audioTrack is not null && !audioStarted && audioPending.Count > 0)
+                {
+                    writer.StartAudioAt(audioPending[0].Utc - videoStart);
+                    audioStarted = true;
+                }
+
+                writer.WriteFragment([previous], frame.RtpTimestamp, audioPending);
+                if (audioPending.Count > 0) audioPending.Clear();
+
                 Broadcast(Drain(buffer), previous.IsKeyframe);
             }
 
@@ -405,6 +529,29 @@ internal sealed class CameraStream(CameraConfig cam, bool main, ILogger log)
     /// </summary>
     private static string CodecString(IReadOnlyList<byte[]> parameterSets, bool hevc) =>
         hevc ? HevcCodecString(parameterSets) : AvcCodecString(parameterSets);
+
+    /// <summary>
+    /// The audio half of the RFC 6381 string, or empty for a video-only stream.
+    ///
+    /// <para><b>G.711 is named honestly and that is a decision.</b> <c>ulaw</c> and <c>alaw</c>
+    /// are the real MP4 sample entry types and are what the file actually contains, and no browser
+    /// MSE implementation decodes either - so a page that appends one will have
+    /// <c>addSourceBuffer</c> throw. That is the correct outcome and the page is written to expect
+    /// it: the alternative is naming something the file is not, which turns a clean refusal at the
+    /// door into a decoder failure halfway through, on the one track where a failure sounds like
+    /// noise instead of looking like a broken picture.</para>
+    ///
+    /// <para>Which is also why a native app is where this lands first. It gets the same bytes and
+    /// has no such restriction - decoding G.711 is a 256-entry lookup table - and on this fleet
+    /// seven of the eleven microphones are G.711.</para>
+    /// </summary>
+    private static string AudioCodecString(Fmp4Writer.AudioTrack? audio) => audio?.Kind switch
+    {
+        AudioKind.Aac  => ",mp4a.40.2",
+        AudioKind.Pcmu => ",ulaw",
+        AudioKind.Pcma => ",alaw",
+        _ => ""
+    };
 
     /// <summary>H.264: profile_idc, the constraint byte and level_idc - the three bytes avcC copies.</summary>
     private static string AvcCodecString(IReadOnlyList<byte[]> parameterSets)

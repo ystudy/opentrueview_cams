@@ -294,7 +294,7 @@ app.MapGet("/api/cameras/{id}/snapshot", async (
 /// on stills - see LiveStreamHub for why the fleet splits here.
 app.Map("/api/cameras/{id}/live", async (
     string id, OpenTrueView.Web.LiveStreamHub hub, HttpContext http, CancellationToken ct,
-    bool main = false) =>
+    bool main = false, bool audio = false) =>
 {
     if (!http.WebSockets.IsWebSocketRequest)
         return Results.BadRequest(new { errors = new[] { "This endpoint speaks WebSocket." } });
@@ -322,7 +322,16 @@ app.Map("/api/cameras/{id}/live", async (
         return Results.Empty;
     }
 
-    await hub.ServeAsync(cam, main, socket, ct);
+    // Listening is refused here rather than in the hub, because whether it is allowed is a
+    // question about the site's config and the hub only knows about a camera and a socket. A
+    // caller that asked and is not allowed still gets its video: the ready message says the
+    // stream carries no audio and why, which is a better answer than a closed socket for a page
+    // whose picture was working a moment ago.
+    var listening = !audio ? OpenTrueView.Web.Listening.NotAsked
+        : config.ListenEnabledFor(cam) ? OpenTrueView.Web.Listening.Allowed
+        : OpenTrueView.Web.Listening.NotEnabled;
+
+    await hub.ServeAsync(cam, main, listening, socket, ct);
     return Results.Empty;
 }).RequireAuthorization(OpenTrueView.Web.Auth.Viewer);
 
@@ -945,7 +954,13 @@ app.MapGet("/api/settings", (HttpContext http) =>
                 c.Enabled,
                 record = c.Record is null ? null : new { c.Record.Width, c.Record.Height, c.Record.Codec },
                 view = c.View is null ? null : new { c.View.Width, c.View.Height, c.View.Codec },
-                live = OpenTrueView.Web.LiveStreamHub.Supports(c)
+                live = OpenTrueView.Web.LiveStreamHub.Supports(c),
+
+                // Whether ?audio=true would be honoured on this camera. A viewer gets this
+                // because it decides whether to draw a listen control at all, and a control that
+                // silently does nothing is worse than no control - but it is only the site's
+                // switch, never the camera's microphone, which is a question for the stream.
+                listen = config.ListenEnabledFor(c)
             })
         });
 
@@ -1004,6 +1019,7 @@ app.MapGet("/api/settings", (HttpContext http) =>
             // the site default silently stopped reaching it from then on.
             continuousSet = c.Tuning?.Continuous,
             recordAudio = config.AudioEnabledFor(c),
+            listenAudio = config.ListenEnabledFor(c),
 
             // What the camera last said it offers, so the page can say "this would record
             // silence" rather than letting somebody tick a box on one of the three cameras here

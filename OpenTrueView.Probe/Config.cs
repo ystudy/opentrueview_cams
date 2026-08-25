@@ -175,6 +175,25 @@ public sealed record RecordingOverrides
     /// </summary>
     public bool? RecordAudio { get; init; }
 
+    /// <summary>
+    /// Let somebody <b>listen</b> to this camera live. <b>Off unless explicitly set</b>, per
+    /// camera, and with no site default - the same rules as <see cref="RecordAudio"/> and for the
+    /// same reason.
+    ///
+    /// <para><b>Why this is not the same switch as RecordAudio.</b> They are different exposures,
+    /// and the difference runs the way that matters: recording <i>keeps</i> what the microphone
+    /// heard, on a fourteen-day clock, in a file somebody can be made to hand over. Listening
+    /// plays it once and keeps nothing. In a two-party-consent state those are not the same act,
+    /// and a site may be permitted the second and not the first - so gating listening on recording
+    /// would force a site that wants to listen into the <i>worse</i> legal position in order to do
+    /// it. One switch would have been simpler and would have been simpler in the wrong
+    /// direction.</para>
+    ///
+    /// <para>The recorder never reads this. Live audio is served by the web app from the camera's
+    /// stream while somebody is listening, and nothing about a clip changes either way.</para>
+    /// </summary>
+    public bool? ListenAudio { get; init; }
+
     /// <summary>Length of each continuous file. Shorter costs more files; longer loses more to a power cut.</summary>
     public int? SegmentMinutes { get; init; }
 
@@ -232,6 +251,7 @@ public sealed record RecordingOverrides
         PreRollSeconds is null && PostRollSeconds is null &&
         MergeWindowSeconds is null && MaxClipMinutes is null &&
         Continuous is null && SegmentMinutes is null && RecordAudio is null &&
+        ListenAudio is null &&
         MotionMode is null && MotionThreshold is null && AiMode is null &&
         (MotionIgnore is null || MotionIgnore.Length == 0);
 }
@@ -269,6 +289,9 @@ public static class RecordingDefaults
 
     /// <summary>Never inherited from the site, unlike the rest. See RecordingOverrides.RecordAudio.</summary>
     public const bool RecordAudio = false;
+
+    /// <summary>Never inherited from the site either. See RecordingOverrides.ListenAudio.</summary>
+    public const bool ListenAudio = false;
 
     public const string MotionMode = "auto";
 
@@ -483,6 +506,13 @@ public sealed record OpenTrueViewConfig
     /// camera, and a site default is exactly how one gets made once and inherited fourteen times.
     /// </summary>
     public bool AudioEnabledFor(CameraConfig cam) => cam.Tuning?.RecordAudio ?? RecordingDefaults.RecordAudio;
+
+    /// <summary>
+    /// Whether somebody may listen to this camera live. Defaults to <b>false</b>, takes no
+    /// site-wide default, and is deliberately independent of whether the audio is recorded - see
+    /// <see cref="RecordingOverrides.ListenAudio"/> for why those are two decisions.
+    /// </summary>
+    public bool ListenEnabledFor(CameraConfig cam) => cam.Tuning?.ListenAudio ?? RecordingDefaults.ListenAudio;
 
     /// <summary>
     /// Whether this camera <b>keeps</b> its substream, as opposed to only watching it for motion.

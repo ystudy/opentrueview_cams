@@ -1195,6 +1195,7 @@ public static class SelfTest
             ["segmentminutes"] = "5",
             ["continuous"] = "false",
             ["recordaudio"] = "false",
+            ["listenaudio"] = "false",
             ["motionmode"] = "pixel",
             ["motionthreshold"] = "0.0025",
             ["motionignore"] = "0.5,0.5,0.25,0.25",
@@ -1789,6 +1790,7 @@ public static class SelfTest
             {
                 PreRollSeconds = 1, PostRollSeconds = 2, MergeWindowSeconds = 3,
                 MaxClipMinutes = 4, SegmentMinutes = 5, Continuous = true, RecordAudio = true,
+                ListenAudio = true,
                 MotionMode = "pixel", MotionThreshold = 0.5,
                 MotionIgnore = [new MotionRegion(0, 0, 0.1, 0.1)], AiMode = "observe"
             }

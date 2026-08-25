@@ -1062,6 +1062,10 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                                                   picture. Off unless set, per camera, and no
                                                   site default - several states are two-party
                                                   consent, so it is a decision per camera
+                                  listenAudio     let somebody listen to this camera live. Off
+                                                  unless set, per camera, no site default - and
+                                                  separate from recordAudio, because listening
+                                                  keeps nothing and recording keeps everything
                                   objectClasses   e.g. Human,Vehicle   ('any' to clear)
                                   triggerTopics   e.g. CrossLineDetection   ('auto' to clear)
                                   aiMode          off | observe | gate. What the outside
@@ -1293,6 +1297,9 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                 updated = cam with { Tuning = tuning with { Continuous = clear ? null : Bool(value) } }; break;
             case "recordaudio":
                 updated = cam with { Tuning = tuning with { RecordAudio = clear ? null : Bool(value) } }; break;
+
+            case "listenaudio":
+                updated = cam with { Tuning = tuning with { ListenAudio = clear ? null : Bool(value) } }; break;
             case "segmentminutes":
                 updated = cam with { Tuning = tuning with { SegmentMinutes = clear ? null : Int(value) } }; break;
             case "motionmode":

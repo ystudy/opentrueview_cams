@@ -247,7 +247,14 @@ public static class LiveTunable
             // never consults either: it stamps triggers with our clock on purpose, because a
             // camera years out would ask PreRollBuffer for a moment it has never held.
             ["clockmanual"] = SettingEffect.NotTheRecorder,
-            ["clockreadonly"] = SettingEffect.NotTheRecorder
+            ["clockreadonly"] = SettingEffect.NotTheRecorder,
+
+            // Live listening is served by the web app off the camera's own stream while somebody
+            // is listening, so the recorder never reads it and a restart would change nothing.
+            // Deliberately NOT beside recordAudio, which needs one: that one decides whether a
+            // second RTP track is set up on a session the recorder opened at start-up, and this
+            // one decides whether a listener may open a session of their own.
+            ["listenaudio"] = SettingEffect.NotTheRecorder
         };
 
     /// <summary>
