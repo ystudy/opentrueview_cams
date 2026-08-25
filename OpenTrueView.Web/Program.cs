@@ -1220,6 +1220,34 @@ app.MapGet("/api/webserver", (OpenTrueView.Web.UserDirectory directory, string? 
     });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
+/// What the internet sees this site as, and what a raw port forward would expose. Its own
+/// endpoint rather than a field on /api/webserver, because this is the one check on that panel
+/// that sends a packet anywhere - one STUN question, on a click, never on page load - and the
+/// passive panel's claim that it asks nothing has to stay true of the passive panel. A forward
+/// itself is only visible from outside the router, so the answer includes the one test that
+/// settles it rather than pretending to know.
+app.MapGet("/api/webserver/internet", async (OpenTrueView.Web.UserDirectory directory, CancellationToken ct) =>
+{
+    var seen = await InternetExposure.DiscoverAsync(ct);
+    var facts = WebServerInfo.Describe(listenOn, directory.Current);
+
+    var report = InternetExposure.Describe(
+        facts.Exposed, facts.Encrypted, WebServerInfo.PortOf(listenOn[0]), seen);
+
+    return Results.Ok(new
+    {
+        publicAddress = report.Public.Address,
+        seenBy = report.Public.Server,
+        failure = report.Public.Failure,
+        exposed = report.Exposed,
+        canBeSaidFromHere = report.CanBeSaidFromHere,
+        testUrl = report.TestUrl,
+        standing = report.Standing,
+        gaps = report.Gaps,
+        advice = report.Advice
+    });
+}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+
 /// What this host is doing, and what OpenTrueView costs it. Admin for the same reason /api/volumes is:
 /// it describes the machine rather than the footage, and it names every process and every
 /// established connection on it.

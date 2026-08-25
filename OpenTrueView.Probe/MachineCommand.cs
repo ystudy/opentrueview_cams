@@ -17,6 +17,9 @@ public static class MachineCommand
           machine [--watch] [--every secs]     what this host is doing, and what OpenTrueView costs it
           machine --decode [--measure]         how this host is best off decoding footage for review
                                                --measure times every method against real footage
+          machine --internet [listen-url]      what the internet sees this site as, and what a port
+                                               forward would expose - pass the web app's binding
+                                               (e.g. https://0.0.0.0:5443) for the reachability half
         """);
     }
 
@@ -25,6 +28,9 @@ public static class MachineCommand
         var config = OpenTrueViewConfig.Exists() ? OpenTrueViewConfig.Load() : null;
 
         if (args.Contains("--decode")) return await DecodeAsync(config, args.Contains("--measure"), ct);
+
+        if (args.Contains("--internet"))
+            return await InternetAsync(args.Skip(1).FirstOrDefault(a => !a.StartsWith("--")), ct);
 
         var sampler = new MachineSampler();
 
@@ -237,6 +243,60 @@ public static class MachineCommand
         }
 
         Console.WriteLine();
+    }
+
+    /// <summary>
+    /// What the internet sees this site as, and what a raw port forward would expose. The console
+    /// cannot know where the web app is listening - that is decided by <c>--urls</c> on the
+    /// process - so the reachability half takes the binding as an argument or says whose question
+    /// it is. The judgement and the wording live in <see cref="InternetExposure"/>, shared with
+    /// the machine page, so the two surfaces cannot drift.
+    /// </summary>
+    private static async Task<int> InternetAsync(string? listenUrl, CancellationToken ct)
+    {
+        bool? exposed = null;
+        bool? encrypted = null;
+        int? port = null;
+
+        if (listenUrl is not null)
+        {
+            if (!WebServerInfo.IsListenable(listenUrl))
+            {
+                Console.WriteLine($"\n'{listenUrl}' is not something the server can listen on, so there " +
+                                  "is nothing to judge. It wants a scheme, a host and usually a port: " +
+                                  "https://0.0.0.0:5443, https://+:5443.");
+                return 1;
+            }
+
+            exposed = !WebExposure.IsLoopback(listenUrl);
+            encrypted = listenUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+            port = WebServerInfo.PortOf(listenUrl);
+        }
+
+        Console.WriteLine("\n== From the internet ==\n");
+        Console.WriteLine("  Asking a public STUN server what address this site shows the internet -");
+        Console.WriteLine("  one small empty question; nothing about the site is in it.");
+
+        var seen = await InternetExposure.DiscoverAsync(ct);
+        var report = InternetExposure.Describe(exposed, encrypted, port, seen);
+
+        Console.WriteLine(seen.Address is not null
+            ? $"\n  public address   {seen.Address}   (as seen by {seen.Server})"
+            : "");
+
+        Console.WriteLine($"\n  {report.CanBeSaidFromHere}");
+
+        if (report.TestUrl is not null)
+            Console.WriteLine($"\n  the test, from a phone on mobile data:   {report.TestUrl}");
+
+        Console.WriteLine("\n  What already stands:");
+        foreach (var line in report.Standing) Console.WriteLine($"    - {line}");
+
+        Console.WriteLine("\n  What a raw port forward would expose:");
+        foreach (var line in report.Gaps) Console.WriteLine($"    ! {line}");
+
+        Console.WriteLine($"\n  {report.Advice}");
+        return 0;
     }
 
     /// <summary>

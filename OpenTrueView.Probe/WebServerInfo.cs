@@ -164,9 +164,19 @@ public static class WebServerInfo
         return port is null || (int.TryParse(port, out var n) && n is > 0 and <= 65535);
     }
 
-    /// <summary>The port out of a listen URL, or null if it does not have one to read.</summary>
-    public static int? PortOf(string url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Port > 0 ? uri.Port : null;
+    /// <summary>
+    /// The port out of a listen URL, or null if it does not have one to read. The fallback exists
+    /// for the wildcard forms - <c>https://+:5443</c> is not a legal URI, and it is exactly the
+    /// spelling somebody hands the internet-exposure check.
+    /// </summary>
+    public static int? PortOf(string url)
+    {
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Port > 0) return uri.Port;
+
+        var colon = url.LastIndexOf(':');
+        return colon > 0 && int.TryParse(url[(colon + 1)..].TrimEnd('/'), out var n) && n is > 0 and <= 65535
+            ? n : null;
+    }
 
     // ------------------------------------------------------------------ addresses
 

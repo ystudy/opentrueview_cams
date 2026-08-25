@@ -173,6 +173,16 @@
       <button class="ghost" id="previewgo" type="button">Check</button>
     </label>
     <div id="previewout"></div>
+
+    <label style="display:flex;align-items:center;gap:.5rem;margin-top:1rem;padding-top:.8rem;
+                  border-top:1px solid var(--line);font-size:.82rem;flex-wrap:wrap">
+      <span style="color:var(--muted)">Can the internet reach this site?</span>
+      <button class="ghost" id="internetgo" type="button">Ask</button>
+      <span style="color:var(--muted);font-size:.75rem">&mdash; sends one small question to a
+        public STUN server to learn this site's outside address. Nothing else leaves; the rest of
+        this panel never sends anything at all.</span>
+    </label>
+    <div id="internetout"></div>
   </div>
 
   <footer>
@@ -554,6 +564,43 @@ async function preview() {
 
 $('#previewgo').addEventListener('click', preview);
 $('#previewurl').addEventListener('keydown', e => { if (e.key === 'Enter') preview(); });
+
+// ------------------------------------------------------------------ from the internet
+//
+// On a click and never on load: this is the one check on the panel that sends a packet anywhere,
+// and the passive panel's claim that it asks nothing has to stay true of the passive panel. The
+// wording all comes from the server, shared with `machine --internet`, so the two surfaces cannot
+// come to say it two ways.
+
+async function internet() {
+  const out = $('#internetout');
+  out.innerHTML = `<div class="note" style="margin-top:.6rem">Asking&hellip;</div>`;
+
+  let w;
+  try {
+    const r = await fetch('/api/webserver/internet');
+    if (!r.ok) { out.innerHTML = `<div class="note">Could not check that.</div>`; return; }
+    w = await r.json();
+  } catch { out.innerHTML = `<div class="note">Could not check that.</div>`; return; }
+
+  out.innerHTML = `
+    ${w.publicAddress ? `
+      <table style="margin-top:.6rem"><tbody>
+        <tr><td>this site's public address</td><td class="m">${esc(w.publicAddress)}
+            <span style="color:var(--muted)">(as seen by ${esc(w.seenBy)})</span></td></tr>
+        ${w.testUrl ? `<tr><td>the test, from a phone on mobile data</td>
+            <td class="m">${esc(w.testUrl)}</td></tr>` : ''}
+      </tbody></table>`
+      : `<div class="note alarm" style="margin-top:.6rem">${esc(w.failure ?? 'The public address could not be learned.')}</div>`}
+    <p class="note" style="margin-top:.6rem">${esc(w.canBeSaidFromHere)}</p>
+    ${w.standing.length ? `<p class="note" style="margin-top:.6rem"><b>What already stands:</b><br>${
+      w.standing.map(s => '&bull; ' + esc(s)).join('<br>')}</p>` : ''}
+    ${w.gaps.length ? `<p class="note alarm" style="margin-top:.6rem"><b>What a raw port forward would expose:</b><br>${
+      w.gaps.map(s => '&bull; ' + esc(s)).join('<br>')}</p>` : ''}
+    <p class="note" style="margin-top:.6rem;color:var(--signal)">${esc(w.advice)}</p>`;
+}
+
+$('#internetgo').addEventListener('click', internet);
 
 // ------------------------------------------------------------------ the recorder
 //

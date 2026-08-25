@@ -138,6 +138,7 @@ public static class SelfTest
         ASecretFileIsRestrictedOnEveryPlatform();
         TheInstalledPathsAreWritableAndSeparate();
         APreviewMustNotBeWrongInTheReassuringDirection();
+        AForwardIsOnlyVisibleFromOutsideTheRouter();
         ALinkToACameraNeverCarriesItsCredential();
         ACameraSaysWhichCameraItIs();
         WeakPasswordsAndAmbiguousNamesAreRefused();
@@ -4653,6 +4654,116 @@ public static class SelfTest
         // use open if the cameras cannot reach it, and no business open to anyone else.
         Check("and it carries the scoped UDP/123 rule",
             ntp.Contains("192.168.20.0/24") && ntp.Contains("123"));
+    }
+
+    /// <summary>
+    /// The internet-exposure check: what can be learned from inside a router, and what must not
+    /// be claimed. The STUN parsing is pinned from synthetic responses because the alternative is
+    /// a check that needs the internet; the judgement is pinned in the directions it must not be
+    /// wrong in - it never claims to know from inside whether a forward works, and it never
+    /// rounds the readiness answer up to a blessing.
+    /// </summary>
+    private static void AForwardIsOnlyVisibleFromOutsideTheRouter()
+    {
+        var txn = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+
+        var request = InternetExposure.BindingRequest(txn);
+        Check("a binding request is 20 bytes of type 1 under the magic cookie",
+            request.Length == 20 && request[0] == 0 && request[1] == 1 &&
+            request[4] == 0x21 && request[5] == 0x12 && request[6] == 0xA4 && request[7] == 0x42);
+
+        // One attribute in a binding success, assembled by hand so the parser is driven by wire
+        // bytes rather than by its own encoder.
+        byte[] Response(int attrType, byte[] value, byte[]? cookie = null, byte[]? id = null)
+        {
+            var r = new byte[20 + 4 + value.Length];
+            r[0] = 0x01; r[1] = 0x01;
+            r[2] = 0; r[3] = (byte)(4 + value.Length);
+            (cookie ?? [0x21, 0x12, 0xA4, 0x42]).CopyTo(r, 4);
+            (id ?? txn).CopyTo(r, 8);
+            r[20] = (byte)(attrType >> 8); r[21] = (byte)attrType;
+            r[22] = 0; r[23] = (byte)value.Length;
+            value.CopyTo(r, 24);
+            return r;
+        }
+
+        // XOR-MAPPED-ADDRESS carrying 203.0.113.7 - the bytes on the wire are the address XORed
+        // with the cookie, so a parser that skips the unmasking reads a different address that
+        // looks just as plausible.
+        var xored = new byte[] { 0, 0x01, 0x21, 0x12,
+            203 ^ 0x21, 0 ^ 0x12, 113 ^ 0xA4, 7 ^ 0x42 };
+
+        Check("an XOR-mapped address decodes to the address it hides",
+            InternetExposure.MappedAddress(Response(0x0020, xored), txn)?.ToString() == "203.0.113.7");
+
+        var plain = new byte[] { 0, 0x01, 0x13, 0xC4, 203, 0, 113, 7 };
+
+        Check("and the plain pre-XOR form still reads",
+            InternetExposure.MappedAddress(Response(0x0001, plain), txn)?.ToString() == "203.0.113.7");
+
+        Check("a response to somebody else's transaction is nobody's answer",
+            InternetExposure.MappedAddress(Response(0x0020, xored, id: new byte[12]), txn) is null);
+
+        Check("and so is one without the magic cookie",
+            InternetExposure.MappedAddress(Response(0x0020, xored, cookie: [1, 2, 3, 4]), txn) is null);
+
+        var error = Response(0x0020, xored);
+        error[0] = 0x01; error[1] = 0x11;
+        Check("an error response is not an address",
+            InternetExposure.MappedAddress(error, txn) is null);
+
+        Check("a truncated response answers null rather than throwing",
+            InternetExposure.MappedAddress(Response(0x0020, xored).AsSpan(0, 22), txn) is null);
+
+        // The judgement half, driven without a network.
+        var seen = new PublicAddress("203.0.113.7", "stun.example", null);
+
+        var looped = InternetExposure.Describe(exposed: false, encrypted: true, port: 5087, seen);
+        Check("loopback-only means a forward has nothing to reach, and there is no test URL",
+            looped.TestUrl is null && looped.CanBeSaidFromHere.Contains("loopback"));
+
+        var bound = InternetExposure.Describe(exposed: true, encrypted: true, port: 5443, seen);
+        Check("bound to the network, the test is a URL at the public address",
+            bound.TestUrl == "https://203.0.113.7:5443/", bound.TestUrl);
+
+        Check("and it never claims a forward is visible from inside the router",
+            bound.CanBeSaidFromHere.Contains("outside the router"));
+
+        var unseen = InternetExposure.Describe(exposed: true, encrypted: true, port: 5443,
+            new PublicAddress(null, null, "No STUN server answered."));
+        Check("no public address means no test URL, with the failure carried rather than reworded",
+            unseen.TestUrl is null && unseen.CanBeSaidFromHere.Contains("No STUN server answered."));
+
+        var console = InternetExposure.Describe(exposed: null, encrypted: null, port: null, seen);
+        Check("a console that cannot know the binding says whose question that is",
+            console.TestUrl is null && console.CanBeSaidFromHere.Contains("--urls"));
+
+        // The first run of this asserted "it is serving plain HTTP" from a console that had just
+        // said it could not know the binding - a confident claim about the wrong question. An
+        // unknown scheme now claims neither direction, and a known one still gets its line.
+        Check("an unknown binding claims nothing about HTTP either way",
+            !console.Gaps.Any(g => g.Contains("plain HTTP")) &&
+            !console.Standing.Any(s => s.Contains("encrypted")));
+
+        Check("and a known plain-HTTP binding is named as the gap it is",
+            InternetExposure.Describe(exposed: true, encrypted: false, port: 5087, seen)
+                .Gaps.Any(g => g.Contains("plain HTTP")));
+
+        // The readiness answer must never round up to "ready": the certificate and the missing
+        // second factor are gaps on every shape of the report, and the advice is a VPN.
+        foreach (var (name, report) in new[] { ("loopback", looped), ("bound", bound), ("console", console) })
+        {
+            Check($"the {name} report names the certificate gap and the missing second factor",
+                report.Gaps.Any(g => g.Contains("vouches for the certificate")) &&
+                report.Gaps.Any(g => g.Contains("second factor")));
+
+            Check($"and the {name} advice is a VPN rather than a blessing",
+                report.Advice.Contains("VPN"));
+        }
+
+        // The wildcard binding is exactly what somebody hands this check, and Uri cannot parse it.
+        Check("a wildcard binding still yields its port",
+            WebServerInfo.PortOf("https://+:5443") == 5443 && WebServerInfo.PortOf("https://*:5443/") == 5443);
     }
 
     /// <summary>
