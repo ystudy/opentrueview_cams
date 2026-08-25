@@ -131,6 +131,7 @@ public static class SelfTest
         AnOldHashStillWorksAndIsUpgradedOnUse();
         GuessingGetsSlowerAndSuccessClearsIt();
         AnAddressThatKeepsFailingIsRefusedHoweverManyNamesItTries();
+        AnApiOnlyBindingServesTheTokenCheckedApiAndNothingElse();
         ASuspendedAccountCannotSignIn();
         TheAccountStoreRoundTrips();
         ATokenActsAsItsAccountAndNeverOutranksIt();
@@ -7781,6 +7782,47 @@ public static class SelfTest
         Check("address spray cannot grow the memory past its cap",
             spray.TrackedCount <= AddressThrottle.MaxTracked,
             $"{spray.TrackedCount} tracked");
+    }
+
+    /// <summary>
+    /// The API-only binding's door, which is what an internet scanner meets instead of a
+    /// sign-in form. The properties pinned are the ones whose failure is silent: a cookie
+    /// never opens it, the cookie-minting endpoints stay shut even to a valid token, a
+    /// lookalike path does not slip past the prefix, and case tricks fail closed - routing
+    /// matches paths case-insensitively, so the door has to as well.
+    /// </summary>
+    private static void AnApiOnlyBindingServesTheTokenCheckedApiAndNothingElse()
+    {
+        Check("a token-checked API call passes",
+            ApiBinding.Allows("/api/clips", bearerAuthenticated: true));
+
+        Check("who-am-I passes too - a phone asks it first",
+            ApiBinding.Allows("/api/session", bearerAuthenticated: true));
+
+        Check("without an authenticated Bearer, nothing passes - a cookie never opens this door",
+            !ApiBinding.Allows("/api/clips", bearerAuthenticated: false));
+
+        Check("a page is refused even to a valid token - the binding serves no site",
+            !ApiBinding.Allows("/settings.html", bearerAuthenticated: true));
+
+        Check("a lookalike path does not slip past the prefix",
+            !ApiBinding.Allows("/apiary/clips", bearerAuthenticated: true));
+
+        Check("case tricks fail closed in both directions",
+            ApiBinding.Allows("/API/clips", bearerAuthenticated: true) &&
+            !ApiBinding.Allows("/Api/Session/SignIn", bearerAuthenticated: true));
+
+        Check("every cookie-minting endpoint is shut even to a valid token",
+            ApiBinding.CookieOnlyPaths.All(p => !ApiBinding.Allows(p, bearerAuthenticated: true)));
+
+        Check("one port in both lists is a refusal - one socket cannot be both",
+            ApiBinding.Refusals(["https://127.0.0.1:5443"], ["https://0.0.0.0:5443"]).Count == 1);
+
+        Check("different ports start, including the wildcard forms Uri cannot read",
+            ApiBinding.Refusals(["https://127.0.0.1:5443"], ["https://+:5444"]).Count == 0);
+
+        Check("an api url whose port cannot be read is refused rather than unenforced",
+            ApiBinding.Refusals(["https://127.0.0.1:5443"], ["not a url"]).Count == 1);
     }
 
     /// <summary>

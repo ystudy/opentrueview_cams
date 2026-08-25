@@ -31,6 +31,32 @@ var insecureHttp =
     args.Contains("--insecure-http", StringComparer.OrdinalIgnoreCase) ||
     Environment.GetEnvironmentVariable("OPENTRUEVIEW_INSECURE_HTTP") is "1" or "true";
 
+// --api-urls names bindings that serve nothing but the token-checked API - the shape the
+// phone-app plan forwards at the router, so a scanner meets an empty 401 instead of a sign-in
+// form. Read off argv like --insecure-http and removed before the builder sees it; the rules
+// themselves are ApiBinding's, in the recorder, where the self-test drives them.
+var apiOn = Array.Empty<string>();
+var filteredArgs = new List<string>();
+for (var i = 0; i < args.Length; i++)
+{
+    var arg = args[i];
+    if (arg.Equals("--insecure-http", StringComparison.OrdinalIgnoreCase)) continue;
+    if (arg.StartsWith("--api-urls=", StringComparison.OrdinalIgnoreCase))
+    {
+        apiOn = arg["--api-urls=".Length..]
+            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        continue;
+    }
+    if (arg.Equals("--api-urls", StringComparison.OrdinalIgnoreCase))
+    {
+        if (i + 1 < args.Length)
+            apiOn = args[++i]
+                .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        continue;
+    }
+    filteredArgs.Add(arg);
+}
+
 // Where the pages are served from, and it has to be said explicitly for a deployed install.
 //
 // ASP.NET Core resolves wwwroot against the *working directory*, which for a service is whatever
@@ -52,13 +78,17 @@ var appDirectory = AppContext.BaseDirectory;
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
-    Args = args.Where(a => !a.Equals("--insecure-http", StringComparison.OrdinalIgnoreCase)).ToArray(),
+    Args = filteredArgs.ToArray(),
     ContentRootPath = Directory.Exists(Path.Combine(appDirectory, "wwwroot")) ? appDirectory : null
 });
 
-// Loopback unless someone deliberately overrides it with --urls.
-var listenOn = (builder.Configuration["urls"] ?? "http://127.0.0.1:5087")
+// Loopback unless someone deliberately overrides it with --urls. The API-only bindings are
+// part of the one listen list from here on, so every exposure rule - no accounts off loopback,
+// no plain HTTP off loopback, the certificate being made when anything wants HTTPS - covers
+// them without knowing they are special.
+var siteOn = (builder.Configuration["urls"] ?? "http://127.0.0.1:5087")
     .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+var listenOn = siteOn.Concat(apiOn).ToArray();
 
 builder.WebHost.UseUrls(string.Join(';', listenOn));
 
@@ -135,7 +165,8 @@ if (!Directory.Exists(app.Environment.WebRootPath ?? ""))
 {
     var accounts = app.Services.GetRequiredService<OpenTrueView.Web.UserDirectory>().Current;
 
-    if (WebExposure.Refusals(listenOn, accounts, insecureHttp) is { Count: > 0 } refusals)
+    if (WebExposure.Refusals(listenOn, accounts, insecureHttp)
+            .Concat(ApiBinding.Refusals(siteOn, apiOn)).ToList() is { Count: > 0 } refusals)
     {
         Console.Error.WriteLine("\nOpenTrueView.Web refuses to start:\n");
         foreach (var refusal in refusals) Console.Error.WriteLine($"  {refusal}\n");
@@ -151,6 +182,39 @@ if (!Directory.Exists(app.Environment.WebRootPath ?? ""))
 }
 
 app.UseAuthentication();
+
+// The API-only door: after authentication, because the verdict needs to know whether a Bearer
+// credential actually authenticated, and before everything else, so no page, no static file
+// and no cookie endpoint exists on these ports at all. Everything refused is a uniform empty
+// 401 - a scanner learns nothing, not even which rule it tripped.
+var apiPorts = apiOn.Select(WebServerInfo.PortOf)
+    .Where(p => p is not null).Select(p => p!.Value).ToHashSet();
+if (apiPorts.Count > 0)
+{
+    app.Use(async (http, next) =>
+    {
+        if (!apiPorts.Contains(http.Connection.LocalPort)) { await next(); return; }
+
+        var bearerAuthenticated =
+            http.Request.Headers.Authorization.ToString()
+                .StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) &&
+            http.User.Identity?.IsAuthenticated == true;
+
+        if (!ApiBinding.Allows(http.Request.Path.Value ?? "", bearerAuthenticated))
+        {
+            http.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+
+        await next();
+    });
+
+    Console.WriteLine(
+        $"API-only on {string.Join(", ", apiOn)} - nothing but the token-checked API is served " +
+        "there. No page, no sign-in form, no cookie; a caller without a valid token gets an " +
+        "empty 401 for everything.");
+}
+
 app.UseOpenTrueViewGate();
 app.UseDefaultFiles();
 
@@ -1321,6 +1385,7 @@ app.MapGet("/api/webserver", (OpenTrueView.Web.UserDirectory directory, string? 
     return Results.Ok(new
     {
         listeningOn = facts.ListeningOn,
+        apiOnly = apiOn,
         facts.Encrypted,
         facts.Exposed,
         facts.AdministratorExists,

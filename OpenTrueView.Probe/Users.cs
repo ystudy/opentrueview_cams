@@ -717,6 +717,76 @@ public static class WebExposure
 }
 
 /// <summary>
+/// The rules of an API-only binding - a port that serves nothing but the token-checked API,
+/// which is what the phone-app plan forwards at the router. The full site keeps its own
+/// binding; this one exists so that what an internet scanner meets is not a sign-in form, a
+/// first-run flow and a page tree to fingerprint, but a uniform empty 401 for everything it
+/// has no token for.
+///
+/// <para><b>Bearer or nothing, and never a cookie.</b> A cookie is a browser's session,
+/// obtained on the site binding, and honouring one here would quietly put the whole
+/// cookie-authenticated surface on the exposed port after all. So the door requires a Bearer
+/// credential that actually authenticated, and the four endpoints whose job is the cookie
+/// itself - sign-in, sign-out, the password form and first-run setup - are refused even to a
+/// valid token: an API binding never issues a cookie either.</para>
+///
+/// <para>Lives in the recorder like <see cref="WebExposure"/> and for the same reason: it is a
+/// judgement, the self-test can drive every case of it, and the web app stays a caller rather
+/// than a second implementation.</para>
+/// </summary>
+public static class ApiBinding
+{
+    /// <summary>
+    /// The endpoints that exist to mint or manage a cookie session, refused on an API binding
+    /// even to a valid token. Setup is loopback-gated anyway; it is in this list so the rule
+    /// does not depend on that one staying true.
+    /// </summary>
+    public static readonly string[] CookieOnlyPaths =
+        ["/api/session/signin", "/api/session/signout", "/api/session/password", "/api/setup"];
+
+    /// <summary>
+    /// Whether a request on an API-only binding may proceed. Everything refused here is a
+    /// uniform empty 401, so the answer never teaches a scanner which of the three rules it
+    /// tripped.
+    /// </summary>
+    public static bool Allows(string path, bool bearerAuthenticated)
+    {
+        if (!bearerAuthenticated) return false;
+
+        // /api and below, and never a lookalike like /apiary. Case-insensitive both ways:
+        // routing matches paths case-insensitively, so /API/clips would otherwise slip past
+        // this test and still reach an endpoint.
+        if (!path.StartsWith("/api", StringComparison.OrdinalIgnoreCase)) return false;
+        if (path.Length > 4 && path[4] != '/') return false;
+
+        return !CookieOnlyPaths.Any(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Reasons the two lists of bindings cannot start together. A port in both would make one
+    /// socket both the full site and the locked-down one, decided by whichever matched first -
+    /// and a port this cannot be read from cannot be enforced at all, so unsure refuses.
+    /// </summary>
+    public static List<string> Refusals(IEnumerable<string> siteUrls, IEnumerable<string> apiUrls)
+    {
+        var refusals = new List<string>();
+        var sitePorts = siteUrls.Select(WebServerInfo.PortOf).Where(p => p is not null).ToList();
+
+        foreach (var url in apiUrls)
+        {
+            if (WebServerInfo.PortOf(url) is not { } port)
+                refusals.Add($"--api-urls {url}: the port cannot be read from it, so the binding " +
+                             "cannot be told apart from the full site's - which defeats the point.");
+            else if (sitePorts.Contains(port))
+                refusals.Add($"Port {port} is in both --urls and --api-urls. One socket cannot be " +
+                             "both the full site and the API-only binding; give them different ports.");
+        }
+
+        return refusals;
+    }
+}
+
+/// <summary>
 /// Slows down guessing.
 ///
 /// <para>A 50 ms hash is not by itself a defence: it allows something like twenty guesses a

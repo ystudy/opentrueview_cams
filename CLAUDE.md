@@ -268,6 +268,63 @@ recorder (pid 4816) ran at **14/14 armed and detecting** throughout, and the liv
 `users.json` and `opentrueview.json` are unchanged. The `-o` build's missing-wwwroot refusal
 fired once more and named both paths, exactly as documented.
 
+## An exposed port can serve only the token-checked API now
+
+**Built 2026-08-25, the third of the three things the phone-app plan asked of this repository -
+so that groundwork is complete.** `--api-urls <url[;url]>` names bindings that serve **nothing
+but the token-checked API**: the full site keeps its own `--urls` binding, and what an internet
+scanner meets on the forwarded port is not a sign-in form, a first-run flow and a page tree to
+fingerprint, but **a uniform empty 401 for everything it has no token for** - not even which
+rule it tripped.
+
+```
+  OpenTrueView.Web.exe --urls https://127.0.0.1:5443 --api-urls https://0.0.0.0:5444
+```
+
+**The rule is three clauses, and it lives in the recorder** (`ApiBinding`, beside `WebExposure`,
+for the usual reason - it is a judgement, the self-test drives every case, the web app is a
+caller): the path must be `/api` and below, the request must carry a **Bearer credential that
+actually authenticated**, and the four endpoints whose job is the cookie itself - sign-in,
+sign-out, the password form, first-run setup - are shut **even to a valid token**. A cookie
+never opens the door and is never minted behind it, or the whole cookie-authenticated surface
+would quietly be on the exposed port after all. Every endpoint the phone needs was already
+under `/api` - live video's WebSocket, clips, thumbnails, holds, export - which is what makes
+the rule this clean.
+
+- **The API bindings join the one listen list**, so every exposure rule covers them without
+  knowing they are special: no accounts off loopback refuses, plain HTTP off loopback refuses
+  (driven - an `http://` API binding on the LAN address was refused at start), and asking for
+  HTTPS anywhere makes the certificate.
+- **A port in both lists is a refusal at start** - one socket cannot be both the full site and
+  the locked-down one - and an API url whose port cannot be read is refused rather than
+  silently unenforced.
+- **Case tricks fail closed both ways**: routing matches paths case-insensitively, so the door
+  does too - `/API/clips` with a token passes, `/Api/Session/SignIn` stays shut.
+
+**921 self-test checks, up from 911**, and driven live against a scratch site with the full
+site on loopback HTTPS and the API binding on `https://192.168.20.19:5710`:
+
+| on the API binding | |
+|---|---|
+| `/login.html`, anonymous | **401, zero bytes** - no page exists there |
+| `/api/clips`, anonymous or garbage token | 401, zero bytes |
+| `/api/clips`, the paired token | **200** |
+| `/api/session`, the paired token | the who-am-I, at the **capped** role |
+| `/api/users`, operator-capped token | **403** - past the door, refused by authorization, which is the right layering |
+| `/api/session/signin`, valid token *and* correct password | **401** - no cookie is ever minted here |
+| **a valid session cookie** | 200 on the site binding, **401 on the API binding** - the same credential, and the door does not accept it |
+| the site binding | untouched - login page 200, cookie flow as before |
+
+`/api/webserver` reports `apiOnly` beside `listeningOn`, and start-up says in words what the
+binding is. **Two things deliberately not done here**: the machine page's reachability panel
+does not yet *render* the `apiOnly` field it now receives, and the internet-exposure report
+still prices a raw full-site forward - teaching it to price an API-only forward (a much smaller
+surface: no form, no pages, credential-per-request) is worth doing when the site actually
+forwards one, with the real binding in hand. Recorded rather than half-built.
+
+**Nothing on the live installation was touched** - scratch site throughout, live recorder at
+14/14 detecting.
+
 ## An address that keeps failing to sign in is refused now
 
 **Built 2026-08-25, straight after the pairing surface, and it closes a gap the product had been
@@ -3743,25 +3800,26 @@ found them.
 
 ## Where things stand — read this first
 
-Last updated **2026-08-25, after the pairing surface and the address limiter** — the
-remote-access day answered "can the internet reach this site" and built dynamic DNS end to end
-(`mpms.aptcams.com` follows this site's address, kept current by the recorder); the session
-after it built the **QR pairing surface** and the **per-address sign-in limiter**, the first two
-of the three things the phone-app plan asked of this repository. **The install is `b03a54f`,
-and those two commits are undeployed** - the state block below is current, and the sections at
-the very top of this file carry the detail. Everything below this section is the accumulated
-history; this is the state of play.
+Last updated **2026-08-25, after the phone-app groundwork** — the remote-access day answered
+"can the internet reach this site" and built dynamic DNS end to end (`mpms.aptcams.com` follows
+this site's address, kept current by the recorder); the session after it built **all three
+things the phone-app plan asked of this repository**: the QR pairing surface, the per-address
+sign-in limiter, and the API-only exposed binding. **The install is `b03a54f`, and those three
+commits are undeployed** - the state block below is current, and the sections at the very top
+of this file carry the detail. Everything below this section is the accumulated history; this
+is the state of play.
 
-**Where a fresh session starts now**: the phone-app groundwork is the agreed direction - the
+**Where a fresh session starts now**: the phone-app groundwork is **done on this side** - the
 plan is **option 3** in the 2026-08-25 conversation: the app (built on the site's own dev
-machine, never in this repository) pairs by a **QR code on the settings page** carrying the
-address (`mpms.aptcams.com`), an API token and the certificate fingerprint, then connects
-through one router port forward with the certificate pinned. ~~What this repository owes it, in
-rough order: **the QR pairing surface**, **per-address rate limiting**~~ - **both built
-2026-08-25, see "A phone pairs by one scan" and "An address that keeps failing" at the top** -
-leaving **a mode where an exposed port serves only the token-checked API** (no sign-in page for
-scanners). The router forward itself, retiring Blue Iris, and the Dynu account are all the
-site's own. *(The paragraphs below this line date from 2026-08-24 and earlier - read them as
+machine, never in this repository) pairs by the **QR code on the settings page's Pairing tab**
+(address, API token, certificate fingerprint), then connects through one router port forward
+with the certificate pinned, to a port served with `--api-urls` so scanners meet an empty 401.
+~~What this repository owes it: the QR pairing surface, per-address rate limiting, the API-only
+mode~~ - **all three built 2026-08-25, see the three sections at the top**. What remains is the
+site's own: the router forward, the phone app itself, retiring Blue Iris. The natural next
+moves here are **deploying the three commits** (the site's call), rendering the `apiOnly` field
+on the machine page's reachability panel, and teaching the internet-exposure report to price an
+API-only forward when the site actually makes one. *(The paragraphs below this line date from 2026-08-24 and earlier - read them as
 history; the review is finished and deployed.)*
 
 **A full-codebase review ran on 2026-08-24 and its findings live in
@@ -4857,13 +4915,13 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  TWO code commits, both built 2026-08-25 after the ~10:40 deploy: the QR
-              pairing surface (the Pairing tab, /api/pair, the QR encoder), and the
-              per-address sign-in limiter (AddressThrottle, and the exposure report's
-              gap line moved to standing). The live settings page gains the tab and the
-              live sign-in gains the limiter at the next deploy. Neither is worth a
-              restart on its own - fold them into the next deploy. Before them, NOTHING
-              was undeployed -
+  undeployed  THREE code commits, all built 2026-08-25 after the ~10:40 deploy - the
+              phone-app groundwork, complete: the QR pairing surface (the Pairing tab,
+              /api/pair, the QR encoder), the per-address sign-in limiter
+              (AddressThrottle, and the exposure report's gap line moved to standing),
+              and the API-only binding (--api-urls, ApiBinding). The live site gains
+              all three at the next deploy; none is worth a restart on its own.
+              Before them, NOTHING was undeployed -
               deployed 2026-08-25 at ~10:40 at the site's instruction:
               383d0b8 -> b03a54f, four commits (the Dynamic DNS settings tab
               ffedc7c; the rest documentation), ~6 seconds of not recording,
@@ -4922,7 +4980,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    911 checks, all passing
+  selftest    921 checks, all passing
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every
