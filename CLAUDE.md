@@ -3587,9 +3587,23 @@ found them.
 
 ## Where things stand — read this first
 
-Last updated **2026-08-24, end of the thirteenth session** — the one that finished the code
-review by working through its P and M sections. Everything below this section is the accumulated
-detail; this is the state of play.
+Last updated **2026-08-25, end of the remote-access day** — the two sessions that answered "can
+the internet reach this site", built dynamic DNS end to end (`mpms.aptcams.com` follows this
+site's address now, kept current by the recorder), gave it a settings tab, and deployed all of
+it. **The install is `b03a54f` and nothing is undeployed** - the state block below is current,
+and the sections at the very top of this file carry the detail. Everything below this section is
+the accumulated history; this is the state of play.
+
+**Where a fresh session starts now**: the phone-app groundwork is the agreed direction - the
+plan is **option 3** in the 2026-08-25 conversation: the app (built on the site's own dev
+machine, never in this repository) pairs by a **QR code on the settings page** carrying the
+address (`mpms.aptcams.com`), an API token and the certificate fingerprint, then connects
+through one router port forward with the certificate pinned. What this repository owes it, in
+rough order: **the QR pairing surface**, **per-address rate limiting** on top of the per-account
+throttle, and **a mode where an exposed port serves only the token-checked API** (no sign-in
+page for scanners). The router forward itself, retiring Blue Iris, and the Dynu account are all
+the site's own. *(The paragraphs below this line date from 2026-08-24 and earlier - read them
+as history; the review is finished and deployed.)*
 
 **A full-codebase review ran on 2026-08-24 and its findings live in
 [`CODE-REVIEW-2026-08-24.md`](CODE-REVIEW-2026-08-24.md)** — every finding adversarially
