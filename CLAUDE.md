@@ -268,6 +268,90 @@ recorder (pid 4816) ran at **14/14 armed and detecting** throughout, and the liv
 `users.json` and `opentrueview.json` are unchanged. The `-o` build's missing-wwwroot refusal
 fired once more and named both paths, exactly as documented.
 
+## The report was naming a port that can never be forwarded, and it was mine
+
+**Found and fixed 2026-08-25, immediately after the API-only binding, by doing the follow-up this
+file had just recorded** - render `apiOnly` on the machine page, and teach the exposure report to
+price an API-only forward. Doing the second found a **live regression introduced by the commit
+before it**, and it is this project's cardinal sin in a new place: *a check wrong in the alarming
+direction.*
+
+### What it was
+
+`b06e935` appended the API bindings to the one `listenOn` list - which is right, and is what
+makes every existing exposure rule cover them for free. But both surfaces still took the port
+from **`listenOn[0]`**, which had been the same thing as "the exposed port" right up until a
+site could bind two kinds of port at once. Measured on a scratch site running
+`--urls https://127.0.0.1:5599 --api-urls https://192.168.20.19:5710`:
+
+```
+  exposed      True                                    <- because of the API binding
+  testUrl      https://76.80.33.243:5599/              <- the LOOPBACK port
+  firewall     ...port=5599...                         <- likewise
+```
+
+**Port 5599 is bound to loopback and can never be forwarded.** So the report's honest test - the
+one thing that settles whether a forward works, because a router's forward is invisible from
+inside - told somebody to try a port that cannot answer. They get nothing, conclude no forward
+exists, and go and re-do a router that was working perfectly. That is precisely the failure the
+whole internet-exposure feature was built to avoid, and it is written into that section in those
+words: *"a check wrong in the alarming direction, sending somebody to re-do a router that was
+fine."*
+
+`WebServerFacts.ForwardPort` is the fix - the port of the first **exposed** binding, null when
+nothing is exposed - and it is pinned in the mixed order that gets it wrong. **Broken on purpose
+to prove it**: restoring `PortOf(ListeningOn[0])` fails **exactly three checks** and nothing else.
+
+**The general shape, worth carrying: a derived value stops being right the moment the thing it
+was derived from gains a second kind.** "The first binding" and "the exposed binding" were the
+same value for months, so nothing in the code recorded that they were different questions - and
+the commit that made them different did not think to ask.
+
+### And an API-only forward is a different exposure, so the report says so
+
+Pricing a raw full-site forward on a binding that serves no site would overstate it - and this
+report's whole value is that its readiness answer never rounds up **or** down. What changes:
+
+- **The honest test changes, and this is the sharpest part.** A browser opening an API-only port
+  gets an **empty 401** - which is what *working* looks like there and reads exactly like broken.
+  Somebody told to look for a page would condemn a good forward. The report now says a 401 is
+  success on that binding, and that the paired app pins the fingerprint the QR gave it rather
+  than asking anybody to compare one.
+- **Two things move into `standing`**: no sign-in form, no pages, no first-run flow and no cookie
+  - a scanner meets an empty 401 and learns nothing; and the credential is a 256-bit token per
+  request rather than a chosen password.
+- **The second-factor gap is not priced**, because on that binding there is no password sign-in
+  to be the whole of anything. What replaces it is the honest residue: *a token is the whole of a
+  request*.
+- **The certificate stays a gap, worded for who is trusting.** A browser visit rests on a human
+  comparing a fingerprint, which nobody does on a phone; a paired app rests on the fingerprint it
+  was handed and checks it every time. Same certificate, genuinely different exposure.
+- **The advice keeps naming a VPN as stronger** while not calling a deliberately narrow forward
+  "raw". A VPN opens no port at all; this is the trade that buys a phone which works without one.
+
+`machine --internet --api` prices it at the console, since a console cannot know the binding.
+
+### The panel, and one honest gap
+
+The machine page marks the API-only binding **where it is listed** rather than on a row of its
+own - a separate row reads as a separate socket - and adds a *"what is served there"* row
+spelling it out. Verified by driving it: the marker and the row appear on a mixed binding, and
+on an ordinary site binding **neither appears** and the table is exactly as it was.
+
+**932 self-test checks, up from 921**, and the full-site report is pinned unchanged by all of it.
+
+**The browser pane would not composite**, so the panel is verified structurally and numerically
+rather than by eye - the same honest gap this file records for the settings-page split and the
+sortable wall. The one new colour is `--signal`, computed at **8.43:1 on dark and 11.46:1 on
+contrast**, and **3.43:1 on light** - which is this file's own pre-existing finding about that
+token (recorded at 3.92 in August, not changed then either, because it changes how the running
+site looks everywhere and that is the site's call). It is not load-bearing here: the marker says
+*"— API only"* **in words**, and the row underneath spells it out, so the colour is a hint on top
+of text rather than the carrier of the meaning - the same rule the Rearrange mode follows.
+
+**Nothing on the live installation was touched** - scratch site throughout, live recorder
+(pid 4816, `b03a54f`) at 14/14 armed and detecting.
+
 ## An exposed port can serve only the token-checked API now
 
 **Built 2026-08-25, the third of the three things the phone-app plan asked of this repository -
@@ -316,11 +400,12 @@ site on loopback HTTPS and the API binding on `https://192.168.20.19:5710`:
 | the site binding | untouched - login page 200, cookie flow as before |
 
 `/api/webserver` reports `apiOnly` beside `listeningOn`, and start-up says in words what the
-binding is. **Two things deliberately not done here**: the machine page's reachability panel
+binding is. ~~**Two things deliberately not done here**: the machine page's reachability panel
 does not yet *render* the `apiOnly` field it now receives, and the internet-exposure report
-still prices a raw full-site forward - teaching it to price an API-only forward (a much smaller
-surface: no form, no pages, credential-per-request) is worth doing when the site actually
-forwards one, with the real binding in hand. Recorded rather than half-built.
+still prices a raw full-site forward.~~ **Both done straight afterwards - and doing the second
+found that this commit had left the report naming a port that can never be forwarded. See "The
+report was naming a port that can never be forwarded" above; it is the sharper section of the
+two.**
 
 **Nothing on the live installation was touched** - scratch site throughout, live recorder at
 14/14 detecting.
@@ -3809,6 +3894,11 @@ commits are undeployed** - the state block below is current, and the sections at
 of this file carry the detail. Everything below this section is the accumulated history; this
 is the state of play.
 
+**One thing to read first if you touch the exposure report**: the API-only work left it naming
+a **loopback port** as the one to test a forward against, because "the first binding" and "the
+exposed binding" stopped being the same value. Found and fixed the same day, pinned three ways
+- see "The report was naming a port that can never be forwarded" at the top.
+
 **Where a fresh session starts now**: the phone-app groundwork is **done on this side** - the
 plan is **option 3** in the 2026-08-25 conversation: the app (built on the site's own dev
 machine, never in this repository) pairs by the **QR code on the settings page's Pairing tab**
@@ -4915,12 +5005,15 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  THREE code commits, all built 2026-08-25 after the ~10:40 deploy - the
+  undeployed  FOUR code commits, all built 2026-08-25 after the ~10:40 deploy - the
               phone-app groundwork, complete: the QR pairing surface (the Pairing tab,
               /api/pair, the QR encoder), the per-address sign-in limiter
               (AddressThrottle, and the exposure report's gap line moved to standing),
-              and the API-only binding (--api-urls, ApiBinding). The live site gains
-              all three at the next deploy; none is worth a restart on its own.
+              the API-only binding (--api-urls, ApiBinding), and the exposure report
+              knowing which port a forward targets and how to price an API-only one
+              (that fourth commit also FIXES a regression the third introduced - the
+              report named a loopback port as the one to test). The live site gains
+              all four at the next deploy; none is worth a restart on its own.
               Before them, NOTHING was undeployed -
               deployed 2026-08-25 at ~10:40 at the site's instruction:
               383d0b8 -> b03a54f, four commits (the Dynamic DNS settings tab
@@ -4980,7 +5073,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    921 checks, all passing
+  selftest    932 checks, all passing
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every

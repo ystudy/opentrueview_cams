@@ -18,6 +18,8 @@ public static class MachineCommand
           machine --decode [--measure]         how this host is best off decoding footage for review
                                                --measure times every method against real footage
           machine --internet [listen-url]      what the internet sees this site as, and what a port
+                            [--api]            --api prices an API-only binding (--api-urls),
+                                               which exposes and is tested differently
                                                forward would expose - pass the web app's binding
                                                (e.g. https://0.0.0.0:5443) for the reachability half
         """);
@@ -30,7 +32,8 @@ public static class MachineCommand
         if (args.Contains("--decode")) return await DecodeAsync(config, args.Contains("--measure"), ct);
 
         if (args.Contains("--internet"))
-            return await InternetAsync(args.Skip(1).FirstOrDefault(a => !a.StartsWith("--")), ct);
+            return await InternetAsync(args.Skip(1).FirstOrDefault(a => !a.StartsWith("--")),
+                args.Contains("--api"), ct);
 
         var sampler = new MachineSampler();
 
@@ -252,7 +255,7 @@ public static class MachineCommand
     /// it is. The judgement and the wording live in <see cref="InternetExposure"/>, shared with
     /// the machine page, so the two surfaces cannot drift.
     /// </summary>
-    private static async Task<int> InternetAsync(string? listenUrl, CancellationToken ct)
+    private static async Task<int> InternetAsync(string? listenUrl, bool apiOnly, CancellationToken ct)
     {
         bool? exposed = null;
         bool? encrypted = null;
@@ -278,7 +281,7 @@ public static class MachineCommand
         Console.WriteLine("  one small empty question; nothing about the site is in it.");
 
         var seen = await InternetExposure.DiscoverAsync(ct);
-        var report = InternetExposure.Describe(exposed, encrypted, port, seen);
+        var report = InternetExposure.Describe(exposed, encrypted, port, seen, apiOnly);
 
         Console.WriteLine(seen.Address is not null
             ? $"\n  public address   {seen.Address}   (as seen by {seen.Server})"

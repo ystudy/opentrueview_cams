@@ -4777,6 +4777,57 @@ public static class SelfTest
         // The wildcard binding is exactly what somebody hands this check, and Uri cannot parse it.
         Check("a wildcard binding still yields its port",
             WebServerInfo.PortOf("https://+:5443") == 5443 && WebServerInfo.PortOf("https://*:5443/") == 5443);
+
+        // The port a forward must target, which stopped being "the first binding's" the day a
+        // site could bind a full-site port and an API-only port at once. Measured before this
+        // was fixed: the report named the loopback port, so the honest test would have failed on
+        // a working router. The tripwire is the mixed case, in the order that gets it wrong.
+        static WebServerFacts Bound(params string[] urls) => new(
+            urls.ToList(), [], Encrypted: true, Exposed: urls.Any(u => !WebExposure.IsLoopback(u)),
+            AdministratorExists: true, new FirewallReport("windows", "on"), null);
+
+        Check("with a loopback site binding and an exposed API binding, the forward port is the exposed one",
+            Bound("https://127.0.0.1:5443", "https://0.0.0.0:5444").ForwardPort == 5444);
+
+        Check("the first binding's port is still right when it is the exposed one",
+            Bound("https://0.0.0.0:5443", "https://127.0.0.1:5444").ForwardPort == 5443);
+
+        Check("nothing exposed means no port for a forward to target",
+            Bound("https://127.0.0.1:5443").ForwardPort is null);
+
+        Check("a wildcard exposed binding yields its port here too",
+            Bound("https://127.0.0.1:5443", "https://+:5444").ForwardPort == 5444);
+
+        // An API-only forward is a materially different exposure, and the report has to say so
+        // rather than pricing a door that is not on that port. The sharpest of these is the
+        // test: a browser meets an empty 401 there, which is success and reads like failure.
+        var api = InternetExposure.Describe(
+            exposed: true, encrypted: true, port: 5444, seen, apiOnly: true);
+
+        Check("an API-only forward says a 401 in a browser is success rather than a broken forward",
+            api.CanBeSaidFromHere.Contains("401") &&
+            api.CanBeSaidFromHere.Contains("that is success"));
+
+        Check("it stands on there being no form, no pages and no cookie to attack",
+            api.Standing.Any(s => s.Contains("no sign-in form")));
+
+        Check("and on the credential being a token rather than a password",
+            api.Standing.Any(s => s.Contains("256-bit token")));
+
+        Check("the second-factor gap is not priced on a binding that has no password sign-in",
+            !api.Gaps.Any(g => g.Contains("second factor")) &&
+            api.Gaps.Any(g => g.Contains("a token is the whole of a request")));
+
+        Check("the certificate is still a gap, worded for what is doing the trusting",
+            api.Gaps.Any(g => g.Contains("vouches for the certificate")) &&
+            api.Gaps.Any(g => g.Contains("has not been paired")));
+
+        Check("a VPN is still named as the stronger answer, without calling the narrow forward raw",
+            api.Advice.Contains("VPN") && !api.Advice.Contains("A raw port forward"));
+
+        Check("and the full-site report is unchanged by any of it",
+            bound.Gaps.Any(g => g.Contains("second factor")) &&
+            !bound.Standing.Any(s => s.Contains("no sign-in form")));
     }
 
     /// <summary>

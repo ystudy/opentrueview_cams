@@ -45,6 +45,28 @@ public sealed record WebServerFacts(
 {
     /// <summary>What the panel shows on the firewall row. Unknown, never "off".</summary>
     public string? FirewallState => Firewall.State;
+
+    /// <summary>
+    /// The bindings reachable from off this machine, in the order they were given.
+    /// </summary>
+    public List<string> ExposedOn =>
+        ListeningOn.Where(u => !WebExposure.IsLoopback(u)).ToList();
+
+    /// <summary>
+    /// The port a router forward would have to target, or null when nothing is exposed.
+    ///
+    /// <para><b>Not the first binding's port, and the difference is not academic.</b> Both
+    /// surfaces used to take <c>PortOf(listeningOn[0])</c>, which was the same thing right up
+    /// until a site could bind two kinds of port at once - after which a run of
+    /// <c>--urls https://127.0.0.1:5443 --api-urls https://0.0.0.0:5444</c> reported itself
+    /// exposed (true, because of the second) and named the port of the first (loopback, which
+    /// can never be forwarded). Measured before it was fixed: the report told somebody to test
+    /// a port bound to loopback, which cannot answer, so the honest test would have failed on a
+    /// router that was working perfectly and sent them to re-do it. A check wrong in the
+    /// alarming direction is the one thing this whole report exists not to be.</para>
+    /// </summary>
+    public int? ForwardPort =>
+        ExposedOn.Select(WebServerInfo.PortOf).FirstOrDefault(p => p is not null);
 }
 
 /// <summary>

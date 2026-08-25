@@ -473,8 +473,16 @@ async function loadWeb() {
   const gates = `
     <table>
       <tbody>
-        <tr><td>listening on</td><td class="m">${w.listeningOn.map(esc).join('<br>')}</td></tr>
+        <tr><td>listening on</td><td class="m">${w.listeningOn.map(u =>
+          // An API-only binding is marked where it is listed rather than on a row of its own:
+          // what matters about it is which of these bindings it is, and a separate row would be
+          // read as a separate socket.
+          esc(u) + ((w.apiOnly ?? []).includes(u)
+            ? ' <span style="color:var(--signal)">— API only</span>' : '')).join('<br>')}</td></tr>
         <tr><td>reachable off this machine</td><td class="m">${w.exposed ? yes : 'no — loopback only'}</td></tr>
+        ${!(w.apiOnly ?? []).length ? '' : `<tr><td>what is served there</td><td class="m">
+          the token-checked API only — no page, no sign-in form, no cookie; a caller without a
+          valid token gets an empty 401 for everything</td></tr>`}
         <tr><td>encrypted</td><td class="m">${
           w.encrypted ? yes : w.insecureHttpAcknowledged
             ? `${no} — <span style="color:var(--signal)">--insecure-http was passed</span>`

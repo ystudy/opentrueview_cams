@@ -1404,8 +1404,10 @@ app.MapGet("/api/webserver", (OpenTrueView.Web.UserDirectory directory, string? 
             c.DueForRenewal
         },
         // The tool is passed through rather than detected again: Describe has already worked it
-        // out, and the command must be in the same dialect as the state shown beside it.
-        firewallCommand = WebServerInfo.PortOf(listenOn[0]) is { } port
+        // out, and the command must be in the same dialect as the state shown beside it. The
+        // port is the exposed one where there is one - opening a hole for a loopback port is
+        // advice for a port nothing outside can reach either way.
+        firewallCommand = (facts.ForwardPort ?? WebServerInfo.PortOf(listenOn[0])) is { } port
             ? HostFirewall.AllowCommand(port, "tcp", tool: facts.Firewall.Tool, name: $"OpenTrueView web {port}")
             : null,
         preview = preview is { Length: > 0 }
@@ -1427,8 +1429,14 @@ app.MapGet("/api/webserver/internet", async (OpenTrueView.Web.UserDirectory dire
     var seen = await InternetExposure.DiscoverAsync(ct);
     var facts = WebServerInfo.Describe(listenOn, directory.Current);
 
+    // The port a forward would target, not the first binding's - see WebServerFacts.ForwardPort
+    // for the measured reason those stopped being the same thing. And whether that port is one
+    // of the API-only ones, which changes both what it exposes and how it is tested.
+    var forwardPort = facts.ForwardPort;
+
     var report = InternetExposure.Describe(
-        facts.Exposed, facts.Encrypted, WebServerInfo.PortOf(listenOn[0]), seen);
+        facts.Exposed, facts.Encrypted, forwardPort ?? WebServerInfo.PortOf(listenOn[0]), seen,
+        apiOnly: forwardPort is { } fp && apiPorts.Contains(fp));
 
     return Results.Ok(new
     {
