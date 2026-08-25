@@ -71,6 +71,75 @@ public sealed record UserAccount
     /// placed the legal holds it placed, which is exactly the wrong thing to lose.
     /// </summary>
     public bool Disabled { get; init; }
+
+    /// <summary>API tokens issued for this account. See <see cref="ApiToken"/>.</summary>
+    public List<ApiToken> Tokens { get; init; } = [];
+}
+
+/// <summary>
+/// A credential for a caller that is not a browser - a phone app, Home Assistant, a script.
+/// The token itself is never here: only the hash of it, shown once at issue and gone.
+///
+/// <para><b>Why the cookie was not enough.</b> Everything until 2026-08-25 was a sliding
+/// eight-hour cookie behind a PBKDF2 sign-in form, which is right for people and wrong for a
+/// machine that has to reconnect at three in the morning: a machine cannot fill in a form, and a
+/// credential that expires when nobody is watching is a credential that fails exactly when it is
+/// unattended. Both items on the backlog that talk to this app from outside a browser were
+/// blocked on this one piece.</para>
+///
+/// <para><b>The role is a cap, not a grant.</b> What a token may do is
+/// <c>min(token.Role, account.Role)</c>, read from the store on every request the same way the
+/// cookie's role is - so demoting the account demotes every token it issued, suspending it
+/// suspends them, and removing it removes them. A token can never outrank the account it belongs
+/// to, and there is no such thing as a token whose owner cannot be pointed at.</para>
+///
+/// <para><b>Deliberately outside the stamp.</b> The stamp means <i>sessions granted by a password
+/// that is no longer the password</i>, and a token is not derived from the password - it is its
+/// own credential, revoked by deleting it. Coupling them would mean Home Assistant dies every
+/// time somebody rotates their password, which trains people not to rotate passwords.</para>
+/// </summary>
+public sealed record ApiToken
+{
+    /// <summary>
+    /// What this token is for - "home-assistant", "phone-kitchen". Unique per account, because it
+    /// is how a token is named when it is revoked, and two tokens with one name means revoking
+    /// the wrong one while believing the right one is gone.
+    /// </summary>
+    public string Label { get; init; } = "";
+
+    /// <summary>SHA-256 of the token string, base64. Never the token.</summary>
+    public string Hash { get; init; } = "";
+
+    /// <summary>The cap. Effective role is the lesser of this and the account's current role.</summary>
+    public UserRole Role { get; init; } = UserRole.Viewer;
+
+    public DateTimeOffset Created { get; init; }
+
+    /// <summary>Who issued it - an administrator's name, or "(console)".</summary>
+    public string? CreatedBy { get; init; }
+}
+
+/// <summary>How presenting a token ended. As with sign-ins, rich here and vague on the wire.</summary>
+public enum TokenOutcome
+{
+    Ok,
+
+    /// <summary>Not a token this store has ever seen - revoked, mistyped, or guessed.</summary>
+    Unknown,
+
+    /// <summary>The token is real and its account is suspended, which suspends it.</summary>
+    AccountDisabled
+}
+
+public sealed record TokenResult(
+    TokenOutcome Outcome, UserAccount? Account = null, ApiToken? Token = null)
+{
+    public bool Succeeded => Outcome == TokenOutcome.Ok && Account is not null && Token is not null;
+
+    /// <summary>The lesser of the cap and the account's current role - see <see cref="ApiToken"/>.</summary>
+    public UserRole Effective => Account is null || Token is null
+        ? UserRole.Viewer
+        : (UserRole)Math.Min((int)Token.Role, (int)Account.Role);
 }
 
 /// <summary>How a sign-in attempt ended. Rich here, deliberately vague on the page - see <see cref="Users.Verify"/>.</summary>
@@ -437,6 +506,103 @@ public sealed record Users
 
     private static byte[] Derive(string password, byte[] salt, int iterations) =>
         Rfc2898DeriveBytes.Pbkdf2(password, salt, iterations, HashAlgorithmName.SHA256, HashBytes);
+
+    // ------------------------------------------------------------------ api tokens
+
+    /// <summary>
+    /// The prefix every token starts with. It makes a leaked token recognisable for what it is -
+    /// in a log, a config file, a paste - and greppable, which is most of what a prefix is for.
+    /// </summary>
+    public const string TokenPrefix = "otv_";
+
+    /// <summary>
+    /// A fresh token: the prefix plus 32 random bytes, base64url. This string is shown exactly
+    /// once and never stored; what lands in the file is <see cref="TokenHash"/> of it.
+    /// </summary>
+    public static string NewTokenSecret() =>
+        TokenPrefix + Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    /// <summary>
+    /// A single SHA-256, and that is a decision rather than a shortcut. PBKDF2's 600,000
+    /// iterations exist because a password is something a person chose - low-entropy, guessable,
+    /// worth 50 ms to check <i>once per session</i>. A token is 256 bits out of the CSPRNG, which
+    /// no amount of guessing reaches, and it is presented on <b>every request</b>: hashing it at
+    /// password cost would spend 50 ms of CPU per API call, which on the wall's polling is a
+    /// self-inflicted denial of service dressed as rigour.
+    /// </summary>
+    public static string TokenHash(string token) =>
+        Convert.ToBase64String(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)));
+
+    /// <summary>
+    /// Tighter than a username on purpose: a label travels in URLs (the revoke endpoint) and in
+    /// other people's config files, so it is letters, digits, dot, dash and underscore only.
+    /// </summary>
+    public static List<string> ValidateTokenLabel(string label)
+    {
+        var problems = new List<string>();
+
+        if (string.IsNullOrWhiteSpace(label)) problems.Add("a token needs a label - what it is for");
+        else if (label.Length > 64) problems.Add("that label is too long (64 characters at most)");
+        else if (label.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '-' or '_')))
+            problems.Add("a label is letters, digits, dots, dashes and underscores only - it travels in URLs");
+
+        return problems;
+    }
+
+    /// <summary>
+    /// The account with this token added, replacing any existing token of the same label. The
+    /// surfaces refuse a duplicate label out loud before calling this - a silent replace here is
+    /// only the storage operation being idempotent, never the way a token gets rotated unnoticed.
+    /// </summary>
+    public static UserAccount WithToken(UserAccount account, ApiToken token) => account with
+    {
+        Tokens = account.Tokens
+            .Where(t => !string.Equals(t.Label, token.Label, StringComparison.OrdinalIgnoreCase))
+            .Append(token)
+            .OrderBy(t => t.Label, StringComparer.OrdinalIgnoreCase)
+            .ToList()
+    };
+
+    public static UserAccount WithoutToken(UserAccount account, string label) => account with
+    {
+        Tokens = account.Tokens
+            .Where(t => !string.Equals(t.Label, label, StringComparison.OrdinalIgnoreCase))
+            .ToList()
+    };
+
+    /// <summary>
+    /// Checks a presented token against every account's tokens.
+    ///
+    /// <para>Lookup is by hash with <see cref="CryptographicOperations.FixedTimeEquals"/> per
+    /// candidate, so an unknown token costs the same as a known one - the fleet holds a handful
+    /// of tokens, not thousands, and the hash of the presented string is computed exactly once
+    /// either way.</para>
+    ///
+    /// <para><b>The account's state is consulted here, at presentation time</b> - the same rule
+    /// the cookie follows by checking the store on every request. A suspended account's tokens
+    /// answer <see cref="TokenOutcome.AccountDisabled"/>, and a removed account's tokens went
+    /// with it, so there is no such thing as a token that outlives who it belonged to.</para>
+    /// </summary>
+    public TokenResult VerifyToken(string presented)
+    {
+        if (string.IsNullOrEmpty(presented)) return new TokenResult(TokenOutcome.Unknown);
+
+        var hash = System.Text.Encoding.UTF8.GetBytes(TokenHash(presented));
+
+        foreach (var account in Accounts)
+        foreach (var token in account.Tokens)
+        {
+            if (!CryptographicOperations.FixedTimeEquals(
+                    hash, System.Text.Encoding.UTF8.GetBytes(token.Hash))) continue;
+
+            return account.Disabled
+                ? new TokenResult(TokenOutcome.AccountDisabled, account, token)
+                : new TokenResult(TokenOutcome.Ok, account, token);
+        }
+
+        return new TokenResult(TokenOutcome.Unknown);
+    }
 }
 
 /// <summary>

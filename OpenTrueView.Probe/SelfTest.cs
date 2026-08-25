@@ -132,6 +132,7 @@ public static class SelfTest
         GuessingGetsSlowerAndSuccessClearsIt();
         ASuspendedAccountCannotSignIn();
         TheAccountStoreRoundTrips();
+        ATokenActsAsItsAccountAndNeverOutranksIt();
         TheWebAppWillNotGoOnTheNetworkWithoutAccounts();
         APasswordIsNotPutOnTheNetworkInTheClear();
         ASecretFileIsRestrictedOnEveryPlatform();
@@ -4181,6 +4182,115 @@ public static class SelfTest
     }
 
     /// <summary>
+    /// API tokens - the credential for a caller that is not a browser, which both off-browser
+    /// backlog items were blocked on. The properties pinned here are the ones whose failure is
+    /// silent: a token that outranks its account, a token that survives its account's suspension,
+    /// and a secret that reaches the file it must never reach.
+    /// </summary>
+    private static void ATokenActsAsItsAccountAndNeverOutranksIt()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"opentrueview-tokens-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            var secret = Users.NewTokenSecret();
+
+            Check("a token wears its prefix, so a leak is recognisable for what it is",
+                secret.StartsWith(Users.TokenPrefix) && secret.Length > 40);
+
+            Check("and two tokens are never the same one",
+                Users.NewTokenSecret() != Users.NewTokenSecret());
+
+            var token = new ApiToken
+            {
+                Label = "home-assistant",
+                Hash = Users.TokenHash(secret),
+                Role = UserRole.Operator,
+                Created = DateTimeOffset.Now,
+                CreatedBy = "camera"
+            };
+
+            var admin = Users.WithToken(Account("camera", "an-administrators-passphrase", UserRole.Admin), token);
+            var users = new Users().With(admin);
+
+            var ok = users.VerifyToken(secret);
+            Check("the issued token verifies, as its account", ok.Succeeded && ok.Account?.Name == "camera");
+
+            Check("at the lesser of its cap and the account's role",
+                ok.Effective == UserRole.Operator);
+
+            Check("a token that is not this store's is unknown, whatever it looks like",
+                users.VerifyToken(Users.NewTokenSecret()).Outcome == TokenOutcome.Unknown &&
+                users.VerifyToken("").Outcome == TokenOutcome.Unknown &&
+                users.VerifyToken("otv_almost").Outcome == TokenOutcome.Unknown);
+
+            // The cap is a ceiling, never a grant. A token capped at admin on a viewer's account
+            // acts as viewer - so demoting an account demotes every token it issued, on the very
+            // next request, with nothing to revoke and nothing to remember.
+            var viewer = Users.WithToken(
+                Account("val", "a-viewers-passphrase", UserRole.Viewer),
+                token with { Label = "ambitious", Hash = Users.TokenHash("otv_second") });
+
+            Check("a token never outranks its account",
+                new Users().With(viewer).VerifyToken("otv_second") is
+                    { Succeeded: true } capped && capped.Effective == UserRole.Viewer);
+
+            Check("suspending the account suspends its tokens, with nothing separate to remember",
+                new Users().With(Users.WithDisabled(admin, true))
+                    .VerifyToken(secret).Outcome == TokenOutcome.AccountDisabled);
+
+            Check("and a revoked token is indistinguishable from one that never existed",
+                new Users().With(Users.WithoutToken(admin, "home-assistant"))
+                    .VerifyToken(secret).Outcome == TokenOutcome.Unknown);
+
+            Check("revocation is by label, case-insensitively - it is how a token is named",
+                Users.WithoutToken(admin, "HOME-ASSISTANT").Tokens.Count == 0);
+
+            Check("and issuing under an existing label replaces rather than accumulates",
+                Users.WithToken(admin, token with { Hash = Users.TokenHash("otv_rotated") })
+                    .Tokens.Count == 1);
+
+            // The property the whole model rests on: the secret exists in memory at issue and
+            // nowhere afterwards. A store that wrote it would be a password file in the clear.
+            // The secret is base64url, so a substring test on the raw file is sound for it -
+            // and NOT for the hash, which is plain base64 whose '+' the JSON writer escapes as
+            // a unicode sequence, so asserting the hash's presence textually fails on exactly
+            // the hashes that contain one. It flaked once; the hash is asserted through a
+            // reload instead, which is the property that matters anyway.
+            users.Save(path);
+            Check("the token itself never reaches the file",
+                !File.ReadAllText(path).Contains(secret));
+
+            var reloaded = Users.Load(path);
+            Check("what the file holds is the hash, and it still verifies after the round trip",
+                reloaded.Find("camera")?.Tokens.Single().Hash == token.Hash &&
+                reloaded.VerifyToken(secret).Succeeded);
+
+            Check("while a users.json from before tokens existed still loads",
+                Users.Load(WriteTemp(path + ".old",
+                    """{ "accounts": [ { "name": "old", "role": "admin", "hash": "aGFzaA==", "salt": "c2FsdA==" } ] }"""))
+                    .Find("old")?.Tokens.Count == 0);
+
+            Check("a label that would not survive a URL is refused",
+                Users.ValidateTokenLabel("has spaces").Count == 1 &&
+                Users.ValidateTokenLabel("has/slash").Count == 1 &&
+                Users.ValidateTokenLabel("").Count == 1 &&
+                Users.ValidateTokenLabel("home-assistant_2.0").Count == 0);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { }
+            try { File.Delete(path + ".old"); } catch { }
+        }
+    }
+
+    private static string WriteTemp(string path, string content)
+    {
+        File.WriteAllText(path, content);
+        return path;
+    }
+
+    /// <summary>
     /// Whether the web app may listen where it is being asked to listen. Both directions matter:
     /// refuse the safe case and a fresh install has no way to create its first account; allow the
     /// unsafe one and the camera inventory is on the property network with nothing in front of it.
@@ -5104,6 +5214,30 @@ public static class SelfTest
             SiteEvents.AiChanged(by, ai, null, path);
             Check("and switching it off is recorded too - what is left in the file is an absence",
                 EventLog.Read(path: path)[0].Note?.Contains("switched off") == true);
+
+            // A token is a standing credential that works at three in the morning with nobody
+            // signed in, so who issued it and capped at what is unanswerable anywhere else - the
+            // token itself is never stored. The revocation carries what it undid, same rule as a
+            // hold release: written before the revoking destroys it.
+            var issued = new ApiToken
+            {
+                Label = "home-assistant", Role = UserRole.Operator,
+                Created = DateTimeOffset.Now, CreatedBy = "camera"
+            };
+
+            SiteEvents.TokenIssued(by, "camera", issued, path);
+            Check("issuing a token records the label and the cap, and never a token",
+                EventLog.Read(path: path)[0] is { Did: EventLog.TokenIssued, What: "camera" } ti
+                && ti.Note?.Contains("'home-assistant'") == true && ti.Note.Contains("operator")
+                && !ti.Note.Contains(Users.TokenPrefix),
+                EventLog.Read(path: path)[0].Note ?? "(no note)");
+
+            SiteEvents.TokenRevoked(by, "camera", issued, path);
+            Check("and revoking one records what it undid - who issued it, and when",
+                EventLog.Read(path: path)[0] is { Did: EventLog.TokenRevoked } tr
+                && tr.Note?.Contains("by camera") == true
+                && tr.Note.Contains(issued.Created.LocalDateTime.ToString("yyyy-MM-dd")),
+                EventLog.Read(path: path)[0].Note ?? "(no note)");
 
             // Disabling was silent on BOTH surfaces until 2026-08-24, which is why the sweep above
             // could not find it: that sweep counted slugs against the files that write them, and

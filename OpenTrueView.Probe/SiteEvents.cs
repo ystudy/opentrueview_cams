@@ -170,6 +170,30 @@ public static class SiteEvents
                   (now.Classes.Length == 0 ? "anything it reports" : string.Join(", ", now.Classes)), path);
 
     /// <summary>
+    /// An API token issued - a standing credential for a caller that is not a browser.
+    ///
+    /// <para>The label and the cap go in because they are the two things somebody reading this in
+    /// a year needs: which machine this was for, and the most it could ever do. The token itself
+    /// is never here and never anywhere - only its hash is stored at all.</para>
+    /// </summary>
+    public static void TokenIssued(Actor by, string account, ApiToken token, string? path = null) =>
+        EventLog.Write(EventLog.TokenIssued, by, account,
+            $"'{token.Label}', capped at {token.Role.ToString().ToLowerInvariant()} - a standing " +
+            "credential until it is revoked or the account is suspended", path);
+
+    /// <summary>
+    /// An API token revoked, with what the revocation undid - who issued it and when, which is
+    /// gone from the store the moment the token is. Same rule as a hold release: the record of
+    /// what was cancelled must be written before the cancelling destroys it.
+    /// </summary>
+    public static void TokenRevoked(Actor by, string account, ApiToken token, string? path = null) =>
+        EventLog.Write(EventLog.TokenRevoked, by, account,
+            $"'{token.Label}', capped at {token.Role.ToString().ToLowerInvariant()}, issued " +
+            $"{token.Created.LocalDateTime:yyyy-MM-dd HH:mm}" +
+            (token.CreatedBy is { Length: > 0 } ? $" by {token.CreatedBy}" : "") +
+            " - anything still presenting it is refused from now", path);
+
+    /// <summary>
     /// The storage block changed - the root moved, a clock, or the free floor.
     ///
     /// <para>These are exactly the entries the log exists for. It deliberately records very

@@ -9,6 +9,7 @@ public sealed record SignInRequest(string Name, string Password);
 public sealed record SetupRequest(string Name, string Password);
 public sealed record ChangePasswordRequest(string Current, string Password);
 public sealed record UserWrite(string Name, string? Password, string? Role, bool? Disabled, bool? MustChange);
+public sealed record TokenWrite(string Account, string Label, string? Role);
 
 /// <summary>
 /// Signing in, signing out, and managing who may.
@@ -42,7 +43,12 @@ public static class Sessions
                 store = Users.ResolvePath(),
 
                 name = account?.Name,
-                role = account?.Role.ToString().ToLowerInvariant(),
+
+                // The principal's role, not the account's. They are the same thing for a cookie -
+                // the validate hook refreshes the claim from the store - and can differ for a
+                // token, whose effective role is capped. A page or a client shown "admin" while
+                // every admin call answers 403 has been lied to in the reassuring direction.
+                role = account is null ? null : Auth.RoleOf(http.User).ToString().ToLowerInvariant(),
                 mustChangePassword = account?.MustChangePassword ?? false,
 
                 can = new
@@ -275,9 +281,16 @@ public static class Sessions
                         a.Created,
                         a.LastSignIn,
                         a.MustChangePassword,
-                        a.Disabled
+                        a.Disabled,
                         // Never the hash or the salt. There is nothing a page can do with them
-                        // except leak them into a cache.
+                        // except leak them into a cache. The same goes for a token's hash.
+                        tokens = a.Tokens.Select(t => new
+                        {
+                            t.Label,
+                            role = t.Role.ToString().ToLowerInvariant(),
+                            t.Created,
+                            t.CreatedBy
+                        })
                     })
             });
         }).RequireAuthorization(Auth.Admin);
@@ -358,6 +371,90 @@ public static class Sessions
                 // out of wherever they were, and they will not otherwise know why.
                 signedOut = existing is not null &&
                             (write.Password is { Length: > 0 } || account.Stamp != existing.Stamp)
+            });
+        }).RequireAuthorization(Auth.Admin);
+
+        // ------------------------------------------------------------ api tokens
+
+        /// <summary>
+        /// Issues a standing credential for a caller that is not a browser. The response carries
+        /// the token exactly once; only its hash is stored, so there is no way to show it again.
+        /// </summary>
+        app.MapPost("/api/tokens", (
+            [FromBody] TokenWrite write, HttpContext http, UserDirectory directory) =>
+        {
+            var users = directory.Current;
+
+            if (users.Find(write.Account ?? "") is not { } account)
+                return Results.NotFound(new { errors = new[] { $"No account called '{write.Account}'." } });
+
+            var problems = Users.ValidateTokenLabel(write.Label ?? "");
+
+            var role = ParseRole(write.Role) ?? UserRole.Viewer;
+            if (write.Role is { Length: > 0 } && ParseRole(write.Role) is null)
+                problems.Add($"'{write.Role}' is not a role - use viewer, operator or admin");
+
+            // Refused rather than replaced: reissuing under a name that already exists would
+            // silently kill the old credential, and whatever is still using it would start
+            // failing with nothing in the log to say why.
+            if (account.Tokens.Any(t => string.Equals(t.Label, write.Label, StringComparison.OrdinalIgnoreCase)))
+                problems.Add($"'{account.Name}' already has a token labelled '{write.Label}'. Revoke it first.");
+
+            if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+
+            var secret = Users.NewTokenSecret();
+            var token = new ApiToken
+            {
+                Label = write.Label!,
+                Hash = Users.TokenHash(secret),
+                Role = role,
+                Created = DateTimeOffset.Now,
+                CreatedBy = Auth.NameOf(http.User)
+            };
+
+            directory.Save(users.With(Users.WithToken(account, token)));
+            SiteEvents.TokenIssued(Auth.ActorOf(http), account.Name, token);
+
+            return Results.Ok(new
+            {
+                token = secret,
+                shownOnce = "Copy it now - only its hash is stored. If it is lost, revoke it and issue another.",
+                account = account.Name,
+                label = token.Label,
+                role = role.ToString().ToLowerInvariant(),
+
+                // The cap is honest even when it exceeds what it caps: a token capped above its
+                // account's role acts as the account's role, and saying so here beats somebody
+                // discovering it as a 403.
+                note = role > account.Role
+                    ? $"'{account.Name}' is {account.Role.ToString().ToLowerInvariant()}, so this token acts as " +
+                      $"{account.Role.ToString().ToLowerInvariant()} until the account is promoted."
+                    : null
+            });
+        }).RequireAuthorization(Auth.Admin);
+
+        app.MapDelete("/api/tokens/{account}/{label}", (
+            string account, string label, HttpContext http, UserDirectory directory) =>
+        {
+            var users = directory.Current;
+
+            if (users.Find(account) is not { } owner)
+                return Results.NotFound(new { errors = new[] { $"No account called '{account}'." } });
+
+            // Read before revoking - who issued it and when go into the log entry, and the moment
+            // the token is gone from the store that answer is gone with it. Same rule as a hold
+            // release recording what it undid.
+            if (owner.Tokens.FirstOrDefault(t =>
+                    string.Equals(t.Label, label, StringComparison.OrdinalIgnoreCase)) is not { } token)
+                return Results.NotFound(new { errors = new[] { $"'{account}' has no token labelled '{label}'." } });
+
+            directory.Save(users.With(Users.WithoutToken(owner, label)));
+            SiteEvents.TokenRevoked(Auth.ActorOf(http), owner.Name, token);
+
+            return Results.Ok(new
+            {
+                revoked = true,
+                note = "Anything still presenting that token is refused from its next request."
             });
         }).RequireAuthorization(Auth.Admin);
 

@@ -20,6 +20,11 @@ public static class UserCommands
           users role <name> <viewer|operator|admin>  change what an account may do
           users disable <name> | users enable <name>   suspend an account without deleting it
           users remove <name>                  delete an account
+          users token add <name> <label> [viewer|operator|admin]
+                                               issue an API token for a caller that is not a
+                                               browser - shown once, never stored
+          users token revoke <name> <label>    refuse it from now on
+          users tokens                         every token, and what each is capped at
         """);
     }
 
@@ -37,6 +42,7 @@ public static class UserCommands
             "disable" => SetDisabled(name, true),
             "enable" => SetDisabled(name, false),
             "remove" or "delete" or "rm" => Remove(name),
+            "token" or "tokens" => Token(args),
             _ => Unknown(verb)
         };
     }
@@ -231,6 +237,152 @@ public static class UserCommands
         Console.WriteLine($"Removed '{name}'.");
         Console.WriteLine("Note that legal holds it placed still name it, and still protect their footage.");
         Console.WriteLine("'users disable' keeps the account's record if that matters.");
+        return 0;
+    }
+
+    // ------------------------------------------------------------------ api tokens
+
+    /// <summary>
+    /// Standing credentials for callers that are not browsers - the phone app, Home Assistant, a
+    /// script. See <see cref="ApiToken"/> for the model; what belongs here is only that the token
+    /// is printed exactly once, to the console, which is the same trust boundary every camera
+    /// password already crosses at a masked prompt.
+    /// </summary>
+    private static int Token(string[] args)
+    {
+        var sub = args.Length > 2 ? args[2].ToLowerInvariant() : "list";
+
+        return sub switch
+        {
+            "list" => TokenList(),
+            "add" or "issue" => TokenAdd(
+                args.Length > 3 ? args[3] : null,
+                args.Length > 4 ? args[4] : null,
+                args.Length > 5 ? args[5] : null),
+            "revoke" or "remove" or "rm" => TokenRevoke(
+                args.Length > 3 ? args[3] : null,
+                args.Length > 4 ? args[4] : null),
+            _ => Unknown($"token {sub}")
+        };
+    }
+
+    private static int TokenList()
+    {
+        var users = Users.Load();
+        var rows = users.Accounts
+            .SelectMany(a => a.Tokens.Select(t => (Account: a, Token: t)))
+            .OrderBy(r => r.Account.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(r => r.Token.Label, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (rows.Count == 0)
+        {
+            Console.WriteLine("No API tokens. Issue one with:  users token add <name> <label> [role]");
+            return 0;
+        }
+
+        Console.WriteLine("  account         label                 acts as   issued            by");
+        Console.WriteLine("  --------------  --------------------  --------  ----------------  --");
+
+        foreach (var (account, token) in rows)
+        {
+            // The effective role, not the cap - "what can this credential do right now" is the
+            // question a listing answers, and the cap can exceed the account it belongs to.
+            var effective = (UserRole)Math.Min((int)token.Role, (int)account.Role);
+            var acts = effective.ToString().ToLowerInvariant()
+                       + (effective != token.Role ? "*" : "")
+                       + (account.Disabled ? " (suspended)" : "");
+
+            Console.WriteLine($"  {account.Name,-14}  {token.Label,-20}  {acts,-8}  " +
+                              $"{token.Created.LocalDateTime:yyyy-MM-dd HH:mm}  {token.CreatedBy}");
+        }
+
+        if (rows.Any(r => (UserRole)Math.Min((int)r.Token.Role, (int)r.Account.Role) != r.Token.Role))
+            Console.WriteLine("\n  * capped higher than its account's role, so it acts as the account's");
+
+        return 0;
+    }
+
+    private static int TokenAdd(string? name, string? label, string? roleArg)
+    {
+        if (name is null || label is null)
+            return Missing("users token add <name> <label> [viewer|operator|admin]");
+
+        var users = Users.Load();
+        if (users.Find(name) is not { } account) return NoSuch(name);
+
+        var problems = Users.ValidateTokenLabel(label);
+        foreach (var problem in problems) Console.Error.WriteLine($"ERROR: {problem}");
+        if (problems.Count > 0) return 1;
+
+        var role = UserRole.Viewer;
+        if (roleArg is not null)
+        {
+            if (ParseRole(roleArg) is not { } parsed)
+            {
+                Console.Error.WriteLine($"'{roleArg}' is not a role. Use viewer, operator or admin.");
+                return 1;
+            }
+            role = parsed;
+        }
+
+        // Refused rather than replaced: reissuing under an existing label would silently kill
+        // the old credential, and whatever still presents it starts failing with nothing
+        // anywhere to say why.
+        if (account.Tokens.Any(t => string.Equals(t.Label, label, StringComparison.OrdinalIgnoreCase)))
+        {
+            Console.Error.WriteLine($"'{name}' already has a token labelled '{label}'. Revoke it first:");
+            Console.Error.WriteLine($"  users token revoke {name} {label}");
+            return 1;
+        }
+
+        var secret = Users.NewTokenSecret();
+        var token = new ApiToken
+        {
+            Label = label,
+            Hash = Users.TokenHash(secret),
+            Role = role,
+            Created = DateTimeOffset.Now,
+            CreatedBy = "(console)"
+        };
+
+        users.With(Users.WithToken(account, token)).Save();
+        SiteEvents.TokenIssued(Actor.AtTheConsole(), account.Name, token);
+
+        Console.WriteLine($"Issued for '{account.Name}', capped at {role.ToString().ToLowerInvariant()}:\n");
+        Console.WriteLine($"  {secret}\n");
+        Console.WriteLine("Shown once - only its hash is stored. The caller sends it as:");
+        Console.WriteLine($"  Authorization: Bearer {Users.TokenPrefix}...");
+
+        if (role > account.Role)
+            Console.WriteLine($"\n! '{account.Name}' is {account.Role.ToString().ToLowerInvariant()}, so this " +
+                              $"token acts as {account.Role.ToString().ToLowerInvariant()} until the account " +
+                              "is promoted - a token never outranks its account.");
+
+        return 0;
+    }
+
+    private static int TokenRevoke(string? name, string? label)
+    {
+        if (name is null || label is null) return Missing("users token revoke <name> <label>");
+
+        var users = Users.Load();
+        if (users.Find(name) is not { } account) return NoSuch(name);
+
+        // Read before revoking - what the revocation undid goes into the log, and the moment the
+        // token leaves the store that answer is gone. Same rule as a hold release.
+        if (account.Tokens.FirstOrDefault(t =>
+                string.Equals(t.Label, label, StringComparison.OrdinalIgnoreCase)) is not { } token)
+        {
+            Console.Error.WriteLine($"'{name}' has no token labelled '{label}'. Try 'users tokens'.");
+            return 1;
+        }
+
+        users.With(Users.WithoutToken(account, label)).Save();
+        SiteEvents.TokenRevoked(Actor.AtTheConsole(), account.Name, token);
+
+        Console.WriteLine($"Revoked '{label}' from '{account.Name}'.");
+        Console.WriteLine("Anything still presenting it is refused from its next request.");
         return 0;
     }
 

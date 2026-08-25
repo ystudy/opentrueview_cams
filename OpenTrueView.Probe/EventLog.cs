@@ -115,6 +115,17 @@ public static class EventLog
     public const string AccountEnabled = "account-enabled";
     public const string PasswordChanged = "password-changed";
 
+    /// <summary>
+    /// An API token issued or revoked. Squarely inside this log's criterion: a token is a
+    /// standing credential that works at three in the morning with nobody signed in, so "what
+    /// could reach this site, and since when" is unanswerable anywhere else - the token itself is
+    /// never stored, only its hash. A failed token presentation is deliberately NOT an entry: a
+    /// misconfigured client retries forever, and a bounded log full of one machine's retry loop
+    /// is how the entry that matters gets rolled away.
+    /// </summary>
+    public const string TokenIssued = "token-issued";
+    public const string TokenRevoked = "token-revoked";
+
     public const string HoldPlaced = "hold-placed";
     public const string HoldReleased = "hold-released";
     public const string Exported = "exported";

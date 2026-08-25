@@ -1,8 +1,10 @@
 using System.Net;
 using System.Security.Claims;
+using System.Text.Encodings.Web;
 using OpenTrueView.Probe;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.Extensions.Options;
 
 namespace OpenTrueView.Web;
 
@@ -22,8 +24,20 @@ public static class Auth
 {
     public const string Scheme = CookieAuthenticationDefaults.AuthenticationScheme;
 
+    /// <summary>Bearer tokens, for a caller that is not a browser. See <see cref="TokenAuthenticationHandler"/>.</summary>
+    public const string TokenScheme = "OpenTrueViewToken";
+
+    /// <summary>Picks cookie or token per request, off the Authorization header.</summary>
+    private const string SelectorScheme = "OpenTrueViewSelector";
+
     /// <summary>The claim carrying <see cref="UserAccount.Stamp"/>, so a revoked session dies on its next request.</summary>
     public const string StampClaim = "opentrueview:stamp";
+
+    /// <summary>
+    /// The claim carrying the token's label when a request authenticated with one, so the audit
+    /// trail can say which standing credential acted rather than only which account it acted as.
+    /// </summary>
+    public const string TokenClaim = "opentrueview:token";
 
     public const string Viewer = "viewer";
     public const string Operator = "operator";
@@ -34,7 +48,20 @@ public static class Auth
         services.AddSingleton<UserDirectory>();
         services.AddSingleton<SignInThrottle>();
 
-        services.AddAuthentication(Scheme)
+        // The default scheme is a selector rather than the cookie, so a request carrying
+        // `Authorization: Bearer ...` authenticates as a token and everything else keeps the
+        // cookie flow it always had. The policies below say nothing about schemes on purpose:
+        // an endpoint's job is to name a role, not to enumerate the ways of proving one.
+        services.AddAuthentication(options => options.DefaultScheme = SelectorScheme)
+            .AddPolicyScheme(SelectorScheme, "cookie or bearer token", options =>
+            {
+                options.ForwardDefaultSelector = context =>
+                    context.Request.Headers.Authorization.ToString()
+                        .StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+                        ? TokenScheme
+                        : Scheme;
+            })
+            .AddScheme<AuthenticationSchemeOptions, TokenAuthenticationHandler>(TokenScheme, null)
             .AddCookie(Scheme, options =>
             {
                 options.Cookie.Name = "opentrueview";
@@ -136,6 +163,26 @@ public static class Auth
     }
 
     /// <summary>
+    /// The identity a valid token authenticates as. The name is the account's - the token acts
+    /// <i>as</i> that account, which is what makes legal holds and everything else it touches
+    /// attributable to somebody real - and the role is the <b>effective</b> one, the lesser of
+    /// the token's cap and the account's current role, freshly computed from the store. No stamp
+    /// claim: a token is not a session and is not revoked by password changes - see
+    /// <see cref="ApiToken"/>.
+    /// </summary>
+    public static ClaimsPrincipal PrincipalForToken(TokenResult result)
+    {
+        var identity = new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.Name, result.Account!.Name),
+            new Claim(ClaimTypes.Role, result.Effective.ToString().ToLowerInvariant()),
+            new Claim(TokenClaim, result.Token!.Label)
+        ], TokenScheme, ClaimTypes.Name, ClaimTypes.Role);
+
+        return new ClaimsPrincipal(identity);
+    }
+
+    /// <summary>
     /// Everything that is reachable without signing in. Short on purpose, and every entry is here
     /// for a stated reason rather than because a page happened to need it.
     ///
@@ -231,10 +278,21 @@ public static class Auth
     /// trail whose "from" column can be chosen by the person being audited is worse than one with
     /// no such column, because it will be believed.</para>
     /// </summary>
-    public static Actor ActorOf(HttpContext http, string? nameIfAnonymous = null) => new(
-        NameOf(http.User) ?? nameIfAnonymous ?? "anonymous",
-        NameOf(http.User) is null ? null : RoleOf(http.User).ToString().ToLowerInvariant(),
-        http.Connection.RemoteIpAddress?.ToString());
+    public static Actor ActorOf(HttpContext http, string? nameIfAnonymous = null)
+    {
+        var name = NameOf(http.User);
+
+        // A request that authenticated with a token names the token as well as the account,
+        // because "admin did it" and "the credential admin issued for Home Assistant did it"
+        // are different answers to the question this log exists for.
+        var shown = name is null ? nameIfAnonymous ?? "anonymous"
+            : http.User.FindFirst(TokenClaim)?.Value is { Length: > 0 } label ? $"{name} (token {label})"
+            : name;
+
+        return new(shown,
+            name is null ? null : RoleOf(http.User).ToString().ToLowerInvariant(),
+            http.Connection.RemoteIpAddress?.ToString());
+    }
 
     // ------------------------------------------------------------------ start-up
 
@@ -322,6 +380,52 @@ public static class Auth
         }
 
         return missing.Distinct().OrderBy(p => p, StringComparer.Ordinal).ToList();
+    }
+}
+
+/// <summary>
+/// Authenticates <c>Authorization: Bearer otv_...</c> against the account store's API tokens.
+///
+/// <para>This is the piece that lets a caller that is not a browser in - a phone app, Home
+/// Assistant, a script - which every off-browser item on the backlog was blocked on. The
+/// cookie's flow is untouched: the selector scheme sends only requests carrying a Bearer header
+/// here, and everything else goes exactly where it always went.</para>
+///
+/// <para>Three properties, each stated because its absence would be silent:</para>
+/// <list type="bullet">
+/// <item><b>The store is consulted on every request</b>, exactly as the cookie's stamp check is -
+/// so revoking a token, or suspending or demoting its account, takes effect on the very next
+/// request rather than whenever something expires. Nothing here has an expiry to wait out.</item>
+/// <item><b>A failed presentation is a plain 401 and no log entry.</b> The sign-in form logs
+/// refusals because a human typing wrong passwords is a signal; a machine presenting a revoked
+/// token retries forever, and a bounded audit log full of one client's retry loop is how the
+/// entry that matters gets rolled away. The 401 is the client's diagnostic.</item>
+/// <item><b>An account still on an administrator-chosen password blocks its tokens too</b> - not
+/// here, but by the same gate that blocks its cookies, because the gate asks the store by name.
+/// An account nobody has claimed is not an account a machine may act as.</item>
+/// </list>
+/// </summary>
+public sealed class TokenAuthenticationHandler(
+    IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+    : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+{
+    protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+    {
+        var header = Request.Headers.Authorization.ToString();
+
+        if (!header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            return Task.FromResult(AuthenticateResult.NoResult());
+
+        var presented = header["Bearer ".Length..].Trim();
+        var directory = Context.RequestServices.GetRequiredService<UserDirectory>();
+        var result = directory.Current.VerifyToken(presented);
+
+        // One failure message for unknown and suspended alike, the same reasoning as the sign-in
+        // form: the response must not confirm that a guessed string was ever a real token.
+        return Task.FromResult(result.Succeeded
+            ? AuthenticateResult.Success(
+                new AuthenticationTicket(Auth.PrincipalForToken(result), Auth.TokenScheme))
+            : AuthenticateResult.Fail("That token is not accepted."));
     }
 }
 

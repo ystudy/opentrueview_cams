@@ -512,6 +512,34 @@ The numbers come from the recorder itself rather than from a copy kept by this p
         </div>
       </div>
 
+      <div class="panel">
+        <h3>API tokens
+          <span data-info-title="What an API token is" data-info="A standing credential for something that is not a browser - a phone app, Home Assistant, a script. The caller sends it on every request as an Authorization: Bearer header.
+
+It acts as the account it belongs to, capped at the role picked here - the cap is a ceiling, never a grant, so demoting or suspending the account demotes or stops every token it issued, on their next request.
+
+The token is shown exactly once, when it is issued. Only a hash of it is stored, so a lost token cannot be recovered - revoke it and issue another. Unlike a sign-in, a token does not expire and is not ended by a password change; it works until it is revoked here or with 'users token revoke' at the console. Issuing and revoking are both recorded in the history."></span>
+        </h3>
+        <div class="tokens users" id="tokens"></div>
+        <div class="grid">
+          <label><span class="lab">Account</span>
+            <select id="t_account"></select></label>
+          <label><span class="lab">Label — what it is for</span>
+            <input type="text" id="t_label" spellcheck="false" autocomplete="off"
+                   placeholder="home-assistant"></label>
+          <label><span class="lab">Acts as, at most</span>
+            <select id="t_role">
+              <option value="viewer">viewer</option>
+              <option value="operator">operator</option>
+              <option value="admin">admin</option>
+            </select></label>
+        </div>
+        <div class="msgs" id="tokenmsgs"></div>
+        <div class="row">
+          <button class="save" id="addToken">Issue token</button>
+        </div>
+      </div>
+
     </section>
 
     <!--
@@ -1945,6 +1973,7 @@ async function loadUsers() {
   $('#usermsgs').innerHTML = (data.warnings || []).map(w => msg('warn', esc(w))).join('');
 
   renderUsers();
+  renderTokens();
 }
 
 function renderUsers() {
@@ -2076,6 +2105,96 @@ $('#addUser').addEventListener('click', async () => {
   $('#u_pass').value = '';
   $('#usermsgs').innerHTML = msg('ok',
     `Created <b>${esc(name)}</b>. Give them that password once; they choose their own on first use.`);
+
+  await loadUsers();
+});
+
+// ------------------------------------------------------------------ api tokens
+
+function renderTokens() {
+  const rows = accounts.flatMap(a => (a.tokens || []).map(t => ({ a, t })));
+  const order = { viewer: 0, operator: 1, admin: 2 };
+
+  $('#tokens').innerHTML = rows.length === 0
+    ? '<p class="hint">None issued.</p>'
+    : rows.map(({ a, t }) => {
+        // What the credential can do right now, which is the question a listing answers - the
+        // cap can exceed the account it belongs to, and then the account's role is the truth.
+        const capped = order[t.role] > order[a.role];
+        const acts = capped ? a.role : t.role;
+
+        const state = a.disabled
+          ? '<span class="tag off">suspended with its account</span>'
+          : `<span class="tag" title="${capped
+              ? 'Capped at ' + esc(t.role) + ', above its account - a token never outranks its account.' : ''}">` +
+            `acts as ${esc(acts)}${capped ? '*' : ''}</span>`;
+
+        return `
+          <div class="user" data-account="${esc(a.name)}" data-label="${esc(t.label)}">
+            <span class="uname">${esc(a.name)} &middot; ${esc(t.label)}</span>
+            ${state}
+            <span class="useen">issued ${new Date(t.created).toLocaleDateString()}${
+              t.createdBy ? ' by ' + esc(t.createdBy) : ''}</span>
+            <button data-act="revoke" class="danger">Revoke</button>
+          </div>`;
+      }).join('');
+
+  // The issue form's account list, keeping the choice across reloads.
+  const select = $('#t_account');
+  const had = select.value;
+  select.innerHTML = accounts.filter(a => !a.disabled)
+    .map(a => `<option value="${esc(a.name)}">${esc(a.name)}</option>`).join('');
+  if ([...select.options].some(o => o.value === had)) select.value = had;
+}
+
+$('#tokens').addEventListener('click', async e => {
+  const button = e.target.closest('button[data-act="revoke"]');
+  if (!button) return;
+
+  const { account, label } = button.closest('.user').dataset;
+
+  if (!confirm(`Revoke '${label}' from ${account}?\n\n` +
+      `Whatever still presents it stops working on its next request.`)) return;
+
+  const r = await fetch(`/api/tokens/${encodeURIComponent(account)}/${encodeURIComponent(label)}`,
+    { method: 'DELETE' });
+  const j = await r.json().catch(() => ({}));
+
+  $('#tokenmsgs').innerHTML = r.ok
+    ? msg('ok', `Revoked <b>${esc(label)}</b>. ${esc(j.note || '')}`)
+    : (j.errors || ['Could not revoke that token.']).map(x => msg('err', esc(x))).join('');
+
+  await loadUsers();
+});
+
+$('#addToken').addEventListener('click', async () => {
+  const account = $('#t_account').value;
+  const label = $('#t_label').value.trim();
+
+  $('#tokenmsgs').innerHTML = '';
+
+  const r = await fetch('/api/tokens', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ account, label, role: $('#t_role').value })
+  });
+  const j = await r.json().catch(() => ({}));
+
+  if (!r.ok) {
+    $('#tokenmsgs').innerHTML =
+      (j.errors || ['Could not issue a token.']).map(x => msg('err', esc(x))).join('');
+    return;
+  }
+
+  $('#t_label').value = '';
+
+  // The one place the token ever appears. It is deliberately in the message rather than in a
+  // field that looks like it might persist: reloading this page loses it, which is the truth.
+  $('#tokenmsgs').innerHTML = msg('ok',
+    `Issued for <b>${esc(j.account)}</b>. Copy it now - only a hash is stored, so it cannot be ` +
+    `shown again:<br><code>${esc(j.token)}</code><br>The caller sends it as ` +
+    `<code>Authorization: Bearer &hellip;</code> on every request.` +
+    (j.note ? `<br>${esc(j.note)}` : ''));
 
   await loadUsers();
 });
