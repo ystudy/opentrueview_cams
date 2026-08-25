@@ -3965,9 +3965,14 @@ the site's instruction, so the install is `d276b76` and nothing is undeployed.**
 below is current, and the sections at the very top of this file carry the detail. Everything
 below this section is the accumulated history; this is the state of play.
 
-**Nothing about this site is exposed by that deploy**, which is worth saying plainly: the
-web app is still started without `--api-urls` and there is still no router forward, so the
-API-only binding is a capability the site now *has* rather than one it is using.
+**This site is now exposed on one port, and that is new** - at the site's instruction, for
+phone-app testing, on 2026-08-25 at about 12:45. The web boot entry runs
+`--urls "http://127.0.0.1:5087" --api-urls "https://0.0.0.0:5444"`, so **5444 serves the
+token-checked API and nothing else** - measured, `/api/clips`, `/settings.html` and
+`/login.html` all answer an empty 401 there - and a firewall rule allows inbound TCP 5444 on
+every profile. **Whether anything from the internet actually arrives is the router's forward,
+which is the site's own and was not done from here.** The state block says how to undo it, and
+the site asked to be told when to close it again.
 
 **One decision is now worth making before the first phone is paired**, and it came out of the
 phone-app brief rather than from this side: **the certificate does not name `mpms.aptcams.com`.**
@@ -5070,16 +5075,24 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-08-25 ~12:05, commit d276b76
+  install     C:\Program Files\OpenTrueView, deployed 2026-08-25 ~12:40, commit 726cc5e
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. This line has been wrong before
-  recorder    pid 8916, started ~12:05, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as d276b76
-  phone app   the groundwork is LIVE: the settings page has a Pairing tab, the sign-in
-              limits per address as well as per account, and --api-urls serves a
-              token-only port. What is NOT set up is any of the site's own half -
-              no router forward, and the web app is still started without --api-urls,
-              so nothing is exposed by this deploy
+  recorder    pid 18612, started ~12:40, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as 726cc5e
+  EXPOSED     YES, since 2026-08-25 ~12:45, at the site's instruction, for phone-app
+              testing. The web boot entry now runs
+                --urls "http://127.0.0.1:5087" --api-urls "https://0.0.0.0:5444"
+              so 0.0.0.0:5444 serves the TOKEN-CHECKED API ONLY - no page, no sign-in
+              form, no cookie, an empty 401 for anything without a valid token
+              (measured: /api/clips, /settings.html and /login.html all 401, 0 bytes).
+              A Windows firewall rule "OpenTrueView API 5444 (phone app test)" allows
+              inbound TCP 5444 on every profile, deliberately NOT scoped to the camera
+              subnet, because a forwarded packet arrives with the phone's public
+              source address. WHETHER ANYTHING FROM THE INTERNET ACTUALLY ARRIVES is
+              the router's forward, which is the site's own and was not done from here
+  to undo it  autostart --web --install  (no --urls, which restores the loopback
+              default), restart the web task, and remove that firewall rule
   ddns        mpms.aptcams.com -> this site, kept current by the recorder's
               10-minute loop; the credential is Dynu's IP Update Password
               (the account password is refused for updates), stored dpapi-machine
@@ -5094,13 +5107,11 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  ONE code commit, built after the 12:05 deploy: `autostart --web --install`
-              can carry --urls / --api-urls into the boot entry (with the app's own
-              start-up refusals run at install time, so an entry that would fail at
-              every boot is never created), and the pairing panel's port hint now says
-              "the port the phone dials" rather than the inside one. NOTHING on this
-              site is armed or exposed by it - it is a capability, and arming an
-              exposed binding at boot is the site's own exposure decision.
+  undeployed  NOTHING - deployed 2026-08-25 at ~12:40 at the site's instruction:
+              d276b76 -> 726cc5e, two commits (the boot entry carrying its binding,
+              and the pairing panel's port hint). ~6 seconds of not recording,
+              recorder pid 18612 reporting 726cc5e in its own heartbeat at 14/14,
+              certificate unchanged. OpenTrueView.previous holds d276b76.
               Before it, NOTHING was undeployed - deployed 2026-08-25 at ~12:05 at the
               site's instruction:
               b03a54f -> d276b76, eight commits (the phone-app groundwork: the QR
