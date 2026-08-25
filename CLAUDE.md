@@ -352,6 +352,19 @@ of text rather than the carrier of the meaning - the same rule the Rearrange mod
 **Nothing on the live installation was touched** - scratch site throughout, live recorder
 (pid 4816, `b03a54f`) at 14/14 armed and detecting.
 
+### And the PowerShell quoting trap has now bitten four times, which is the real finding
+
+Twice in one session in August, once earlier today on a loop of JSON handed to `curl.exe`, and
+once on this section's own commit message - where the embedded double quotes were stripped and
+the remainder became **pathspecs**, exactly as this file already describes. The remedy is
+written down (*"feed both from files"*) and it keeps not being reached for first, because the
+inline version works right up until the text contains a quote.
+
+**So the rule is worth stating as a default rather than as a remedy: any multi-line text going
+to a native executable - a commit message, a JSON body - goes via a file, first time, without
+waiting to find out whether it contains a quote.** `git commit -F <file>` and `curl -d @<file>`.
+A rule only applied after the failure is a rule that costs the failure every time.
+
 ## An exposed port can serve only the token-checked API now
 
 **Built 2026-08-25, the third of the three things the phone-app plan asked of this repository -
