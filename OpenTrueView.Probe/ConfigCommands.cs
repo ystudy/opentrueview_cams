@@ -1489,21 +1489,41 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                 var audio = await CameraProvision.DescribeAudioAsync(
                                 choice.Record.StreamUri, cam.Username, cam.Password, ct) ?? cam.Audio;
 
-                Replace(config, cam with
+                var view = choice.View is null ? null : ProfilePicker.ToRef(choice.View);
+
+                var updated = cam with
                 {
                     Record = after,
-                    View = choice.View is null ? null : ProfilePicker.ToRef(choice.View),
+                    View = view,
                     EventsUrl = dev.EventsUrl ?? cam.EventsUrl,
                     DeviceServiceUrl = url,
                     Mac = mac,
                     Audio = audio
-                });
+                };
+                Replace(config, updated);
 
-                if (before is null || before.Summary != after.Summary)
+                // Written whenever a stored profile moved, and not when it did not - the
+                // judgement is the writer's, and a no-op rescan leaves no entry. Absent until
+                // 2026-08-24, when a rescan carried this site's first encoder change into the
+                // live config with no trace - see SiteEvents.CameraRescanned.
+                SiteEvents.CameraRescanned(Actor.AtTheConsole(), cam, updated);
+
+                var recordMoved = before is null || before.Summary != after.Summary;
+                var viewMoved = cam.View?.Summary != view?.Summary;
+
+                if (recordMoved || viewMoved)
                 {
                     changed++;
-                    Console.WriteLine($"   changed  {before?.Summary ?? "(none)"}");
-                    Console.WriteLine($"        ->  {after.Summary}");
+                    if (recordMoved)
+                    {
+                        Console.WriteLine($"   changed  {before?.Summary ?? "(none)"}");
+                        Console.WriteLine($"        ->  {after.Summary}");
+                    }
+                    if (viewMoved)
+                    {
+                        Console.WriteLine($"   substream  {cam.View?.Summary ?? "(none)"}");
+                        Console.WriteLine($"          ->  {view?.Summary ?? "(none)"}");
+                    }
                 }
                 else
                 {

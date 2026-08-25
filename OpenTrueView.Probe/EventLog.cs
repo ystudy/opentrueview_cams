@@ -128,6 +128,18 @@ public static class EventLog
     public const string CamerasReordered = "cameras-reordered";
 
     /// <summary>
+    /// A rescan moved a stored profile. The config pins what each camera <i>is</i> - codec,
+    /// picture size, frame rate, GOP - and a rescan is the one verb that rewrites that from the
+    /// camera itself. The day this entry matters is the day footage on either side of a date
+    /// decodes differently, and it is the only thing that would connect the two: the config
+    /// holds the current answer alone. Silent until 2026-08-24, when a rescan carried this
+    /// site's first encoder change (OFFICE 1, H265 to H264) into the live config with nothing
+    /// anywhere saying so - a sixth silent console verb the slug sweep could not find, because
+    /// no slug existed to count.
+    /// </summary>
+    public const string CameraRescanned = "camera-rescanned";
+
+    /// <summary>
     /// A camera taken out of service, or put back.
     ///
     /// <para><b>This is the entry that outlives its own evidence</b>, which is why it belongs in

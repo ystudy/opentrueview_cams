@@ -113,6 +113,39 @@ public static class SiteEvents
             (report.Wire is { Length: > 0 } ? $"; on the wire {report.Wire}" : ""), path);
 
     /// <summary>
+    /// A rescan that moved a stored profile - the codec, picture size, frame rate or GOP the
+    /// config pins for a camera.
+    ///
+    /// <para>Found 2026-08-24, hours after a rescan carried this site's first encoder change
+    /// (OFFICE 1, H265 to H264) into the live config with no trace. <c>config rescan</c> was a
+    /// sixth console verb rewriting the config in silence, and the sweep that found the five
+    /// above could not find it: that sweep counted slugs against the files that write them, and
+    /// no slug existed to count. A profile change is squarely inside the log's criterion - it is
+    /// why footage on either side of a date decodes differently, and the config only ever holds
+    /// the current answer.</para>
+    ///
+    /// <para><b>A rescan that moved nothing writes nothing.</b> The ordinary run of this command
+    /// is fourteen cameras answering exactly what the config already says, and fourteen no-op
+    /// entries per run is how a log stops being read. The judgement lives here rather than at the
+    /// call site so it cannot drift from the wording. <b>And the view profile counts</b>, which
+    /// the console's own tally used to ignore: a substream change moves what the wall decodes and
+    /// what the pixel detector and the object tier are shown, and it is exactly half of what this
+    /// site's own rescan carried.</para>
+    /// </summary>
+    public static void CameraRescanned(Actor by, CameraConfig was, CameraConfig now, string? path = null)
+    {
+        var record = was.Record?.Summary != now.Record?.Summary
+            ? $"record {was.Record?.Summary ?? "(none)"} -> {now.Record?.Summary ?? "(none)"}" : null;
+        var view = was.View?.Summary != now.View?.Summary
+            ? $"view {was.View?.Summary ?? "(none)"} -> {now.View?.Summary ?? "(none)"}" : null;
+        if (record is null && view is null) return;
+
+        EventLog.Write(EventLog.CameraRescanned, by, now.Id,
+            $"{now.Name} at {now.Host}; " +
+            string.Join(", ", new[] { record, view }.Where(s => s is not null)), path);
+    }
+
+    /// <summary>
     /// The running order, which is one list read by five surfaces.
     ///
     /// <para>The whole order goes in rather than the one camera that moved, because that is what

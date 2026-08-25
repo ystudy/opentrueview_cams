@@ -5061,6 +5061,39 @@ public static class SelfTest
             Check("a reorder records the whole order, which is what the entry will be asked for",
                 EventLog.Read(path: path)[0].Note == "cam-32, cam-25");
 
+            // A rescan that moved a stored profile is recorded, and one that moved nothing is
+            // not. Found 2026-08-24, hours after a rescan carried this site's first encoder
+            // change (OFFICE 1, H265 -> H264) into the live config in silence - a sixth silent
+            // console verb, invisible to the slug sweep above because no slug existed to count.
+            var h265 = cam with
+            {
+                Record = new ProfileRef { Codec = "H265", Width = 4096, Height = 1944, Fps = 20, GovLength = 20 },
+                View = new ProfileRef { Codec = "H265", Width = 1024, Height = 480, Fps = 20, GovLength = 50 }
+            };
+
+            var entriesBefore = EventLog.Read(path: path).Count;
+            SiteEvents.CameraRescanned(by, h265, h265, path);
+            Check("a rescan that moved nothing writes nothing - fourteen no-ops a run is a log nobody reads",
+                EventLog.Read(path: path).Count == entriesBefore);
+
+            SiteEvents.CameraRescanned(by, h265,
+                h265 with { Record = h265.Record! with { Codec = "H264" } }, path);
+            var rescanned = EventLog.Read(path: path)[0];
+            Check("a rescan that moved the record profile is recorded, with both sides of the change",
+                rescanned is { Did: EventLog.CameraRescanned, What: "cam-32" }
+                && rescanned.Note?.Contains("H265") == true && rescanned.Note.Contains("H264"),
+                rescanned.Note ?? "(no note)");
+
+            // The half the console's own tally used to ignore, and exactly half of what this
+            // site's rescan carried: a substream change moves what the wall decodes and what
+            // the detectors are shown.
+            SiteEvents.CameraRescanned(by, h265,
+                h265 with { View = new ProfileRef { Codec = "H264", Width = 768, Height = 360, Fps = 20, GovLength = 20 } }, path);
+            Check("and a substream-only change is an entry too - it moves what the wall and detector see",
+                EventLog.Read(path: path)[0].Note?.Contains("view") == true
+                && EventLog.Read(path: path)[0].Note?.Contains("768x360") == true,
+                EventLog.Read(path: path)[0].Note ?? "(no note)");
+
             var ai = new AiOptions { Command = "python.exe", Classes = ["person", "car"] };
             SiteEvents.AiChanged(by, null, ai, path);
             Check("configuring the object tier records the classes it will look for",
