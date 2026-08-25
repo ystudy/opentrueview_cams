@@ -2981,12 +2981,16 @@ async function loadPair() {
       <label><span class="lab">Address the phone connects to</span>
         <input id="pairhost" spellcheck="false" value="${esc(p.hostname ?? '')}"
                placeholder="mysite.dynu.net, or an address"></label>
-      <label><span class="lab">Port</span>
+      <label><span class="lab">Port the phone dials</span>
         <input id="pairport" type="number" min="1" max="65535" value="${esc(String(p.suggestedPort))}"></label>
     </div>
 
-    <p class="hint" style="margin:.3rem 0 0">The port is the one the router forwards to this
-       machine &mdash; only the router knows it, so it cannot be filled in for you.
+    <p class="hint" style="margin:.3rem 0 0">The port is <b>the one the phone dials</b> &mdash; the
+       router's outside port, which is not necessarily the one this machine listens on. A forward
+       is free to publish 45444 and send it to 5444 here, and it is the outside number that
+       belongs in the code. Only the router knows it, so it cannot be filled in for you; the
+       suggestion is this app's own binding, which is right only when the forward passes the port
+       straight through.
        <b>operator</b> is what the planned phone app needs (legal holds); <b>viewer</b> is enough
        for a phone that only watches.
        ${cert ? `The code pins certificate <code style="word-break:break-all">${esc(cert.fingerprint)}</code> &mdash;

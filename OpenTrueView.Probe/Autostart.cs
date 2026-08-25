@@ -124,6 +124,13 @@ public static class Autostart
             "OpenTrueView.Web", "",
             "serves the wall, the archive and the settings pages");
 
+        /// <summary>
+        /// The same role with a different command line - how a binding is carried into the entry.
+        /// A record copy rather than a mutable field, so the constants above stay the defaults
+        /// and nothing can change what an unconfigured install arms.
+        /// </summary>
+        public Role WithArguments(string arguments) => this with { Arguments = arguments };
+
         public static readonly Role[] All = [Recorder, Web];
 
         /// <summary>The executable, beside whatever is asking - the layout every install uses.</summary>
@@ -849,6 +856,48 @@ public static class Autostart
     /// is the install guide's own three commands, so there is one account of how a unit gets
     /// loaded and it is the one that has been reviewed.</para>
     /// </summary>
+    /// <summary>
+    /// The command line a web entry should carry for these bindings, and every reason not to
+    /// arm it. Empty bindings mean the default - the app's own loopback binding - which is what
+    /// every entry installed before this existed does.
+    ///
+    /// <para><b>The refusals are the point of this method.</b> A boot entry is created once and
+    /// runs unattended for ever, so a binding the app would refuse at start-up produces a task
+    /// that fails at every boot, with the site looking exactly as it does when nothing was
+    /// installed - the shape this project has met four times and the reason
+    /// <see cref="Blockers"/> exists for the recorder. So the same rules that will decide at
+    /// start-up decide here: <see cref="WebExposure.Refusals"/> for accounts and plain HTTP off
+    /// loopback, and <see cref="ApiBinding.Refusals"/> for a port claimed by both lists. Running
+    /// them here rather than describing them means the two can never disagree.</para>
+    ///
+    /// <para>Quoted per argument, because a listen URL is somebody's typing and a bare
+    /// <c>--urls</c> value with a space in it would silently arm a different binding - the same
+    /// class of fault as every other quoting trap this project has recorded.</para>
+    /// </summary>
+    public static (string Arguments, List<string> Refusals) WebArguments(
+        IReadOnlyList<string> siteUrls, IReadOnlyList<string> apiUrls, Users users)
+    {
+        var refusals = new List<string>();
+
+        foreach (var url in siteUrls.Concat(apiUrls))
+            if (!WebServerInfo.IsListenable(url))
+                refusals.Add($"'{url}' is not something the server can listen on. It wants a scheme, " +
+                             "a host and usually a port: https://0.0.0.0:5443, https://+:5443.");
+
+        if (refusals.Count > 0) return ("", refusals);
+
+        // The bindings the app will really have, judged by the code that will really judge them.
+        var all = siteUrls.Concat(apiUrls).ToList();
+        if (all.Count > 0) refusals.AddRange(WebExposure.Refusals(all, users));
+        refusals.AddRange(ApiBinding.Refusals(siteUrls, apiUrls));
+
+        var parts = new List<string>();
+        if (siteUrls.Count > 0) parts.Add($"--urls \"{string.Join(';', siteUrls)}\"");
+        if (apiUrls.Count > 0) parts.Add($"--api-urls \"{string.Join(';', apiUrls)}\"");
+
+        return (string.Join(' ', parts), refusals);
+    }
+
     public static (bool Installed, string Message) Install(bool atLogon, Role? role = null) =>
         OperatingSystem.IsWindows()
             ? InstallWindows(atLogon, role ?? Role.Recorder)
@@ -994,7 +1043,12 @@ public static class Autostart
     /// means fourteen failures in the log of every boot, and a log with routine failures in it is
     /// a log nobody reads.</para>
     /// </summary>
-    private static string TaskXml(Role role, string exe, string account, bool atLogon)
+    /// <summary>
+    /// Internal rather than private so the self-test can read what would be registered without
+    /// registering it - installing a task needs elevation and rewrites this host's own boot
+    /// entry, which is not a thing a test run should do.
+    /// </summary>
+    internal static string TaskXml(Role role, string exe, string account, bool atLogon)
     {
         var dir = Path.GetDirectoryName(exe)!;
 

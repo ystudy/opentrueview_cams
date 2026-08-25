@@ -180,6 +180,7 @@ public static class SelfTest
         Console.WriteLine("\n== Coming back after a reboot ==\n");
 
         AutostartRefusesAnInstallThatWouldRecordNothing();
+        ABootEntryCarriesItsBindingAndRefusesOneThatWouldNotStart();
         AStartUpEntryArmedOverNothingIsAnEntryOverNothing();
         FfmpegIsCheckedRatherThanAssumed();
 
@@ -7833,6 +7834,78 @@ public static class SelfTest
         Check("address spray cannot grow the memory past its cap",
             spray.TrackedCount <= AddressThrottle.MaxTracked,
             $"{spray.TrackedCount} tracked");
+    }
+
+    /// <summary>
+    /// A web boot entry that carries its binding, so an exposed port survives a reboot instead
+    /// of living in somebody's console. The refusals matter more than the arguments: an entry is
+    /// created once and runs unattended for ever, so a binding the app would refuse at start-up
+    /// is a task that fails at every boot on a site that looks exactly like one where nothing
+    /// was installed - which is the shape this project has met four times.
+    /// </summary>
+    private static void ABootEntryCarriesItsBindingAndRefusesOneThatWouldNotStart()
+    {
+        var admin = new Users().With(Account("camera", "an-administrators-passphrase", UserRole.Admin));
+        var nobody = new Users();
+
+        var (site, siteRefusals) = Autostart.WebArguments(
+            ["https://127.0.0.1:5443"], [], admin);
+        Check("a loopback site binding is carried as --urls and refused by nothing",
+            site == "--urls \"https://127.0.0.1:5443\"" && siteRefusals.Count == 0);
+
+        var (both, bothRefusals) = Autostart.WebArguments(
+            ["http://127.0.0.1:5087"], ["https://0.0.0.0:5444"], admin);
+        Check("a loopback site plus an exposed API binding is carried whole and starts",
+            both == "--urls \"http://127.0.0.1:5087\" --api-urls \"https://0.0.0.0:5444\"" &&
+            bothRefusals.Count == 0);
+
+        Check("the value is quoted, so a listen url can never be split by a space",
+            both.Contains("\"https://0.0.0.0:5444\""));
+
+        // Each refusal is the rule that would have fired at start-up, running here instead.
+        Check("plain HTTP off loopback is refused at install rather than at every boot",
+            Autostart.WebArguments([], ["http://0.0.0.0:5444"], admin).Refusals
+                .Any(r => r.Contains("in the clear")));
+
+        Check("an exposed binding with no account is refused the same way",
+            Autostart.WebArguments([], ["https://0.0.0.0:5444"], nobody).Refusals
+                .Any(r => r.Contains("no accounts")));
+
+        Check("one port in both lists is refused - one socket cannot be both",
+            Autostart.WebArguments(["https://0.0.0.0:5443"], ["https://0.0.0.0:5443"], admin)
+                .Refusals.Any(r => r.Contains("cannot be both")));
+
+        Check("something the server cannot listen on is refused before anything else looks at it",
+            Autostart.WebArguments(["not a url"], [], admin).Refusals
+                .Any(r => r.Contains("not something the server can listen on")));
+
+        // No binding is the default, and it must stay the default: every entry installed before
+        // this existed carries no arguments and serves loopback.
+        Check("no binding given means no arguments, which is the loopback default",
+            Autostart.WebArguments([], [], admin) is { Arguments: "", Refusals.Count: 0 });
+
+        Check("a role carrying a binding is a copy, so the constant still arms the default",
+            Autostart.Role.Web.WithArguments("--urls x").Arguments == "--urls x" &&
+            Autostart.Role.Web.Arguments == "" &&
+            Autostart.Role.Web.WithArguments("--urls x").Key == "web");
+
+        // The binding has to reach the registered task, not merely be computed. Read off the XML
+        // that would be registered rather than by registering it: installing needs elevation and
+        // rewrites this host's own boot entry, which a test run has no business doing.
+        var xml = Autostart.TaskXml(
+            Autostart.Role.Web.WithArguments(both), @"C:\Program Files\OpenTrueView\OpenTrueView.Web.exe",
+            "S-1-5-18", atLogon: false);
+
+        // The quotes stay literal quotes: Arguments is element content, where XML escapes only
+        // &, < and >. That is what makes the quoting survive into the real command line, which
+        // is the whole reason the value is quoted in the first place.
+        Check("the binding is what the registered task would actually run, quotes intact",
+            xml.Contains("<Arguments>--urls \"http://127.0.0.1:5087\" " +
+                         "--api-urls \"https://0.0.0.0:5444\"</Arguments>"));
+
+        Check("and an entry with no binding still registers empty arguments, as every existing one has",
+            Autostart.TaskXml(Autostart.Role.Web, @"C:\x\OpenTrueView.Web.exe", "S-1-5-18", false)
+                .Contains("<Arguments></Arguments>"));
     }
 
     /// <summary>

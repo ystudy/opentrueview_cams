@@ -22,6 +22,11 @@ public static class AutostartCommand
                                                of SYSTEM, which is what a fleet with user-scoped
                                                camera passwords needs, and what a web app whose
                                                secrets SYSTEM cannot read needs)
+          autostart --web --install [--urls <url[;url]>] [--api-urls <url[;url]>]
+                                               carry a binding into the entry, so it survives a
+                                               reboot. --api-urls serves only the token-checked
+                                               API there - no page, no sign-in form, no cookie.
+                                               Omitted means the app's own loopback binding
           autostart [--web] --remove           stop it coming back
         """);
     }
@@ -35,7 +40,7 @@ public static class AutostartCommand
 
         if (args.Contains("--grant-system")) return GrantSystem();
         if (args.Contains("--remove") || args.Contains("--uninstall")) return Remove(role);
-        if (args.Contains("--install")) return Install(args.Contains("--at-logon"), role);
+        if (args.Contains("--install")) return Install(args.Contains("--at-logon"), role, args);
 
         return Show(role, alsoShowTheOther: !args.Contains("--web"));
     }
@@ -235,7 +240,26 @@ public static class AutostartCommand
 
     // ------------------------------------------------------------------ install and remove
 
-    private static int Install(bool atLogon, Autostart.Role role)
+    /// <summary>
+    /// The values following a flag, split on ';'. Absent flag and empty value are both "none",
+    /// because <c>--urls</c> with nothing after it is a typo rather than a request for no
+    /// binding, and arming a different entry than somebody typed is the whole failure mode here.
+    /// </summary>
+    private static List<string> ListAfter(string[] args, string flag)
+    {
+        var at = Array.FindIndex(args, a => a.Equals(flag, StringComparison.OrdinalIgnoreCase));
+
+        var value = at >= 0 && at + 1 < args.Length && !args[at + 1].StartsWith('-')
+            ? args[at + 1]
+            : args.FirstOrDefault(a => a.StartsWith(flag + "=", StringComparison.OrdinalIgnoreCase))
+                  ?[(flag.Length + 1)..];
+
+        return (value ?? "")
+            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToList();
+    }
+
+    private static int Install(bool atLogon, Autostart.Role role, string[] args)
     {
         if (!OpenTrueViewConfig.Exists())
         {
@@ -244,6 +268,38 @@ public static class AutostartCommand
         }
 
         var config = OpenTrueViewConfig.Load();
+
+        // The binding, for the web entry only. A recorder takes no --urls, and quietly ignoring
+        // one would arm an entry that does not do what was typed - which is this command's own
+        // cardinal sin, since nobody looks at a boot entry again until the morning it matters.
+        var siteUrls = ListAfter(args, "--urls");
+        var apiUrls = ListAfter(args, "--api-urls");
+
+        if (role.Key != "web" && (siteUrls.Count > 0 || apiUrls.Count > 0))
+        {
+            Console.Error.WriteLine(
+                "\nNot installed. --urls and --api-urls describe where the web app listens, and this " +
+                "is the recorder's entry, which listens nowhere.\n\n" +
+                "  Did you mean:  autostart --web --install ...\n");
+            return 1;
+        }
+
+        if (siteUrls.Count > 0 || apiUrls.Count > 0)
+        {
+            var (arguments, refusals) = Autostart.WebArguments(siteUrls, apiUrls, Users.Load());
+
+            if (refusals.Count > 0)
+            {
+                Console.Error.WriteLine(
+                    "\nNot installed. A boot entry runs unattended for ever, so a binding the web app " +
+                    "would refuse at start-up is a task that fails at every boot on a site that looks " +
+                    "exactly like one where nothing was installed:\n");
+                foreach (var refusal in refusals) Console.Error.WriteLine($"{Marked("!", refusal)}\n");
+                return 1;
+            }
+
+            role = role.WithArguments(arguments);
+        }
 
         var blockers = Autostart.Blockers(
             Autostart.AccountBoundCameras(config),
@@ -268,11 +324,26 @@ public static class AutostartCommand
 
         Console.WriteLine();
         Console.WriteLine(Indent(message));
+
+        // Always stated, including the default - a reinstall that drops a binding somebody set
+        // earlier is otherwise silent, and the next thing to read it is a reboot.
+        // Keyed on the role rather than compared to the constant: a role carrying a binding is a
+        // record copy, so it is deliberately not equal to Role.Web.
+        if (installed && role.Key == "web")
+        {
+            Console.WriteLine();
+            Console.WriteLine(Indent(role.Arguments is { Length: > 0 } bound
+                ? $"listening      {bound}"
+                : "listening      the app's own default, which is loopback only - nothing on this\n" +
+                  "               host is reachable from the network because of this entry"));
+        }
+
         Console.WriteLine();
 
         if (installed)
             EventLog.Write(EventLog.AutostartChanged, Actor.AtTheConsole(), role.Key,
-                $"{role.Key} will start {(atLogon ? "at log on" : "at start-up")}");
+                $"{role.Key} will start {(atLogon ? "at log on" : "at start-up")}" +
+                (role.Arguments is { Length: > 0 } args2 ? $", listening on {args2}" : ""));
 
         return installed ? 0 : 1;
     }

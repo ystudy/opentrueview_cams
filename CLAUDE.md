@@ -268,6 +268,64 @@ recorder (pid 4816) ran at **14/14 armed and detecting** throughout, and the liv
 `users.json` and `opentrueview.json` are unchanged. The `-o` build's missing-wwwroot refusal
 fired once more and named both paths, exactly as documented.
 
+## A boot entry can carry its binding, so an exposed port survives a reboot
+
+**Built 2026-08-25, from the site asking what port to open for phone-app testing** - and the
+honest answer was that the port was the easy half. The web app was `127.0.0.1:5087` only, the
+boot entry runs with **empty arguments** (so it always takes that default), and there was no way
+to pass a binding through `autostart` at all. An exposed API port therefore lived in whatever
+console somebody left open, and died with it.
+
+```
+  autostart --web --install [--urls <url[;url]>] [--api-urls <url[;url]>]
+```
+
+**The refusals are the point of the feature, not the arguments.** A boot entry is created once
+and runs unattended for ever, so a binding the app would refuse at start-up is a task that fails
+at **every** boot, on a site that looks exactly like one where nothing was installed - the shape
+this file has now recorded five times. So the same code that will decide at start-up decides at
+install: `WebExposure.Refusals` for accounts and plain HTTP off loopback, and
+`ApiBinding.Refusals` for a port claimed by both lists. Running them rather than describing them
+is what stops the two drifting.
+
+Driven through the real command, all four refusing before anything is written:
+
+| | |
+|---|---|
+| `--api-urls http://0.0.0.0:5444` | refused - plain HTTP off loopback, in the clear |
+| the same port in `--urls` and `--api-urls` | refused - one socket cannot be both |
+| `--urls` on the **recorder** entry | refused, naming `--web` - a recorder listens nowhere, and quietly ignoring the flag would arm an entry that is not what was typed |
+| `--api-urls "not a url"` | refused before anything else looks at it |
+
+**The value is quoted per argument**, because a listen URL is somebody's typing and a bare
+`--urls` value with a space in it would silently arm a different binding - the same class of
+fault as every quoting trap here. The quotes survive into the real command line because
+`Arguments` is XML **element content**, where only `&`, `<` and `>` are escaped; that is pinned,
+and it is what the check got wrong first time round rather than the code.
+
+**A role carrying a binding is a record copy**, so the constants still arm the default and an
+entry installed with no flags is byte-identical to every entry installed before this existed.
+The install now **always states the binding it armed**, including the default in words - a
+reinstall that silently dropped somebody's binding would not be read again until a reboot - and
+`autostart`'s report already prints the arguments, so the entry can be asked afterwards.
+
+**943 self-test checks, up from 932.** The XML is read rather than registered: installing needs
+elevation and rewrites this host's own boot entry, which a test run has no business doing.
+
+**Deliberately not armed on this site.** Arming an exposed binding at boot *is* the exposure
+decision, and the site has not made it - there is no router forward yet. The capability is
+installed and the command is one line when they want it.
+
+### And the pairing panel's port hint was ambiguous, which matters at exactly this moment
+
+It read *"the port is the one the router forwards to this machine"*, which is the **inside** port
+- and what the QR must carry is the **outside** one the phone dials. They are the same number
+only when a forward passes the port straight through. Now labelled *"Port the phone dials"* and
+explained, with the suggestion described as what it is: this app's own binding, right only for a
+straight-through forward. Driven with an external port deliberately unlike the binding: the
+payload carries **45444**, the readout says `mpms.aptcams.com:45444`, and the 14-card tripwire
+held.
+
 ## The report was naming a port that can never be forwarded, and it was mine
 
 **Found and fixed 2026-08-25, immediately after the API-only binding, by doing the follow-up this
@@ -5036,7 +5094,15 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING - deployed 2026-08-25 at ~12:05 at the site's instruction:
+  undeployed  ONE code commit, built after the 12:05 deploy: `autostart --web --install`
+              can carry --urls / --api-urls into the boot entry (with the app's own
+              start-up refusals run at install time, so an entry that would fail at
+              every boot is never created), and the pairing panel's port hint now says
+              "the port the phone dials" rather than the inside one. NOTHING on this
+              site is armed or exposed by it - it is a capability, and arming an
+              exposed binding at boot is the site's own exposure decision.
+              Before it, NOTHING was undeployed - deployed 2026-08-25 at ~12:05 at the
+              site's instruction:
               b03a54f -> d276b76, eight commits (the phone-app groundwork: the QR
               pairing surface 419bf6f, the per-address sign-in limiter 4be734a, the
               API-only binding b06e935, and the forward-port fix 6d6a39c; the other
@@ -5121,7 +5187,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    932 checks, all passing
+  selftest    943 checks, all passing (11 of them undeployed - see undeployed)
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every
