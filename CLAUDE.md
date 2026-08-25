@@ -173,6 +173,101 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## A phone pairs by one scan: the QR pairing surface
+
+**Built 2026-08-25, and it is the first of the three things this repository owes the phone app**
+- the pairing surface, ahead of per-address rate limiting and the API-only exposed mode. A ninth
+settings tab, **Pairing**, puts the whole handshake into one QR code: the address
+(`mpms.aptcams.com` by preference - the DDNS name exists precisely so a pairing survives the ISP
+moving the address), the port the router forwards, an API token, and **the certificate
+fingerprint, which is the half that makes the pairing safe** - nothing vouches for a self-signed
+certificate, so the app must refuse any connection whose certificate does not hash to exactly
+what it scanned.
+
+**The payload is a wire contract, version 1, pinned byte for byte** - the app is built outside
+this repository, so `Pairing.PayloadFor` is what the two ends agree on:
+
+```
+  {"otv":1,"host":"mpms.aptcams.com","port":5443,"fp":"<64 hex, no colons>","token":"otv_..."}
+```
+
+The fingerprint travels without its colons - 64 characters instead of 95, which is a whole QR
+version - and every other surface still shows the colon form beside it.
+
+### The QR encoder is written here, and how it was verified is the honest part
+
+`QrCode.cs`: byte mode, error-correction level M, versions 1-40, mask selection by the standard's
+own penalty rules, rendered as SVG - **zero NuGet, the same line SOAP, RTSP, SNTP, STUN and DPAPI
+held**. It rests on two hand-typed tables (total codewords per version, and the level-M block
+structure), and a mistyped entry in either produces a symbol no scanner reads, silently. So:
+
+- **The tables are pinned against each other**: every version's blocks must sum to its total
+  codewords, and the placement routine must find exactly the module count those codewords need -
+  geometry checking arithmetic, on all forty versions, since both are hand-typed.
+- **Every symbol is decoded back** through `ReadBack`, which refuses any block whose Reed-Solomon
+  syndromes are not zero. Honestly stated in the code: ReadBack shares the encoder's traversal,
+  so it proves self-consistency, not conformance.
+- **Conformance was settled with an independent decoder** - jsQR in a browser, the house rule
+  about codec questions applied to a barcode: version 1, the version-9 pairing shape and a
+  version-23 multi-block symbol all decoded **byte for byte**, and then so did the QR the running
+  scratch server actually produced, 177 characters exact.
+
+**900 self-test checks, up from 882.**
+
+### The rules in the endpoints, each of which fails silently if got wrong
+
+- **One implementation of issuing a token.** `/api/pair` goes through the same
+  `Sessions.IssueToken` as `/api/tokens` - same refusals, same `token-issued` log entry - because
+  two spellings of one act is the drift this file records a dozen times. Extracted, not copied.
+- **The address and the certificate are checked *before* the token is spent**, so a refused
+  pairing leaves nothing behind to revoke. Driven: a host with a scheme, a duplicate label and a
+  ghost account all refused with the right status, and the token list afterwards held only the
+  real pairings.
+- **The QR exists only after the button.** The GET is passive prefills; a code minted on page
+  load would put a fresh credential into the account every time somebody looked at the tab.
+- **The certificate is read off the store and never made or renewed here.** A pairing panel that
+  changed the fingerprint underneath a phone that had already pinned it would be the
+  fingerprint-instability fault arriving through the newest surface. No certificate at all is a
+  refusal with the remedy, not a QR missing its fingerprint.
+- **The panel prices renewal**: replacing or renewing the certificate changes the fingerprint,
+  and **every paired phone must then be paired again** - said next to the fingerprint, with the
+  expiry date, and louder when renewal is within thirty days.
+- **The QR is black on white whatever the theme**, deliberately: it is the one picture on the
+  site that exists to be read by a camera, and the quiet zone and contrast are the standard's,
+  not a styling choice.
+
+### Verified end to end against a scratch site
+
+| | |
+|---|---|
+| the token inside the QR | **live**: `/api/session` over Bearer reports **operator** - the cap, not the account's admin, which is the principal-role rule doing its job - 403 above the cap, 200 within it, 401 for garbage |
+| the pinned fingerprint | **equals the one on the wire**: the scratch app served HTTPS and the SHA-256 read off the live socket is character-for-character the one the QR pins |
+| the served QR itself | decoded by jsQR to the exact payload, token included |
+| `#pairing` | opens exactly that panel; **14 camera cards** still render - the documented tripwire |
+| prefills | account, label `phone`, cap `operator` (what the planned app needs; the hint says viewer is enough for watching), `mpms.aptcams.com`, and the HTTPS binding's own port when there is one (5599 measured), 5443 otherwise |
+| no certificate | GET omits it and the panel warns; POST refuses naming `cert --new` |
+| plain-HTTP loopback | pairing still works and the panel says why a phone cannot connect yet |
+| both pairings | in the event log as `token-issued`, attributed to the signed-in admin |
+| console | no errors beyond the refusals deliberately provoked |
+
+**What driving it found**: the 95-character fingerprint in a `<code>` forced the page to scroll
+sideways - the one thing this page's own rules forbid - fixed with `word-break` on the long
+values; and the "scan it now" sentence appeared twice, once from the page and once from the
+server, so the server's line stopped saying it. **One thing found and deliberately not chased**:
+at the 375px check the page scrolls sideways by 19px - measured identical on **all nine tabs**,
+including ones this session never touched, so it is pre-existing page chrome rather than this
+panel, and it is recorded here rather than half-fixed in passing.
+
+**The honest gap: no physical phone has scanned it yet.** jsQR is a real, independent decoder
+and it decodes the served QR exactly - but the site's first scan with an actual phone camera is
+the last inch, and it happens when the site opens the tab.
+
+**Nothing on the live installation was touched.** Every verification ran against a scratch site
+through `OPENTRUEVIEW_CONFIG` with its own account store, certificate and footage root; the live
+recorder (pid 4816) ran at **14/14 armed and detecting** throughout, and the live
+`users.json` and `opentrueview.json` are unchanged. The `-o` build's missing-wwwroot refusal
+fired once more and named both paths, exactly as documented.
+
 ## A name that follows the address: dynamic DNS, kept current by the recorder
 
 **Built 2026-08-25 as `b489e2e`, from the site asking whether Dynu's dynamic-DNS updating could be
@@ -3587,23 +3682,25 @@ found them.
 
 ## Where things stand — read this first
 
-Last updated **2026-08-25, end of the remote-access day** — the two sessions that answered "can
-the internet reach this site", built dynamic DNS end to end (`mpms.aptcams.com` follows this
-site's address now, kept current by the recorder), gave it a settings tab, and deployed all of
-it. **The install is `b03a54f` and nothing is undeployed** - the state block below is current,
-and the sections at the very top of this file carry the detail. Everything below this section is
-the accumulated history; this is the state of play.
+Last updated **2026-08-25, after the pairing surface** — the remote-access day answered "can the
+internet reach this site" and built dynamic DNS end to end (`mpms.aptcams.com` follows this
+site's address, kept current by the recorder); the session after it built the **QR pairing
+surface**, the first of the three things the phone-app plan asked of this repository. **The
+install is `b03a54f`, and the pairing surface is committed and undeployed** - the state block
+below is current, and the sections at the very top of this file carry the detail. Everything
+below this section is the accumulated history; this is the state of play.
 
 **Where a fresh session starts now**: the phone-app groundwork is the agreed direction - the
 plan is **option 3** in the 2026-08-25 conversation: the app (built on the site's own dev
 machine, never in this repository) pairs by a **QR code on the settings page** carrying the
 address (`mpms.aptcams.com`), an API token and the certificate fingerprint, then connects
-through one router port forward with the certificate pinned. What this repository owes it, in
-rough order: **the QR pairing surface**, **per-address rate limiting** on top of the per-account
-throttle, and **a mode where an exposed port serves only the token-checked API** (no sign-in
-page for scanners). The router forward itself, retiring Blue Iris, and the Dynu account are all
-the site's own. *(The paragraphs below this line date from 2026-08-24 and earlier - read them
-as history; the review is finished and deployed.)*
+through one router port forward with the certificate pinned. ~~What this repository owes it, in
+rough order: **the QR pairing surface**~~ - **built 2026-08-25, see "A phone pairs by one scan"
+at the top** - leaving **per-address rate limiting** on top of the per-account throttle, and
+**a mode where an exposed port serves only the token-checked API** (no sign-in page for
+scanners). The router forward itself, retiring Blue Iris, and the Dynu account are all the
+site's own. *(The paragraphs below this line date from 2026-08-24 and earlier - read them as
+history; the review is finished and deployed.)*
 
 **A full-codebase review ran on 2026-08-24 and its findings live in
 [`CODE-REVIEW-2026-08-24.md`](CODE-REVIEW-2026-08-24.md)** — every finding adversarially
@@ -4698,7 +4795,12 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING - deployed 2026-08-25 at ~10:40 at the site's instruction:
+  undeployed  ONE code commit - the QR pairing surface (the Pairing tab, /api/pair, the
+              QR encoder, 900 checks), built 2026-08-25 after the ~10:40 deploy. The live
+              settings page gains the tab at the next deploy; until then the installed
+              page has eight tabs and no /api/pair. Not worth a restart on its own -
+              fold it into the next deploy. Before it, NOTHING was undeployed -
+              deployed 2026-08-25 at ~10:40 at the site's instruction:
               383d0b8 -> b03a54f, four commits (the Dynamic DNS settings tab
               ffedc7c; the rest documentation), ~6 seconds of not recording,
               verified by looking - both installed DLLs stamped b03a54f, the
@@ -4756,7 +4858,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    882 checks, all passing
+  selftest    900 checks, all passing
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every

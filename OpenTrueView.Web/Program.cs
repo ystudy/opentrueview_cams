@@ -1379,6 +1379,86 @@ app.MapGet("/api/webserver/internet", async (OpenTrueView.Web.UserDirectory dire
     });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
+/// What the pairing panel needs before anybody presses anything: the address to prefill, the
+/// certificate the QR would pin, and whether this app is actually serving HTTPS. Reading only -
+/// the certificate is read off the store and never made or renewed here, because a pairing
+/// panel that changed the fingerprint underneath a phone that had already pinned it would be
+/// this project's oldest certificate fault arriving through its newest surface.
+app.MapGet("/api/pair", (OpenTrueView.Web.UserDirectory directory) =>
+{
+    var facts = WebServerInfo.Describe(listenOn, directory.Current);
+    var hostname = ConfigDirectory.Current?.Ddns?.Hostname;
+
+    return Results.Ok(new
+    {
+        // The DDNS name by preference - a bare address stops finding home the day the
+        // provider moves it, which is the whole reason that feature exists.
+        hostname,
+        suggestedPort = listenOn.Where(u => u.StartsWith("https", StringComparison.OrdinalIgnoreCase))
+                            .Select(WebServerInfo.PortOf).FirstOrDefault() ?? 5443,
+        servingHttps = facts.Encrypted == true,
+        certificate = facts.Certificate is not { } c ? null : new
+        {
+            c.Fingerprint,
+            c.NotAfter,
+            daysLeft = (int)c.Remaining.TotalDays,
+            c.DueForRenewal
+        }
+    });
+}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+
+/// One scan instead of three transcriptions: issues a token through the same path as
+/// /api/tokens - same refusals, same log entry - and returns it inside a QR carrying the
+/// address and the certificate fingerprint, which is what the phone pins. The address and the
+/// certificate are checked *before* the token is spent, so a refused pairing leaves nothing
+/// behind to revoke.
+app.MapPost("/api/pair", (
+    OpenTrueView.Web.PairRequest write, HttpContext http, OpenTrueView.Web.UserDirectory directory) =>
+{
+    var problems = Pairing.Problems(write.Host, write.Port);
+    if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
+
+    // The certificate the QR pins is the stored one - what this site serves over HTTPS. No
+    // certificate yet means pairing has nothing safe to promise a phone, so it is a refusal
+    // with the remedy rather than a QR missing its fingerprint.
+    if (OpenTrueView.Probe.WebCertificate.Load() is not { } cert)
+        return Results.BadRequest(new
+        {
+            errors = new[]
+            {
+                "This site has no web certificate yet, and the certificate fingerprint is what " +
+                "the phone pins - without it, nothing vouches for the connection. One is made " +
+                "the first time this app serves HTTPS, or at the console with: " +
+                $"{OpenTrueView.Probe.Executable.Probe} cert --new"
+            }
+        });
+
+    string fingerprint;
+    using (cert) fingerprint = OpenTrueView.Probe.WebCertificate.Fingerprint(cert);
+
+    var issued = OpenTrueView.Web.Sessions.IssueToken(directory, write.Account, write.Label, write.Role, http);
+    if (issued.Failure is not null) return issued.Failure;
+    var (_, secret, token, account) = issued;
+
+    var payload = Pairing.PayloadFor(write.Host!, write.Port, fingerprint, secret!);
+
+    return Results.Ok(new
+    {
+        svg = QrCode.Encode(payload).ToSvg(),
+        payload,
+        token = secret,
+        fingerprint,
+        write.Host,
+        write.Port,
+        account = account!.Name,
+        label = token!.Label,
+        role = token.Role.ToString().ToLowerInvariant(),
+        note = OpenTrueView.Web.Sessions.CapNote(account, token.Role),
+        shownOnce = "This code carries the token, which is shown exactly once. " +
+                    "If it goes unscanned, revoke the token on the Accounts tab and pair again."
+    });
+}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+
 /// What this host is doing, and what OpenTrueView costs it. Admin for the same reason /api/volumes is:
 /// it describes the machine rather than the footage, and it names every process and every
 /// established connection on it.

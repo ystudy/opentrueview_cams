@@ -187,6 +187,16 @@ public static class SelfTest
         ABuildThatCannotSayWhatItContainsMatchesNothing();
         ARecorderThatDoesNotSayIsNotARecorderThatAgrees();
 
+        Console.WriteLine("\n== Pairing ==\n");
+
+        TheTwoQrTablesAgreeWithEachOther();
+        TheGeometryHasExactlyTheModulesTheCodewordsNeed();
+        FormatAndVersionBitsSurviveTheirOwnBch();
+        APairingPayloadReadsBackExactly();
+        AShortAndALongPayloadReadBackToo();
+        TooMuchForAnyQrSymbolIsRefused();
+        ThePayloadIsTheContractThePhoneParses();
+
         Console.WriteLine("\n== The object tier ==\n");
 
         OneLinePerFrameIsWhatKeepsTheTwoSidesInStep();
@@ -7712,6 +7722,181 @@ public static class SelfTest
 
         Check("an unknown size on either side never asks for a session",
             !JpegImage.Undersells(0, 4096) && !JpegImage.Undersells(1024, 0));
+    }
+
+    /// <summary>
+    /// The QR encoder rests on two hand-typed tables - total codewords per version, and the
+    /// level-M block structure - and a mistyped entry in either produces a symbol no scanner
+    /// reads, silently. They are pinned against each other: every version's blocks must sum to
+    /// exactly its total, and the alignment grid must start at 6 and end at size-7, which the
+    /// standard fixes and typing does not.
+    /// </summary>
+    private static void TheTwoQrTablesAgreeWithEachOther()
+    {
+        var sums = true;
+        var alignment = true;
+
+        for (var v = 1; v <= 40; v++)
+        {
+            var (ec, g1B, g1D, g2B, g2D) = QrCode.BlocksM[v];
+            if (g1B * (g1D + ec) + g2B * (g2D + ec) != QrCode.TotalCodewords[v]) sums = false;
+
+            var positions = QrCode.AlignmentPositions[v];
+            if (v == 1) { if (positions.Length != 0) alignment = false; }
+            else if (positions[0] != 6 || positions[^1] != QrCode.SizeOf(v) - 7) alignment = false;
+        }
+
+        Check("every version's block structure sums to its total codewords", sums);
+        Check("every version's alignment grid starts at 6 and ends at size-7", alignment);
+    }
+
+    /// <summary>
+    /// The geometry checking the arithmetic: after the function patterns are placed, the zigzag
+    /// must find exactly the module count the version's codewords and remainder bits need. The
+    /// two sides come from different tables, so agreement on all forty versions is the placement
+    /// and the codeword counts vouching for each other.
+    /// </summary>
+    private static void TheGeometryHasExactlyTheModulesTheCodewordsNeed()
+    {
+        var ok = true;
+        for (var v = 1; v <= 40; v++)
+        {
+            var size = QrCode.SizeOf(v);
+            var dark = new bool[size, size];
+            var reserved = new bool[size, size];
+            QrCode.PlaceFunctionPatterns(v, dark, reserved);
+
+            var have = QrCode.DataOrder(size, reserved).Count();
+            var need = QrCode.TotalCodewords[v] * 8 + QrCode.RemainderBits(v);
+            if (have != need) { ok = false; break; }
+        }
+
+        Check("all forty versions have exactly the data modules their codewords need", ok);
+    }
+
+    /// <summary>
+    /// The format and version words carry their own BCH error correction, and a scanner decodes
+    /// them before anything else - get either wrong and the symbol reads as nothing at all. The
+    /// pre-XOR format code must divide cleanly by its own generator with the five data bits
+    /// intact, and all eight masks must produce distinct words.
+    /// </summary>
+    private static void FormatAndVersionBitsSurviveTheirOwnBch()
+    {
+        static int Remainder(int value, int generator, int genDegree)
+        {
+            for (var bit = 30; bit >= genDegree; bit--)
+                if ((value & (1 << bit)) != 0) value ^= generator << (bit - genDegree);
+            return value;
+        }
+
+        var formats = new HashSet<int>();
+        var formatOk = true;
+        for (var mask = 0; mask < 8; mask++)
+        {
+            var code = QrCode.FormatBits(mask) ^ 0b101010000010010;
+            formats.Add(code);
+            if (Remainder(code, 0b10100110111, 10) != 0) formatOk = false;
+            if (code >> 10 != mask) formatOk = false; // level M is 00, so the data bits are the mask
+        }
+        Check("all eight format words are distinct and BCH-clean, with the mask readable back", formatOk && formats.Count == 8);
+
+        var versions = new HashSet<int>();
+        var versionOk = true;
+        for (var v = 7; v <= 40; v++)
+        {
+            var code = QrCode.VersionBits(v);
+            versions.Add(code);
+            if (Remainder(code, 0b1111100100101, 12) != 0) versionOk = false;
+            if (code >> 12 != v) versionOk = false;
+        }
+        Check("every version word is distinct and BCH-clean, with the version readable back", versionOk && versions.Count == 34);
+    }
+
+    /// <summary>
+    /// A payload shaped exactly like a real pairing - hostname, port, 64-hex fingerprint, a
+    /// token - encoded and decoded back through the symbol itself. ReadBack refuses any block
+    /// whose Reed-Solomon syndromes are not zero, so this is also every block of the symbol
+    /// checked as a codeword. It shares this file's traversal, so what it proves is
+    /// self-consistency; that the traversal matches the standard was settled with an
+    /// independent decoder in a browser.
+    /// </summary>
+    private static void APairingPayloadReadsBackExactly()
+    {
+        var payload = Pairing.PayloadFor(
+            "mpms.aptcams.com", 5443,
+            "6F:9C:96:77:ED:3F:28:3E:94:5A:9E:CA:D1:80:2A:45:C3:CE:36:1A:2D:C4:F3:80:E8:83:93:0D:CE:5E:59:2E",
+            "otv_" + new string('A', 43));
+
+        var symbol = QrCode.Encode(payload);
+
+        Check("a real pairing payload needs version 7 or later, so the version word is exercised",
+            symbol.Version >= 7, $"version {symbol.Version}");
+        Check("the symbol is the size its version says",
+            symbol.Size == 17 + 4 * symbol.Version);
+        Check("the payload reads back byte for byte",
+            QrCode.ReadBack(symbol) == payload);
+
+        var svg = symbol.ToSvg();
+        Check("the SVG carries the quiet zone and black on white, whatever the page theme",
+            svg.Contains($"viewBox=\"0 0 {symbol.Size + 8} {symbol.Size + 8}\"") &&
+            svg.Contains("fill=\"#fff\"") && svg.Contains("fill=\"#000\""));
+    }
+
+    /// <summary>
+    /// The two shapes the pairing payload never takes: a handful of bytes (version 1, no version
+    /// word, single block) and a thousand (a 16-bit length, both block groups, remainder bits).
+    /// Both must survive the same round trip, or the encoder only works at the size it was
+    /// written against.
+    /// </summary>
+    private static void AShortAndALongPayloadReadBackToo()
+    {
+        var shortText = "otv";
+        var shortSymbol = QrCode.Encode(shortText);
+        Check("three bytes fit version 1 and read back",
+            shortSymbol.Version == 1 && QrCode.ReadBack(shortSymbol) == shortText);
+
+        var longText = string.Concat(Enumerable.Range(0, 100).Select(i => $"host-{i:D3}.example "));
+        var longSymbol = QrCode.Encode(longText);
+        Check("a thousand-byte payload uses a two-group version and reads back",
+            longSymbol.Version >= 20 && QrCode.ReadBack(longSymbol) == longText,
+            $"version {longSymbol.Version}");
+    }
+
+    private static void TooMuchForAnyQrSymbolIsRefused()
+    {
+        Check("fourteen bytes is the last version-1 payload and fifteen is version 2",
+            QrCode.VersionFor(14) == 1 && QrCode.VersionFor(15) == 2);
+
+        var refused = false;
+        try { QrCode.VersionFor(3000); }
+        catch (ArgumentException) { refused = true; }
+        Check("more than any symbol carries is refused rather than truncated", refused);
+    }
+
+    /// <summary>
+    /// The payload is a wire contract with an app built outside this repository, so its exact
+    /// shape is pinned - a key renamed in a tidy-up is a phone that pairs with nothing and says
+    /// nothing about why.
+    /// </summary>
+    private static void ThePayloadIsTheContractThePhoneParses()
+    {
+        Check("version 1 of the payload is pinned byte for byte",
+            Pairing.PayloadFor("mpms.aptcams.com", 5443, "6F:9C", "otv_abc") ==
+            """{"otv":1,"host":"mpms.aptcams.com","port":5443,"fp":"6F9C","token":"otv_abc"}""");
+
+        Check("the fingerprint travels without its colons - 64 characters, not 95",
+            Pairing.CompactFingerprint("AB:CD:EF") == "ABCDEF");
+
+        Check("a host carrying a scheme, a port or a path is refused",
+            Pairing.Problems("https://x", 5443).Count > 0 &&
+            Pairing.Problems("host:5443", 5443).Count > 0 &&
+            Pairing.Problems("host/x", 5443).Count > 0);
+
+        Check("a bare hostname and a sane port are not",
+            Pairing.Problems("mpms.aptcams.com", 5443).Count == 0);
+
+        Check("an empty host and an impossible port are",
+            Pairing.Problems("", 5443).Count > 0 && Pairing.Problems("x.example", 0).Count > 0);
     }
 
     private static void Check(string label, bool ok, string? detail = null)

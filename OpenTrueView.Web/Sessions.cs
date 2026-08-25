@@ -10,6 +10,7 @@ public sealed record SetupRequest(string Name, string Password);
 public sealed record ChangePasswordRequest(string Current, string Password);
 public sealed record UserWrite(string Name, string? Password, string? Role, bool? Disabled, bool? MustChange);
 public sealed record TokenWrite(string Account, string Label, string? Role);
+public sealed record PairRequest(string Account, string Label, string? Role, string Host, int Port);
 
 /// <summary>
 /// Signing in, signing out, and managing who may.
@@ -383,53 +384,18 @@ public static class Sessions
         app.MapPost("/api/tokens", (
             [FromBody] TokenWrite write, HttpContext http, UserDirectory directory) =>
         {
-            var users = directory.Current;
-
-            if (users.Find(write.Account ?? "") is not { } account)
-                return Results.NotFound(new { errors = new[] { $"No account called '{write.Account}'." } });
-
-            var problems = Users.ValidateTokenLabel(write.Label ?? "");
-
-            var role = ParseRole(write.Role) ?? UserRole.Viewer;
-            if (write.Role is { Length: > 0 } && ParseRole(write.Role) is null)
-                problems.Add($"'{write.Role}' is not a role - use viewer, operator or admin");
-
-            // Refused rather than replaced: reissuing under a name that already exists would
-            // silently kill the old credential, and whatever is still using it would start
-            // failing with nothing in the log to say why.
-            if (account.Tokens.Any(t => string.Equals(t.Label, write.Label, StringComparison.OrdinalIgnoreCase)))
-                problems.Add($"'{account.Name}' already has a token labelled '{write.Label}'. Revoke it first.");
-
-            if (problems.Count > 0) return Results.BadRequest(new { errors = problems });
-
-            var secret = Users.NewTokenSecret();
-            var token = new ApiToken
-            {
-                Label = write.Label!,
-                Hash = Users.TokenHash(secret),
-                Role = role,
-                Created = DateTimeOffset.Now,
-                CreatedBy = Auth.NameOf(http.User)
-            };
-
-            directory.Save(users.With(Users.WithToken(account, token)));
-            SiteEvents.TokenIssued(Auth.ActorOf(http), account.Name, token);
+            var issued = IssueToken(directory, write.Account, write.Label, write.Role, http);
+            if (issued.Failure is not null) return issued.Failure;
+            var (_, secret, token, account) = issued;
 
             return Results.Ok(new
             {
                 token = secret,
                 shownOnce = "Copy it now - only its hash is stored. If it is lost, revoke it and issue another.",
-                account = account.Name,
-                label = token.Label,
-                role = role.ToString().ToLowerInvariant(),
-
-                // The cap is honest even when it exceeds what it caps: a token capped above its
-                // account's role acts as the account's role, and saying so here beats somebody
-                // discovering it as a 403.
-                note = role > account.Role
-                    ? $"'{account.Name}' is {account.Role.ToString().ToLowerInvariant()}, so this token acts as " +
-                      $"{account.Role.ToString().ToLowerInvariant()} until the account is promoted."
-                    : null
+                account = account!.Name,
+                label = token!.Label,
+                role = token.Role.ToString().ToLowerInvariant(),
+                note = CapNote(account, token.Role)
             });
         }).RequireAuthorization(Auth.Admin);
 
@@ -503,6 +469,62 @@ public static class Sessions
             : $"'{subject.Name}' is the only administrator left. Make somebody else an administrator first, " +
               "or nothing here could ever be changed again.";
     }
+
+    /// <summary>
+    /// The one implementation of issuing an API token, shared by <c>/api/tokens</c> and
+    /// <c>/api/pair</c> - two surfaces of one act, and the refusals and the log entry must not
+    /// drift between them. A non-null <c>Failure</c> is the whole answer; otherwise the secret
+    /// is the once-only token string and only its hash was stored.
+    /// </summary>
+    internal static (IResult? Failure, string? Secret, ApiToken? Token, UserAccount? Account) IssueToken(
+        UserDirectory directory, string? accountName, string? label, string? roleText, HttpContext http)
+    {
+        var users = directory.Current;
+
+        if (users.Find(accountName ?? "") is not { } account)
+            return (Results.NotFound(new { errors = new[] { $"No account called '{accountName}'." } }),
+                null, null, null);
+
+        var problems = Users.ValidateTokenLabel(label ?? "");
+
+        var role = ParseRole(roleText) ?? UserRole.Viewer;
+        if (roleText is { Length: > 0 } && ParseRole(roleText) is null)
+            problems.Add($"'{roleText}' is not a role - use viewer, operator or admin");
+
+        // Refused rather than replaced: reissuing under a name that already exists would
+        // silently kill the old credential, and whatever is still using it would start
+        // failing with nothing in the log to say why.
+        if (account.Tokens.Any(t => string.Equals(t.Label, label, StringComparison.OrdinalIgnoreCase)))
+            problems.Add($"'{account.Name}' already has a token labelled '{label}'. Revoke it first.");
+
+        if (problems.Count > 0)
+            return (Results.BadRequest(new { errors = problems }), null, null, null);
+
+        var secret = Users.NewTokenSecret();
+        var token = new ApiToken
+        {
+            Label = label!,
+            Hash = Users.TokenHash(secret),
+            Role = role,
+            Created = DateTimeOffset.Now,
+            CreatedBy = Auth.NameOf(http.User)
+        };
+
+        directory.Save(users.With(Users.WithToken(account, token)));
+        SiteEvents.TokenIssued(Auth.ActorOf(http), account.Name, token);
+
+        return (null, secret, token, account);
+    }
+
+    /// <summary>
+    /// The cap is honest even when it exceeds what it caps: a token capped above its account's
+    /// role acts as the account's role, and saying so at issue beats somebody discovering it as
+    /// a 403.
+    /// </summary>
+    internal static string? CapNote(UserAccount account, UserRole cap) => cap > account.Role
+        ? $"'{account.Name}' is {account.Role.ToString().ToLowerInvariant()}, so this token acts as " +
+          $"{account.Role.ToString().ToLowerInvariant()} until the account is promoted."
+        : null;
 
     private static UserRole? ParseRole(string? value) => value?.ToLowerInvariant() switch
     {

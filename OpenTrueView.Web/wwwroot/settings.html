@@ -288,6 +288,7 @@
       <button type="button" role="tab" data-tab="autostart">Starting up</button>
       <button type="button" role="tab" data-tab="detector">Recognising things</button>
       <button type="button" role="tab" data-tab="ddns">Dynamic DNS</button>
+      <button type="button" role="tab" data-tab="pairing">Pairing</button>
       <button type="button" role="tab" data-tab="history">History</button>
     </nav>
 
@@ -615,6 +616,33 @@ This does not open any port. Whether anything from the internet can reach this s
       </div>
 
       <div class="panel" id="ddnspanel"></div>
+    </section>
+
+    <!--
+      Pairing a phone: one scan carrying the address, an API token and the certificate
+      fingerprint. The QR is made on a click and never on load, because it contains a
+      credential shown exactly once - a panel that minted one per visit would fill the account
+      with tokens nobody scanned. NO BACKTICKS in any data-info here - that has emptied this
+      page of all fourteen cameras twice.
+    -->
+    <section data-tab="pairing">
+      <div class="sec-head">
+        <p class="eyebrow">Pairing</p>
+        <h2 data-info-title="What the code carries" data-info="One QR code holding the three things a phone app needs to connect to this site: the address to reach it at, a standing API token, and the fingerprint of this site's certificate.
+
+The fingerprint is the half that makes it safe. Nothing on the internet vouches for a self-made certificate, so the app must pin it: refuse any connection whose certificate does not hash to exactly the value it scanned. That is what stops something sitting between the phone and this site from reading the footage or the token.
+
+The token is issued at the moment you press the button and shown exactly once, inside the code - only a hash of it is stored, so a code that was never scanned cannot be recovered, only revoked on the Accounts tab and made again. It acts as the account you pick, capped at the role you pick, until it is revoked.
+
+This does not open any port. For a phone off the property to connect, the router must forward the port to this machine, and this app must be serving HTTPS on it - the machine page's reachability panel is where that is answered.">Pairing a phone</h2>
+        <p class="hint">
+          Scan one code instead of typing an address, a token and a 64-character fingerprint into
+          a phone. Everything the code carries is shown beside it, so it also works as a
+          copy-and-paste surface while the app is being built.
+        </p>
+      </div>
+
+      <div class="panel" id="pairpanel"></div>
     </section>
 
     <section data-tab="history">
@@ -2905,8 +2933,126 @@ $('#ddnspanel').addEventListener('click', async e => {
   }
 });
 
+/* ------------------------------------------------------------------ pairing
+
+   The GET is passive - prefills and facts, nothing minted. The token, and therefore the QR,
+   exist only after the button: a code that appeared on page load would put a fresh credential
+   into the account every time somebody looked at the tab.                                    */
+
+async function loadPair() {
+  let p, u;
+  try {
+    const [pr, ur] = await Promise.all([fetch('/api/pair'), fetch('/api/users')]);
+    p = await pr.json();
+    u = await ur.json();
+  } catch {
+    $('#pairpanel').innerHTML = msg('err', '<span>Could not reach the Open True View service.</span>');
+    return;
+  }
+
+  const cert = p.certificate;
+
+  $('#pairpanel').innerHTML = `
+    ${cert ? '' : msg('warn', `<span><b>This site has no web certificate yet</b>, and the
+        fingerprint the phone pins comes from it. One is made the first time this app serves
+        HTTPS, or at the console with <code>cert --new</code>.</span>`)}
+    ${cert && !p.servingHttps ? msg('warn', `<span>This app is serving plain HTTP right now. A
+        pairing code still works - it pins the certificate this site serves over HTTPS - but a
+        phone cannot connect until the app serves HTTPS on a port the router forwards.</span>`) : ''}
+    ${p.hostname ? '' : msg('warn', `<span>No dynamic DNS name is set up, so pairing would use a
+        bare address - which breaks the day the internet provider moves it. The Dynamic DNS tab
+        is the fix, and it is worth doing first.</span>`)}
+
+    <div class="grid">
+      <label><span class="lab">Acts as the account</span>
+        <select id="pairaccount">${(u.accounts ?? []).filter(a => !a.disabled)
+          .map(a => `<option value="${esc(a.name)}">${esc(a.name)}</option>`).join('')}</select></label>
+      <label><span class="lab">Label &mdash; which phone</span>
+        <input id="pairlabel" spellcheck="false" autocomplete="off" value="phone"></label>
+      <label><span class="lab">May do, at most</span>
+        <select id="pairrole">
+          <option value="viewer">viewer &mdash; watch and browse</option>
+          <option value="operator" selected>operator &mdash; and legal holds</option>
+          <option value="admin">admin</option>
+        </select></label>
+    </div>
+
+    <div class="grid" style="margin-top:.5rem">
+      <label><span class="lab">Address the phone connects to</span>
+        <input id="pairhost" spellcheck="false" value="${esc(p.hostname ?? '')}"
+               placeholder="mysite.dynu.net, or an address"></label>
+      <label><span class="lab">Port</span>
+        <input id="pairport" type="number" min="1" max="65535" value="${esc(String(p.suggestedPort))}"></label>
+    </div>
+
+    <p class="hint" style="margin:.3rem 0 0">The port is the one the router forwards to this
+       machine &mdash; only the router knows it, so it cannot be filled in for you.
+       <b>operator</b> is what the planned phone app needs (legal holds); <b>viewer</b> is enough
+       for a phone that only watches.
+       ${cert ? `The code pins certificate <code style="word-break:break-all">${esc(cert.fingerprint)}</code> &mdash;
+       replacing or renewing that certificate changes the fingerprint, and every paired phone
+       must then be paired again${cert.dueForRenewal
+         ? ', <b>and it renews within thirty days</b>, so consider renewing first'
+         : ` (this one runs to ${esc(new Date(cert.notAfter).toLocaleDateString())})`}.` : ''}</p>
+
+    <div class="row" style="margin-top:.7rem">
+      <button class="save" id="pairgo">Issue a token and show the code</button>
+    </div>
+
+    <div id="pairresult" style="margin-top:.5rem"></div>
+  `;
+
+  window.OpenTrueView?.explain?.($('#pairpanel'));
+}
+
+$('#pairpanel').addEventListener('click', async e => {
+  if (e.target?.id !== 'pairgo') return;
+
+  const out = $('#pairresult');
+  e.target.disabled = true;
+  out.innerHTML = msg('warn', '<span>Issuing&hellip;</span>');
+
+  try {
+    const r = await fetch('/api/pair', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        account: $('#pairaccount').value,
+        label: $('#pairlabel').value.trim(),
+        role: $('#pairrole').value,
+        host: $('#pairhost').value.trim(),
+        port: +($('#pairport').value || 0)
+      })
+    });
+    const j = await r.json().catch(() => ({}));
+
+    if (!r.ok) {
+      out.innerHTML = (j.errors ?? ['Could not pair.'])
+        .map(x => msg('err', `<span>${esc(x)}</span>`)).join('');
+      return;
+    }
+
+    out.innerHTML = `
+      ${msg('ok', `<span><b>Scan it now.</b> ${esc(j.shownOnce)}</span>`)}
+      ${j.note ? msg('warn', `<span>${esc(j.note)}</span>`) : ''}
+      <div style="max-width:320px;margin:.7rem 0">${j.svg}</div>
+      <p class="hint" style="word-break:break-all">
+        What it carries, for typing by hand while the app is being built:<br>
+        address <code>${esc(j.host)}:${esc(String(j.port))}</code><br>
+        token <code>${esc(j.token)}</code><br>
+        certificate SHA-256 <code>${esc(j.fingerprint)}</code></p>
+      <p class="hint" style="word-break:break-all">payload <code>${esc(j.payload)}</code></p>`;
+
+    // The new token belongs on the Accounts tab's list too - one store, two views of it.
+    await loadUsers();
+  } finally {
+    e.target.disabled = false;
+  }
+});
+
 loadAi();
 loadDdns();
+loadPair();
 
 boot();
 </script>
