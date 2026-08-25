@@ -62,9 +62,21 @@ public sealed class LiveStreamHub(ILogger<LiveStreamHub> log)
     /// </summary>
     public static bool Supports(CameraConfig cam) => cam.View is { Uri.Length: > 0 };
 
-    public async Task ServeAsync(CameraConfig cam, WebSocket socket, CancellationToken ct)
+    /// <summary>
+    /// Whether there is a record stream to offer the expanded view. The same non-judgement as
+    /// <see cref="Supports"/>: whether a browser can decode a 4K main stream is the browser's
+    /// question - this host plays 4096x1944 H.264 and refuses the same picture in H.265, another
+    /// machine answers differently - so the page attempts it and falls back to the still.
+    /// </summary>
+    public static bool SupportsMain(CameraConfig cam) => cam.Record is { Uri.Length: > 0 };
+
+    public async Task ServeAsync(CameraConfig cam, bool main, WebSocket socket, CancellationToken ct)
     {
         Subscriber? sub = null;
+
+        // Keyed per tier as well as per camera: the expanded view watching the main stream must
+        // not be handed the substream session the tiles share, or vice versa.
+        var key = $"{cam.Id}|{(main ? "main" : "sub")}";
 
         // The stream can be shutting down between the lookup and the join, so take whatever the
         // dictionary holds and try again once if it has already closed its doors.
@@ -74,16 +86,16 @@ public sealed class LiveStreamHub(ILogger<LiveStreamHub> log)
 
             lock (_gate)
             {
-                if (!_streams.TryGetValue(cam.Id, out var existing) || existing.Stopped)
+                if (!_streams.TryGetValue(key, out var existing) || existing.Stopped)
                 {
-                    existing = new CameraStream(cam, log);
+                    existing = new CameraStream(cam, main, log);
 
                     // Identity, not id: a stream that ends after its replacement is already in
                     // the dictionary must not evict the replacement on its way out.
                     var self = existing;
-                    self.Stopping += () => Forget(cam.Id, self);
+                    self.Stopping += () => Forget(key, self);
 
-                    _streams[cam.Id] = existing;
+                    _streams[key] = existing;
                     existing.Start();
                 }
 
@@ -91,7 +103,7 @@ public sealed class LiveStreamHub(ILogger<LiveStreamHub> log)
             }
 
             sub = stream.Subscribe(socket);
-            if (sub is null) Forget(cam.Id, stream);
+            if (sub is null) Forget(key, stream);
         }
 
         if (sub is null)
@@ -145,10 +157,14 @@ public sealed class LiveStreamHub(ILogger<LiveStreamHub> log)
 internal sealed class LiveUnsupportedException(string message) : Exception(message);
 
 /// <summary>
-/// One camera's RTSP session, turned into fragmented MP4 and fanned out to whoever is watching.
+/// One camera's RTSP session - the substream for the tiles, or the record stream for an expanded
+/// view that zoomed in - turned into fragmented MP4 and fanned out to whoever is watching.
 /// </summary>
-internal sealed class CameraStream(CameraConfig cam, ILogger log)
+internal sealed class CameraStream(CameraConfig cam, bool main, ILogger log)
 {
+    /// <summary>The profile this session pulls. Chosen once; a stream is one tier for its life.</summary>
+    private ProfileRef Profile => (main ? cam.Record : cam.View)!;
+
     /// <summary>Raised once, when the session has ended and every viewer has been let go.</summary>
     public event Action? Stopping;
 
@@ -267,7 +283,7 @@ internal sealed class CameraStream(CameraConfig cam, ILogger log)
         var pass = cam.Password.Reveal(w => log.LogWarning("live {Camera}: {Warning}", cam.Id, w))
             ?? throw new LiveUnsupportedException("This camera's password could not be read; re-enter it.");
 
-        using var client = new RtspClient(new Uri(cam.View!.Uri), cam.Username, pass);
+        using var client = new RtspClient(new Uri(Profile.Uri), cam.Username, pass);
         await client.ConnectAsync(ct);
 
         var video = (await client.DescribeAsync(ct)).FirstOrDefault(m => m.IsVideo)
@@ -282,8 +298,9 @@ internal sealed class CameraStream(CameraConfig cam, ILogger log)
             "H264" or "AVC" => new H264Depacketiser(),
             "H265" or "HEVC" => new H265Depacketiser(),
             var other => throw new LiveUnsupportedException(
-                $"This camera's substream is {other ?? "an unknown codec"}, which is neither H.264 " +
-                "nor H.265, so there is nothing to hand a browser. The wall stays on stills.")
+                $"This camera's {(main ? "main stream" : "substream")} is {other ?? "an unknown codec"}, " +
+                "which is neither H.264 nor H.265, so there is nothing to hand a browser. " +
+                "The wall stays on stills.")
         };
 
         var hevc = depack is H265Depacketiser;
@@ -292,8 +309,8 @@ internal sealed class CameraStream(CameraConfig cam, ILogger log)
         await client.SetupAsync(video, ct);
         await client.PlayAsync(ct);
 
-        log.LogInformation("live {Camera}: {Codec} {Width}x{Height} session open",
-            cam.Id, video.Codec, cam.View.Width, cam.View.Height);
+        log.LogInformation("live {Camera}: {Codec} {Width}x{Height} {Tier} session open",
+            cam.Id, video.Codec, Profile.Width, Profile.Height, main ? "main-stream" : "substream");
 
         // Fmp4Writer writes to a stream; here that stream is a buffer we drain after every call,
         // so each write becomes one WebSocket message. The init segment and each fragment are
@@ -340,7 +357,7 @@ internal sealed class CameraStream(CameraConfig cam, ILogger log)
                     codec = mse,
                     width = writer.Width,
                     height = writer.Height,
-                    fps = cam.View.Fps
+                    fps = Profile.Fps
                 });
 
                 lock (_gate)

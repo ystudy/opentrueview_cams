@@ -435,7 +435,8 @@ function showStills(t) {
 }
 
 /// Drives one <video> from one camera's live socket. Returns a handle with stop().
-function attachLive(video, id, { onPlaying, onFail }) {
+/// main:true pulls the record stream instead of the substream - the expanded view's zoom.
+function attachLive(video, id, { onPlaying, onFail, main }) {
   const h = { queue: [], ws: null, ms: null, sb: null, backoff: 500, timer: null, stopped: false, playing: false };
 
   h.stop = () => {
@@ -453,7 +454,7 @@ function attachLive(video, id, { onPlaying, onFail }) {
     if (h.stopped) return;
 
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/api/cameras/${encodeURIComponent(id)}/live`);
+    const ws = new WebSocket(`${proto}//${location.host}/api/cameras/${encodeURIComponent(id)}/live${main ? '?main=true' : ''}`);
     ws.binaryType = 'arraybuffer';
     h.ws = ws;
 
@@ -969,9 +970,27 @@ document.addEventListener('keydown', e => {
 // stops smoothing them precisely so that nobody mistakes interpolation for detail.
 //
 // So going past 2x on video pulls the main stream instead, which is the trade the whole two-tier
-// design exists to make. It says why, because a picture that swapped itself silently would look
-// like a glitch.
+// design exists to make - as full-motion video where this machine can decode that stream
+// (attempted, never inferred from the codec name), and as the once-a-second still where it
+// cannot. It says why, because a picture that swapped itself silently would look like a glitch.
 let zoomer = null;
+
+// What the expanded view is showing: substream video, main-stream video, or the still.
+// Three shapes because the fleet genuinely splits three ways when somebody zooms: the substream
+// has motion and no detail, the main stream has both where this browser can decode it (OFFICE 1
+// since its H.264 switch), and the still is the detail-without-motion fallback for the 4K HEVC
+// cameras no browser here can play.
+let zoomShowing = 'still';
+
+const ZOOM_LABEL = { video: 'substream', main: 'main stream', still: 'main stream still' };
+
+// Which shape the main stream takes on this machine: video, until this browser has shown it
+// cannot decode this camera's main stream - the same attempt-and-remember rule the tiles use,
+// under its own key because the substream and the main stream are different decode questions.
+function mainMode() {
+  const cam = cameras.find(c => c.id === zoomCam);
+  return cam?.record && !noDecode.blocked(zoomCam + '|main') ? 'main' : 'still';
+}
 
 function initZoom() {
   zoomer = new OpenTrueViewZoom($('#zoomPic'), [$('#zoomImg'), $('#zoomVideo')], {
@@ -980,16 +999,13 @@ function initZoom() {
 
       if (scale <= 1) { tag.hidden = true; return; }
 
-      const onVideo = $('#zoomVideo').hidden === false;
-
-      if (onVideo && scale > 2) {
-        setZoomMode('still', 'pulled the main stream — the substream has no more detail at this size');
+      if (zoomShowing === 'video' && scale > 2) {
+        setZoomMode(mainMode(), 'pulled the main stream — the substream has no more detail at this size');
         return;
       }
 
       tag.hidden = false;
-      tag.innerHTML = `<b>${scale.toFixed(1)}×</b>` +
-        (onVideo ? '<em>substream</em>' : '<em>main stream</em>');
+      tag.innerHTML = `<b>${scale.toFixed(1)}×</b><em>${ZOOM_LABEL[zoomShowing]}</em>`;
     }
   });
 }
@@ -1019,6 +1035,7 @@ function setZoomMode(mode, why) {
 
   stopZoomVideo();
   clearTimeout(zoomTimer);
+  zoomShowing = mode;
 
   // Only when the mode is actually changing under a magnified view - switching back to video by
   // hand while zoomed in should keep the zoom, not throw it away.
@@ -1028,16 +1045,26 @@ function setZoomMode(mode, why) {
     tag.innerHTML = `<b>${zoomer ? zoomer.scale.toFixed(1) : '1.0'}×</b><em>${why}</em>`;
   }
 
-  if (mode === 'video') {
-    $('#zoomMode').textContent = 'Main stream still';
-    $('#zoomMode').dataset.next = 'still';
+  if (mode === 'video' || mode === 'main') {
+    // The button always offers the next thing along: substream video offers the main stream,
+    // main-stream video offers the still, the still offers the substream again.
+    $('#zoomMode').textContent = mode === 'video' ? 'Main stream' : 'Main stream still';
+    $('#zoomMode').dataset.next = mode === 'video' ? 'main' : 'still';
     $('#zoomImg').hidden = true;
     $('#zoomVideo').hidden = false;
 
-    // A second viewer of the same camera, not a second RTSP session: the hub fans one session
-    // out, so expanding a tile costs the camera nothing it was not already paying.
+    // For the substream this is a second viewer of the tile's session, not a second RTSP
+    // session - the hub fans one out. The main stream is its own session while it is watched,
+    // which is what a full-motion zoomed view genuinely costs the camera.
     zoomLive = attachLive($('#zoomVideo'), zoomCam, {
-      onFail: () => setZoomMode('still')
+      main: mode === 'main',
+      onPlaying: mode === 'main' ? () => noDecode.forget(zoomCam + '|main') : undefined,
+      onFail: mode === 'main'
+        // The real decode attempt answering no - a 4K HEVC main on this machine. Remembered
+        // for a day under the main key, so the next zoom goes straight to the still.
+        ? () => { noDecode.remember(zoomCam + '|main');
+                  setZoomMode('still', 'this machine cannot decode the main stream — showing the still'); }
+        : () => setZoomMode('still')
     });
   } else {
     $('#zoomMode').textContent = 'Live video';
@@ -1079,7 +1106,12 @@ function closeZoom() {
 }
 
 $('#zoomClose').addEventListener('click', closeZoom);
-$('#zoomMode').addEventListener('click', e => setZoomMode(e.target.dataset.next));
+$('#zoomMode').addEventListener('click', e => {
+  const next = e.target.dataset.next;
+  // 'main' resolves through mainMode(): a machine that has shown it cannot decode this
+  // camera's main stream is handed the still rather than a doomed session.
+  setZoomMode(next === 'main' ? mainMode() : next);
+});
 $('#zoom').addEventListener('close', () => {
   zoomCam = null; clearTimeout(zoomTimer); stopZoomVideo();
   zoomer?.reset();

@@ -224,10 +224,13 @@ app.MapGet("/api/cameras/{id}/snapshot", async (
     return Results.File(jpeg, "image/jpeg");
 }).RequireAuthorization(OpenTrueView.Web.Auth.Viewer);
 
-/// Real video, for the cameras whose substream a browser can decode. Everything else stays on
-/// stills - see LiveStreamHub for why the fleet splits in two here.
+/// Real video, for the cameras whose stream a browser can decode. The tiles pull the substream;
+/// the expanded view may ask for the record stream with ?main=true, which is what makes a zoomed
+/// view full-motion on a camera whose main stream this browser can play. Everything else stays
+/// on stills - see LiveStreamHub for why the fleet splits here.
 app.Map("/api/cameras/{id}/live", async (
-    string id, OpenTrueView.Web.LiveStreamHub hub, HttpContext http, CancellationToken ct) =>
+    string id, OpenTrueView.Web.LiveStreamHub hub, HttpContext http, CancellationToken ct,
+    bool main = false) =>
 {
     if (!http.WebSockets.IsWebSocketRequest)
         return Results.BadRequest(new { errors = new[] { "This endpoint speaks WebSocket." } });
@@ -241,17 +244,21 @@ app.Map("/api/cameras/{id}/live", async (
 
     // Refused after the upgrade rather than before it, so the page hears *why* on the socket it
     // already has and can fall back to stills with an explanation instead of a blank tile.
-    // Supports() asks only whether the camera has a substream at all - the codec refusal it once
+    // Supports() asks only whether the camera has the stream at all - the codec refusal it once
     // asked about was deleted when HEVC turned out to play, so the message must not claim it.
-    if (!OpenTrueView.Web.LiveStreamHub.Supports(cam))
+    var supported = main
+        ? OpenTrueView.Web.LiveStreamHub.SupportsMain(cam)
+        : OpenTrueView.Web.LiveStreamHub.Supports(cam);
+
+    if (!supported)
     {
         await OpenTrueView.Web.LiveStreamHub.CloseAsync(socket,
-            "This camera has no substream configured; showing stills.",
+            $"This camera has no {(main ? "record stream" : "substream")} configured; showing stills.",
             fatal: true);
         return Results.Empty;
     }
 
-    await hub.ServeAsync(cam, socket, ct);
+    await hub.ServeAsync(cam, main, socket, ct);
     return Results.Empty;
 }).RequireAuthorization(OpenTrueView.Web.Auth.Viewer);
 

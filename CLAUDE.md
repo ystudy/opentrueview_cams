@@ -173,6 +173,78 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## OFFICE 1 encodes H.264 now, and the zoom plays the main stream as real video
+
+**2026-08-24, evening, two halves.** The site said *"I'm not worried about storage right now -
+that is a hurdle to work over after we get a good picture"*, switched OFFICE 1's encoder to H.264
+in the camera's own web UI, and asked how to make Open True View see it. The answer is
+**`config rescan cam-17`**, which was run (live config backed up first) - and then the feature
+that makes the switch worth having was built the same evening.
+
+### The camera-side switch, verified on the wire before the config was told
+
+```
+  the wire (stream cam-17 --main)   H264, 18.7 fps, 5.19 Mbps, GOP 1.08s
+  config rescan cam-17              4096x1944 H265 -> 4096x1944 H264 @ 20 fps, GOP 1.0s
+                                    substream: 1024x480 H265 -> 768x360 H264
+```
+
+**The resolution survived the switch** - this camera encodes full 4K in H.264 - and the measured
+bitrate (5.2 Mbps against an 8 Mbps cap) means the storage cost is not the 1.5-2x the codec
+arithmetic predicted; a day of archive will say what it really is. **The recorder needed no
+restart**: both its depacketiser *and* its `Fmp4Writer` codec come from each session's own SDP
+(`ClipRecorder.cs:770`), so it rode the encoder change through an ordinary reconnect and its next
+cam-17 clip is H.264 by construction. The heartbeat read 14/14 armed and detecting throughout.
+
+### And the expanded view now plays the main stream, where this machine can decode it
+
+The zoom's 2x swap used to have one destination - the once-a-second still. It now goes to
+**main-stream live video first**, and the still is the fallback:
+
+- **`/api/cameras/{id}/live?main=true`** - the hub's streams are keyed per camera *and tier*, and
+  `CameraStream` takes the profile, so the expanded view's main session and the tiles' substream
+  session are separate fan-outs. The main session is its own RTSP session while somebody is
+  watching it, torn down 5s after they stop - which is what a full-motion zoomed view genuinely
+  costs the camera, and is why it only exists while the dialog wants it.
+- **Attempted, never inferred from the codec name** - the standing rule. The page tries the main
+  stream; `video.onerror` answering no falls back to the still with the reason on the picture,
+  and the failure is remembered for a day under its own key (`cam-22|main`), separate from the
+  substream's, because they are different decode questions. The second zoom on a refused camera
+  goes straight to the still and opens **no** doomed session - verified in the server log.
+- **Three shapes, one button**: substream video -> main stream -> main stream still -> back. The
+  button always names the next one along, and the tag names what is on screen.
+
+### Verified by driving it against the live fleet
+
+| | |
+|---|---|
+| cam-17 zoomed past 2x | **4096x1944 H.264 main-stream video, playing** - `avc1.640033`, timeline advancing exactly 7s per 7s of wall clock over 14s, real picture (mean luma ~121, sampled off the element) |
+| cam-22 (4K HEVC main) | attempt -> browser refuses -> **falls to the 3840x2160 still**, says why, remembered |
+| cam-22 second zoom | straight to the still, **no new main session in the server log** |
+| session hygiene | every main session logs "no viewers, stopping" ~5s after the dialog closes |
+| the live recorder | pid 8488, 14/14 detecting throughout |
+| build | zero warnings |
+
+**Two testing traps found while driving it, neither a product fault, both worth knowing.** A
+`closeZoom(); openZoom(...)` in the same task races the dialog's **queued** `close` event - the
+reopen lands first and the close handler then nulls the state under the open dialog. Give the
+close a task's gap. And **the browser pane backgrounds the wall tab whenever an Edit hook fronts
+a file view** - a backgrounded tab throttles timers and renders video black, which cost half an
+hour of chasing a "dead" stream that was playing fine. Front the tab before believing a video
+screenshot.
+
+### What this leaves
+
+- **The other nine HEVC cameras zoom to the still**, exactly as before, until somebody switches
+  their encoders too. That is the site's call per camera - same trade OFFICE 1 just made - and
+  the feature picks each camera up automatically the day its main stream decodes, because the
+  answer is attempted per machine per day, never pinned.
+- **cam-17's stored still-grab path is now redundant in practice** (the zoom prefers video), and
+  deliberately kept: it is what a machine that cannot decode H.264 4K would fall back to, and
+  the still mode is still reachable from the button.
+- **Storage is the deferred hurdle, on the site's own instruction.** The first day of H.264
+  archive on cam-17 says the real number; `config check`'s per-camera split is where to read it.
+
 ## OFFICE 1's "main stream" still was a quarter of the camera, and Blue Iris was right to look better
 
 **Found 2026-08-24 from the site narrowing its own report** - *"the others zoom ok but the
@@ -4276,7 +4348,13 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING - the OFFICE 1 main-still fix (a7bbe20) went in at the site's
+  undeployed  ONE code commit - main-stream live video in the expanded view's zoom (see
+              "OFFICE 1 encodes H.264 now" at the top). Until it is deployed the live wall
+              zooms to the still on every camera, OFFICE 1 included, and the site is
+              waiting on exactly this. ALSO: cam-17's encoder is H.264 as of this evening
+              (the site's own switch, rescanned into the live config) - that half is in
+              force now regardless of any deploy. Before this commit, the OFFICE 1
+              main-still fix (a7bbe20) went in at the site's
               instruction the same evening, ~6 seconds of not recording, verified by
               looking (DLL stamps, the recorder reporting a7bbe20 in its own heartbeat,
               14/14 armed and detecting, certificate unchanged). Before it, the zoom fix
