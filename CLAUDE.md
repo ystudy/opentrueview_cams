@@ -248,7 +248,10 @@ property was not recorded. Verified by looking rather than by the script's summa
 installed DLLs stamped `bc82fc7`, the recorder (pid 6976) reporting the same commit in its own
 heartbeat, **14/14 armed and detecting**, the magnification code present in the installed
 `wwwroot\zoom.js`, and the certificate fingerprint `6F:9C:96:77:…:59:2E` unchanged.
-`OpenTrueView.previous` now holds the 14:00 build (`300436d`).
+`OpenTrueView.previous` briefly held the 14:00 build (`300436d`) and was **deleted the same
+evening at the site's instruction** - verified gone, with the live install untouched and the
+recorder at 14/14 detecting throughout. There is no rollback copy on disk now; the way back to
+any earlier build is a fresh publish of its commit through `deploy-build.ps1`.
 
 ## Opening a clip took half a minute, and the shape of the file was the whole reason
 
@@ -4195,7 +4198,9 @@ site's instruction, so the site runs everything this repository holds**:
   web app     serving on 127.0.0.1:5087, reading the real account store
   policy      clips 14 days, substream 14, free floor 20 GB
   footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording
-  rollback    C:\Program Files\OpenTrueView.previous - the 12:04 build (00efc7f)
+  rollback    NONE on disk - OpenTrueView.previous was deleted 2026-08-24 evening at the
+              site's instruction. Rolling back means re-publishing the wanted commit
+              through deploy-build.ps1
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
@@ -4405,9 +4410,10 @@ items the handover before last pointed at:
 
 - **Retiring Blue Iris**, which would let clip retention go back to 30 days and fit with 439 GB
   spare. It holds ~2.0 TB on `V:\VideoStor` and is kept deliberately as a development reference.
-- **Deleting `C:\Program Files\OpenTrueView.previous`** once the 12:07 deploy has been lived with.
-  It is the way back, and since 2026-08-24 it holds the **20:13** build (`98ded49`) -
-  `deploy-build.ps1` replaces it with the outgoing install on every deploy. Costs a few MB.
+- ~~**Deleting `C:\Program Files\OpenTrueView.previous`**~~ **Done 2026-08-24 evening at the
+  site's instruction**, after the zoom-fix deploy was verified. Note `deploy-build.ps1` will
+  recreate it on the next deploy - it copies the outgoing install aside every time - so this
+  is a recurring tidy-up, not a one-off.
 
 **0. Live adjustment without restarting the recorder — asked for 2026-08-22, and DONE as of
 2026-08-23. The threshold, the detection zone, all three retention clocks, the three clip timings,
