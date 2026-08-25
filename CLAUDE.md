@@ -173,6 +173,65 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## Can the internet reach this site, and should it - both answerable now
+
+**Built 2026-08-25 as `8fc7d26`, from the site asking exactly those two questions.** Before it, the
+webserver panel could say this host's own addresses are all private - classified by arithmetic,
+never by asking - and nothing anywhere could say what the internet sees this site as, or price
+what a port forward would expose. **`machine --internet [listen-url]` on the console and an "Ask"
+button on the machine page's reachability panel**, one judgement in `InternetExposure` so the two
+surfaces cannot drift.
+
+- **The public address is learned by asking a STUN server** - RFC 5389, one empty UDP question,
+  ~80 lines, no dependency, the same route SOAP and SNTP took. stun.cloudflare.com first,
+  stun.l.google.com as the fallback, and nothing about the site is in the packet. It is the one
+  check on that panel that sends anything anywhere, so it runs **on a click and never on page
+  load** - the passive panel's "by arithmetic, not by asking" stays true of the passive panel.
+- **Whether a forward actually reaches this app is deliberately not answered from inside, because
+  it cannot be.** A router's forward is only visible from outside the router, and testing from
+  inside gives a false "no" on most routers, which do not hairpin - a check wrong in the alarming
+  direction, sending somebody to re-do a router that was fine. So the report prints the one test
+  that settles it: **a phone with Wi-Fi off opening `https://<public address>:<port>/`**, with the
+  fingerprint compared against `cert` before signing in. If it does not load: no forward at the
+  router, or carrier-grade NAT above it, which no router setting can open.
+- **The readiness answer never rounds up to a blessing, and the self-test pins that on every shape
+  of the report.** What stands: HTTPS, the 50 ms hash and the growing lockout, revocable tokens,
+  the audit log. What a raw forward would expose regardless: nothing vouches for the certificate
+  and the fingerprint step is exactly what nobody performs on a phone; the sign-in throttle is
+  **per account by design**, for a network where every caller looks the same, and nothing limits
+  an address; a password is the whole of a sign-in, with no second factor; and the framework
+  becomes internet-facing software, where every security update turns urgent. **The advice is a
+  VPN into the property network - WireGuard, or Tailscale - so the phone joins the network and no
+  port is opened to anybody.** A raw forward is the site's call; the report prices it, not makes it.
+- **A console cannot know where the web app is listening** - that is `--urls` on the process - so
+  the CLI takes the binding as an argument or says whose question that is, while the endpoint
+  (admin-only) answers from inside the process that knows.
+
+**And driving it found the report claiming what it had just said it could not know**: with no
+binding passed, `encrypted` defaulted to false and the gaps asserted *"it is serving plain HTTP"*
+- a confident claim about the wrong question, this file's oldest shape, caught on the first run.
+`encrypted` is nullable now for the same reason `exposed` is; unknown claims neither direction,
+and the checks pin both ways.
+
+**852 self-test checks, up from 831.** The STUN parsing is pinned from synthetic wire bytes - the
+XOR unmasking (a parser that skips it reads a different, equally plausible address; the XOR form
+exists because NATs rewrite bytes that look like their own address), the pre-RFC attribute number,
+somebody else's transaction, a missing magic cookie, an error response, truncation - and `PortOf`
+learned to read the wildcard forms `Uri` cannot, since `https://+:5443` is exactly what somebody
+hands this check. Verified live: the console learned this site's real public address from
+Cloudflare in one question, and the endpoint (401 without a session) and page were driven against
+a scratch site through `OPENTRUEVIEW_CONFIG` on its own port and account store - full report
+rendered, no console errors, the live recorder (pid 3300, `b836ecf`) at 14/14 armed and detecting
+throughout and the live web app untouched on 5087.
+
+**So the question that prompted it has the product's own answer: this site is not ready for a raw
+port forward, and it now says so itself, with the reasons attached.** It is ready for the property
+network and for a VPN - which is what the phone app should ride on, and remains the exposure
+decision of next-step 6, the site's call. Two related facts from the same conversation: **the
+phone app will be built on the site's own dev machine, not on this host**, so what this system
+owes it is the API and the exposure decision, not the app; and **retiring Blue Iris is the site's
+own task** - do not do it for them.
+
 ## A caller that is not a browser can authenticate now
 
 **Built 2026-08-25 as `427a35d`, and it is the one piece both off-browser backlog items were
@@ -4537,7 +4596,14 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING - deployed 2026-08-25 at 08:18 at the site's instruction:
+  undeployed  ONE commit as of later on 2026-08-25: 8fc7d26, the internet-exposure
+              check (machine --internet and the Ask button on the machine page).
+              Not worth six seconds of not recording on its own - fold it into the
+              next deploy. Until it lands, the installed machine page has no Ask
+              button and the installed CLI no --internet; the report above was
+              verified from the repository build against a scratch site.
+              Before it, NOTHING was undeployed - deployed 2026-08-25 at 08:18 at
+              the site's instruction:
               fa02493 -> b836ecf, five commits (the camera-rescanned audit entry and
               API tokens; the other three are documentation), recorder stopped cleanly
               in ~2s, heartbeat back in ~6s, verified by looking - both installed DLLs
@@ -4571,7 +4637,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    831 checks, all passing
+  selftest    852 checks, all passing
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every
