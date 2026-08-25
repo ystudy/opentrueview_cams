@@ -1,0 +1,680 @@
+# Open True View — brief for the phone app
+
+**For the AI building the app.** You are working outside this repository and will not see the
+server source, so this file is the contract rather than a summary of one. Everything below is
+either read off the server code or measured against the running system; where something is
+reasoned rather than measured, it says so.
+
+```
+  server commit      b06e935, 2026-08-25 (plus in-flight work that does not touch this surface)
+  live install       b03a54f, C:\Program Files\OpenTrueView, recorder 14/14 armed and detecting
+  the site           14 cameras, one property, one recorder, one web app
+  the name it has    mpms.aptcams.com   (dynamic DNS, kept current by the recorder)
+```
+
+**Open True View is a self-hosted NVR.** A recorder watches each camera's substream for motion and
+writes motion-triggered clips off the main stream; a web app serves a live wall and a clip archive
+to browsers on the property network. The phone app is a third client, off the property, reaching
+the same API through one forwarded router port.
+
+---
+
+## 1. The product decision that shapes the whole app
+
+**One camera at a time. Never a grid.** This is the site's own instruction and it decides the
+architecture rather than the styling:
+
+> a list of camera icons, and one camera at a time. Tap a camera, then watch it live or look at
+> its history. No index, and never several streams playing at once.
+
+The camera picked is what defines every clip and every picture on screen after it.
+
+**Do not port the web wall.** Its premise is fourteen things at once; the phone's is one thing at
+a time. That is a different screen, not a narrower one. It is also right for measured reasons:
+
+- All fourteen live tiles cost **9.1% of one core on the server** and one RTSP session per camera
+  on a fleet already carrying up to five sessions each — and that is the cheap end. On the phone
+  it would be fourteen decoders, fourteen sockets and a cellular link.
+- One camera at a time keeps the cost of a viewer at exactly **one** RTSP session.
+
+**The icon list is free.** `/api/clips` returns a `cameras[]` array with a `poster` clip id per
+camera, computed from two directory listings and cached ten seconds server-side. **No camera
+traffic at all.** Draw the picker from posters; do not open fourteen snapshot polls to build it.
+
+The screen shape that follows:
+
+```
+  Cameras          list of 14, name + poster thumbnail, recording state at the top
+    └─ Camera      one camera, full width
+         ├─ Live   video, or stills — with a zoom that can pull the main stream
+         └─ History  that camera's clips, newest first; a day picker; a clip player
+```
+
+---
+
+## 2. Pairing: how the phone gets in
+
+The site opens **Settings → Pairing** in a browser on the property, fills in an account, a label
+and a role cap, and presses the button. It gets a QR code. The app scans it. That is the whole
+handshake — the app never sees a username or a password.
+
+### The payload is a wire contract, version 1, pinned byte for byte
+
+```json
+{"otv":1,"host":"mpms.aptcams.com","port":5443,"fp":"6F9C9677…5E592E","token":"otv_…"}
+```
+
+| field | meaning |
+|---|---|
+| `otv` | identifier **and** payload version. Refuse anything that is not `1`, and say why |
+| `host` | bare hostname or address — no scheme, no port, no path. The DDNS name by preference |
+| `port` | the TCP port the router forwards. HTTPS |
+| `fp` | **SHA-256 of the site's certificate**, upper-case hex, **colons stripped** — 64 chars |
+| `token` | a standing API credential. Sent as `Authorization: Bearer` on every request |
+
+Base URL for everything afterwards: **`https://{host}:{port}`**
+
+Store all four. The token is **shown exactly once** and is not recoverable — if the app loses it,
+the site must revoke and pair again.
+
+### The QR is minted by the button, never by opening the page
+
+Consequence for you: a code is a live credential the moment it exists. If the user backs out
+without scanning, the site should revoke it. Do not build any flow that assumes a QR can be
+re-shown or re-scanned later.
+
+---
+
+## 3. TLS: you must pin, and the details are not the usual ones
+
+The certificate is **self-signed by the NVR itself**. Nothing vouches for it. The system trust
+store will reject it, and that is correct rather than a problem to work around.
+
+**The fingerprint is the entire identity check.** Get this wrong and the pairing is decorative.
+
+### Three specifics that will bite
+
+**1. It is a certificate hash, not an SPKI pin.** `fp` is SHA-256 over the **whole DER-encoded
+leaf certificate** — the value every browser's certificate viewer calls the SHA-256 fingerprint.
+It is **not** the base64 SHA-256 of the SubjectPublicKeyInfo that OkHttp's `CertificatePinner` and
+most iOS pinning tutorials use. Compute it yourself from the leaf's DER bytes.
+
+```
+  iOS       URLSessionDelegate → didReceive challenge → leaf certificate from the trust
+            → SecCertificateCopyData → SHA256 → uppercase hex → compare to fp
+  Android   custom X509TrustManager: chain[0].getEncoded() → SHA-256 → uppercase hex → compare
+```
+
+**2. The certificate does not name `mpms.aptcams.com`.** Measured on the live site today:
+
+```
+  subject   CN=MPMS-CAM, O=CamWatch
+  names     localhost, MPMS-CAM, 192.168.20.19, ::1, 127.0.0.1
+  SHA-256   6F:9C:96:77:ED:3F:28:3E:94:5A:9E:CA:D1:80:2A:45:C3:CE:36:1A:2D:C4:F3:80:E8:83:93:0D:CE:5E:59:2E
+```
+
+So **hostname verification will fail** against the DDNS name, before the pin is ever consulted.
+The app must replace hostname verification with the pin — which is a *stronger* identity claim
+than a name in a SAN list signed by nobody, and is safe **only if the pin is enforced strictly**.
+
+> The failure mode to avoid is the common one: somebody disables hostname verification to make it
+> work, and the pin check is lenient or quietly gets lost. Then the app trusts everything and
+> looks fine. Write the pin check first, make it the only reason a connection is ever accepted,
+> and test the mismatch path deliberately.
+
+There is a server-side alternative worth raising with the site before you build — see §18.1.
+
+**3. Renewal changes the fingerprint, and that un-pairs every phone.** The certificate lives two
+years and is remade automatically 30 days before expiry, or whenever the host gains an address it
+does not cover. When the pin does not match:
+
+- **refuse the connection**, always;
+- say *"this site's certificate has changed — pair again from the Settings page"*;
+- **never** offer "trust anyway" or auto-accept the new one. A changed pin and a
+  man-in-the-middle are the same observation, and the app cannot tell them apart.
+
+---
+
+## 4. Auth: the token, and what kills it
+
+```
+Authorization: Bearer otv_yEiE4eG2TU4xzPlLDK889qLoQ5HAnssBSJQqy-bkCSM
+```
+
+On **every** request, including the WebSocket upgrade. There is no cookie, no session, no refresh
+and no expiry.
+
+### The role is a cap, not a grant
+
+The effective role is **the lesser of the token's cap and the account's current role**, read from
+the store on every request. A token capped at `operator` on an account demoted to `viewer` becomes
+a viewer token on its next request, with nothing separate to remember.
+
+Call `GET /api/session` at launch and after any 403 — it reports the **principal's** role, which is
+the capped one:
+
+```json
+{"signedIn":true,"name":"phone","role":"viewer",
+ "can":{"hold":false,"probeFleet":false,"administer":false}}
+```
+
+**Drive the UI off `can`, not off an assumption.** A client shown "admin" while every admin call
+answers 403 has been lied to in the reassuring direction.
+
+Roles are ordered: `viewer < operator < admin`. A viewer token can watch and browse; **legal hold
+and export need operator**; everything about running the site needs admin, and none of that belongs
+in this app.
+
+### What kills a token
+
+| | |
+|---|---|
+| revoked on the Accounts tab, or `users token revoke` | dead on its next request |
+| its account suspended, removed, or demoted | dead, or capped lower, on the next request |
+| **a password change** | **does not touch it** — deliberately |
+
+There is no renewal. A dead token means pairing again, and the app should say exactly that.
+
+### 401 and 403 are different problems and must look different
+
+- **401** — the credential was rejected, or the pin failed. Send the user to a "pair again"
+  screen. **Do not retry in a loop.**
+- **403** — authenticated fine, the role is not enough. That is a UI bug or a cap the site chose;
+  say what is missing, do not re-authenticate.
+
+> **Never retry a 401 on a timer.** The documented failure this protects against is a machine with
+> a revoked token retrying forever from the same address as every healthy phone behind the property
+> NAT. Back off, stop, and tell the user.
+
+---
+
+## 5. The exposed port serves the API and nothing else
+
+The router forwards one port to a binding started with `--api-urls`. On that binding the server
+serves **nothing but the token-checked API**. The rule has three clauses:
+
+1. the path must be `/api` and below — `/apiary` does not count, and the match is
+   case-insensitive both ways (`/API/clips` passes, `/Api/Session/SignIn` stays shut);
+2. the request must carry a **Bearer credential that actually authenticated**;
+3. four endpoints are shut **even to a valid token** — `/api/session/signin`,
+   `/api/session/signout`, `/api/session/password`, `/api/setup`.
+
+Everything else is a **uniform empty 401**: no body, no hint which rule it tripped.
+
+**What this means for you:**
+
+- There is no HTML on that port. No sign-in page, no first-run flow, nothing to fingerprint.
+- **The app can never sign in with a username and password over the forwarded port.** The token is
+  the only way in. Do not build a login screen.
+- A valid session cookie is *also* refused there. Do not try to acquire one.
+
+---
+
+## 6. JSON conventions — read this before writing a single model
+
+- **camelCase** property names throughout.
+- **Null properties are omitted entirely.** The server serialises with
+  `DefaultIgnoreCondition = WhenWritingNull`. Every optional field must be optional *with a
+  default* in your models (Swift `Codable` optionals; kotlinx `@Serializable` with defaults), or
+  decoding fails on a perfectly ordinary response.
+- Timestamps are ISO 8601 **with the server's local offset**, e.g. `2026-08-25T14:03:11.234-07:00`.
+  Parse the offset; do not assume UTC or the phone's zone.
+- Durations are seconds as `double` unless the field name ends `Ms`.
+- Errors are **not uniform**. Handle all three shapes:
+  - `400` → `{"errors":["what is wrong","and this too"]}`
+  - `401` on the API-only binding → **empty body, zero bytes**
+  - `401`/`429` from a sign-in → `{"error":"…"}` *(you will not hit this — there is no sign-in)*
+- `503` from a snapshot means *the camera is not answering right now*, not *no such camera*. A
+  missing camera is `404`. Say different things about them.
+
+---
+
+## 7. The endpoints
+
+Everything the app needs is `viewer`, except holds and export, which are `operator`.
+
+| method | path | role | what |
+|---|---|---|---|
+| GET | `/api/session` | anon | who am I, effective role, `can` flags |
+| GET | `/api/settings` | viewer | the camera inventory (redacted for viewers) |
+| GET | `/api/recorder` | viewer | is anything recording — one bit plus counts |
+| GET | `/api/recording` | viewer | per camera: writing / watching / not detecting |
+| GET | `/api/cameras/{id}/snapshot` | viewer | a JPEG still |
+| WS | `/api/cameras/{id}/live` | viewer | live video as fragmented MP4 |
+| GET | `/api/clips` | viewer | the clip listing, and the poster strip |
+| GET | `/api/clips/thumb` | viewer | one clip's thumbnail |
+| GET | `/api/clips/video` | viewer | the clip, range-served |
+| POST | `/api/clips/hold` | **operator** | place or release a legal hold |
+| GET | `/api/footage/days` | viewer | which days a camera has footage, and what kind |
+| GET | `/api/continuous` | viewer | one camera, one day: segments and clips on one timeline |
+| GET | `/api/continuous/video` | viewer | a substream segment, range-served |
+| GET | `/api/frames` | viewer | a run of JPEGs out of footage you cannot decode |
+| GET | `/api/clock/{id}?at=` | viewer | what that camera's own clock read at that moment |
+| POST | `/api/export/plan` | **operator** | what an export would contain, without making one |
+| POST | `/api/export` | **operator** | make it, and hand back the MP4 |
+
+Admin endpoints exist (`/api/machine`, `/api/users`, `/api/cameras/*` writes, `/api/ai`,
+`/api/ddns`, `/api/autostart`, `/api/webserver`, `/api/pair`). **The phone app should not touch any
+of them.** Running the site is the settings page's job; pair with a `viewer` or `operator` cap and
+the question does not arise.
+
+### `/api/settings` for a viewer
+
+Deliberately redacted — the inventory needed to draw a picture, and nothing about how the site is
+run. No storage root, no retention policy, no passwords in any form:
+
+```json
+{"configured":true,
+ "cameras":[{"id":"cam-25","name":"SIDE PARKING","host":"192.168.20.25","enabled":true,
+             "record":{"width":2560,"height":1440,"codec":"H264"},
+             "view":{"width":640,"height":360,"codec":"H264"},
+             "live":true}]}
+```
+
+`live` is the server's answer to *should this camera get a video socket or a stills poll* — it says
+only whether the camera has a substream at all, not whether your device can decode it.
+
+---
+
+## 8. Live video
+
+```
+GET (upgrade)  /api/cameras/{id}/live            the substream — the ordinary live view
+GET (upgrade)  /api/cameras/{id}/live?main=true  the record stream — full resolution
+```
+
+**Verified today against the live fleet:** a WebSocket upgrade carrying
+`Authorization: Bearer otv_…` returns **101**, then the `ready` frame, then the init segment, then
+fragments. Without the header it is **401**. Native clients can set headers on the upgrade
+(`URLSession.webSocketTask` with a configured `URLRequest`; OkHttp `Request.Builder().header(...)`),
+which browser JavaScript cannot — this is one place the native app has it easier than the web page.
+
+### The message discipline
+
+| frame type | meaning |
+|---|---|
+| **text** | a JSON control message |
+| **binary** | fragmented MP4 bytes — append to the decoder in order |
+
+Tell them apart **by frame type**, never by sniffing the first byte.
+
+**1. The `ready` frame comes first:**
+
+```json
+{"type":"ready","codec":"avc1.42001E","width":640,"height":352,"fps":4}
+```
+
+- `codec` is the RFC 6381 string — `avc1.*` for H.264, `hvc1.*` for H.265.
+- **Use `width`/`height` from here, not from `/api/settings`.** Measured: cam-25's config says
+  `640x360` and the wire says `640x352` — the macroblock-aligned truth read out of the SPS. Sizing
+  a view from the config gives a slightly wrong aspect on several cameras.
+
+**2. Then one binary message with the init segment** — `ftyp` + `moov`, carrying `mvex`, so it is
+a fragmented MP4 and the sample table is deliberately empty.
+
+**3. Then one binary message per frame** — a `moof` + `mdat` pair. The first media segment after
+the init segment is always a keyframe; the server withholds fragments until one arrives.
+
+**4. An error frame can arrive at any time:**
+
+```json
+{"type":"error","message":"This camera has no substream configured; showing stills.","fatal":true}
+```
+
+- `fatal: true` — **do not reconnect.** Nothing about retrying can help, and retrying is load on a
+  camera that is also recording the property. Fall back to stills and show the message.
+- `fatal: false` — ordinary transient. Reconnect with backoff (500 ms doubling is what the web page
+  uses, reset on the first successful frame).
+
+### Four behaviours to design around
+
+- **You are cut loose if you fall behind.** 128 queued messages, about 30 seconds of slack, then
+  the socket closes. Fragments are never dropped to keep you — a hole mid-GOP is smeared blocks
+  until the next IDR, so disconnecting and restarting cleanly is the correct behaviour. Reconnect
+  and you resume at the next keyframe.
+- **The server holds the RTSP session 5 seconds after the last viewer leaves**, so a screen
+  rotation or a quick back-and-forward does not tear down and rebuild it.
+- **The latency floor is the camera's GOP** — a new viewer cannot start before a keyframe arrives.
+  On this fleet that is 1–4 seconds. Do not treat a slow first frame as a failure before ~5 s.
+- **Stay at the live edge.** There is no value in the past in a live view. If the playhead falls
+  more than a few seconds behind the buffer, jump rather than play catch-up.
+
+### Decoding: what the fleet actually sends
+
+**10 of 14 substreams are H.265.** This is the single biggest platform question in the app.
+
+```
+  H.264 substreams   cam-17 768x360@20   cam-21 1280x720@30   cam-24 704x480@8   cam-20 640x360@4
+                     cam-25 640x360@4    cam-31 640x360@4     cam-32 640x360@7
+  H.265 substreams   cam-22 640x360@6    cam-23 352x240@6     cam-26 704x480@30  cam-27 320x240@6
+                     cam-29 352x240@6    cam-30 352x240@7     cam-45 320x240@4
+```
+
+- **Native (recommended).** Android `MediaCodec` and iOS `VideoToolbox` both decode HEVC on any
+  device you will meet. Feed the fMP4 in directly, or unwrap it to access units — this is ordinary
+  fragmented MP4, and nothing is transcoded anywhere: the bytes are the camera's own.
+- **If you build a PWA instead**, iOS Safari had no `MediaSource` at all before **17.1**, and the
+  `ManagedMediaSource` it shipped then **only activates when `disableRemotePlayback` is set true on
+  the `<video>` element**. Without that, `sourceopen` never fires, every tile silently stays black,
+  and nothing appears in the console. Reasoned from the platform, not measured here.
+
+**Decide decode by attempting it, never by inspecting a codec name.** This is a standing rule in
+this project and it has been paid for repeatedly — `canPlayType` returned `"probably"` on a host
+that then refused the file. Try the stream; fall back on a real decode error; remember the failure
+per `(camera, tier)` for about a day, never permanently.
+
+### `?main=true` costs a second session
+
+The zoomed view may pull the record stream — up to **4096x1944** on cam-17. That is its own RTSP
+session on a camera that is also recording, torn down 5 s after you stop. **Only open it while the
+user is actually zoomed in**, and close it when they leave. Do not open it to make the first paint
+prettier.
+
+---
+
+## 9. Stills — the floor under everything
+
+```
+GET /api/cameras/{id}/snapshot?main=false&w=640
+```
+
+The camera's own JPEG. Works on **every** camera regardless of codec, needs no decoder, and is the
+right first version of the live screen if you want something working this week.
+
+- `w` is clamped to **120–1920**; `0` or absent means full size.
+- `503` = the camera is not answering right now. `404` = no such camera.
+- **`X-Poll-After` (milliseconds) is on every response. Schedule the next poll from it.** Cameras
+  on this fleet answer between 27 ms and 638 ms, so a fixed rate is either wasteful or hammering.
+- `Cache-Control: no-store` — it is a live picture.
+
+**One trap on `main=true`:** where a camera's JPEG encoder undersells its stream (cam-17 returns
+1024x480 for a 4096x1944 recording), the server grabs a keyframe off RTSP instead — measured at
+**668 ms cold, 15 ms cached**. It is paced server-side, but do not poll `main=true` at video rates.
+
+---
+
+## 10. History: the clip archive
+
+```
+GET /api/clips?camera=cam-25&from=2026-08-24&to=2026-08-25&fromTime=22:00&toTime=06:00&limit=200
+```
+
+| parameter | |
+|---|---|
+| `camera` | camera id. Omit for the whole fleet. An unknown id is **404**, not an empty list |
+| `from`, `to` | `yyyy-MM-dd`, inclusive |
+| `fromTime`, `toTime` | `HH:mm` or `HH:mm:ss` — **both or neither**; half a window is ignored. **It wraps midnight**, so `22:00`→`06:00` across a fortnight is fourteen nights |
+| `limit` | 1–2000, default 200 |
+
+Response:
+
+```json
+{
+  "clips": [{
+    "id": "cam-25/2026-08-25/192_168_20_25-20260825-134345.mp4",
+    "camera": "cam-25", "started": "2026-08-25T13:43:45.12-07:00",
+    "seconds": 84.3, "bytes": 34512900, "frames": 338,
+    "width": 2560, "height": 1440, "codec": "H264",
+    "trigger": "pixel", "triggerAt": 10.7, "subject": "person 0.91",
+    "indexed": true, "recording": false, "held": false
+  }],
+  "cameras": [{"id":"cam-25","name":"SIDE PARKING","poster":"cam-25/2026-08-25/…mp4"}],
+  "limit": 200
+}
+```
+
+Fields worth understanding rather than just rendering:
+
+- **`id` contains slashes** — `{camera}/{yyyy-MM-dd}/{file}`. It travels as a **query parameter**,
+  never a path segment. **URL-encode it.**
+- **`triggerAt`** — seconds into the file at which motion fired. Everything before it is pre-roll,
+  about 10 seconds. **Seek here when the user opens a clip**; frame zero is reliably a picture of a
+  scene where nothing has happened yet.
+- **`trigger`** — `pixel` (Open True View's own detector) or an ONVIF topic (the camera's own). More
+  than half this archive is `pixel`.
+- **`subject`** — what an object classifier saw, e.g. `person 0.91`. Present on very few clips today
+  (one camera is in observe mode). **It is the only field that says what a clip is *of*** — put it
+  on the card, over the thumbnail, not buried in a detail line.
+- **`recording: true`** — this clip is being written *right now*. It has no settled length and no
+  thumbnail worth caching. Say "recording now", not "broken". Clips merge for as long as motion
+  continues, up to ten minutes, so an incident unfolding now looks exactly like this.
+- **`indexed: false`** — no sidecar; length and trigger position were reconstructed from the file
+  itself. Older footage. Trust it a little less; do not hide it.
+- **`held: true`** — on legal hold; retention will not delete it.
+
+**`cameras[]` is deliberately not filtered by the query** — it is a face per camera, so the picker
+stays usable when the listing is narrowed to one. Use it for the camera list screen.
+
+### Thumbnails and playback
+
+```
+GET /api/clips/thumb?id=<url-encoded>     JPEG, rendered at the trigger, cached
+GET /api/clips/video?id=<url-encoded>     the MP4, range-served
+```
+
+- A **recording** clip's thumbnail is `max-age=10`; a finished one is `max-age=86400`. Respect it.
+- Clips are plain MP4 with the **moov at the end**. Expect your player to make two range requests —
+  one at the tail for the index, then the media. That is by design: moving the index to the front
+  was measured to buy 13 ms and cost doubling the disk writes on a recorder that already writes
+  ~96 GB/day.
+- **107 legacy clips are still in the old fragmented form** and open slowly — tens of seconds. They
+  are cam-17 from 2026-08-19/20 and retire around **2026-09-02**. Do not build anything special for
+  them; do show a spinner rather than assuming a fast open.
+
+### Legal hold — operator only
+
+```
+POST /api/clips/hold?id=<url-encoded>&reason=claim%202026-114
+POST /api/clips/hold?id=<url-encoded>&release=true
+```
+
+Returns `{"id":…,"held":true,"placed":…,"reason":…,"by":…}`. The **who** is taken from the token's
+account, not from anything the app sends. Both directions are written to the site's audit log.
+
+This is the one thing in the app that outlives the person who tapped it — a hold stops retention
+deleting that footage by age *and* under disk pressure, on a volume that genuinely fills. Confirm
+before placing, and make releasing deliberate.
+
+---
+
+## 11. The continuous tier, and days
+
+```
+GET /api/footage/days?camera=cam-25
+GET /api/continuous?camera=cam-25&date=2026-08-25
+```
+
+`footage/days` gives every day that camera has anything, marked `clipsOnly` / `continuousOnly`, with
+a size. Use it to grey out empty days in a date picker — *"there is nothing on the 14th"* is itself
+an answer, and on this site retention will increasingly be giving it.
+
+`continuous` returns that day's substream segments **and** that day's clips on one timeline, plus
+the pinned frame rate and codec of each tier.
+
+**On this fleet the continuous tier is almost always empty.** Since 2026-08-21 the substream is
+watched for motion and thrown away; keeping it is a per-camera switch that is off everywhere. So
+`segments` will normally be `[]` and the clips are the whole archive. Build for that, and let the
+segment path be a bonus if a site ever turns it back on.
+
+`GET /api/frames?id=…&t=12.5&n=8&fps=6&w=640` renders a run of JPEGs out of any clip or segment,
+concatenated, for footage a client cannot decode. Split on the JPEG start marker `FF D8 FF` — safe
+because inside entropy-coded data every `FF` is followed by `00`. **You probably do not need this on
+native**, where the platform decodes HEVC; it is the browser's escape hatch. `n` is clamped 1–48,
+`fps` 0.5–30, `w` 160–1920. The response carries `X-Frame-Start` and `X-Frame-Fps`.
+
+---
+
+## 12. Is any of this being recorded?
+
+**Show this. It is the first question anybody has about a security system**, and a live view answers
+a different one — the picture would look identical with the recorder stopped, because live video is
+its own RTSP session and has nothing to do with recording.
+
+```
+GET /api/recorder     {"running":true,"stale":false,"since":"…","cameras":14,"notDetecting":0}
+GET /api/recording    per camera: writing, watching, armedNotDetecting, canTrigger, quietFor
+```
+
+**There are four states, not two**, and flattening them loses the one that matters:
+
+| | |
+|---|---|
+| **REC** | a clip is being written for this camera right now |
+| **watching** | armed, detecting, nothing has moved — what a quiet corridor looks like |
+| **not detecting** | armed and **blind**. Looks healthy and is not |
+| **not recording** | nothing is watching it at all |
+
+`stale: true` on `/api/recorder` means the heartbeat is present but old — the recorder **did not
+stop, it died**, and nobody has noticed.
+
+Colour convention, worth copying: green running, grey stopped, amber for stale or blind, and **no
+red anywhere**. A site that chose not to record is not an error, and a colour that shouts at a
+deliberate state is one people learn to ignore — which then makes it unavailable for the state that
+deserves it.
+
+`notDetecting > 0` cost this site six cameras for six hours before it could be said at all. Do not
+hide it behind a detail screen.
+
+---
+
+## 13. Rate limits, and what not to retry
+
+- **The sign-in throttles do not apply to you.** Both the per-account throttle (3 free attempts,
+  then exponential to a 5-minute ceiling) and the per-address one (20 failures per rolling 10
+  minutes, per IPv4 address or IPv6 /64) count **failed sign-ins only**. Token presentations are
+  deliberately outside them — a token is 256 bits out of a CSPRNG and guessing does not finish.
+- **But that is exactly why a 401 loop is dangerous.** Because tokens are not throttled, a revoked
+  token retrying forever is not stopped by anything server-side; it just fills logs and burns
+  battery. **Stop on 401. Tell the user. Do not schedule a retry.**
+- A failed token presentation writes **no log entry**, by design. Do not expect the site to notice
+  your retries for you.
+- Poll `/api/recorder` at most every 10–15 s. Fetch `/api/clips` on user action, not on a timer.
+
+---
+
+## 14. Camera clocks — say the true thing under the picture
+
+```
+GET /api/clock/{id}?at=<unix milliseconds>
+```
+
+**Twelve of the fourteen cameras burn an on-screen clock one hour behind** their own correct UTC —
+a firmware fault where the zone rules and the ONVIF daylight-saving flag both get applied. cam-17
+and cam-31 read right.
+
+So a clip's picture will disagree with your timestamp, and somebody reconstructing an incident has
+to know which to believe. The response gives `faceMs` (what the camera's own screen read, signed,
+camera minus us), `driftMs` (its UTC error), `confidence`, `measuredAt` and `corrected`.
+
+**Two rules, both learned the hard way here:**
+
+- **Keep your timeline on the server's clock.** The archive is *filed* by it. Re-basing onto a
+  camera that was once 7,748 days out would put the footage somewhere the footage is not.
+- **Say the camera's number as a line of text next to the clock**, not as a second time base:
+  `on camera: 13:43:45 · −60 min`. And when there is no reading, **say so** — an absent line reads
+  as agreement.
+
+---
+
+## 15. The fleet, as it actually is
+
+| id | name | main stream | substream |
+|---|---|---|---|
+| cam-17 | OFFICE 1 | 4096x1944 H264 @20 | 768x360 H264 @20 |
+| cam-21 | PARKING 1 | 3840x2160 H265 @6 | 1280x720 H264 @30 |
+| cam-22 | GARAGE 2 | 3840x2160 H265 @6 | 640x360 H265 @6 |
+| cam-23 | PARKING 2 | 3840x2160 H265 @6 | 352x240 H265 @6 |
+| cam-24 | DRIVE ENTRY | 2688x1520 H265 @8 | 704x480 H264 @8 |
+| cam-26 | FRONT ENTRY | 3840x2160 H265 @6 | 704x480 H265 @30 |
+| cam-27 | OFFICE 2 | 3840x2160 H265 @6 | 320x240 H265 @6 |
+| cam-29 | BACK ENTRY | 3840x2160 H265 @6 | 352x240 H265 @6 |
+| cam-30 | BACK OFFICE | 3840x2160 H265 @7 | 352x240 H265 @7 |
+| cam-45 | DATA ROOM | 1920x1080 H265 @4 | 320x240 H265 @4 |
+| cam-20 | GARAGE DOOR 1 | 3072x1728 H264 @4 | 640x360 H264 @4 |
+| cam-25 | SIDE PARKING | 2560x1440 H264 @4 | 640x360 H264 @4 |
+| cam-31 | GARAGE BAY 2 | 2560x1440 H264 @4 | 640x360 H264 @4 |
+| cam-32 | GARAGE BAY 1 | 2560x1440 H264 @6 | 640x360 H264 @7 |
+
+**Do not hard-code any of this.** It is here so you know what you are designing for — the aspect
+ratios are not uniform (five cameras are 4:3), substreams range from 320x240 to 1280x720, and frame
+rates run 4–30 fps. Read `/api/settings` and the `ready` frame at runtime.
+
+**The order matters.** `/api/settings` and `/api/clips`'s `cameras[]` return the fleet in the site's
+own chosen order — that is one list, written to the config, and the web wall, the archive, the
+review picker and the CLI all render it unsorted. **Do not sort it alphabetically.** A phone that
+disagrees with every other surface about which camera is second is a real fault on this project.
+
+---
+
+## 16. Things not to do
+
+- **Do not build a login screen.** The token is the only credential, and the API-only port refuses
+  sign-in even with a valid token.
+- **Do not implement a second source of truth** for the camera order, the camera names, or what a
+  clip is. Read them; do not cache them into a shape the server cannot correct.
+- **Do not soften a pin mismatch.** No "trust anyway", no "remember this certificate".
+- **Do not retry `fatal: true` live errors, or 401s.**
+- **Do not open several live streams at once.** One camera at a time is the design, not a
+  limitation to route around.
+- **Do not poll the fleet to build the picker.** Posters are free; snapshots are not.
+- **Do not touch admin endpoints.** Pair with `viewer`, or `operator` if you want holds and export.
+- **Do not transcode anything, anywhere.** The bytes are the camera's own from the sensor to the
+  screen, and that is what makes the footage evidence. The one exception on the server is an opt-in
+  H.264 re-encode inside export, which labels itself in the file's own manifest.
+- **Do not invent a "trust this network" or "local mode" shortcut.** The pin is the whole security
+  model. There is no second one.
+
+---
+
+## 17. Suggested build order
+
+1. **Pair, pin, and `GET /api/session`.** Nothing else works until the pin is right, and the pin is
+   the one piece with no fallback. Test the mismatch path deliberately.
+2. **Camera list** from `/api/clips`'s `cameras[]`, with `/api/recorder` at the top.
+3. **Live via stills** — `/api/cameras/{id}/snapshot` paced by `X-Poll-After`. This is a complete,
+   shippable live view on every camera on the fleet, with no decoder work at all.
+4. **History** — `/api/clips` for the chosen camera, thumbnails, and a player that seeks to
+   `triggerAt`.
+5. **Live video** — the WebSocket, fMP4 into the platform decoder, falling back to the stills you
+   already built. Start with an H.264 camera (cam-25 or cam-20), then prove HEVC on cam-23.
+6. **Zoom → `?main=true`**, opened only while zoomed and closed when the user leaves.
+7. **Holds and export**, if the site wants an operator-capped token.
+
+Steps 1–4 are a genuinely useful app and touch no codec at all. Step 5 is where the platform work
+is, and it is the only part that can fail for reasons outside the API.
+
+---
+
+## 18. Open questions for the site — raise these before building
+
+1. **Should the certificate be reissued to name `mpms.aptcams.com` before the first pairing?**
+   Running `cert --new mpms.aptcams.com localhost MPMS-CAM 192.168.20.19 127.0.0.1 ::1` on the NVR
+   would put the DDNS name in the SAN list, so ordinary hostname verification would pass and the pin
+   becomes belt-and-braces rather than the only check. **It changes the fingerprint**, so it has to
+   happen *before* any phone is paired, and it re-warns every browser on the property. Cheaper now
+   than it will ever be again.
+2. **Which role cap?** `viewer` watches and browses. `operator` adds legal hold and export — the two
+   actions that leave the building. Pick deliberately; the cap is what limits a stolen phone.
+3. **Does the router forward a port yet?** Nothing in this app works from outside until it does, and
+   whether a forward reaches the app is only testable from outside the router. The site's own check:
+   a phone with Wi-Fi **off** opening `https://<public address>:<port>/api/session` with the token.
+   If it does not load: no forward at the router, or carrier-grade NAT above it, which no router
+   setting can open.
+4. **VPN instead of a forward?** The server's own internet-exposure report recommends WireGuard or
+   Tailscale, so the phone joins the property network and no port is opened to anybody. That would
+   make the pinning work above unnecessary but not wrong. It is the site's call, and the server
+   prices it rather than making it.
+5. **Push notification on motion is not in this brief**, and nothing on the server does it today. It
+   is the one thing a PWA genuinely cannot do well on iOS, and the only strong argument for native.
+   If it is wanted, say so — it needs work on the server side too, and it is a design decision about
+   what is worth waking somebody for.
+
+---
+
+## 19. If you need something that is not here
+
+The API surface above is everything the app needs, and it was enumerated from the server's route
+table rather than from memory. If a screen you are designing wants a fact that no endpoint returns,
+that is a server change and it should come back to this repository rather than be worked around in
+the app — a fact implemented twice is how the two ends come to disagree, and it is the single most
+expensive mistake this codebase has recorded.
