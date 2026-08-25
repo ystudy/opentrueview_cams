@@ -166,6 +166,41 @@ public static class SettingChanges
         return keys;
     }
 
+    /// <summary>
+    /// What a dynamic-DNS save moved. Same shape as <see cref="BetweenAi"/> for the same reason:
+    /// the panel posts the whole block, and warning about fields that did not move is how the
+    /// settings page originally came to advise restarts for zones already in force.
+    ///
+    /// <para>The password compares by <see cref="Secret"/>'s own value equality, and that does the
+    /// right thing for the one flow the page has: a blank field carries the stored instance
+    /// through (equal - nothing moved), and a typed one is freshly protected, whose ciphertext
+    /// differs even for the same plaintext (reported as changed - which a deliberately re-entered
+    /// password is).</para>
+    /// </summary>
+    public static IReadOnlyList<string> BetweenDdns(DdnsOptions? before, DdnsOptions? after)
+    {
+        if (before is null || after is null)
+            return before is null && after is null ? [] : ["ddns"];
+
+        var keys = new List<string>();
+
+        Add(keys, before.Hostname != after.Hostname, "ddnsHostname");
+        Add(keys, before.Username != after.Username, "ddnsUsername");
+        Add(keys, before.Password != after.Password, "ddnsPassword");
+        Add(keys, before.UpdateUrl != after.UpdateUrl, "ddnsProvider");
+
+        var rest = before with
+        {
+            Hostname = after.Hostname, Username = after.Username,
+            Password = after.Password, UpdateUrl = after.UpdateUrl
+        };
+
+        // The catch-all every diff here ends in: a field added to DdnsOptions next year is
+        // reported under a name nothing knows, which resolves to needing a restart.
+        Add(keys, rest != after, "ddns." + Unclassified);
+        return keys;
+    }
+
     private static void Add(List<string> keys, bool changed, string key)
     {
         if (changed) keys.Add(key);

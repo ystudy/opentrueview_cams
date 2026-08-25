@@ -112,8 +112,11 @@ public static class DynamicDns
         {
             "good" => new(DdnsAnswer.Updated, raw, "the record was updated"),
             "nochg" => new(DdnsAnswer.Unchanged, raw, "the record already pointed here"),
+            // Surface-neutral on purpose: this sentence is shown by the console AND the settings
+            // page, and "re-enter it with 'config ddns'" in a browser is advice for the wrong
+            // surface - the same lesson LiveNotice already carries about remedies differing.
             "badauth" => new(DdnsAnswer.RefusedForGood, raw,
-                "the provider refused the credential - re-enter it with 'config ddns'"),
+                "the provider refused the credential - re-enter the update password"),
             "nohost" or "notfqdn" => new(DdnsAnswer.RefusedForGood, raw,
                 "the provider does not know that hostname - check the spelling against the account"),
             "abuse" => new(DdnsAnswer.RefusedForGood, raw,

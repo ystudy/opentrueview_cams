@@ -4841,6 +4841,27 @@ public static class SelfTest
         Check("while one made long ago is not",
             DynamicDns.ShouldUpdate("198.51.100.1", "203.0.113.7", "203.0.113.7", TimeSpan.FromHours(2)));
 
+        // What a settings-page save reports moving, in the table's vocabulary. The password
+        // compares by Secret's value equality, which does the right thing for the page's one
+        // flow: a blank field carries the stored instance through, a typed one is a new secret.
+        var stored = ddns with { Password = Secret.Plain("kept") };
+
+        Check("a save that moved nothing says nothing",
+            SettingChanges.BetweenDdns(stored, stored with { }).Count == 0);
+
+        Check("switching on or off is one fact rather than four",
+            SettingChanges.BetweenDdns(null, stored).SequenceEqual(["ddns"]) &&
+            SettingChanges.BetweenDdns(stored, null).SequenceEqual(["ddns"]) &&
+            SettingChanges.BetweenDdns(null, null).Count == 0);
+
+        Check("a moved hostname and a kept password is exactly one key",
+            SettingChanges.BetweenDdns(stored, stored with { Hostname = "other.dynu.net" })
+                .SequenceEqual(["ddnsHostname"]));
+
+        Check("and a re-entered password is reported as the change it is",
+            SettingChanges.BetweenDdns(stored, stored with { Password = Secret.Plain("retyped") })
+                .SequenceEqual(["ddnsPassword"]));
+
         // The block survives the config round trip, so the recorder reads what the console wrote.
         var temp = Path.Combine(Path.GetTempPath(), $"otv-ddns-{Guid.NewGuid():N}.json");
         var log = Path.Combine(Path.GetTempPath(), $"otv-ddns-{Guid.NewGuid():N}.jsonl");

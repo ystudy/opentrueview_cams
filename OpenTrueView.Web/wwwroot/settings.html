@@ -287,6 +287,7 @@
            event slug all spell it that way too. -->
       <button type="button" role="tab" data-tab="autostart">Starting up</button>
       <button type="button" role="tab" data-tab="detector">Recognising things</button>
+      <button type="button" role="tab" data-tab="ddns">Dynamic DNS</button>
       <button type="button" role="tab" data-tab="history">History</button>
     </nav>
 
@@ -595,6 +596,25 @@ Licence, which is the part that matters: use an Apache-2.0 or MIT model. Ultraly
       </div>
 
       <div class="panel" id="aipanel"></div>
+    </section>
+
+    <section data-tab="ddns">
+      <div class="sec-head">
+        <p class="eyebrow">Dynamic DNS</p>
+        <h2 data-info-title="A name that follows the address" data-info="Most internet providers change a site's public address now and then. Anything that memorised the bare address - a phone app, a bookmark, a VPN profile - stops finding home the day that happens.
+
+Dynamic DNS is the fix: a hostname (like mpms.aptcams.com) that always points at whatever the address currently is. The recorder keeps it current while it runs - every ten minutes it compares what the name points at with what this site's public address really is, and sends the provider one update only when the two disagree.
+
+The password is stored encrypted on this machine and never shown here again. For Dynu, use the IP Update Password from its control panel, not the account sign-in password - once an IP Update Password exists, Dynu refuses the account password for updates.
+
+This does not open any port. Whether anything from the internet can reach this site is still decided at the router, and the machine page's reachability panel is where that question is answered.">A name that follows this site</h2>
+        <p class="hint">
+          Optional. Without it, nothing changes &mdash; but anything paired with the bare address
+          breaks whenever the internet provider moves it.
+        </p>
+      </div>
+
+      <div class="panel" id="ddnspanel"></div>
     </section>
 
     <section data-tab="history">
@@ -2742,7 +2762,151 @@ function drawTry(out) {
       model's own.</span>`) : ''}`;
 }
 
+// ------------------------------------------------------------------ dynamic DNS
+//
+// The console verb came first (config ddns, 2026-08-25) and the site went looking for it here,
+// which is the whole argument for this panel: the settings page is where somebody expects a
+// standing site arrangement to live. The password is one-way, exactly like a camera card's -
+// never sent to the browser, blank means unchanged - and the check and the test are buttons
+// rather than page-load work, because the STUN question is the only packet this tab sends
+// anywhere and it should be sent when somebody asks.
+
+async function loadDdns() {
+  let d;
+  try {
+    d = await (await fetch('/api/ddns')).json();
+  } catch {
+    $('#ddnspanel').innerHTML = msg('err', '<span>Could not reach the Open True View service.</span>');
+    return;
+  }
+
+  $('#ddnspanel').innerHTML = `
+    ${d.configured
+      ? msg('ok', `<span><b>Set up.</b> The recorder keeps <b>${esc(d.hostname)}</b> pointed at
+          this site while it runs, checking every ten minutes.</span>`)
+      : msg('warn', '<span><b>Not set up</b>, which is fine on a site nothing connects to by ' +
+                    'name. It becomes worth having the day a phone or a bookmark should keep ' +
+                    'working after the internet provider changes the address.</span>')}
+
+    <div class="grid">
+      <label><span class="lab">Hostname</span>
+        <input id="ddnshost" value="${esc(d.hostname ?? '')}" placeholder="mysite.dynu.net"></label>
+      <label><span class="lab">Provider username</span>
+        <input id="ddnsuser" value="${esc(d.username ?? '')}" placeholder="the Dynu account username"></label>
+    </div>
+
+    <div class="grid" style="margin-top:.5rem">
+      <label><span class="lab">Update password</span>
+        <input id="ddnspass" type="password" autocomplete="new-password"
+               placeholder="${d.passwordStored ? 'unchanged' : 'for Dynu: the IP Update Password'}"></label>
+      <label><span class="lab">Update endpoint</span>
+        <input id="ddnsurl" value="${esc(d.updateUrl ?? '')}"
+               placeholder="Dynu (${esc(d.defaultUrl)})"></label>
+    </div>
+
+    <p class="hint" style="margin:.3rem 0 0">For Dynu, the password this wants is the
+       <b>IP Update Password</b> from its control panel &mdash; once one exists, Dynu refuses the
+       account sign-in password for updates. The endpoint field is only for a different dyndns2
+       provider; empty means Dynu. The password is stored encrypted on this machine and is never
+       shown here again.</p>
+
+    <div class="row" style="margin-top:.7rem">
+      <button class="save" id="ddnssave">Save</button>
+      ${d.configured ? `
+        <button class="ghost" id="ddnscheck">Is the record right?</button>
+        <button class="ghost" id="ddnstry">Send one update now</button>
+        <button class="ghost" id="ddnsoff">Turn it off</button>` : ''}
+      <span class="hint" id="ddnssaved">&nbsp;</span>
+    </div>
+
+    <div id="ddnsresult" style="margin-top:.5rem"></div>
+  `;
+
+  window.OpenTrueView?.explain?.($('#ddnspanel'));
+}
+
+async function saveDdns(body) {
+  const note = $('#ddnssaved');
+  note.textContent = 'Saving…';
+
+  const r = await fetch('/api/ddns', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+
+  const out = await r.json().catch(() => ({}));
+
+  if (!r.ok) {
+    note.innerHTML = '';
+    $('#ddnspanel').insertAdjacentHTML('afterbegin',
+      (out.errors ?? ['Could not save that.']).map(e => msg('err', `<span>${esc(e)}</span>`)).join(''));
+    return;
+  }
+
+  note.textContent = 'Saved.';
+  await loadDdns();
+
+  // AFTER loadDdns, never before - that call replaces this panel's innerHTML, and a notice
+  // inserted first is thrown away in silence. The AI panel paid for this lesson already.
+  const notes = recorderNotes(out.recorder);
+  if (notes.length) $('#ddnspanel').insertAdjacentHTML('afterbegin', notes.join(''));
+}
+
+$('#ddnspanel').addEventListener('click', async e => {
+  const id = e.target?.id;
+
+  if (id === 'ddnssave')
+    return saveDdns({
+      hostname: $('#ddnshost').value.trim(),
+      username: $('#ddnsuser').value.trim(),
+      password: $('#ddnspass').value,
+      updateUrl: $('#ddnsurl').value.trim()
+    });
+
+  if (id === 'ddnsoff') {
+    if (!confirm('Stop keeping the record current? The name itself stays at the provider and ' +
+                 'keeps its last value - it just stops following this site when the address ' +
+                 'changes.')) return;
+    return saveDdns({ hostname: '' });
+  }
+
+  if (id !== 'ddnscheck' && id !== 'ddnstry') return;
+
+  const out = $('#ddnsresult');
+  e.target.disabled = true;
+  out.innerHTML = msg('warn', '<span>Asking…</span>');
+
+  try {
+    const r = await fetch(id === 'ddnscheck' ? '/api/ddns/check' : '/api/ddns/try', { method: 'POST' });
+    const j = await r.json().catch(() => ({}));
+
+    if (!r.ok) {
+      out.innerHTML = (j.errors ?? ['Could not check that.'])
+        .map(x => msg('err', `<span>${esc(x)}</span>`)).join('');
+      return;
+    }
+
+    out.innerHTML = id === 'ddnscheck'
+      ? (j.agree
+          ? msg('ok', `<span><b>${esc(j.hostname)}</b> points at <b>${esc(j.publicAddress)}</b>,
+              which is this site. Nothing to do - which is what the recorder concludes every ten
+              minutes too.</span>`)
+          : msg('warn', `<span><b>${esc(j.hostname)}</b> says
+              <b>${esc(j.dnsSays ?? 'nothing - it does not resolve')}</b> and this site is
+              <b>${esc(j.publicAddress ?? j.failure ?? 'unknown')}</b>. A running recorder corrects
+              that within ten minutes; the button beside this one does it now.</span>`))
+      : (j.ok
+          ? msg('ok', `<span>The provider answered <b>${esc(j.raw)}</b> - ${esc(j.meaning)}. The
+              credential works.</span>`)
+          : msg('err', `<span>The provider answered <b>${esc(j.raw)}</b> - ${esc(j.meaning)}</span>`));
+  } finally {
+    e.target.disabled = false;
+  }
+});
+
 loadAi();
+loadDdns();
 
 boot();
 </script>

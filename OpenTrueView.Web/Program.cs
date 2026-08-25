@@ -1112,6 +1112,137 @@ app.MapPost("/api/ai", (AiUpdate update, HttpContext http) =>
     });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
+/// The dynamic-DNS arrangement, for the settings page. The password is never in the response -
+/// only whether one is stored - the same one-way rule the camera cards follow.
+app.MapGet("/api/ddns", () =>
+{
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
+
+    var ddns = config.Ddns;
+
+    return Results.Ok(new
+    {
+        configured = ddns is { Configured: true },
+        hostname = ddns?.Hostname,
+        username = ddns?.Username,
+        updateUrl = ddns?.UpdateUrl,
+        defaultUrl = DynamicDns.DynuUpdateUrl,
+        passwordStored = ddns is { Configured: true }
+    });
+}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+
+app.MapPost("/api/ddns", (DdnsUpdate update, HttpContext http) =>
+{
+    var config = OpenTrueViewConfig.Load();
+    var before = config.Ddns;
+
+    DdnsOptions? ddns;
+
+    if (string.IsNullOrWhiteSpace(update.Hostname))
+    {
+        // An empty hostname is the page saying "switch it off" - and off when it already was is
+        // a save that moved nothing, which writes no audit entry and reports no restart.
+        if (before is not { Configured: true })
+            return Results.Ok(new { saved = true, configured = false, recorder = (object?)null });
+
+        ddns = null;
+    }
+    else
+    {
+        // A blank password keeps the stored secret; a typed one is protected machine-scope,
+        // because the process that presents it is the recorder, which starts at boot as SYSTEM.
+        Secret? secret;
+
+        if (string.IsNullOrWhiteSpace(update.Password))
+        {
+            if (before is not { Configured: true })
+                return Results.BadRequest(new { errors = new[]
+                    { "A new arrangement needs the update password - for Dynu, the IP Update Password." } });
+
+            secret = before.Password;
+        }
+        else
+        {
+            secret = Secret.Protect(update.Password, machineScope: true);
+
+            if (secret is null)
+                return Results.BadRequest(new { errors = new[]
+                    { "The password could not be stored encrypted on this platform. Set it up at " +
+                      "the console instead, where the environment-variable route is available." } });
+        }
+
+        ddns = new DdnsOptions
+        {
+            Hostname = update.Hostname.Trim(),
+            Username = update.Username?.Trim(),
+            Password = secret,
+            UpdateUrl = string.IsNullOrWhiteSpace(update.UpdateUrl) ? null : update.UpdateUrl.Trim(),
+        };
+    }
+
+    (config with { Ddns = ddns }).Save();
+    ConfigDirectory.Changed();
+
+    SiteEvents.DdnsChanged(OpenTrueView.Web.Auth.ActorOf(http), before, ddns);
+
+    // The recorder reads this block once, when the run starts - the whole block is restart-only,
+    // and the panel says so per key the same way every other panel does.
+    return Results.Ok(new
+    {
+        saved = true,
+        configured = ddns is not null,
+        recorder = OpenTrueView.Web.RecorderState.Notice(SettingChanges.BetweenDdns(before, ddns))
+    });
+}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+
+/// Is the record right, right now - what DNS says the name points at against what a STUN server
+/// says this site is. On a click and never on load: the STUN question is the only packet this
+/// panel sends anywhere.
+app.MapPost("/api/ddns/check", async (CancellationToken ct) =>
+{
+    if (ConfigDirectory.Current?.Ddns is not { Configured: true } ddns)
+        return Results.BadRequest(new { errors = new[] { "No dynamic DNS is set up." } });
+
+    var dnsSays = await DynamicDns.ResolveAsync(ddns.Hostname!, ct);
+    var seen = await InternetExposure.DiscoverAsync(ct);
+
+    return Results.Ok(new
+    {
+        hostname = ddns.Hostname,
+        dnsSays,
+        publicAddress = seen.Address,
+        failure = seen.Failure,
+        agree = dnsSays is not null && dnsSays == seen.Address
+    });
+}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+
+/// One real update with the stored credential, and the provider's own one-word answer - the
+/// install check, a real attempt rather than an inspection, like everything else here.
+app.MapPost("/api/ddns/try", async (CancellationToken ct) =>
+{
+    if (ConfigDirectory.Current?.Ddns is not { Configured: true } ddns)
+        return Results.BadRequest(new { errors = new[] { "No dynamic DNS is set up." } });
+
+    if (ddns.Password.Reveal() is not { } password)
+        return Results.BadRequest(new { errors = new[]
+            { "The stored password cannot be read by this process - re-enter it and save." } });
+
+    var seen = await InternetExposure.DiscoverAsync(ct);
+
+    if (seen.Address is null)
+        return Results.BadRequest(new { errors = new[] { seen.Failure ?? "No public address." } });
+
+    var result = await DynamicDns.SendAsync(ddns, seen.Address, password, ct);
+
+    return Results.Ok(new
+    {
+        raw = result.Raw,
+        meaning = result.Meaning,
+        ok = result.Answer is DdnsAnswer.Updated or DdnsAnswer.Unchanged,
+        publicAddress = seen.Address
+    });
+}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+
 /// Pulls one live frame from a camera and puts it through the configured detector, returning the
 /// picture and the boxes together.
 ///
@@ -2039,6 +2170,14 @@ record AiUpdate(
 
 record EncoderUpdate(
     bool Substream, int? Fps, int? Gop, bool GopAuto, int? Bitrate, bool Apply, bool Verify);
+
+/// <summary>
+/// The dynamic-DNS arrangement as the settings page posts it. An empty <paramref name="Hostname"/>
+/// means switch it off; an empty <paramref name="Password"/> means keep the stored one, the same
+/// one-way convention as a camera card's password field - the value is never sent to the browser,
+/// so a blank field is "unchanged" and never "clear it".
+/// </summary>
+record DdnsUpdate(string? Hostname, string? Username, string? Password, string? UpdateUrl);
 
 /// <summary>
 /// Which of the two autostart entries to install. Defaults to false, i.e. at start-up, because
