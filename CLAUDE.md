@@ -173,6 +173,102 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## The first weekday, measured - and the gate evidence arrived saying no
+
+**2026-08-24, late evening, a session of measurement rather than building.** The archive has been
+accumulating since 2026-08-21 under the zones, the corrected 4 fps sampling, the 10s post-roll and
+- since this evening - cam-17's H.264 encoder, so the questions the overnight-run item has been
+holding were answered from disk, read-only. Three answers and one small build. Every number below
+was measured off the footage tree and the sidecars, with the live recorder (pid 7908, `fa02493`)
+at 14/14 detecting throughout and nothing on the live installation touched except one new commit's
+worth of source.
+
+### 2026-08-24 is the first full weekday this archive has ever held, and weekdays cost half again
+
+The two "complete days under the new model" that sized every storage decision - 77.0 GB on 08-22
+and 94.4 GB on 08-23 - were **Saturday and Sunday**. Monday, counted at 21:14 with three hours
+still to run: **~131 GB and 3,225 clips**, on course for ~140 GB. The drivers are exactly what a
+weekday is:
+
+```
+  cam-27  OFFICE 2      1.4 GB Sunday ->  20.2 GB Monday   ~40 clips/hr through business hours
+  cam-17  OFFICE 1      7.6 GB        ->  20.5 GB          daytime clips 150-270 MB mean - people
+  cam-25  SIDE PARKING  19.5          ->  22.9             still the heaviest, and still climbing
+  cam-23  PARKING 2     17.2          ->  18.3             heavy every day, weekend included
+```
+
+**Not a fault anywhere in it** - the office cameras are watching occupied offices, and the big
+daytime clips are people moving until the ten-minute cap. What it changes is the arithmetic item 1
+rests on: at ~5 weekdays of ~140 and two weekend days of ~95, the mean is **~127 GB/day**, so the
+14-day policy wants **~1.8 TB at steady state against 1,436 GB now free**. The space pass will
+start firing when the archive matures in early September and the site will effectively hold 11-12
+days, not the 14 written down. Nothing needs doing - the sweep handles it, and evidence-first -
+but the written policy is again slightly optimistic, and **retiring Blue Iris (~2.0 TB on `V:`)
+remains the whole answer**, now with less slack behind the "or don't" option than the weekend
+numbers suggested.
+
+### The H.264 switch costs nothing, measured on the same hours
+
+The site deferred the storage hurdle until the archive could say the real number. First evening's
+answer, same camera, same hours of the day, either side of the switch:
+
+```
+  cam-17  17:00-21:30  2026-08-23  H265   135 clips  2.77 Mbps
+                       2026-08-24  H264    62 clips  2.70 Mbps
+```
+
+Across both full days the H.265 mean was 3.05 Mbps. **The codec arithmetic's 1.5-2x never showed
+up at all** - this camera's H.264 at these scenes is, if anything, marginally cheaper. A full
+weekday of H.264 will settle it completely, but the direction is already unambiguous, and the
+20.5 GB cam-17 wrote today is occupancy (see above), not the codec: the daytime monsters were
+still H.265.
+
+### The observe sidecars answered the gate question, and the answer is: do not gate this camera
+
+`observe` on cam-17 exists to produce the evidence a `gate` decision needs. Two days of it read:
+**13 of 671 clips carry a subject** - about 2% - on an office that was visibly occupied for the
+whole working day. Before believing that says "no people", the instrument was measured against the
+site's own footage: 60 frames from one 272 MB midday clip, through the site's own detector
+(`yolox_nano`, the live command line), at the exact geometry the live pipeline sends.
+
+| | person seen at all | over the 0.40 floor |
+|---|---|---|
+| stretched 640x360, as the live config sends | **10 of 60** | 4 |
+| native aspect 640x300 | 6 of 60 | 3 |
+
+**And the frames it scored 0.00 have two people plainly visible in them** - one at the reception
+desk, one at the far desk, confirmed by eye against the extracted frames. So:
+
+- **The frame stretch is exonerated.** Native aspect scores no better, which fits: the current
+  768x360 substream into 640x360 is only a 1.2x distortion, not the 2.8x-class squash the letterbox
+  fix was about.
+- **The model is the limit.** Seated, desk-occluded, overhead-angle people are the hard case for a
+  nano-class detector, and this office is nothing else. When a person walks through open floor the
+  scores jump (0.56-0.80); at a desk they sit at 0.00-0.38.
+- **Lowering the 0.40 floor is not the answer.** The seated-person scores hover at 0.35-0.40 while
+  the furniture (bottle, chair, tv) scores 0.25-0.34 - there is no threshold between them.
+
+**Conclusion: a `gate` on cam-17 with this model would suppress footage of visibly present
+people**, which is the one failure the observe-first rule exists to catch, caught. If a gate is
+ever wanted here, the honest routes are a stronger model from the same permitted family
+(yolox_tiny or yolox_s, Apache-2.0, same protocol - a model swap is one `config ai --model` path,
+no code) re-measured the same way, or accepting that office interiors stay observe-only. The
+measurement is repeatable in one command chain: ffmpeg frames from a busy clip piped into
+`detect.py` at the live geometry.
+
+### And the evening's rescan turned out to be the sixth silent console verb
+
+`config rescan cam-17` carried the first encoder change this site has ever made into the live
+config - codec and a new substream - and **left no trace in the event log**, because no
+`camera-rescanned` slug existed. The 2026-08-23 slug sweep could not have found it: no slug, so
+nothing to count, the same symmetric-silence shape as `camera-disabled`. Built as `d69be9d`, the
+wording once in `SiteEvents`: **a rescan that moved nothing writes nothing** (fourteen no-ops a
+run is a log nobody reads), **the view profile counts** - the console's own "changed" tally used
+to ignore a substream-only change, which is exactly half of what this evening's rescan carried,
+and it prints the substream transition now too. **815 self-test checks**, up from 812; driven
+against the live camera through a scratch site in both directions, and this evening's missing
+entry is deliberately not back-filled, per the standing rule on invented timestamps.
+
 ## OFFICE 1 encodes H.264 now, and the zoom plays the main stream as real video
 
 **2026-08-24, evening, two halves.** The site said *"I'm not worried about storage right now -
@@ -4355,7 +4451,10 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING - main-stream video in the zoom (fa02493) went in at the site's
+  undeployed  ONE commit - d69be9d, the camera-rescanned audit entry (2026-08-24 late
+              evening). Not worth six seconds of not recording on its own; fold it into
+              the next deploy. Before it, NOTHING was undeployed:
+              main-stream video in the zoom (fa02493) went in at the site's
               instruction the same evening, ~6 seconds of not recording, verified by
               looking (DLL stamps, the recorder reporting fa02493 in its own heartbeat,
               pid 7908, 14/14 armed and detecting, certificate unchanged). cam-17's
@@ -4380,7 +4479,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    812 checks, all passing
+  selftest    815 checks, all passing
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every
