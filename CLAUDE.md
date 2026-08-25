@@ -173,6 +173,80 @@ identical. It found the one spelling that matched none of the obvious patterns:
 kept working and why nothing would have complained. Both ends moved together; had one moved alone
 the machine panel would have read `undefined%` and still rendered.
 
+## A caller that is not a browser can authenticate now
+
+**Built 2026-08-25 as `427a35d`, and it is the one piece both off-browser backlog items were
+blocked on.** The phone app and Home Assistant each need a credential a machine can present at
+three in the morning with nobody signed in; everything until now was a sliding eight-hour cookie
+behind a sign-in form. **API tokens exist**: issued at the console or on the accounts tab, sent as
+`Authorization: Bearer otv_...` on every request, revocable from either surface, and recorded in
+the event log both coming and going.
+
+```
+  users token add <name> <label> [viewer|operator|admin]    issue - shown once, never stored
+  users token revoke <name> <label>                         refuse it from now on
+  users tokens                                              every token, and what each acts as
+```
+
+The decisions, each of which fails silently if got wrong:
+
+- **A token belongs to an account and its role is a cap, never a grant.** The effective role is
+  the lesser of the cap and the account's *current* role, read from the store on every request
+  exactly as the cookie's role is - so demoting the account demotes every token it issued,
+  suspending it suspends them, removing it removes them, all on the next request, with nothing
+  separate to remember. A token cannot outrank its owner, and there is no such thing as a token
+  without one.
+- **A single SHA-256, not PBKDF2, and that is correctness rather than a shortcut.** The 600,000
+  iterations exist because a password is low-entropy and checked once per session; a token is 256
+  bits out of the CSPRNG - which guessing never reaches - and is presented on **every request**,
+  so password-cost hashing would spend 50 ms of CPU per API call, a self-inflicted denial of
+  service dressed as rigour. Comparison is `FixedTimeEquals`; only the hash is stored, so the
+  token is shown exactly once.
+- **Deliberately outside the stamp.** The stamp means *sessions granted by a password that is no
+  longer the password*; a token is its own credential, so a password change does not kill Home
+  Assistant. Revocation is deletion - or the account's suspension, which carries its tokens.
+- **A failed presentation is a plain 401 and no log entry**, where the sign-in form logs every
+  refusal. A human typing wrong passwords is a signal; a machine presenting a revoked token
+  retries forever, and a bounded audit log full of one client's retry loop is how the entry that
+  matters gets rolled away.
+- **An action taken with a token is logged as `name (token label)`** - "admin did it" and "the
+  credential admin issued for Home Assistant did it" are different answers to the question the
+  log exists for. And the revocation entry records what it undid - who issued it, when - before
+  the revoking destroys that answer, the same rule as a hold release.
+- **`/api/session` reports the principal's role now, not the account's.** They are the same thing
+  for a cookie and differ exactly for a capped token; a client shown "admin" while every admin
+  call answers 403 has been lied to in the reassuring direction.
+
+**The cookie flow is untouched by construction**: the default scheme became a selector that sends
+only Bearer-carrying requests to the token handler, and the policies still name roles rather than
+schemes. Verified in both directions against a scratch site - page redirect to sign-in, form
+sign-in, cookie-authenticated admin call and bad-password 401 all unchanged; and the token loop
+driven end to end through the real CLI, the real endpoints and the real settings page: issue, use
+at the cap (403 above it), refuse garbage, revoke from either surface, dead on its next request
+through the one-second store memo. The settings page still renders **14 camera cards** - the
+documented tripwire - with no console errors.
+
+**831 self-test checks, up from 815.** One of the sixteen new ones flaked on its second run and
+taught the ordinary lesson in miniature: the stored hash is base64, whose `+` the JSON writer
+escapes, so asserting its presence with a substring test fails on exactly the hashes that contain
+one. It asserts through a reload now, which was the property that mattered anyway. **And the
+PowerShell 5.1 native-quoting trap bit twice in one session** - JSON handed to `curl.exe` arrived
+with its quotes stripped (a 400 with an empty body, exactly as documented), and a commit message
+with embedded quotes split into pathspecs. Feed both from files.
+
+**What this unblocks, and what it does not.** The phone app and Home Assistant now start from a
+credential that exists, and `users token add camera home-assistant viewer` is a working first
+step for either. What is still open for both is the **exposure decision** - the app is loopback
+plus HTTPS-off-loopback, and a phone off the property or an HA container still needs a route in
+(VPN, or a binding on the property network), which is next-step 6 and is the site's call.
+
+**Nothing on the live installation was touched**: every verification ran against a scratch site
+through `OPENTRUEVIEW_CONFIG` with its own account store, the live `users.json` is unchanged since
+12:13 the day before, and the recorder (pid 7908) ran at 14/14 detecting throughout. The one
+honesty note repeats an earlier session's: signing into the scratch app redirects to the wall,
+which briefly opened viewing sessions against the real fleet before the tab was navigated to the
+settings page - transient, ordinary viewing, recorded here rather than glossed.
+
 ## The first weekday, measured - and the gate evidence arrived saying no
 
 **2026-08-24, late evening, a session of measurement rather than building.** The archive has been
@@ -4451,9 +4525,11 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  ONE commit - d69be9d, the camera-rescanned audit entry (2026-08-24 late
-              evening). Not worth six seconds of not recording on its own; fold it into
-              the next deploy. Before it, NOTHING was undeployed:
+  undeployed  TWO commits - d69be9d (the camera-rescanned audit entry, 2026-08-24 late
+              evening) and 427a35d (API tokens, 2026-08-25). Together they are worth a
+              deploy when the site next wants one - the tokens do nothing until the web
+              app restart puts the bearer scheme in force. Before them, NOTHING was
+              undeployed:
               main-stream video in the zoom (fa02493) went in at the site's
               instruction the same evening, ~6 seconds of not recording, verified by
               looking (DLL stamps, the recorder reporting fa02493 in its own heartbeat,
@@ -4479,7 +4555,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    815 checks, all passing
+  selftest    831 checks, all passing
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every
@@ -4655,9 +4731,11 @@ items the handover before last pointed at:
   **None of the three left is blocked on code**, which is worth saying plainly: the phone app and
   Home Assistant both want one decision, and the fun themes want somebody's taste.
 
-  **The phone app and Home Assistant are both blocked on the same missing piece** - authentication
+  ~~**The phone app and Home Assistant are both blocked on the same missing piece** - authentication
   for a caller that is not a browser - so whichever is taken first should build that, and the other
-  becomes much smaller. That is worth putting to the site as one question rather than two.
+  becomes much smaller.~~ **Built 2026-08-25 - API tokens, see "A caller that is not a browser can
+  authenticate now" at the top.** What both still need is the exposure decision (next-step 6),
+  which is the site's.
 - **The overnight run (next-step 3)**, which is still the most valuable *measurement* on the list
   and now has more to confirm than ever: seven changes a short test cannot see, plus a week of
   `cam-17` sidecars that `observe` exists to produce, plus the first real check of whether 14 days
@@ -5545,11 +5623,12 @@ Three routes, and the trade is one this project has made twice before:
 | **HA webhooks over HTTPS** | **no dependency at all** - one `HttpClient` POST per event to `/api/webhook/<id>`. Gains triggers, loses discovery and entity state, so sensors would have to be configured by hand |
 | **A custom component, shipped as a protocol rather than as code** | exactly the arrangement the object tier already has: OpenTrueView exposes an API and the site installs a Python component from HACS. The honest fit for a product that ships no runtime it does not need - and it needs the same missing piece the phone app does |
 
-**That missing piece is the thing to build first whichever route wins: authentication for a caller
-that is not a browser.** Everything today is a sliding eight-hour cookie behind a PBKDF2 sign-in
-form, which is right for people and wrong for a machine that has to reconnect at three in the
-morning. A long-lived token, scoped to a role, revocable, and recorded in the event log when it is
-issued - `Users` and the security stamp are the seam, and the roles already exist.
+~~**That missing piece is the thing to build first whichever route wins: authentication for a caller
+that is not a browser.**~~ **Built 2026-08-25** - API tokens, exactly the shape this paragraph
+asked for: long-lived, role-capped, revocable, recorded in the event log both ways, and
+deliberately *not* on the security stamp so a password change cannot kill an integration. See "A
+caller that is not a browser can authenticate now" at the top. `users token add <name>
+home-assistant viewer` is the working first step for any of the three routes.
 
 Also worth knowing before anybody starts: **the four Reolinks publish no ONVIF events at all, and
 eight of fourteen cameras cannot be relied on to report their own motion**, so an integration that
