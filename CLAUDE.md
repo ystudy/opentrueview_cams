@@ -219,9 +219,24 @@ to api.dynu.com with a throwaway credential and the real `badauth` answer parsed
 switched off, both audit entries present, plaintext in neither the config nor the log, and the
 live installation untouched (no ddns block in the live config; recorder pid 3300 at 14/14).
 
-**What is deliberately not done**: no settings-page panel (console-only - the next surface sweep
-should remember this one). It also does not open any port: the forward at the router is still the
-one thing only the router can do.
+**~~What is deliberately not done: no settings-page panel~~ - built the next day as `ffedc7c`,
+because the site's first move was to go looking for a Dynu tab on the settings page.** The
+eighth tab, by construction (a section carrying `data-tab` is a tab). The password follows the
+camera cards' one-way convention - never sent to the browser, blank means unchanged, typed means
+re-protected machine-scope - and the save reports what the recorder was told through
+`SettingChanges.BetweenDdns`, the same diff-then-ask shape as `BetweenAi`. Both surfaces write
+`ddns-changed` through the one writer in `SiteEvents`. Two buttons do the honest work: **"Is the
+record right?"** (resolve + STUN, side by side, on a click and never on load) and **"Send one
+update now"** (the install check - a real attempt with the stored credential, the provider's
+one-word answer on screen). Driven in a browser against a scratch site: the 14-card tripwire
+held, `#ddns` opens the right panel, a real `badauth` from api.dynu.com rendered as the refusal
+it is, a hostname-only save kept the stored password, and the three audit entries carry the
+signed-in account. Driving it also found the shared `badauth` sentence giving console advice in a
+browser ("re-enter it with 'config ddns'") - surface-neutral now, the remedies-differ lesson one
+more time. **882 checks, up from 878. Committed `ffedc7c`, undeployed** - the live settings page
+gains the tab at the next deploy.
+
+It still does not open any port: the forward at the router is the one thing only the router can do.
 
 ### And it is live on this site: mpms.aptcams.com, since 2026-08-25 ~10:25
 
@@ -4669,7 +4684,14 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING - deployed 2026-08-25 at ~09:56 at the site's instruction:
+  undeployed  ONE commit as of later on 2026-08-25: ffedc7c, the Dynamic DNS
+              settings tab (the eighth tab; console and page share one writer and
+              one diff). Not worth a restart on its own - fold it into the next
+              deploy, after which the settings page gains the tab. The ddns
+              arrangement itself is already live and running regardless: the
+              recorder loop does not care which surface configured it.
+              Before ffedc7c, NOTHING was undeployed - deployed 2026-08-25 at
+              ~09:56 at the site's instruction:
               b836ecf -> 383d0b8, five commits (the internet-exposure check 8fc7d26
               and dynamic DNS b489e2e; the other three are documentation), recorder
               stopped cleanly in ~2s, heartbeat back in ~6s of not recording,
@@ -4717,7 +4739,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    878 checks, all passing
+  selftest    882 checks, all passing
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every
