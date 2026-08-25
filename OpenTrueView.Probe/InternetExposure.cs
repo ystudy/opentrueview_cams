@@ -228,8 +228,11 @@ public static class InternetExposure
             standing.Add("the traffic is encrypted, so the password and the session cookie never " +
                          "cross a network in the clear");
 
-        standing.Add("a password costs an attacker 50 ms a guess, three failures start a lockout " +
-                     "that grows to five minutes, and every refusal lands in the event log");
+        standing.Add("a password costs an attacker 50 ms a guess, three failures on an account " +
+                     "start a lockout that grows to five minutes, an address that keeps failing " +
+                     $"is refused outright ({AddressThrottle.Grace} failed sign-ins per " +
+                     $"{(int)AddressThrottle.Window.TotalMinutes} minutes, however many names it " +
+                     "tries), and every refusal lands in the event log");
         standing.Add("a caller that is not a browser presents a revocable token rather than a password");
 
         var gaps = new List<string>();
@@ -241,10 +244,9 @@ public static class InternetExposure
         gaps.Add("nothing vouches for the certificate, so every first visit is a browser warning - " +
                  "and the fingerprint comparison that makes that warning safe is exactly the step " +
                  "nobody performs on a phone");
-        gaps.Add("the sign-in throttle counts failures per account, deliberately, because on this " +
-                 "network every caller looks the same - the open internet is continuous scanners " +
-                 "guessing many names at once, and nothing here limits an address");
-        gaps.Add("a password is the whole of a sign-in - there is no second factor");
+        gaps.Add("a password is the whole of a sign-in - there is no second factor, and the " +
+                 "throttles slow guessing rather than stop it: a botnet brings as many addresses " +
+                 "as it needs");
         gaps.Add("the web server itself becomes internet-facing software, so every future framework " +
                  "security update becomes urgent rather than routine");
 

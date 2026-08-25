@@ -130,6 +130,7 @@ public static class SelfTest
         TheStampRevokesSessionsAndARoleChangeDoesNot();
         AnOldHashStillWorksAndIsUpgradedOnUse();
         GuessingGetsSlowerAndSuccessClearsIt();
+        AnAddressThatKeepsFailingIsRefusedHoweverManyNamesItTries();
         ASuspendedAccountCannotSignIn();
         TheAccountStoreRoundTrips();
         ATokenActsAsItsAccountAndNeverOutranksIt();
@@ -7722,6 +7723,64 @@ public static class SelfTest
 
         Check("an unknown size on either side never asks for a session",
             !JpegImage.Undersells(0, 4096) && !JpegImage.Undersells(1024, 0));
+    }
+
+    /// <summary>
+    /// The other axis of the sign-in throttle, for the exposed port: the per-account one is
+    /// blind to an attacker spraying one password across many names, and this is the counter
+    /// that can see it. The differences from the account throttle are the properties pinned
+    /// here, because each was a decision: a rolling window rather than a ratchet, loopback
+    /// exempt, v6 limited by /64, and memory bounded against address spray.
+    /// </summary>
+    private static void AnAddressThatKeepsFailingIsRefusedHoweverManyNamesItTries()
+    {
+        var now = new DateTimeOffset(2026, 8, 25, 12, 0, 0, TimeSpan.Zero);
+        var throttle = new AddressThrottle(() => now);
+        var scanner = System.Net.IPAddress.Parse("203.0.113.7");
+        var neighbour = System.Net.IPAddress.Parse("203.0.113.8");
+
+        for (var i = 0; i < AddressThrottle.Grace - 1; i++) throttle.Failed(scanner);
+        Check("under the window's limit, an address may still try",
+            throttle.Blocked(scanner) is null);
+
+        throttle.Failed(scanner);
+        Check("at the limit it is refused, and the wait is until the oldest failure ages out",
+            throttle.Blocked(scanner) is { } wait && wait == AddressThrottle.Window);
+
+        Check("a different address is untouched by it", throttle.Blocked(neighbour) is null);
+
+        now += AddressThrottle.Window + TimeSpan.FromSeconds(1);
+        Check("the window is rolling, so a quiet spell clears it by itself",
+            throttle.Blocked(scanner) is null);
+
+        // Loopback, in all three spellings a socket produces.
+        foreach (var spelling in new[] { "127.0.0.1", "::1", "::ffff:127.0.0.1" })
+        {
+            var local = System.Net.IPAddress.Parse(spelling);
+            for (var i = 0; i < AddressThrottle.Grace * 2; i++) throttle.Failed(local);
+            Check($"loopback as {spelling} is never limited", throttle.Blocked(local) is null);
+        }
+
+        // IPv6 comes with a subnet per caller, so the bucket is the /64.
+        var v6A = System.Net.IPAddress.Parse("2001:db8:1:2::10");
+        var v6B = System.Net.IPAddress.Parse("2001:db8:1:2:ffff::9");
+        var v6Other = System.Net.IPAddress.Parse("2001:db8:1:3::10");
+        for (var i = 0; i < AddressThrottle.Grace; i++) throttle.Failed(v6A);
+        Check("two v6 addresses in one /64 share a bucket - a per-address limit on v6 limits nothing",
+            throttle.Blocked(v6B) is not null);
+        Check("a different /64 does not", throttle.Blocked(v6Other) is null);
+
+        Check("a v4-mapped v6 spelling lands in the v4 address's own bucket",
+            AddressThrottle.KeyFor(System.Net.IPAddress.Parse("::ffff:203.0.113.7")) ==
+            AddressThrottle.KeyFor(scanner));
+
+        // A scanner cycling source addresses must not grow the dictionary without bound.
+        var spray = new AddressThrottle(() => now);
+        for (var i = 0; i < AddressThrottle.MaxTracked + 500; i++)
+            spray.Failed(new System.Net.IPAddress([10, 0, (byte)(i / 256), (byte)(i % 256)]));
+        Check("address spray cannot grow the memory past its cap",
+            spray.TrackedCount <= AddressThrottle.MaxTracked,
+            $"{spray.TrackedCount} tracked");
     }
 
     /// <summary>

@@ -786,3 +786,132 @@ public sealed class SignInThrottle(Func<DateTimeOffset>? clock = null)
                          .ToList();
     }
 }
+
+/// <summary>
+/// Limits how fast one address can fail to sign in - the other axis of
+/// <see cref="SignInThrottle"/>, built for the exposed port the phone-app plan needs. The
+/// per-account throttle is deliberately blind to addresses (on a LAN every caller looks the
+/// same), which leaves one attack it cannot see: the open internet's scanners spray one password
+/// across many <i>names</i>, staying under every account's grace for ever. This counts the
+/// failures where that attack is visible - per address.
+///
+/// <para><b>A window, not a counter, and a success clears nothing.</b> Both are deliberate
+/// differences from the account throttle, and both come from what an address is. An address is
+/// shared - a household NAT, a carrier's NAT above it - so a count that only ever grew would
+/// ratchet a shared address towards lockout over weeks of ordinary typos; failures age out of a
+/// rolling window instead. And a success must not clear the window, because an attacker who
+/// knows one valid credential could use it to refill their allowance between sprays - the
+/// mirror of the reason a success <i>does</i> clear the account throttle.</para>
+///
+/// <para><b>IPv6 is limited by /64, not by address.</b> Every v6 connection comes with a
+/// subnet's worth of addresses for free, so a per-address limit on v6 limits nothing at
+/// all.</para>
+///
+/// <para><b>Loopback is never limited.</b> Standing at this machine is already more power than
+/// any account grants - and anything terminating TLS in front of this app makes every caller
+/// loopback, at which point rate limiting is that proxy's job rather than a reason to lock the
+/// whole site out on its behalf.</para>
+///
+/// <para><b>What it deliberately does not cover: token presentations.</b> A token is 256 bits
+/// out of the CSPRNG - guessing is not merely slow, it does not finish - and the documented
+/// failure there is a machine with a revoked token retrying for ever, usually from the same
+/// address as every healthy phone behind the property NAT. An address limit fed by that loop
+/// would turn one stale config into a site-wide lockout.</para>
+/// </summary>
+public sealed class AddressThrottle(Func<DateTimeOffset>? clock = null)
+{
+    /// <summary>
+    /// Failed sign-ins one address may make per window before it is refused. Generous for
+    /// people - a household would need this many typos in ten minutes - and a ceiling of a few
+    /// thousand guesses a day for a scanner, against the hundreds of thousands it wants.
+    /// </summary>
+    public const int Grace = 20;
+
+    public static readonly TimeSpan Window = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// The most addresses remembered at once, oldest-quiet evicted first - a scanner cycling
+    /// source addresses must not be able to grow this dictionary without bound.
+    /// </summary>
+    internal const int MaxTracked = 4096;
+
+    private readonly Func<DateTimeOffset> _now = clock ?? (() => DateTimeOffset.Now);
+    private readonly Dictionary<string, Queue<DateTimeOffset>> _state = new();
+    private readonly Lock _gate = new();
+
+    /// <summary>
+    /// The bucket an address counts against, or null for one that is never limited. v4-mapped
+    /// v6 is unmapped first, or the same caller would land in two buckets depending on how the
+    /// socket spelt them.
+    /// </summary>
+    internal static string? KeyFor(System.Net.IPAddress? address)
+    {
+        if (address is null) return null;
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        if (System.Net.IPAddress.IsLoopback(address)) return null;
+
+        if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+            return address.ToString();
+
+        var bytes = address.GetAddressBytes();
+        for (var i = 8; i < 16; i++) bytes[i] = 0;
+        return new System.Net.IPAddress(bytes) + "/64";
+    }
+
+    /// <summary>How long this address must wait before another attempt, or null for try now.</summary>
+    public TimeSpan? Blocked(System.Net.IPAddress? address)
+    {
+        if (KeyFor(address) is not { } key) return null;
+
+        lock (_gate)
+        {
+            if (!_state.TryGetValue(key, out var failures)) return null;
+
+            Prune(key, failures);
+            if (failures.Count < Grace) return null;
+
+            // Full window: the wait is until the oldest failure ages out of it.
+            return failures.Peek() + Window - _now();
+        }
+    }
+
+    public void Failed(System.Net.IPAddress? address)
+    {
+        if (KeyFor(address) is not { } key) return;
+
+        lock (_gate)
+        {
+            if (!_state.TryGetValue(key, out var failures))
+            {
+                if (_state.Count >= MaxTracked) EvictQuietest();
+                _state[key] = failures = new Queue<DateTimeOffset>();
+            }
+
+            Prune(key, failures);
+            failures.Enqueue(_now());
+            _state[key] = failures;
+        }
+    }
+
+    /// <summary>Addresses currently refused, for a health view and the self-test.</summary>
+    public int TrackedCount { get { lock (_gate) return _state.Count; } }
+
+    private void Prune(string key, Queue<DateTimeOffset> failures)
+    {
+        var cutoff = _now() - Window;
+        while (failures.Count > 0 && failures.Peek() < cutoff) failures.Dequeue();
+        if (failures.Count == 0) _state.Remove(key);
+    }
+
+    private void EvictQuietest()
+    {
+        string? quietest = null;
+        var oldest = DateTimeOffset.MaxValue;
+        foreach (var (key, failures) in _state)
+        {
+            var newest = failures.Count > 0 ? failures.Last() : DateTimeOffset.MinValue;
+            if (newest < oldest) { oldest = newest; quietest = key; }
+        }
+        if (quietest is not null) _state.Remove(quietest);
+    }
+}

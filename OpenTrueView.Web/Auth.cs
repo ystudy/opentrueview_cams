@@ -47,6 +47,7 @@ public static class Auth
     {
         services.AddSingleton<UserDirectory>();
         services.AddSingleton<SignInThrottle>();
+        services.AddSingleton<AddressThrottle>();
 
         // The default scheme is a selector rather than the cookie, so a request carrying
         // `Authorization: Bearer ...` authenticates as a token and everything else keeps the

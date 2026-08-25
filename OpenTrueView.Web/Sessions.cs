@@ -65,14 +65,33 @@ public static class Sessions
 
         app.MapPost("/api/session/signin", async (
             [FromBody] SignInRequest request, HttpContext http,
-            UserDirectory directory, SignInThrottle throttle) =>
+            UserDirectory directory, SignInThrottle throttle, AddressThrottle addresses) =>
         {
+            // The connection's own address, never a forwarded header - a header is written by
+            // whoever is in front, and when nothing is in front, by the caller.
+            var remote = http.Connection.RemoteIpAddress;
+
+            // An address over its limit is refused at the door: no hash is spent on it, and
+            // deliberately no log entry either - the failures that filled its window were each
+            // logged already, and a scanner hammering a shut door must not be able to roll the
+            // bounded event log with one line per knock. Same wording as the account throttle,
+            // because the response must not say which limit was met.
+            if (addresses.Blocked(remote) is { } wait)
+                return Results.Json(
+                    new { error = new OpenTrueView.Probe.SignInResult(SignInOutcome.Throttled, RetryAfter: wait).Message },
+                    statusCode: StatusCodes.Status429TooManyRequests);
+
             var users = directory.Current;
             var password = request.Password ?? "";
             var result = users.Verify(request.Name ?? "", password, throttle);
 
             if (!result.Succeeded)
             {
+                // Every failure counts against the address as well as the account - spraying one
+                // password across many names is exactly the attack the account throttle cannot
+                // see. A success deliberately clears nothing here; see AddressThrottle.
+                addresses.Failed(remote);
+
                 // 429 for a throttled attempt so the page can say how long, 401 otherwise. The
                 // *message* does not distinguish a bad name from a bad password - see SignInResult.
                 var code = result.Outcome == SignInOutcome.Throttled

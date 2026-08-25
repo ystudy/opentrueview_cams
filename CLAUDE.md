@@ -268,6 +268,67 @@ recorder (pid 4816) ran at **14/14 armed and detecting** throughout, and the liv
 `users.json` and `opentrueview.json` are unchanged. The `-o` build's missing-wwwroot refusal
 fired once more and named both paths, exactly as documented.
 
+## An address that keeps failing to sign in is refused now
+
+**Built 2026-08-25, straight after the pairing surface, and it closes a gap the product had been
+naming about itself**: the internet-exposure report's list of what a raw forward would expose
+read *"the sign-in throttle counts failures per account, deliberately ... and nothing here
+limits an address"*. `AddressThrottle` is the other axis: **20 failed sign-ins per rolling ten
+minutes per address, however many account names they are spread across** - which is exactly the
+attack the per-account throttle is blind to, a scanner spraying one password across many names
+and staying under every account's grace for ever.
+
+**Every design choice is a deliberate difference from the account throttle**, and each is
+pinned:
+
+- **A rolling window, not a ratchet.** An address is shared - a household NAT, a carrier's NAT
+  above it - and a count that only grew would ratchet a shared address towards lockout over
+  weeks of ordinary typos. Failures age out; the wait is until the oldest one does.
+- **A success clears nothing**, the mirror of the account throttle's rule: an attacker who knows
+  one valid credential must not be able to refill their allowance between sprays. (The account
+  rule stays - a correct password still clears that counter, or someone else's guessing locks
+  the owner out.)
+- **IPv6 is limited by /64**, because every v6 caller gets a subnet's worth of addresses for
+  free, so a per-address limit on v6 limits nothing at all. v4-mapped spellings land in the v4
+  bucket, or one caller gets two allowances depending on how the socket spelt it.
+- **Loopback is never limited** - standing at this machine is already more power than any
+  account grants, and anything terminating TLS in front makes every caller loopback, at which
+  point limiting is the proxy's job rather than a reason to lock the whole site out.
+- **Token presentations are deliberately outside it.** A token is 256 bits out of the CSPRNG -
+  guessing does not finish - and the documented failure there is a machine with a revoked token
+  retrying for ever from the same address as every healthy phone behind the property NAT. An
+  address limit fed by that loop turns one stale config into a site-wide lockout.
+- **A refused address is refused at the door, unlogged.** No hash is spent on it, and no log
+  entry either: the failures that filled its window were each logged already, and a scanner
+  hammering a shut door must not roll the bounded event log with one line per knock - the same
+  protection the token 401s already have. The wording of the refusal is the account throttle's,
+  so the response never says which limit was met. The dictionary is capped at 4,096 addresses,
+  quietest evicted, so cycling source addresses cannot grow memory without bound.
+
+**And the report now says so itself**: the gap moved into the standing list with the numbers in
+it (read from the class's own constants, not retyped), and the honest residue stays a gap -
+*"the throttles slow guessing rather than stop it: a botnet brings as many addresses as it
+needs"*, beside the missing second factor.
+
+**911 self-test checks, up from 900**, and driven live rather than only in the harness: a
+scratch site bound to `https://192.168.20.19` (so callers are genuinely not loopback) took 19
+failures under **19 different account names** at 401 each - the per-account throttle never fired,
+which is the blindness this exists for - then refused the next at the door with 429 and *"try
+again in 583 seconds"*, which is the oldest failure aging out of the window. **A correct password
+from the blocked address is refused too**, by design: that is what refusing at the door means,
+and the window's ten minutes bounds the collateral for anybody sharing the address. The scratch
+event log held exactly the twenty counted failures and nothing for the door-knocks.
+
+**The PowerShell native-quoting trap bit a third time while driving it** - JSON built in a loop
+and handed to `curl.exe` arrived with its quotes stripped, twenty 400s that looked like twenty
+refusals - and was caught by the status codes being wrong for the question. Fed from files, per
+the standing rule. The one real failure the botched run did land explains an apparent off-by-one
+in the clean run: the address entered it with one failure already counted, so the twentieth
+attempt met the limit. The arithmetic checks out exactly; recorded so nobody re-derives it.
+
+**Nothing on the live installation was touched** - scratch site throughout, and the live
+recorder (pid 4816) at 14/14 armed and detecting.
+
 ## A name that follows the address: dynamic DNS, kept current by the recorder
 
 **Built 2026-08-25 as `b489e2e`, from the site asking whether Dynu's dynamic-DNS updating could be
@@ -3682,22 +3743,23 @@ found them.
 
 ## Where things stand — read this first
 
-Last updated **2026-08-25, after the pairing surface** — the remote-access day answered "can the
-internet reach this site" and built dynamic DNS end to end (`mpms.aptcams.com` follows this
-site's address, kept current by the recorder); the session after it built the **QR pairing
-surface**, the first of the three things the phone-app plan asked of this repository. **The
-install is `b03a54f`, and the pairing surface is committed and undeployed** - the state block
-below is current, and the sections at the very top of this file carry the detail. Everything
-below this section is the accumulated history; this is the state of play.
+Last updated **2026-08-25, after the pairing surface and the address limiter** — the
+remote-access day answered "can the internet reach this site" and built dynamic DNS end to end
+(`mpms.aptcams.com` follows this site's address, kept current by the recorder); the session
+after it built the **QR pairing surface** and the **per-address sign-in limiter**, the first two
+of the three things the phone-app plan asked of this repository. **The install is `b03a54f`,
+and those two commits are undeployed** - the state block below is current, and the sections at
+the very top of this file carry the detail. Everything below this section is the accumulated
+history; this is the state of play.
 
 **Where a fresh session starts now**: the phone-app groundwork is the agreed direction - the
 plan is **option 3** in the 2026-08-25 conversation: the app (built on the site's own dev
 machine, never in this repository) pairs by a **QR code on the settings page** carrying the
 address (`mpms.aptcams.com`), an API token and the certificate fingerprint, then connects
 through one router port forward with the certificate pinned. ~~What this repository owes it, in
-rough order: **the QR pairing surface**~~ - **built 2026-08-25, see "A phone pairs by one scan"
-at the top** - leaving **per-address rate limiting** on top of the per-account throttle, and
-**a mode where an exposed port serves only the token-checked API** (no sign-in page for
+rough order: **the QR pairing surface**, **per-address rate limiting**~~ - **both built
+2026-08-25, see "A phone pairs by one scan" and "An address that keeps failing" at the top** -
+leaving **a mode where an exposed port serves only the token-checked API** (no sign-in page for
 scanners). The router forward itself, retiring Blue Iris, and the Dynu account are all the
 site's own. *(The paragraphs below this line date from 2026-08-24 and earlier - read them as
 history; the review is finished and deployed.)*
@@ -4795,11 +4857,13 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  ONE code commit - the QR pairing surface (the Pairing tab, /api/pair, the
-              QR encoder, 900 checks), built 2026-08-25 after the ~10:40 deploy. The live
-              settings page gains the tab at the next deploy; until then the installed
-              page has eight tabs and no /api/pair. Not worth a restart on its own -
-              fold it into the next deploy. Before it, NOTHING was undeployed -
+  undeployed  TWO code commits, both built 2026-08-25 after the ~10:40 deploy: the QR
+              pairing surface (the Pairing tab, /api/pair, the QR encoder), and the
+              per-address sign-in limiter (AddressThrottle, and the exposure report's
+              gap line moved to standing). The live settings page gains the tab and the
+              live sign-in gains the limiter at the next deploy. Neither is worth a
+              restart on its own - fold them into the next deploy. Before them, NOTHING
+              was undeployed -
               deployed 2026-08-25 at ~10:40 at the site's instruction:
               383d0b8 -> b03a54f, four commits (the Dynamic DNS settings tab
               ffedc7c; the rest documentation), ~6 seconds of not recording,
@@ -4858,7 +4922,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    900 checks, all passing
+  selftest    911 checks, all passing
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every
