@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Serialization;
 using OpenTrueView.Probe;
 using OpenTrueView.Web;
@@ -1052,6 +1052,7 @@ app.MapGet("/api/settings", (HttpContext http) =>
             continuousSet = c.Tuning?.Continuous,
             recordAudio = config.AudioEnabledFor(c),
             listenAudio = config.ListenEnabledFor(c),
+            talkAudio = config.TalkEnabledFor(c),
 
             // What the camera last said it offers, so the page can say "this would record
             // silence" rather than letting somebody tick a box on one of the three cameras here
@@ -1792,7 +1793,14 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update, HttpContext ht
         // Absent is false rather than "inherit", unlike every other override here: audio takes
         // no site default, so there is nothing to inherit from and a null would silently mean
         // off anyway. Saying so explicitly keeps the stored file honest about what was chosen.
+        //
+        // All three read an absent field as off, which is only safe because this page is the one
+        // caller and sends all three every time. A client that omitted one would switch it off -
+        // which is exactly what the page itself did to RecordAudio until 2026-08-22, by rendering
+        // the box and never sending it.
         RecordAudio = update.RecordAudio ?? false,
+        ListenAudio = update.ListenAudio ?? false,
+        TalkAudio = update.TalkAudio ?? false,
 
         // Empty means "inherit", which is not the same as any of the modes - and 'auto' is a
         // real choice rather than the absence of one, now that it audits the camera's detector.
@@ -1930,6 +1938,73 @@ app.MapGet("/api/cameras/{id}/topics", async (string id, CancellationToken ct) =
             note = $"Could not read this camera's topics: {ex.Message.Trim()}"
         });
     }
+}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+
+/// <summary>
+/// What this camera can actually do about sound: a microphone per tier, a speaker, a backchannel,
+/// and whether the two together make it an intercom.
+///
+/// <para><b>It runs the same <see cref="CameraAudio.InspectAsync"/> the <c>audio</c> verb runs</b>,
+/// so the console and this page cannot come to disagree about a camera - the rule that already
+/// makes CameraHealth, CameraTuner and CameraProvision one implementation each.</para>
+///
+/// <para><b>On a click, and never on page load.</b> This opens an ONVIF connection and one
+/// DESCRIBE per tier per camera; doing it for fourteen cards as the page renders would be a
+/// burst of forty-odd calls against a fleet that is also recording the property, to answer a
+/// question nobody had asked yet. The same restraint the machine page's "Ask" button follows.</para>
+///
+/// <para><b>Why the page needs it at all.</b> The stored <c>audio</c> string is written by
+/// <c>config add</c> and <c>config rescan</c>, and it is <b>null</b> for any camera configured
+/// before that field existed - thirteen of the fourteen here. Null is "never asked", and the card
+/// rendered it as "this camera offers no audio track", which is a confident negative about ten
+/// cameras that have a microphone. Absence is not an answer; this is how the page gets one.</para>
+/// </summary>
+app.MapGet("/api/cameras/{id}/audio", async (string id, CancellationToken ct) =>
+{
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
+    if (config.Find(id) is not { } cam) return Results.NotFound();
+
+    var report = await CameraAudio.InspectAsync(config, cam, ct);
+
+    return Results.Ok(new
+    {
+        // Per tier, because on this fleet they differ: cam-22 offers audio on its main stream and
+        // none on its substream, so "has a microphone" is not a property of a camera. Which tier a
+        // listener gets is whichever one they are watching.
+        inbound = report.Inbound.Select(t => new
+        {
+            t.Tier, t.Codec, t.Rate, t.Channels, t.Understood, t.Summary
+        }),
+
+        // Two questions asked separately, and both have to be yes. An ONVIF audio output says the
+        // camera has something to play a sound through; a backchannel says it will accept one over
+        // the protocol we already speak. A camera can have either without the other - cam-23 is
+        // exactly that today - and reporting the conjunction from one half is how a feature gets
+        // built against hardware that cannot run it.
+        speakers = report.Outputs.Count,
+        report.OutputsUnknown,
+        report.Backchannel,
+        report.BackchannelDetail,
+        backchannelFormats = report.BackchannelFormats.Select(f => f.Summary),
+
+        canListen = report.CanListen,
+        canTalk = report.CanTalk,
+
+        // The conjunction, named, because it is a third answer rather than either half. cam-21 has
+        // a speaker, a backchannel and no microphone at all: it can announce into a car park for
+        // ever and can never answer anybody, so reporting it as talkable is true and reporting it
+        // as a doorbell would not be.
+        canIntercom = report.CanIntercom,
+
+        // What the site has switched on, beside what the camera can do, so the two are read
+        // together - a camera that can be talked through and is switched off is a different
+        // sentence from one that cannot.
+        report.Recording,
+        report.Listening,
+        report.Talking,
+
+        problems = report.Problems
+    });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 /// Re-enters a camera's password.
@@ -2334,6 +2409,11 @@ record CameraUpdate(
     string? Name, bool Enabled,
     int? PreRollSeconds, int? PostRollSeconds, int? MergeWindowSeconds, int? MaxClipMinutes,
     bool? Continuous, int? SegmentMinutes, bool? RecordAudio,
+
+    // The other two halves of sound, and deliberately three fields rather than one. They
+    // are different exposures and a doorbell wants two of them and not the third - see
+    // RecordingOverrides.ListenAudio.
+    bool? ListenAudio, bool? TalkAudio,
     string? MotionMode, double? MotionThreshold,
 
     // The same "x,y,w,h;x,y,w,h" text the CLI takes, parsed by the same Mask.Parse, so the page

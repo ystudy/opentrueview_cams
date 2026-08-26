@@ -1,4 +1,4 @@
-namespace OpenTrueView.Probe;
+﻿namespace OpenTrueView.Probe;
 
 /// <summary>
 /// Exercises the pre-roll buffer against a simulated camera, so the keyframe-alignment
@@ -1820,6 +1820,41 @@ public static class SelfTest
         Check("every key the table describes is one a save can report having moved",
             unreachable.Count == 0,
             unreachable.Count == 0 ? null : string.Join(", ", unreachable));
+
+        // And the mirror of it, which the check above cannot ask. That one moves every field at
+        // once and looks for keys that are missing; this one moves ONE field and looks for keys
+        // that should not be there.
+        //
+        // The difference is not academic. A field compared explicitly and then left out of the
+        // catch-all's normalisation is reported twice - under its own name, and again as
+        // "(something else)", which resolves to needing a restart. That is a warning to restart a
+        // recorder over a setting it does not read, which is the crying-wolf direction the whole
+        // table exists to avoid. It had happened to listenAudio and talkAudio, and every check
+        // above passed throughout, because a key that is reported is reachable.
+        var bare = new CameraConfig { Id = "cam-x", Host = "192.168.20.9" };
+
+        foreach (var (key, moved) in new (string, RecordingOverrides)[]
+        {
+            ("preRoll",         new RecordingOverrides { PreRollSeconds = 7 }),
+            ("postRoll",        new RecordingOverrides { PostRollSeconds = 7 }),
+            ("mergeWindow",     new RecordingOverrides { MergeWindowSeconds = 7 }),
+            ("maxClipMinutes",  new RecordingOverrides { MaxClipMinutes = 7 }),
+            ("segmentMinutes",  new RecordingOverrides { SegmentMinutes = 7 }),
+            ("continuous",      new RecordingOverrides { Continuous = true }),
+            ("recordAudio",     new RecordingOverrides { RecordAudio = true }),
+            ("listenAudio",     new RecordingOverrides { ListenAudio = true }),
+            ("talkAudio",       new RecordingOverrides { TalkAudio = true }),
+            ("motionMode",      new RecordingOverrides { MotionMode = "pixel" }),
+            ("motionThreshold", new RecordingOverrides { MotionThreshold = 0.5 }),
+            ("aiMode",          new RecordingOverrides { AiMode = "observe" })
+        })
+        {
+            var reported = SettingChanges.Between(bare, bare with { Tuning = moved });
+
+            Check($"moving only {key} reports exactly that key",
+                reported.Count == 1 && reported[0] == key,
+                string.Join(", ", reported));
+        }
     }
 
     private static void LiveRetentionAppliesTheClocksAndNothingElse()

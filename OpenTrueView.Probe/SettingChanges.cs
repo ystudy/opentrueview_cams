@@ -1,4 +1,4 @@
-namespace OpenTrueView.Probe;
+﻿namespace OpenTrueView.Probe;
 
 /// <summary>
 /// What a save actually moved, in the vocabulary of <see cref="LiveTunable"/>, so that what is
@@ -88,7 +88,15 @@ public static class SettingChanges
             SegmentMinutes = b.SegmentMinutes, Continuous = b.Continuous,
             RecordAudio = b.RecordAudio, MotionMode = b.MotionMode,
             MotionThreshold = b.MotionThreshold, MotionIgnore = b.MotionIgnore,
-            AiMode = b.AiMode
+            AiMode = b.AiMode,
+
+            // Named above and normalised here, and both halves are needed. A field compared
+            // explicitly and left out of this record still differs when the catch-all runs, so a
+            // save that moved only listening reported listenAudio AND "(something else)" - which
+            // resolves to needing a restart, on two keys the recorder never reads. It was
+            // unreachable until the settings page grew the controls, because nothing else could
+            // move them.
+            ListenAudio = b.ListenAudio, TalkAudio = b.TalkAudio
         };
 
         Add(keys, rest != b, prefix + Unclassified);

@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -1116,16 +1116,31 @@ To find out what is triggering a camera, run \`motion ${esc(c.id)} --map\` at th
               <option value="0" ${c.continuousSet === false ? 'selected' : ''}>no</option>
             </select>
           </label>
-          <label class="row" style="gap:.5rem"><input type="checkbox" data-f="recordAudio" ${c.recordAudio?'checked':''}><span>Record audio</span></label>
         </div>
+
+        <div class="row" style="gap:.9rem">
+          <span style="font-size:.78rem;font-weight:600" data-info-title="Sound, which is three decisions and not one"
+                data-info="Recording keeps what the microphone heard, on the retention clock, in a file somebody can be made to hand over. Listening plays it once and keeps nothing. Talking puts a sound into the room, and is the only thing in Open True View that emits.
+
+Those are three different exposures, so they are three switches. In a two-party-consent state a site may be permitted to listen and not to record, and gating listening on recording would force it into the worse position in order to do the safer thing.
+
+The commonest arrangement of the three is a doorbell: listening and talking together, and recording not at all. One combined switch could not express it.
+
+All three are off until somebody switches them on, per camera, with no site-wide default - a default is a way to arm fourteen cameras with one edit.">Sound</span>
+          <label class="row" style="gap:.5rem"><input type="checkbox" data-f="recordAudio" ${c.recordAudio?'checked':''}><span>Record it</span></label>
+          <label class="row" style="gap:.5rem"><input type="checkbox" data-f="listenAudio" ${c.listenAudio?'checked':''}><span>Listen live</span></label>
+          <label class="row" style="gap:.5rem"><input type="checkbox" data-f="talkAudio" ${c.talkAudio?'checked':''}><span>Talk through it</span></label>
+          <button class="ghost" data-audio>What can this camera do?</button>
+        </div>
+
+        <div class="msgs" data-audioout></div>
+
         <p class="inherit" style="margin:0">
           ${c.audioOffered
-            ? `This camera offers <b>${esc(c.audioOffered)}</b>.`
-            : 'This camera offers no audio track, so this would record silence.'}
-          Off unless you switch it on, per camera and with no site-wide default &mdash; recording
-          sound is a different legal exposure from recording pictures, and several states are
-          two-party consent. A camera over a desk and a camera over a car park are not the same
-          decision.
+            ? `It last said it offers <b>${esc(c.audioOffered)}</b> on its record stream.`
+            : 'Nobody has asked this camera what it offers &mdash; the stored answer is absent, which is not the same as none.'}
+          Ask it above: whether it has a speaker is a different question from whether it has a
+          microphone, and a camera can have either without the other.
         </p>
         <p class="inherit" style="margin:0">Off by default. The substream is watched for motion
            either way &mdash; this only decides whether it is also <b>written to disk</b> as a safety net.
@@ -1224,6 +1239,7 @@ It fills the form; nothing is written until you press Save.">Back to site defaul
     d.querySelector('[data-preview]').addEventListener('click', () => tune(d, false));
     d.querySelector('[data-apply]').addEventListener('click', () => tune(d, true));
     d.querySelector('[data-topics]').addEventListener('click', () => readTopics(d));
+    d.querySelector('[data-audio]').addEventListener('click', () => readAudio(d));
     d.querySelector('[data-inherit]').addEventListener('click', () => inheritDefaults(d));
     for (const f of d.querySelectorAll('[data-f]'))
       f.addEventListener(f.tagName === 'SELECT' ? 'change' : 'input', () => renderInheritState(d));
@@ -1645,6 +1661,82 @@ const list = el => el.value.split(',').map(s => s.trim()).filter(Boolean);
 /// classifier does not recognise - and nobody knows that name until the camera says it. Each
 /// topic is marked with what the classifier currently makes of it, so the ones worth ticking are
 /// the ones already labelled "not a trigger".
+/// Asks a camera what it can actually do about sound, and says so.
+///
+/// On a click and never on load: this opens an ONVIF connection and a DESCRIBE per tier, and
+/// doing that for fourteen cards as the page renders would be a burst of calls against a fleet
+/// that is also recording the property, to answer a question nobody had asked.
+///
+/// The whole readout is deliberately in two halves - what the camera HAS, and what the site has
+/// switched ON - because they are different facts and the interesting cases are where they
+/// disagree. A camera with a speaker and no microphone can announce into a car park for ever and
+/// can never answer anybody; reporting it as talkable is true, reporting it as a doorbell is not.
+async function readAudio(d) {
+  const out = d.querySelector('[data-audioout]');
+  out.innerHTML = msg('warn', 'Asking the camera&hellip;');
+
+  let j;
+  try {
+    const r = await fetch(`/api/cameras/${d.dataset.id}/audio`);
+    if (!r.ok) { out.innerHTML = msg('err', 'Could not ask this camera.'); return; }
+    j = await r.json();
+  } catch {
+    out.innerHTML = msg('err', 'Could not reach the Open True View service.');
+    return;
+  }
+
+  const lines = [];
+
+  // A microphone is per tier, not per camera. On this fleet cam-22 offers audio on its main
+  // stream and none on its substream, so "it has a microphone" is not a property of a camera -
+  // and which tier a listener gets is whichever one they are watching.
+  if (j.inbound.length) {
+    lines.push(msg('ok', '<span><b>Microphone</b> &mdash; ' + j.inbound.map(t =>
+      esc(t.tier) + ': ' + esc(t.summary) + (t.understood ? '' : ' (not a format this can record)')
+    ).join('<br>') + '</span>'));
+  } else {
+    lines.push(msg('warn', '<span><b>No microphone</b> on either tier, so there is nothing to record or listen to.</span>'));
+  }
+
+  // Two questions, asked separately, and both have to be yes. An ONVIF audio output says the
+  // camera has something to play a sound through; a backchannel says it will accept one over the
+  // protocol we already speak. A camera can have either without the other.
+  const speaker = j.outputsUnknown
+    ? 'it would not say (' + esc(j.outputsUnknown) + ')'
+    : (j.speakers > 0 ? j.speakers + ' audio output(s)' : 'none it admits to');
+
+  const back = j.backchannel
+    ? 'yes' + (j.backchannelFormats.length ? ' &mdash; ' + esc(j.backchannelFormats.join(', ')) : '')
+    : 'no' + (j.backchannelDetail ? ' (' + esc(j.backchannelDetail) + ')' : '');
+
+  lines.push(msg(j.canTalk ? 'ok' : 'warn',
+    '<span><b>Speaker</b> ' + speaker + ' &middot; <b>backchannel</b> ' + back + '<br>' +
+    (j.canTalk
+      ? 'Both, so this camera can be talked through.'
+      : 'It takes both, so this camera cannot be talked through.') + '</span>'));
+
+  // The conjunction is a third answer rather than either half, and it is the one the doorbell
+  // case turns on: listening and talking at once, on one camera.
+  if (j.canIntercom)
+    lines.push(msg('ok', '<span><b>It can do both at once</b> &mdash; listen and talk, which is what a doorbell is.</span>'));
+
+  // What the camera can do and what the site has allowed are read together. A camera that could
+  // be talked through and is switched off is a different sentence from one that cannot.
+  const on = [j.recording && 'recording', j.listening && 'listening', j.talking && 'talking'].filter(Boolean);
+
+  // Green when the site has switched something on and amber when it has not, rather than one
+  // colour for both: "this camera can be talked through and nothing is enabled" is the resting
+  // state of every camera here, and ending every report on the same amber would make the colour
+  // mean nothing on the day one of them is armed.
+  lines.push(msg(on.length ? 'ok' : 'warn', '<span><b>Switched on here:</b> ' +
+    (on.length ? esc(on.join(', ')) : 'none of it') +
+    '. Tick a box above and save to change that.</span>'));
+
+  for (const p of j.problems) lines.push(msg('err', esc(p)));
+
+  out.innerHTML = lines.join('');
+}
+
 async function readTopics(d) {
   const note = d.querySelector('[data-topicnote]');
   const box = d.querySelector('[data-topiclist]');
@@ -1754,6 +1846,12 @@ async function saveCamera(d) {
     // that had it on. Found 2026-08-22 by saving a card and reading back what the server said had
     // changed, which is the same way the aiMode one was found.
     recordAudio: f('recordAudio').checked,
+
+    // The other two, added the same way and for the same reason. All three are always sent: the
+    // endpoint reads an absent audio field as off, so an omitted one does not mean "leave it
+    // alone", it means "switch it off".
+    listenAudio: f('listenAudio').checked,
+    talkAudio: f('talkAudio').checked,
 
     // Comma-separated because a topic override is a list of fragments to match, and an empty
     // field means "use the built-in classification" rather than "trigger on nothing".
