@@ -417,8 +417,11 @@ Nothing about the message discipline changes; there is simply an audio track in 
   are G.711**, which is `ulaw`/`alaw` — those are the real MP4 sample entry types and are what the
   file contains.
 
-**`/api/settings` tells you before you connect.** Each camera carries `listen: true|false`, so the
-listen control can be drawn correctly on the first paint instead of after a failed attempt.
+**`/api/settings` tells you before you connect.** Each camera carries `listen: true|false` and
+`talk: true|false`, so both controls can be drawn correctly on the first paint instead of after a
+failed attempt. Both names are stable and are the ones to bind to: the payload an administrator
+receives also carries `listenAudio`/`talkAudio`, which are the settings page's spelling of the same
+two facts under the keys `config set` takes - **read `listen` and `talk`, which every role gets.**
 
 **It costs one more RTSP session on that camera while somebody is listening** — audio keys its own
 session, exactly as `?main=true` does. Open it when the user asks to hear, close it when they stop.

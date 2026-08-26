@@ -1,19 +1,200 @@
 # Open True View
 
-## Sound goes both ways now, and five of these cameras have a speaker
+## Sound has controls now, and building them found the page asserting the opposite
 
-**Built 2026-08-25, from the site asking whether the phone app can get sound from the server and
-send voice to it.** The answer was no on both counts and is now yes on both, in four code commits
-- `fd1f198` the survey, `37e0f2c` listening, `b726a60` talking, `c715784` the intercom reporting.
-**Undeployed**; the live site gains all of it at the next deploy, and nothing on it is switched on
-either way, so the deploy changes no behaviour until somebody sets a key.
+**Built 2026-08-26, and it is the last item the previous session left: "No UI."** Both switches
+were CLI and API only. They are on the settings page now - three rows per camera, Record it /
+Listen live / Talk through it - and on the wall, as a listen toggle and a hold-to-talk button in
+the expanded view, with the half-duplex rule the note asked for.
 
-**A deploy was attempted at the site's instruction and did not happen: the UAC prompt was
-cancelled, twice.** Nothing was changed by either attempt - which is the deploy script's whole
-shape working, since everything checkable runs before the recorder stops. The install is still
-`726cc5e` and the recorder is still pid 18612 at 14/14. **A verified staged build is waiting at
-`C:\Users\Camera\Desktop\otv-stage`** - stamped `c715784`, not dirty, `wwwroot` present, its own
-self-test passing at 966 checks. See "How to finish the deploy" below.
+**Two commits, `982d905` and `b2dcbc4`, and undeployed.** Nothing is switched on either way on the
+live site, so a deploy changes no behaviour until somebody ticks a box.
+
+### The settings page had been telling this site the opposite of the truth
+
+The camera card renders from the stored `audio` string, which is written by `config add` and
+`config rescan` **and by nothing else** - so it is **null for every camera configured before that
+field existed, which is thirteen of the fourteen here**. Null was rendered as a confident negative:
+
+```
+  This camera offers no audio track, so this would record silence.
+```
+
+**The survey found eleven of fourteen have a microphone.** So the page asserted the opposite about
+ten cameras, on the one surface somebody would use to decide which cameras to switch listening on.
+Absence is not an answer, and it now reads *"nobody has asked this camera - the stored answer is
+absent, which is not the same as none."*
+
+**Which is why the fix is a button and not a better sentence.** `/api/cameras/{id}/audio` runs the
+same `CameraAudio.InspectAsync` the `audio` verb runs, so the console and the page cannot drift -
+the rule that already makes `CameraHealth`, `CameraTuner` and `CameraProvision` one implementation
+each. **On a click and never on load**: it is an ONVIF connection and a DESCRIBE per tier, and
+doing that for fourteen cards as the page renders would be forty-odd calls against a fleet that is
+also recording the property, to answer a question nobody had asked. The machine page's "Ask"
+button follows the same restraint.
+
+Driven against the real fleet, and it reproduces the survey exactly:
+
+| | |
+|---|---|
+| `cam-22` | microphone **main only** - PCMU 8000 Hz, recvonly - speaker 1, backchannel yes, *"it can do both at once, which is what a doorbell is"* |
+| `cam-21` | **no microphone on either tier**, speaker 1, backchannel yes, talkable - and deliberately **not** called a doorbell |
+
+`cam-21` is the case the conjunction exists for: it can announce into a car park for ever and can
+never answer anybody. Reporting it as talkable is true; reporting it as a doorbell would not be.
+
+### And a bug that was already deployed, reachable for the first time
+
+Switching listening off reported:
+
+```
+  Saved, but not yet in force: (something else) needs the recorder restarted.
+```
+
+Two faults in one line: **a restart advised for a key the recorder never reads**, and a
+**placeholder leaking into the UI**. `SettingChanges.Between` compares each field explicitly and
+then compares the whole record again to catch a field nobody named - and `ListenAudio` and
+`TalkAudio` had been added to the first list and **not to the second**, so they were reported
+twice, once correctly and once as `Unclassified`, which resolves to `NeedsRestart`. That is the
+crying-wolf direction the whole table exists to avoid. It shipped in `c715784` and was
+**unreachable until this commit**, because no surface could move those fields.
+
+**The existing check could not have caught it**: it moves every field at once and looks for keys
+that are *missing*, so a spurious extra is invisible to it. The new one moves **one** field and
+asserts exactly one key comes back, swept over all twelve - so the next field added half-way fails
+immediately. Deleting the normalisation again fails **exactly the two** and prints the junk.
+
+**978 checks**, up from 966.
+
+## The wall can listen and talk, and four faults came out of driving it
+
+### The finding that inverts the plan: a browser can listen to the garage and not to the door
+
+Listening in a browser works on **four** of this fleet's eleven microphones and **cannot work on
+the other seven**. The four Reolinks send AAC, which MediaSource decodes; the rest send G.711,
+which no browser decodes at all - `ulaw` and `alaw` are named honestly in the codec string, so
+`addSourceBuffer` throws. Measured both ways against the real cameras:
+
+| | |
+|---|---|
+| `cam-20` AAC | **listening - 72,704 bytes of audio actually decoded over 8s**, timeline 8.01s against 8.01s of wall clock, zero dropped frames |
+| `cam-17` PCMU | **refused, and the picture is untouched** - 34s and still advancing - with the reason on screen and remembered for a day under `cam-17|audio` |
+
+**The four that work are the four nobody wants to listen to** - GARAGE DOOR 1, SIDE PARKING and
+the two garage bays - while OFFICE 1, FRONT ENTRY, DRIVE ENTRY and GARAGE 2 are all G.711. That is
+not a fault to fix here; it is *why this lands in the native app first*, which this file already
+said. It is written down so nobody reads the listen toggle as finished.
+
+### Four things driving it found, and not one is visible in the diff
+
+**1. The controls appeared for an operator and vanished for an administrator.** `/api/settings`
+answers with a reduced payload for a viewer and a full one above that, and the two spelled this
+fact differently - `listen` in one, `listenAudio` in the other. The wall reads whichever it is
+given. `listen` is the name [`PHONE-APP-BRIEF.md`](PHONE-APP-BRIEF.md) pins for an app built
+outside this repository, so it is the spelling that cannot move; the full payload carries it too
+now. **Only driving both roles shows it.**
+
+**2. A viewer could not expand any camera.** `session.js` **removes** a control the role may not
+use rather than hiding it, so `$('#zoomTalk')` is null for a viewer and `openZoom` threw on it
+before it reached `showModal`. Every tile, dead, for the one role that only looks. This file
+already records the identical fault on the clip player's hold button - *"anything touching one of
+those controls has to tolerate its absence"* - and it happened again in the same shape on a
+different page.
+
+**3. Listening costs a whole extra session, and `cam-17` has none to give.** A stream carrying
+audio produces a different init segment and cannot share the tile's fan-out, so asking to listen
+opens a **second** RTSP session. On `cam-17` - two from Blue Iris, one from the recorder - the
+socket opened, PLAY succeeded, and **no frame ever arrived: no error, no close, nothing, for
+ever.** Proved it was the camera and not the code by pulling the same substream with audio from
+the CLI (498 PCMU packets, clean) and then again from the web app with the wall closed (ready in
+**546 ms**).
+
+So **the tile gives its session up while the dialog is listening** - it is behind a modal and
+nobody is looking at it - which keeps the wall at one session per camera exactly as it was before
+listening existed. And a camera that answers by saying nothing is no longer left saying nothing:
+nine seconds without a ready frame reports that the camera may have no session left.
+
+**4. An audio refusal cost the picture.** Tearing the refused session down ends in `video.load()`
+on an element with no `src`, which **queues an error event**; re-attaching in the next task
+installed a fresh `video.onerror` in time to catch it, so the new session reported *"the browser
+could not decode this stream"* about the old one's teardown and the view fell all the way back to
+the still. A quarter of a second lets that event land on the null handler teardown left behind.
+**The delay is load-bearing and the comment says so**, because it is exactly the kind of line
+somebody later "optimises" to zero.
+
+Plus one of my own: the follow-up session's ready frame **wiped the very sentence explaining why
+the sound had gone**. A ready frame for a stream nobody asked to listen to has nothing to say about
+sound, and must not clear what does.
+
+### What is verified, and the one thing that is not
+
+Listening is driven end to end on both outcomes, against the real fleet, **as admin, operator and
+viewer**: the tile yields and is given back, stopping re-mutes, a refusal is remembered and
+short-circuits the next press, and **14 tiles still draw with 14 on video**.
+
+Talking is verified as far as this host allows - the button is drawn only where the switch is on,
+**removed entirely for a viewer**, and a camera that is not switched on comes back with the
+server's own wording naming the exact command, `fatal`, **before any camera is contacted**.
+
+**It is NOT verified with a real microphone: this host has no audio input at all.** So
+`getUserMedia`'s refusal path is real (*"no microphone available"*, no socket opened) and the
+capture path - the AudioContext at the camera's rate, the float-to-short conversion, the packets
+themselves - **has never carried a sample**. The server side of that path was driven against
+`cam-17` when talkback was built, at 300 packets over exactly 6.0s. Same honest gap as the pairing
+QR that jsQR decodes and no phone has scanned.
+
+**The granted interleaved channels are logged for a listening session now**, because chasing fault
+3 meant guessing at them and one line would have settled it in a second.
+
+### Two smaller things worth knowing
+
+**A published app serves `wwwroot` from its static-asset manifest**, so replacing a page in the
+install by hand does **nothing at all** - the old bytes keep being served. Publish. Found by
+swapping a file into a running scratch app and watching it serve the previous version.
+
+**`closeZoom(); openZoom(...)` in one task still races the dialog's queued `close` event**, exactly
+as this file records. It cost a confusing test result until the gap was put back.
+
+## Deployed 2026-08-26, and the sound work is live
+
+**The deploy that had been cancelled twice went in at ~12:26 on 2026-08-26**, so the four audio
+commits are installed. Verified by looking rather than by the script's summary:
+
+```
+  install     C:\Program Files\OpenTrueView, both DLLs stamped c715784, not dirty
+  recorder    pid 24836, reporting c715784 in its own heartbeat, 14/14 armed and detecting
+  web app     serving 127.0.0.1:5087 and the API-only 0.0.0.0:5444, both from the boot entries
+  certificate 6F:9C:96:77:...:59:2E - unchanged
+  rollback    C:\Program Files\OpenTrueView.previous holds 726cc5e
+  switched on NOTHING - no listenAudio or talkAudio key exists in the live config,
+              and the live event log holds no `talked` entry
+```
+
+The staged build at `C:\Users\Camera\Desktop\otv-stage` is the one that was installed; its files
+carry their 06:17 publish time because the copy preserves timestamps, which is why the install
+mtimes read earlier than the restart.
+
+### What is left
+
+- **Deploy the two UI commits** - `982d905` and `b2dcbc4`. Nothing is switched on, so it changes
+  no behaviour until somebody ticks a box. The site's call, as always.
+- **The audible test.** Every packet so far is still silence. **FRONT ENTRY is the least
+  disruptive place to make the first real noise** - outdoors, the doorbell camera, and it can hear
+  itself, so talking a tone into it while listening on it is a complete end-to-end proof. OFFICE 1
+  works the same way and is an occupied room.
+- **A real microphone through the talk button.** This host has none, so the browser capture path
+  is the one part of the wall work that has never carried a sample. Any machine with a microphone
+  settles it in one press.
+- **[`PHONE-APP-BRIEF.md`](PHONE-APP-BRIEF.md) §8a** carries the whole wire contract for both
+  directions and is the thing to hand whoever builds the app. It pins `listen` as the per-camera
+  capability field; §8a is worth a line saying `talk` is there too now.
+
+## Sound goes both ways, and five of these cameras have a speaker
+
+**Built 2026-08-25, from the site asking whether the phone app can get sound from the server
+and send voice to it.** The answer was no on both counts and is now yes on both, in four code
+commits - `fd1f198` the survey, `37e0f2c` listening, `b726a60` talking, `c715784` the intercom
+reporting. **Deployed 2026-08-26** - see above.
 
 **Half of it was a fact nobody had, so that was measured before a line was written.** This project
 could record a camera's microphone from the day audio was built, and the fleet's inbound tracks
@@ -240,58 +421,6 @@ and names the junk entry.
 (pid 18612) at 14/14 armed and detecting, `opentrueview.json` unchanged and holding neither new
 key, and the live event log holding no `talked` entry. The scratch web app was killed by matching
 its executable path, so the SYSTEM-owned live one was never a candidate.
-
-### How to finish the deploy
-
-**The staged build is already published, self-tested and waiting**; all that is missing is the
-elevation. Two attempts were made at the site's instruction on 2026-08-25 and **the UAC prompt was
-cancelled both times**, so nothing was installed and nothing was stopped.
-
-```
-    (elevated - this is the step that needs a human at the keyboard)
-    powershell.exe -NoProfile -ExecutionPolicy Bypass ^
-      -File "C:\Users\Camera\Desktop\CODE\CamWatch\deploy\deploy-build.ps1" ^
-      -Apply -Staging "C:\Users\Camera\Desktop\otv-stage"
-```
-
-Run it without `-Apply` first for the dry run; it was clean on 2026-08-25 - FFmpeg resolvable for
-the recording account, the staged build passing its own 966 checks, the previous install ready to
-be set aside. **`-Apply` before `-Staging`**, per the standing rule, so a stray trailing character
-lands on a quoted path rather than turning a switch into one that does not exist.
-
-If the staging folder is gone, re-make it from a clean tree:
-
-```
-    dotnet publish OpenTrueView.Probe -c Release -o C:\Users\Camera\Desktop\otv-stage
-    dotnet publish OpenTrueView.Web   -c Release -o C:\Users\Camera\Desktop\otv-stage
-```
-
-**Do not drive the elevation from a script that redirects output.** `Start-Process -Verb RunAs`
-and `-RedirectStandardOutput` are different parameter sets and cannot be combined, so the elevated
-side must redirect its own output - and it must be handed an `-EncodedCommand`, never
-`-ArgumentList '-Command', $s`, which has its embedded quotes reconstructed away. That trap is
-recorded twice already in this file and it was met again here.
-
-**Verify by looking afterwards, never by the script's summary**: both installed DLLs stamped
-`c715784`, the recorder reporting the same commit in its own heartbeat at 14/14 armed and
-detecting, the certificate fingerprint `6F:9C:96:77:…:59:2E` unchanged, and footage growing within
-a minute of the restart.
-
-### What is left
-
-- **Deploy it** - see above. Four code commits, and nothing is switched on either way, so the
-  deploy changes no behaviour until somebody sets a key. The site's call.
-- **The audible test.** Every packet so far has been silence. **FRONT ENTRY is the least
-  disruptive place to make the first real noise** - it is outdoors, it is the doorbell camera, and
-  it can hear itself, so talking a tone into it while listening on it is a complete end-to-end
-  proof. OFFICE 1 works the same way and is an occupied room.
-- **No UI.** Neither switch is on the settings page and there is no listen or talk control on the
-  wall - both are CLI and API only. The settings page work is a camera card with three audio rows;
-  the wall work is a listen toggle on the expanded view and a hold-to-talk button, and it wants the
-  half-duplex rule (mute the listen stream while talking, or the speaker feeds back into the
-  microphone in the same room).
-- **[`PHONE-APP-BRIEF.md`](PHONE-APP-BRIEF.md) §8a** carries the whole wire contract for both
-  directions and is the thing to hand whoever builds the app.
 
 ## The product
 
@@ -4251,19 +4380,27 @@ found them.
 
 ## Where things stand — read this first
 
-**Newest first: sound now goes both ways** - `audio` says which cameras have a speaker (five of
-fourteen) and which are a full intercom (four: OFFICE 1, GARAGE 2, DRIVE ENTRY, FRONT ENTRY),
-`?audio=true` on the live socket carries a camera's microphone to a listener, and
-`/api/cameras/{id}/talk` puts an operator's voice through a camera's speaker. Four code commits,
-**undeployed**, and nothing is switched on either way.
+**Newest first: sound has controls.** The three switches are on the settings page as rows on each
+camera card, with a button that asks the camera what it can actually do; the wall's expanded view
+has a listen toggle and a hold-to-talk button, half-duplex. **Two code commits, `982d905` and
+`b2dcbc4`, undeployed** - and nothing is switched on anywhere, so a deploy changes no behaviour
+until somebody ticks a box.
 
-**A deploy was asked for and did not happen** - the UAC prompt was cancelled twice, so nothing was
-installed and nothing was stopped. **The staged build is published and self-tested at
-`C:\Users\Camera\Desktop\otv-stage`**, and finishing it is one elevated command:
-see "How to finish the deploy" at the top of this file. Read that section first; the wire contract
-for the app is [`PHONE-APP-BRIEF.md`](PHONE-APP-BRIEF.md) §8a. The honest gap is that **every
-talkback packet so far has been silence** - the software path is proved and no audible sound has
-been put into the property yet.
+**The sound work itself IS deployed** - the deploy that had been cancelled twice went in at ~12:26
+on 2026-08-26, so the install and the running recorder are both `c715784` at 14/14. This file said
+for a day that it had not happened; it had.
+
+**Three things a fresh session should know before touching any of it:**
+
+- **A browser can listen to four of the eleven microphones and never to the other seven.** The
+  Reolinks send AAC and decode; everything else sends G.711, which no browser decodes. The four
+  that work are the garage and the car park; every camera anybody would actually want to listen to
+  is G.711. That is why the native app is where listening lands, and it is measured rather than
+  argued - see the wall section at the top.
+- **The talk button has never carried a real sample**, because this host has no microphone at all.
+  The server side was proved when talkback was built; the browser capture path has not been.
+- **Every talkback packet so far is still silence.** No audible sound has been put into the
+  property, and that remains the site's call.
 
 Last updated **2026-08-25, after the phone-app groundwork** — the remote-access day answered
 "can the internet reach this site" and built dynamic DNS end to end (`mpms.aptcams.com` follows
@@ -5234,6 +5371,8 @@ correctly on screen.
 | Two-clock retention | clips 30 days, continuous 14 days, verified |
 | Live wall | `dotnet run --project OpenTrueView.Web` → http://127.0.0.1:5087 |
 | **Live video on the wall** | **14 of 14 cameras, H.264 and H.265 alike, MSE over WebSocket - 9.1% of one core for the lot** |
+| **Hearing a camera** | **a listen toggle on the expanded view - and in a browser that means the four AAC cameras only, because no browser decodes G.711. Off per camera. The tile yields its session so the wall still costs one per camera** |
+| **Talking through one** | **hold-to-talk on the expanded view, operator only, off per camera, half-duplex. Its microphone capture has never been driven - this host has none** |
 | Clip archive | `/clips.html` and `clips` on the CLI; index beside the footage, thumbnails at the trigger |
 | **Finding a clip** | **time-of-day filter that wraps midnight, a picture per camera to filter by, and in/out marks to export a piece rather than the whole thing** |
 | **Reviewing footage** | **`/review.html`: a day timeline over both tiers, slow motion and slow reverse, frame stepping, a time-of-day clock — and it works on all 14 cameras** |
@@ -5241,7 +5380,7 @@ correctly on screen.
 | **Clocks** | **14 of 14 within six seconds**, from three cameras 3,130-7,748 days out - `config time` |
 | **Legal hold** | **`hold <clip>` - retention will not delete it, by age or under space pressure** |
 | **Export** | **`export` and an Export button: one MP4 with its provenance written into it, and it refuses to close a gap up quietly** |
-| Settings | **seven tabs** - storage, recording, cameras, accounts, starting up, the detector, history - carrying retention, per-camera recording, motion mode, passwords, add/remove, encoder controls, trigger topics, and the **measured** GB/day beside the predicted one. The hash names the tab, so `/settings.html#accounts` is a link |
+| Settings | **seven tabs** - storage, recording, cameras, accounts, starting up, the detector, history - carrying retention, per-camera recording, motion mode, passwords, add/remove, encoder controls, trigger topics, **the three sound switches with a button that asks the camera what it can do**, and the **measured** GB/day beside the predicted one. The hash names the tab, so `/settings.html#accounts` is a link |
 | **Getting back to the defaults** | **`config reset` and a button on each panel - one table of built-in settings, and retention says what putting it back would delete** |
 | **Soaked** | **12 hours, whole fleet, 2026-08-19/20: clean shutdown, nothing leaked, 1,523 clips and 2,004 segments, 88.6 GB** |
 | **Retention proven** | **`retention --drill`: 45 days of backdated folders swept day by day - both clocks and the space pass, at this fleet's own measured rate and with only the tiers it actually writes** |
@@ -5255,7 +5394,7 @@ correctly on screen.
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
 | **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings, the substream segment length, a camera's trigger topics and object classes, and — per camera, where its substream is already open — the object detector's mode all change under a running recorder. From `config set` *and* from the settings page, which say which keys were picked up, which still want a restart, *when* a picked-up one lands, and *why* a key that is live elsewhere is not live on this camera — all of it off the one table. Everything else needs a restart and says so honestly; see item 0** |
-| Self-test | **770 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **978 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -5398,11 +5537,13 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-08-25 ~12:40, commit 726cc5e
+  install     C:\Program Files\OpenTrueView, deployed 2026-08-26 ~12:26, commit c715784
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
-              ProductVersion and `machine` prints it. This line has been wrong before
-  recorder    pid 18612, started ~12:40, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as 726cc5e
+              ProductVersion and `machine` prints it. THIS LINE HAS BEEN WRONG BEFORE,
+              and it was wrong again: this file spent a day saying the deploy had been
+              cancelled when it had gone in. Ask the binaries
+  recorder    pid 24836, started 2026-08-26 12:26, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as c715784
   EXPOSED     YES, since 2026-08-25 ~12:45, at the site's instruction, for phone-app
               testing. The web boot entry now runs
                 --urls "http://127.0.0.1:5087" --api-urls "https://0.0.0.0:5444"
@@ -5430,24 +5571,42 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  FOUR CODE COMMITS, all built 2026-08-25 after the ~12:40 deploy -
-              sound in both directions, which is a feature the site asked for
-              after that deploy went in:
-                fd1f198  the `audio` survey - five cameras have a speaker
-                37e0f2c  listening: /api/cameras/{id}/live?audio=true
-                b726a60  talking:   /api/cameras/{id}/talk
-                c715784  four of them are an intercom, and the survey says so
-              A DEPLOY WAS ATTEMPTED AND THE UAC PROMPT WAS CANCELLED TWICE, so
-              nothing was installed and nothing was stopped - the checks all run
-              before the recorder does. A verified staged build is waiting at
-              C:\Users\Camera\Desktop\otv-stage (c715784, not dirty, 966
-              checks passing). See "How to finish the deploy" at the top.
-              NOTHING IS SWITCHED ON either way - listenAudio and talkAudio are
-              per camera, off by default, absent from the live config - so the
-              deploy changes no behaviour at all until somebody sets a key.
-              No UI yet: both are CLI and API only. See the section at the top
-              of this file, and PHONE-APP-BRIEF.md section 8a for the app.
-              Before them, NOTHING was undeployed - deployed 2026-08-25 at
+  undeployed  TWO CODE COMMITS, both built 2026-08-26 - the controls for sound,
+              which is the last thing the previous session listed as missing:
+                982d905  three audio rows on each camera card, and a button that
+                         asks the camera what it can do. Also FIXES a live
+                         falsehood: the card rendered an unasked camera as
+                         "offers no audio track", which was wrong about ten of
+                         the fourteen. And a latent bug shipped in c715784 -
+                         listenAudio/talkAudio were reported twice by
+                         SettingChanges, so saving one advised a restart for a
+                         key the recorder never reads
+                b2dcbc4  a listen toggle and a hold-to-talk button on the wall,
+                         half-duplex. Also FIXES two live faults it uncovered:
+                         a viewer could not expand ANY camera (openZoom threw on
+                         the role-removed talk button), and the sound controls
+                         appeared for an operator and vanished for an admin
+                         (the two /api/settings payloads spelled the field
+                         differently)
+              NOTHING IS SWITCHED ON - listenAudio and talkAudio are per camera,
+              off by default, absent from the live config - so deploying these
+              changes no behaviour until somebody ticks a box.
+              KNOWN, MEASURED, AND NOT A FAULT: a browser can listen to the four
+              AAC cameras (the Reolinks) and never to the seven G.711 ones, which
+              are every camera anybody would want to listen to. The refusal is
+              clean and keeps the picture. The native app has no such limit.
+              NOT VERIFIED: the talk button's microphone capture - this host has
+              no audio input at all.
+              Before them, NOTHING was undeployed - deployed 2026-08-26 at ~12:26
+              at the site's instruction, the deploy that had been cancelled twice:
+              726cc5e -> c715784, four commits (the `audio` survey fd1f198,
+              listening 37e0f2c, talking b726a60, the intercom reporting c715784).
+              Verified by looking: both installed DLLs stamped c715784 not dirty,
+              the recorder (pid 24836) reporting the same commit in its own
+              heartbeat at 14/14 armed and detecting, the certificate unchanged,
+              both boot entries back on their own bindings, and no listenAudio or
+              talkAudio key in the live config. OpenTrueView.previous holds 726cc5e.
+              Before it, NOTHING was undeployed - deployed 2026-08-25 at
               ~12:40 at the site's instruction:
               d276b76 -> 726cc5e, two commits (the boot entry carrying its binding,
               and the pairing panel's port hint). ~6 seconds of not recording,
@@ -5539,7 +5698,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    966 checks, all passing (34 of them undeployed - see undeployed)
+  selftest    978 checks, all passing (12 of them undeployed - see undeployed)
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every
