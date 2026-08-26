@@ -1117,8 +1117,12 @@ function zoomDropAudio(carried) {
   noDecode.remember(zoomCam + '|audio');
   zoomListening = false;
   $('#zoomListen').textContent = 'Listen';
+  // Names the codec, says the picture survived, and says what WOULD play it. A refusal that
+  // only says "cannot" reads as a fault; this one is the ordinary outcome on seven of this
+  // fleet's eleven microphones, and the operator should not go looking for something to fix.
   $('#zoomSound').textContent =
-    'this browser cannot decode ' + carried.codec + ' — the picture is unaffected';
+    'no sound — this browser cannot decode ' + carried.codec +
+    '. The picture is unaffected, and a phone app can play it.';
   zoomBackToShared();
 }
 
@@ -1128,7 +1132,9 @@ $('#zoomListen').addEventListener('click', () => {
   // Asked once and remembered: a browser that has already refused this camera's audio is not
   // sent to open another doomed session for it.
   if (!zoomListening && noDecode.blocked(zoomCam + '|audio')) {
-    $('#zoomSound').textContent = 'this browser cannot decode this camera’s audio';
+    $('#zoomSound').textContent =
+      'no sound — this browser cannot decode this camera’s audio. ' +
+      'The picture is unaffected, and a phone app can play it.';
     return;
   }
 
