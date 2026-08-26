@@ -2243,6 +2243,30 @@ public static class SelfTest
         Check("the marker is off unless this is the start of a burst",
             (Backchannel.Packet(8, 1, 0, 0, [0])[1] & 0x80) == 0);
 
+        // A doorbell is heard AND answered on one camera, and neither half implies the other.
+        // cam-21 on this fleet has a speaker, a backchannel and no microphone at all: it can
+        // announce into a car park for ever and can never answer anybody.
+        Check("a camera that can talk and cannot hear is not an intercom",
+            !new CameraAudioReport("cam-21", "PARKING 1", "10.0.0.1")
+            {
+                Backchannel = true,
+                Outputs = [new AudioOutput("AudioOutputToken", 50)]
+            }.CanIntercom);
+
+        Check("and one that can hear and cannot talk is not either",
+            !new CameraAudioReport("cam-30", "BACK OFFICE", "10.0.0.1")
+            {
+                Inbound = [new AudioTrackFacts("substream", "PCMU", 8000, 1, null)]
+            }.CanIntercom);
+
+        Check("both, on the one camera, is",
+            new CameraAudioReport("cam-26", "FRONT ENTRY", "10.0.0.1")
+            {
+                Backchannel = true,
+                Outputs = [new AudioOutput("AudioOutputToken", 50)],
+                Inbound = [new AudioTrackFacts("substream", "PCMA", 8000, 1, null)]
+            }.CanIntercom);
+
         Check("both halves together are",
             new CameraAudioReport("cam-x", "x", "10.0.0.1")
             {

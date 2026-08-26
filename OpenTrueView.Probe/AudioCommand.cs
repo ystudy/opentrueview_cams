@@ -87,31 +87,55 @@ public static class AudioCommand
                 Console.WriteLine($"      !             {p}");
         }
 
-        // ---- the two answers, said in words --------------------------------------------
+        // ---- what the fleet can do, and what it is doing -------------------------------
+        //
+        // Capability and consent are reported apart, always. What a camera CAN do is hardware and
+        // is not the site's decision; what it MAY do is entirely the site's, and folding the two
+        // into one number is how somebody reads "five cameras talk" as "five cameras are armed".
 
         var canListen = reports.Count(r => r.CanListen);
-        var understood = reports.Count(r => r.Inbound.Any(t => t.Understood));
-        var recording = reports.Count(r => r.Recording);
         var canTalk = reports.Count(r => r.CanTalk);
+        var canIntercom = reports.Count(r => r.CanIntercom);
         var speakers = reports.Count(r => r.Outputs.Count > 0);
         var backchannels = reports.Count(r => r.Backchannel);
 
-        Console.WriteLine($"\n  listening   {canListen} of {reports.Count} camera(s) offer a microphone track, " +
-                          $"{understood} in a format this can record.");
-        Console.WriteLine($"              {recording} are switched on. It is per camera and off by default, " +
-                          "because several states are");
-        Console.WriteLine("              two-party consent and a lobby desk is not the same decision as a car park.");
+        var recording = reports.Count(r => r.Recording);
+        var listening = reports.Count(r => r.Listening);
+        var talking = reports.Count(r => r.Talking);
 
-        if (recording < canListen)
-            Console.WriteLine($"              Switch one on with:  config set <camera> recordAudio true");
+        Console.WriteLine($"\n  can listen    {canListen} of {reports.Count} offer a microphone; " +
+                          $"{reports.Count(r => r.Inbound.Any(t => t.Understood))} in a format this understands");
+        Console.WriteLine($"  can talk      {canTalk} - {speakers} have a speaker AND " +
+                          $"{backchannels} offer a backchannel, and it takes both");
 
-        Console.WriteLine($"\n  talking     {canTalk} of {reports.Count} camera(s) could be talked through - " +
-                          $"{speakers} have a speaker, {backchannels} offer a backchannel.");
+        if (canIntercom > 0)
+            Console.WriteLine($"  can do both   {canIntercom} could be an intercom - heard and answered on the " +
+                              "one camera, which is what a doorbell is:\n" +
+                              "                " +
+                              string.Join(", ", reports.Where(r => r.CanIntercom).Select(r => $"{r.Camera} {r.Name}")));
 
-        if (canTalk == 0)
-            Console.WriteLine("              Both halves have to be yes, and they are asked separately: a camera can\n" +
-                              "              have a socket for a speaker nobody fitted, or take audio only over its\n" +
-                              "              own HTTP API rather than over RTSP.");
+        Console.WriteLine($"\n  switched on   recording {recording}, listening {listening}, talking {talking} " +
+                          $"of {reports.Count}");
+        Console.WriteLine("                Three switches because they are three different acts. Recording KEEPS");
+        Console.WriteLine("                what was heard on the retention clock; listening plays it once and keeps");
+        Console.WriteLine("                nothing; talking puts a sound INTO the room. Several states are two-party");
+        Console.WriteLine("                consent, so each is per camera, off by default, with no site default.");
+
+        // Printed for a camera that can actually do the thing, and never for one that cannot -
+        // advice to switch on a speaker that is not fitted is advice somebody follows and then
+        // spends an afternoon on.
+        var toArm = reports.FirstOrDefault(r => r.CanIntercom && !(r.Listening && r.Talking))
+                 ?? reports.FirstOrDefault(r => r.CanListen && !r.Listening);
+
+        if (toArm is not null)
+        {
+            Console.WriteLine($"\n                config set {toArm.Camera} listenAudio true    hear it");
+
+            if (toArm.CanTalk)
+                Console.WriteLine($"                config set {toArm.Camera} talkAudio true      answer it");
+
+            Console.WriteLine($"                config set {toArm.Camera} recordAudio true    and keep what it heard");
+        }
 
         return 0;
     }

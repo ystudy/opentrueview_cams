@@ -43,6 +43,22 @@ public sealed record CameraAudioReport(string Camera, string Name, string Host)
     /// <summary>Whether this site has opted this camera in to recording its microphone.</summary>
     public bool Recording { get; init; }
 
+    /// <summary>Whether somebody may listen to it live.</summary>
+    public bool Listening { get; init; }
+
+    /// <summary>Whether somebody may talk through it.</summary>
+    public bool Talking { get; init; }
+
+    /// <summary>
+    /// Whether this camera could be a doorbell: heard and answered, both at once.
+    ///
+    /// <para>Reported because it is the pattern people actually recognise, and because it is the
+    /// one that needs <b>both</b> a microphone and a speaker on the same unit - which is not
+    /// implied by either half. cam-21 can be talked through and has no microphone at all, so it
+    /// can announce and can never answer.</para>
+    /// </summary>
+    public bool CanIntercom => CanTalk && CanListen;
+
     /// <summary>Anything that went wrong on the way to the answers above.</summary>
     public List<string> Problems { get; init; } = [];
 
@@ -91,6 +107,8 @@ public static class CameraAudio
         var report = new CameraAudioReport(cam.Id, cam.Name, cam.Host)
         {
             Recording = config.AudioEnabledFor(cam),
+            Listening = config.ListenEnabledFor(cam),
+            Talking = config.TalkEnabledFor(cam),
             Problems = problems,
             Inbound = inbound
         };
