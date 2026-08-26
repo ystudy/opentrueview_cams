@@ -3,9 +3,17 @@
 ## Sound goes both ways now, and five of these cameras have a speaker
 
 **Built 2026-08-25, from the site asking whether the phone app can get sound from the server and
-send voice to it.** The answer was no on both counts and is now yes on both, in three commits -
-`fd1f198` the survey, `37e0f2c` listening, `b726a60` talking. **Undeployed**; the live site gains
-all of it at the next deploy, and nothing on it is switched on either way.
+send voice to it.** The answer was no on both counts and is now yes on both, in four code commits
+- `fd1f198` the survey, `37e0f2c` listening, `b726a60` talking, `c715784` the intercom reporting.
+**Undeployed**; the live site gains all of it at the next deploy, and nothing on it is switched on
+either way, so the deploy changes no behaviour until somebody sets a key.
+
+**A deploy was attempted at the site's instruction and did not happen: the UAC prompt was
+cancelled, twice.** Nothing was changed by either attempt - which is the deploy script's whole
+shape working, since everything checkable runs before the recorder stops. The install is still
+`726cc5e` and the recorder is still pid 18612 at 14/14. **A verified staged build is waiting at
+`C:\Users\Camera\Desktop\otv-stage`** - stamped `c715784`, not dirty, `wwwroot` present, its own
+self-test passing at 966 checks. See "How to finish the deploy" below.
 
 **Half of it was a fact nobody had, so that was measured before a line was written.** This project
 could record a camera's microphone from the day audio was built, and the fleet's inbound tracks
@@ -32,6 +40,41 @@ aimed at hardware that may not exist.
 **Eleven of fourteen have a microphone**, all in formats this can already record - seven G.711,
 four AAC. **Five can be talked through.** `cam-23` is the interesting one: it offers a backchannel
 over RTSP and its ONVIF *denies having an audio output*, so it reads **maybe** rather than no.
+
+### Four of them are a doorbell, which is a third answer and not either half
+
+The site's observation - *doorbell cameras use this listen and talk back* - is the pattern that
+needed proving, because it is the two halves **at once on one camera** and they had only ever been
+driven separately. `CanIntercom` is the conjunction, and this fleet is why it has to be one:
+**`cam-21` PARKING 1 has a speaker, a backchannel and no microphone at all**, so it can announce
+into a car park for ever and can never answer anybody. Reporting it as talkback-capable is true;
+reporting it as a doorbell would not be.
+
+```
+  can listen    11 of 14 offer a microphone
+  can talk      5 - 5 have a speaker AND 6 offer a backchannel, and it takes both
+  can do both   4 could be an intercom:
+                cam-17 OFFICE 1, cam-22 GARAGE 2, cam-24 DRIVE ENTRY, cam-26 FRONT ENTRY
+```
+
+**Four of the five talkable cameras are arrival points**, which is not a coincidence - whoever
+specified this fleet put the speaker-capable units where people turn up.
+
+**Driven on FRONT ENTRY, both directions at once**: 704x480 HEVC + `pcm_alaw` in one stream, zero
+decode errors, **mean -23.4 dB** of real entrance sound, while 400 talk packets went the other way
+for 8.0s. It costs that camera **two session slots** - measured 3 -> 4 listening -> 5 with both -
+held only while somebody is at the door.
+
+**And the doorbell case is the argument FOR three separate switches rather than against.** A
+doorbell wants listening and talking together and wants recording **not at all**: the point is
+answering the door, not keeping a fortnight of audio of everyone who knocked. That arrangement is
+the commonest of the three, and one combined switch would make it impossible to express.
+
+**What is missing to make it a doorbell rather than an intercom is the ring.** An intercom is
+something somebody opens; a doorbell is something that *calls* them. The detection exists - cam-26
+fires its own detector and the object tier can say "person" - and **nothing pushes a notification
+anywhere**. That is the phone app plus a push path, and it is the real gap between what is built
+and a doorbell.
 
 ### Two questions, asked separately, and both have to be yes
 
@@ -198,11 +241,50 @@ and names the junk entry.
 key, and the live event log holding no `talked` entry. The scratch web app was killed by matching
 its executable path, so the SYSTEM-owned live one was never a candidate.
 
+### How to finish the deploy
+
+**The staged build is already published, self-tested and waiting**; all that is missing is the
+elevation. Two attempts were made at the site's instruction on 2026-08-25 and **the UAC prompt was
+cancelled both times**, so nothing was installed and nothing was stopped.
+
+```
+    (elevated - this is the step that needs a human at the keyboard)
+    powershell.exe -NoProfile -ExecutionPolicy Bypass ^
+      -File "C:\Users\Camera\Desktop\CODE\CamWatch\deploy\deploy-build.ps1" ^
+      -Apply -Staging "C:\Users\Camera\Desktop\otv-stage"
+```
+
+Run it without `-Apply` first for the dry run; it was clean on 2026-08-25 - FFmpeg resolvable for
+the recording account, the staged build passing its own 966 checks, the previous install ready to
+be set aside. **`-Apply` before `-Staging`**, per the standing rule, so a stray trailing character
+lands on a quoted path rather than turning a switch into one that does not exist.
+
+If the staging folder is gone, re-make it from a clean tree:
+
+```
+    dotnet publish OpenTrueView.Probe -c Release -o C:\Users\Camera\Desktop\otv-stage
+    dotnet publish OpenTrueView.Web   -c Release -o C:\Users\Camera\Desktop\otv-stage
+```
+
+**Do not drive the elevation from a script that redirects output.** `Start-Process -Verb RunAs`
+and `-RedirectStandardOutput` are different parameter sets and cannot be combined, so the elevated
+side must redirect its own output - and it must be handed an `-EncodedCommand`, never
+`-ArgumentList '-Command', $s`, which has its embedded quotes reconstructed away. That trap is
+recorded twice already in this file and it was met again here.
+
+**Verify by looking afterwards, never by the script's summary**: both installed DLLs stamped
+`c715784`, the recorder reporting the same commit in its own heartbeat at 14/14 armed and
+detecting, the certificate fingerprint `6F:9C:96:77:…:59:2E` unchanged, and footage growing within
+a minute of the restart.
+
 ### What is left
 
-- **Deploy it.** Three commits, undeployed, and nothing is switched on either way - so the deploy
-  changes no behaviour until somebody sets a key. The site's call.
-- **The audible test**, above. One command, and it makes a noise in OFFICE 1.
+- **Deploy it** - see above. Four code commits, and nothing is switched on either way, so the
+  deploy changes no behaviour until somebody sets a key. The site's call.
+- **The audible test.** Every packet so far has been silence. **FRONT ENTRY is the least
+  disruptive place to make the first real noise** - it is outdoors, it is the doorbell camera, and
+  it can hear itself, so talking a tone into it while listening on it is a complete end-to-end
+  proof. OFFICE 1 works the same way and is an occupied room.
 - **No UI.** Neither switch is on the settings page and there is no listen or talk control on the
   wall - both are CLI and API only. The settings page work is a camera card with three audio rows;
   the wall work is a listen toggle on the expanded view and a hold-to-talk button, and it wants the
@@ -4170,12 +4252,18 @@ found them.
 ## Where things stand — read this first
 
 **Newest first: sound now goes both ways** - `audio` says which cameras have a speaker (five of
-fourteen), `?audio=true` on the live socket carries a camera's microphone to a listener, and
-`/api/cameras/{id}/talk` puts an operator's voice through a camera's speaker. Three commits,
-**undeployed**, and nothing is switched on. Read the section at the top of this file; the wire
-contract for the app is [`PHONE-APP-BRIEF.md`](PHONE-APP-BRIEF.md) §8a. The honest gap is that
-**every talkback packet so far has been silence** - the software path is proved and no audible
-sound has been put into the property yet.
+fourteen) and which are a full intercom (four: OFFICE 1, GARAGE 2, DRIVE ENTRY, FRONT ENTRY),
+`?audio=true` on the live socket carries a camera's microphone to a listener, and
+`/api/cameras/{id}/talk` puts an operator's voice through a camera's speaker. Four code commits,
+**undeployed**, and nothing is switched on either way.
+
+**A deploy was asked for and did not happen** - the UAC prompt was cancelled twice, so nothing was
+installed and nothing was stopped. **The staged build is published and self-tested at
+`C:\Users\Camera\Desktop\otv-stage`**, and finishing it is one elevated command:
+see "How to finish the deploy" at the top of this file. Read that section first; the wire contract
+for the app is [`PHONE-APP-BRIEF.md`](PHONE-APP-BRIEF.md) §8a. The honest gap is that **every
+talkback packet so far has been silence** - the software path is proved and no audible sound has
+been put into the property yet.
 
 Last updated **2026-08-25, after the phone-app groundwork** — the remote-access day answered
 "can the internet reach this site" and built dynamic DNS end to end (`mpms.aptcams.com` follows
@@ -5342,12 +5430,18 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  THREE CODE COMMITS, all built 2026-08-25 after the ~12:40 deploy -
+  undeployed  FOUR CODE COMMITS, all built 2026-08-25 after the ~12:40 deploy -
               sound in both directions, which is a feature the site asked for
               after that deploy went in:
                 fd1f198  the `audio` survey - five cameras have a speaker
                 37e0f2c  listening: /api/cameras/{id}/live?audio=true
                 b726a60  talking:   /api/cameras/{id}/talk
+                c715784  four of them are an intercom, and the survey says so
+              A DEPLOY WAS ATTEMPTED AND THE UAC PROMPT WAS CANCELLED TWICE, so
+              nothing was installed and nothing was stopped - the checks all run
+              before the recorder does. A verified staged build is waiting at
+              C:\Users\Camera\Desktop\otv-stage (c715784, not dirty, 966
+              checks passing). See "How to finish the deploy" at the top.
               NOTHING IS SWITCHED ON either way - listenAudio and talkAudio are
               per camera, off by default, absent from the live config - so the
               deploy changes no behaviour at all until somebody sets a key.
@@ -5445,7 +5539,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    963 checks, all passing (31 of them undeployed - see undeployed)
+  selftest    966 checks, all passing (34 of them undeployed - see undeployed)
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every
