@@ -186,6 +186,32 @@ There is no renewal. A dead token means pairing again, and the app should say ex
 > a revoked token retrying forever from the same address as every healthy phone behind the property
 > NAT. Back off, stop, and tell the user.
 
+### The token goes on the WebSocket handshake too, and that decides your client
+
+Live video, listening and talking are all WebSocket upgrades under `/api`, so they need the same
+`Authorization: Bearer` header as everything else — and on the exposed binding a **cookie is
+refused outright**, so the header is the only way in.
+
+**This rules out a browser-based client for those three.** The browser `WebSocket` constructor
+cannot set request headers; only a native client can. The wall gets away with cookies because it
+is same-origin on the loopback binding, which is not the position your app is in.
+
+Measured against an API-only binding, 2026-08-26:
+
+```
+  listen, with token          UPGRADED -> {"type":"ready","codec":"avc1.42001E,mp4a.40.2",
+                                           "audio":{"codec":"aac","rate":16000,"channels":1}}
+  listen, no token            UPGRADE REFUSED at the handshake
+  talk,   with token          UPGRADED -> {"type":"ready","send":"pcm_s16le","rate":8000,
+                                           "channels":1,"packetMs":20,"codec":"PCMU"}
+  talk,   camera not switched on
+                              UPGRADED -> {"type":"error", ... ,"fatal":true}
+```
+
+Note the last one: a **refusal arrives as a message on an upgraded socket**, not as a failed
+handshake. Only a missing or bad credential is refused at the handshake itself. So a successful
+upgrade is not success — read the first frame before deciding anything.
+
 ---
 
 ## 5. The exposed port serves the API and nothing else
