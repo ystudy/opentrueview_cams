@@ -155,29 +155,38 @@ swapping a file into a running scratch app and watching it serve the previous ve
 **`closeZoom(); openZoom(...)` in one task still races the dialog's queued `close` event**, exactly
 as this file records. It cost a confusing test result until the gap was put back.
 
-## Deployed 2026-08-26, and the sound work is live
+## Deployed twice on 2026-08-26, and everything here is live
 
-**The deploy that had been cancelled twice went in at ~12:26 on 2026-08-26**, so the four audio
-commits are installed. Verified by looking rather than by the script's summary:
+**The deploy that had been cancelled twice went in at ~12:26**, installing the four audio commits
+(`726cc5e` -> `c715784`). **The controls went in at 14:21 the same day at the site's instruction**
+(`c715784` -> `3edb980`, four commits), for **about six seconds of not recording**. So nothing is
+undeployed. Verified by looking rather than by the script's summary:
 
 ```
-  install     C:\Program Files\OpenTrueView, both DLLs stamped c715784, not dirty
-  recorder    pid 24836, reporting c715784 in its own heartbeat, 14/14 armed and detecting
-  web app     serving 127.0.0.1:5087 and the API-only 0.0.0.0:5444, both from the boot entries
+  install     C:\Program Files\OpenTrueView, both DLLs stamped 3edb980, not dirty
+  recorder    pid 7744, started 14:21:49, reporting 3edb980 in its own heartbeat,
+              14/14 armed and detecting, LiveTunables true
+  web app     serving 127.0.0.1:5087 and the API-only 0.0.0.0:5444, both from the boot
+              entries - so the exposure survived the deploy, and the `web-started` entry
+              at 14:21:49 records both bindings
+  the pages   the three audio rows and the wall's listen toggle are in the INSTALLED wwwroot,
+              which is worth checking rather than assuming: a published app serves its pages
+              from a static-asset manifest
+  exposed     5444 still answers /api/clips, /settings.html and /login.html with 401 and
+              zero bytes - unchanged by the deploy
   certificate 6F:9C:96:77:...:59:2E - unchanged
-  rollback    C:\Program Files\OpenTrueView.previous holds 726cc5e
+  rollback    C:\Program Files\OpenTrueView.previous holds c715784
+  footage     a clip opened 7s after the restart and was still growing a minute later
   switched on NOTHING - no listenAudio or talkAudio key exists in the live config,
               and the live event log holds no `talked` entry
 ```
 
-The staged build at `C:\Users\Camera\Desktop\otv-stage` is the one that was installed; its files
-carry their 06:17 publish time because the copy preserves timestamps, which is why the install
-mtimes read earlier than the restart.
+**So the controls are on the live site and every one of them is inert until somebody ticks a
+box.** That is the whole point of the per-camera default: a deploy of a feature that emits should
+change no behaviour by arriving.
 
 ### What is left
 
-- **Deploy the two UI commits** - `982d905` and `b2dcbc4`. Nothing is switched on, so it changes
-  no behaviour until somebody ticks a box. The site's call, as always.
 - **The audible test.** Every packet so far is still silence. **FRONT ENTRY is the least
   disruptive place to make the first real noise** - outdoors, the doorbell camera, and it can hear
   itself, so talking a tone into it while listening on it is a complete end-to-end proof. OFFICE 1
@@ -4380,15 +4389,18 @@ found them.
 
 ## Where things stand — read this first
 
-**Newest first: sound has controls.** The three switches are on the settings page as rows on each
-camera card, with a button that asks the camera what it can actually do; the wall's expanded view
-has a listen toggle and a hold-to-talk button, half-duplex. **Two code commits, `982d905` and
-`b2dcbc4`, undeployed** - and nothing is switched on anywhere, so a deploy changes no behaviour
-until somebody ticks a box.
+**Newest first: sound has controls, and they are live.** The three switches are on the settings
+page as rows on each camera card, with a button that asks the camera what it can actually do; the
+wall's expanded view has a listen toggle and a hold-to-talk button, half-duplex. **Deployed
+2026-08-26 at 14:21 at the site's instruction - the install is `3edb980` and NOTHING IS
+UNDEPLOYED.**
 
-**The sound work itself IS deployed** - the deploy that had been cancelled twice went in at ~12:26
-on 2026-08-26, so the install and the running recorder are both `c715784` at 14/14. This file said
-for a day that it had not happened; it had.
+**And nothing is switched on anywhere**, so the deploy changed no behaviour by arriving:
+`listenAudio` and `talkAudio` are per camera, off by default, and absent from the live config.
+
+**Two deploys happened that day.** The first, at ~12:26, installed the four sound commits - and
+this file had spent a day claiming its UAC prompt was cancelled and it had never happened. **Ask
+the binaries, never this file.**
 
 **Three things a fresh session should know before touching any of it:**
 
@@ -5537,13 +5549,13 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-08-26 ~12:26, commit c715784
+  install     C:\Program Files\OpenTrueView, deployed 2026-08-26 14:21, commit 3edb980
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. THIS LINE HAS BEEN WRONG BEFORE,
-              and it was wrong again: this file spent a day saying the deploy had been
-              cancelled when it had gone in. Ask the binaries
-  recorder    pid 24836, started 2026-08-26 12:26, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as c715784
+              and it was wrong again the same week: this file spent a day saying a deploy
+              had been cancelled when it had gone in. Ask the binaries
+  recorder    pid 7744, started 2026-08-26 14:21:49, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as 3edb980
   EXPOSED     YES, since 2026-08-25 ~12:45, at the site's instruction, for phone-app
               testing. The web boot entry now runs
                 --urls "http://127.0.0.1:5087" --api-urls "https://0.0.0.0:5444"
@@ -5571,10 +5583,11 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  TWO CODE COMMITS, both built 2026-08-26 - the controls for sound,
-              which is the last thing the previous session listed as missing:
+  undeployed  NOTHING. Deployed 2026-08-26 at 14:21 at the site's instruction:
+              c715784 -> 3edb980, four commits - the controls for sound, which was
+              the last thing listed as missing:
                 982d905  three audio rows on each camera card, and a button that
-                         asks the camera what it can do. Also FIXES a live
+                         asks the camera what it can do. Also FIXED a live
                          falsehood: the card rendered an unasked camera as
                          "offers no audio track", which was wrong about ten of
                          the fourteen. And a latent bug shipped in c715784 -
@@ -5582,22 +5595,29 @@ site's instruction, so the site runs everything this repository holds**:
                          SettingChanges, so saving one advised a restart for a
                          key the recorder never reads
                 b2dcbc4  a listen toggle and a hold-to-talk button on the wall,
-                         half-duplex. Also FIXES two live faults it uncovered:
+                         half-duplex. Also FIXED two live faults it uncovered:
                          a viewer could not expand ANY camera (openZoom threw on
                          the role-removed talk button), and the sound controls
                          appeared for an operator and vanished for an admin
                          (the two /api/settings payloads spelled the field
                          differently)
+              ~6 seconds of not recording. Verified by looking: both installed
+              DLLs stamped 3edb980 not dirty, the recorder (pid 7744) reporting
+              the same commit in its own heartbeat at 14/14 armed and detecting,
+              the audio rows and the wall's listen toggle present in the INSTALLED
+              wwwroot, 5444 still answering 401 with zero bytes, the certificate
+              unchanged, and a clip opened 7s after the restart still growing a
+              minute later. OpenTrueView.previous holds c715784.
               NOTHING IS SWITCHED ON - listenAudio and talkAudio are per camera,
-              off by default, absent from the live config - so deploying these
-              changes no behaviour until somebody ticks a box.
+              off by default, absent from the live config - so the deploy changed
+              no behaviour by arriving.
               KNOWN, MEASURED, AND NOT A FAULT: a browser can listen to the four
               AAC cameras (the Reolinks) and never to the seven G.711 ones, which
               are every camera anybody would want to listen to. The refusal is
               clean and keeps the picture. The native app has no such limit.
               NOT VERIFIED: the talk button's microphone capture - this host has
               no audio input at all.
-              Before them, NOTHING was undeployed - deployed 2026-08-26 at ~12:26
+              Before it, deployed 2026-08-26 at ~12:26
               at the site's instruction, the deploy that had been cancelled twice:
               726cc5e -> c715784, four commits (the `audio` survey fd1f198,
               listening 37e0f2c, talking b726a60, the intercom reporting c715784).
@@ -5698,7 +5718,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    978 checks, all passing (12 of them undeployed - see undeployed)
+  selftest    978 checks, all passing, and the INSTALLED build passes them too
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every
