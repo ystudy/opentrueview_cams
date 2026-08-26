@@ -992,7 +992,14 @@ app.MapGet("/api/settings", (HttpContext http) =>
                 // because it decides whether to draw a listen control at all, and a control that
                 // silently does nothing is worse than no control - but it is only the site's
                 // switch, never the camera's microphone, which is a question for the stream.
-                listen = config.ListenEnabledFor(c)
+                listen = config.ListenEnabledFor(c),
+
+                // And the same for the other direction. A viewer gets it too, even though
+                // talking is an operator's job and the endpoint refuses a viewer at the upgrade:
+                // the page hides the control by role separately, and sending the switch to
+                // everybody keeps this payload a statement about the fleet rather than about who
+                // happens to be asking.
+                talk = config.TalkEnabledFor(c)
             })
         });
 
@@ -1053,6 +1060,17 @@ app.MapGet("/api/settings", (HttpContext http) =>
             recordAudio = config.AudioEnabledFor(c),
             listenAudio = config.ListenEnabledFor(c),
             talkAudio = config.TalkEnabledFor(c),
+
+            // The same two facts again under the names the VIEWER payload uses, and this is not
+            // redundancy for its own sake. The wall reads whichever of these two payloads the
+            // signed-in role happens to get, so a fact spelled one way for a viewer and another
+            // for an admin is a control that appears for an operator and vanishes for an
+            // administrator - which is what happened, and which nothing shows unless both roles
+            // are driven. `listen` is also the name PHONE-APP-BRIEF.md pins as the wire contract
+            // for an app built outside this repository, so it is the spelling that cannot move;
+            // `listenAudio` is the settings page's, matching the key `config set` takes.
+            listen = config.ListenEnabledFor(c),
+            talk = config.TalkEnabledFor(c),
 
             // What the camera last said it offers, so the page can say "this would record
             // silence" rather than letting somebody tick a box on one of the three cameras here

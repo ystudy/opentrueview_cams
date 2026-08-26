@@ -1,4 +1,4 @@
-using System.Net.WebSockets;
+﻿using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -374,7 +374,15 @@ internal sealed class CameraStream(CameraConfig cam, bool main, Listening listen
             {
                 audioDepack = made;
                 await client.SetupAsync(audioMedia, ct, channel: 2);
+
+                // The GRANTED channel, never the requested one. A camera may hand back a
+                // different pair than it was asked for - cam-17 does exactly that on the
+                // backchannel - and reading the request back would point the audio at a channel
+                // nothing arrives on.
                 audioChannel = client.Interleaved[audioMedia];
+
+                log.LogInformation("live {Camera}: video on channel {Video}, audio on channel {Audio}",
+                    cam.Id, client.Interleaved[video], audioChannel);
 
                 audioTrack = new Fmp4Writer.AudioTrack(
                     made.Kind, (uint)made.ClockRate, made.Channels,

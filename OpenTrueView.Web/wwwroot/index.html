@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -183,7 +183,10 @@ focused, the arrow keys move it one place. Escape puts a drag back where it star
       <div class="ebar">
         <span class="nm" id="zoomName"></span>
         <span class="meta" id="zoomMeta"></span>
+        <span class="meta" id="zoomSound"></span>
         <span class="spacer"></span>
+        <button class="ghost" type="button" id="zoomListen" hidden></button>
+        <button class="ghost" type="button" id="zoomTalk" data-needs="operator" hidden>Hold to talk</button>
         <button class="ghost" type="button" id="zoomMode" hidden></button>
         <button class="ghost" type="button" id="zoomClose">Close</button>
       </div>
@@ -436,7 +439,7 @@ function showStills(t) {
 
 /// Drives one <video> from one camera's live socket. Returns a handle with stop().
 /// main:true pulls the record stream instead of the substream - the expanded view's zoom.
-function attachLive(video, id, { onPlaying, onFail, main }) {
+function attachLive(video, id, { onPlaying, onFail, main, audio, onAudio }) {
   const h = { queue: [], ws: null, ms: null, sb: null, backoff: 500, timer: null, stopped: false, playing: false };
 
   h.stop = () => {
@@ -454,7 +457,8 @@ function attachLive(video, id, { onPlaying, onFail, main }) {
     if (h.stopped) return;
 
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/api/cameras/${encodeURIComponent(id)}/live${main ? '?main=true' : ''}`);
+    const q = [main ? 'main=true' : '', audio ? 'audio=true' : ''].filter(Boolean).join('&');
+    const ws = new WebSocket(`${proto}//${location.host}/api/cameras/${encodeURIComponent(id)}/live${q ? '?' + q : ''}`);
     ws.binaryType = 'arraybuffer';
     h.ws = ws;
 
@@ -481,6 +485,12 @@ function attachLive(video, id, { onPlaying, onFail, main }) {
     }
 
     if (msg.type !== 'ready') return;
+
+    // What the stream ACTUALLY carries, which is not the same as what was asked for. The server
+    // answers with the reason when it carries no sound - the camera has no microphone on this
+    // tier, or listening is not switched on for it - and naming the tier matters, because "no
+    // microphone" and "ask the other stream" are different problems and cam-22 is that camera.
+    onAudio?.(msg.audio ?? null, msg.audioUnavailable ?? null);
     open(msg);
   }
 
@@ -496,7 +506,18 @@ function attachLive(video, id, { onPlaying, onFail, main }) {
 
       let sb;
       try { sb = ms.addSourceBuffer(type); }
-      catch { h.stopped = true; onFail?.(`the browser refused ${msg.codec}`); teardown(); return; }
+      catch {
+        h.stopped = true;
+        // Losing the sound must not cost the picture. G.711 is named honestly in the codec
+        // string - `ulaw` and `alaw` are what the file really contains and no browser MSE
+        // decodes either - so a listen attempt on seven of this fleet's eleven microphones
+        // lands here. That is a refusal about the audio half alone, and the caller reconnects
+        // without it rather than falling back to a still, which is what a video refusal means.
+        const audioOnly = audio && /ulaw|alaw|mp4a/.test(msg.codec) && !!msg.audio;
+        onFail?.(`the browser refused ${msg.codec}`, audioOnly ? msg.audio : null);
+        teardown();
+        return;
+      }
 
       // 'segments', not 'sequence': the fragments carry their own decode times and are already
       // in order, and letting the player re-stamp them is how a stream ends up drifting.
@@ -992,6 +1013,317 @@ function mainMode() {
   return cam?.record && !noDecode.blocked(zoomCam + '|main') ? 'main' : 'still';
 }
 
+// ---------------------------------------------------------------- sound, both ways
+//
+// Listening and talking are separate switches on separate cameras, and they are drawn as two
+// controls rather than one for the reason the settings page gives at length: a doorbell wants
+// both at once and wants recording not at all, and a single control could not express it.
+//
+// HALF DUPLEX, and it is not a nicety. On a camera whose speaker and microphone are in one room -
+// cam-17 is exactly that - listening while talking feeds the speaker straight back into the
+// microphone. So the picture is muted for as long as the button is held, and unmuted after.
+//
+// Listening is only offered where the site has switched it on AND the camera is on the video
+// path, because the microphone rides as a second track in the same fragmented MP4: a camera
+// showing stills has nowhere to put it.
+
+let zoomListening = false;
+let zoomListenWait = null;
+
+/// Listening costs the camera a WHOLE EXTRA SESSION, and on this fleet that is not free.
+///
+/// The expanded view's ordinary substream video is the same session the tile behind it is already
+/// using - the hub fans one out - but a stream carrying audio produces a different init segment
+/// and cannot share that fan-out, so asking to listen opens a second one. cam-17 is already
+/// carrying two from Blue Iris and one from the recorder, and measured here it simply does not
+/// answer a fourth: the socket opens, PLAY succeeds, and no frame ever arrives.
+///
+/// So the tile gives its session up for as long as the dialog is listening. It is behind a modal
+/// and nobody is looking at it, and this keeps the wall's cost at one session per camera exactly
+/// as it was before listening existed.
+function tileYield(id, giveUp) {
+  const t = tiles.get(id);
+  if (!t) return;
+
+  if (giveUp) { if (t.live) stopLive(t); }
+  else if (t.canLive && !t.live) startLive(id);
+}
+
+/// What the stream came back actually carrying, which is not the same as what was asked for.
+///
+/// Three answers, not two. "Did not ask" is silence here; "asked and this camera is not switched
+/// on" and "asked and this tier has no microphone" are different sentences with different
+/// remedies, and the server names the tier because cam-22 offers sound on its main stream and
+/// none on its substream - so the answer is "ask the other stream", not "no microphone".
+function zoomHeard(carried, why) {
+  const sound = $('#zoomSound');
+
+  clearTimeout(zoomListenWait);
+
+  // A ready frame for a stream nobody asked to listen to has nothing to say about sound - and
+  // must not clear what does. Falling back to the shared session opens a second stream whose
+  // ready arrives a moment later, and wiping here erased the very sentence explaining why the
+  // sound had gone.
+  if (!zoomListening) return;
+
+  if (carried) {
+    sound.textContent = 'listening · ' + carried.codec + ' ' + carried.rate + ' Hz';
+    $('#zoomListen').textContent = 'Stop listening';
+    return;
+  }
+
+  // Asked, and this stream carries none. Fall back to the session the tile shares rather than
+  // holding a second one open for a track that is not there - deferred, because this is running
+  // inside the socket's own message handler and tearing that socket down under itself is how a
+  // reconnect loop starts.
+  sound.textContent = why ? 'no sound — ' + why : 'no sound';
+  $('#zoomListen').textContent = 'Listen';
+  zoomListening = false;
+  zoomBackToShared();
+}
+
+/// Back to the plain, shared substream session: give the tile its own back, and re-attach the
+/// dialog on the key the tile uses, so the wall costs one session per camera again.
+function zoomBackToShared() {
+  const cam = zoomCam;
+
+  // A QUARTER OF A SECOND, NOT A TICK, and the delay is load-bearing rather than cautious.
+  // Tearing the refused session down ends in video.load() on an element with no src, which
+  // queues an error event. Re-attaching in the next task installs a fresh video.onerror in time
+  // to catch it - so the new session reports "the browser could not decode this stream" about
+  // the old one's teardown, and the picture falls all the way back to the still. Measured
+  // exactly that way: a camera whose AUDIO the browser refused lost its video too. The gap lets
+  // the queued event land on the null handler teardown left behind.
+  setTimeout(() => {
+    if (!cam || zoomCam !== cam || zoomListening) return;
+    tileYield(cam, false);
+    setZoomMode(zoomShowing);
+  }, 250);
+}
+
+/// The browser refused the audio half of the codec string, so keep the picture and drop the sound.
+///
+/// This is the ordinary outcome on seven of this fleet's eleven microphones, and it is correct
+/// rather than a fault: ulaw and alaw are what the file really contains, and no browser
+/// MediaSource decodes either. Naming something the file is not would turn a clean refusal at the
+/// door into a decoder failure halfway through, on the one track whose failure sounds like noise
+/// rather than looking like a broken picture. A native app gets the same bytes and has no such
+/// limit - decoding G.711 is a 256-entry lookup table - which is why this lands there first.
+///
+/// Remembered for a day under its own key, the same attempt-and-remember rule the tiles use,
+/// because it is a fact about this browser and not about the camera.
+function zoomDropAudio(carried) {
+  clearTimeout(zoomListenWait);
+  noDecode.remember(zoomCam + '|audio');
+  zoomListening = false;
+  $('#zoomListen').textContent = 'Listen';
+  $('#zoomSound').textContent =
+    'this browser cannot decode ' + carried.codec + ' — the picture is unaffected';
+  zoomBackToShared();
+}
+
+$('#zoomListen').addEventListener('click', () => {
+  if (!zoomCam) return;
+
+  // Asked once and remembered: a browser that has already refused this camera's audio is not
+  // sent to open another doomed session for it.
+  if (!zoomListening && noDecode.blocked(zoomCam + '|audio')) {
+    $('#zoomSound').textContent = 'this browser cannot decode this camera’s audio';
+    return;
+  }
+
+  zoomListening = !zoomListening;
+  $('#zoomListen').textContent = zoomListening ? 'Listening…' : 'Listen';
+  $('#zoomSound').textContent = '';
+
+  tileYield(zoomCam, zoomListening);
+  setZoomMode(zoomShowing);
+
+  // A camera with no session left to give answers by saying nothing at all: the socket opens,
+  // PLAY succeeds and no frame ever arrives, so there is no error to report and the button would
+  // sit on "Listening…" for ever. Silence is the one answer this cannot leave on the screen.
+  clearTimeout(zoomListenWait);
+  if (zoomListening) {
+    const waitingFor = zoomCam;
+    zoomListenWait = setTimeout(() => {
+      if (!zoomListening || zoomCam !== waitingFor) return;
+      zoomListening = false;
+      $('#zoomListen').textContent = 'Listen';
+      $('#zoomSound').textContent =
+        'no answer — this camera may have no session left to give. Try again in a moment.';
+      tileYield(waitingFor, false);
+      setZoomMode(zoomShowing);
+    }, 9000);
+  }
+});
+
+// ---------------------------------------------------------------- talking
+//
+// The only control in Open True View that emits. Everything else on this page reads a camera;
+// this puts a sound into a room, which is why it is an operator's and not a viewer's, why it is
+// off per camera until somebody switches it on, and why the server writes it to the event log.
+//
+// Hold to talk rather than a toggle: a channel that stays open holds one of the camera's session
+// slots and locks every other operator out of it, since the server allows one talker per camera
+// and refuses rather than queues. Holding makes an open channel last exactly as long as somebody
+// is speaking.
+//
+// The cost of that is setup latency - an RTSP connect, DESCRIBE with the Require header, SETUP
+// and PLAY - so the button says when it is actually carrying sound, rather than leaving somebody
+// to speak into a channel that is still being negotiated.
+
+let talk = null;
+
+function talkIdle() {
+  const b = $('#zoomTalk');
+  if (!b) return;                       // removed by session.js for a viewer
+  b.textContent = 'Hold to talk';
+}
+
+async function talkBegin() {
+  if (talk || !zoomCam) return;
+
+  const b = $('#zoomTalk');
+  const cam = zoomCam;
+  b.textContent = 'Opening…';
+
+  const t = talk = { cam: cam, ws: null, ctx: null, node: null, stream: null, live: false, stopped: false };
+
+  try {
+    // Echo cancellation matters more here than usual: the speaker being talked through may be in
+    // the same room as this microphone, which is exactly the case cam-17 is.
+    t.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+  } catch (e) {
+    // Nearly always one of two things, and they have different remedies: the person said no, or
+    // the page is not a secure context. getUserMedia is refused outright off HTTPS unless the
+    // host is localhost - so a wall served as plain HTTP on the property network cannot talk at
+    // all, and saying so beats a button that silently does nothing.
+    talk = null;
+    $('#zoomSound').textContent = window.isSecureContext
+      ? 'no microphone available'
+      : 'talking needs HTTPS — this page is not a secure context';
+    talkIdle();
+    return;
+  }
+
+  // Released before the microphone was granted. talkStop has already run and marked this dead,
+  // so it will not run again - the tracks have to be stopped here or the microphone stays open
+  // with nothing holding it and no button showing that it is.
+  if (t.stopped) {
+    try { t.stream.getTracks().forEach(x => x.stop()); } catch (e) { /* already gone */ }
+    return;
+  }
+
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = t.ws = new WebSocket(proto + '//' + location.host + '/api/cameras/' + encodeURIComponent(cam) + '/talk');
+  ws.binaryType = 'arraybuffer';
+
+  ws.onmessage = ev => {
+    if (typeof ev.data !== 'string') return;
+    const msg = JSON.parse(ev.data);
+
+    if (msg.type === 'error') {
+      // Everything the server refuses arrives here in its own words - a second talker, a camera
+      // with no backchannel, a camera not switched on. That wording names the exact command to
+      // switch one on, so it is shown rather than replaced with something vaguer.
+      $('#zoomSound').textContent = msg.message;
+      talkStop(t);
+      return;
+    }
+
+    if (msg.type !== 'ready') return;
+    talkCarry(t, msg);
+  };
+
+  ws.onclose = () => { if (talk === t) talkStop(t); };
+  ws.onerror = () => {};
+}
+
+/// The channel is negotiated and the camera is listening. Start sending.
+function talkCarry(t, msg) {
+  if (t.stopped) return;
+
+  // Half duplex, held.
+  $('#zoomVideo').muted = true;
+
+  // At the camera's own rate, and the browser resamples. Which law and which rate a camera takes
+  // varies across this fleet - cam-23 wants 16 kHz where the rest want 8 - so asking for the rate
+  // the ready frame named is what keeps this correct on a camera nobody has met yet.
+  const rate = msg.rate;
+  const ctx = t.ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: rate });
+  const src = ctx.createMediaStreamSource(t.stream);
+
+  // A ScriptProcessorNode rather than an AudioWorklet, deliberately. It is deprecated and it runs
+  // on the main thread, and for a button somebody holds for a few seconds at a time that is a
+  // fair trade against a worklet that has to ship as a second file or a blob. The wire contract
+  // is plain 16-bit PCM at the rate the ready frame named, so there is nothing here to get subtly
+  // wrong beyond the float-to-short conversion below.
+  const node = t.node = ctx.createScriptProcessor(2048, 1, 1);
+
+  node.onaudioprocess = e => {
+    if (t.stopped || !t.ws || t.ws.readyState !== WebSocket.OPEN) return;
+
+    const inp = e.inputBuffer.getChannelData(0);
+    const out = new Int16Array(inp.length);
+
+    // Clamped before scaling, and the two rails scaled by different constants. A float sample can
+    // exceed one after gain, and letting it wrap is how a loud syllable arrives as a click of the
+    // wrong sign - which is the same rail the server's G.711 encoder was written in short and got
+    // wrong, until a fixture was made to contain it.
+    for (let i = 0; i < inp.length; i++) {
+      const v = Math.max(-1, Math.min(1, inp[i]));
+      out[i] = v < 0 ? v * 0x8000 : v * 0x7FFF;
+    }
+
+    t.ws.send(out.buffer);
+  };
+
+  src.connect(node);
+
+  // Connected onward because a ScriptProcessorNode does not run otherwise, and through a zero
+  // gain because the destination is this machine's own speakers - routing the microphone to them
+  // is the feedback loop this whole control is careful about.
+  const mute = ctx.createGain();
+  mute.gain.value = 0;
+  node.connect(mute);
+  mute.connect(ctx.destination);
+
+  t.live = true;
+  $('#zoomTalk').textContent = 'Talking…';
+  $('#zoomSound').textContent = 'talking · ' + msg.codec + ' ' + rate + ' Hz';
+}
+
+function talkStop(t) {
+  if (!t || t.stopped) return;
+  t.stopped = true;
+
+  try { if (t.node) { t.node.onaudioprocess = null; t.node.disconnect(); } } catch (e) { /* already gone */ }
+  try { if (t.ctx) t.ctx.close(); } catch (e) { /* already closed */ }
+  try { if (t.stream) t.stream.getTracks().forEach(x => x.stop()); } catch (e) { /* already stopped */ }
+  try { if (t.ws && t.ws.readyState <= WebSocket.OPEN) t.ws.close(); } catch (e) { /* already closing */ }
+
+  if (talk === t) talk = null;
+
+  // Half duplex, released. The picture goes back to whatever listening was doing before the
+  // button was held, which is muted unless somebody had asked to listen.
+  $('#zoomVideo').muted = !zoomListening;
+  talkIdle();
+  if (t.live) $('#zoomSound').textContent = zoomListening ? 'listening' : '';
+}
+
+function talkEnd() { if (talk) talkStop(talk); }
+
+// Pointer events rather than mouse ones, so a finger on a phone works the same way. leave and
+// cancel both end it: a button held while the pointer slides off must not leave a channel open
+// into somebody's office, and the browser cancels a press when a scroll takes over.
+if ($('#zoomTalk')) {
+  $('#zoomTalk').addEventListener('pointerdown', e => { e.preventDefault(); talkBegin(); });
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel'])
+    $('#zoomTalk').addEventListener(ev, talkEnd);
+}
+
 function initZoom() {
   zoomer = new OpenTrueViewZoom($('#zoomPic'), [$('#zoomImg'), $('#zoomVideo')], {
     onScale: scale => {
@@ -1023,6 +1355,22 @@ function openZoom(id) {
 
   const t = tiles.get(id);
   const canVideo = !!(t && t.canLive);
+
+  // Sound is off per camera and off by default, so most cameras get no control at all - and a
+  // control that silently does nothing is worse than no control. Listening also needs a video
+  // stream to ride in: it is a second track in the same fragmented MP4, so a camera on the
+  // stills path has nowhere to put it.
+  zoomListening = false;
+  $('#zoomListen').hidden = !(canVideo && cam.listen);
+  $('#zoomListen').textContent = 'Listen';
+  // Guarded because session.js REMOVES this button for a viewer rather than hiding it - the
+  // attribute is deleted so the page's own layout survives, and the element with it. Hiding a
+  // control is a courtesy and the server's refusal is the rule, so anything touching one has to
+  // tolerate its absence: unguarded, this threw and a viewer could not expand any camera at all.
+  // The same fault the clip player had on its hold button, in the same shape.
+  const talkBtn = $('#zoomTalk');
+  if (talkBtn) talkBtn.hidden = !cam.talk;
+  talkIdle();
 
   $('#zoomMode').hidden = !canVideo;
   $('#zoom').showModal();
@@ -1056,15 +1404,25 @@ function setZoomMode(mode, why) {
     // For the substream this is a second viewer of the tile's session, not a second RTSP
     // session - the hub fans one out. The main stream is its own session while it is watched,
     // which is what a full-motion zoomed view genuinely costs the camera.
+    // Muted unless somebody asked to listen. The element is muted in the markup because a wall
+    // of fourteen tiles must never make a sound by itself; this is the one place that is lifted,
+    // and only for the camera being looked at.
+    $('#zoomVideo').muted = !zoomListening;
+
     zoomLive = attachLive($('#zoomVideo'), zoomCam, {
       main: mode === 'main',
+      audio: zoomListening,
+      onAudio: (carried, why) => zoomHeard(carried, why),
       onPlaying: mode === 'main' ? () => noDecode.forget(zoomCam + '|main') : undefined,
       onFail: mode === 'main'
         // The real decode attempt answering no - a 4K HEVC main on this machine. Remembered
         // for a day under the main key, so the next zoom goes straight to the still.
-        ? () => { noDecode.remember(zoomCam + '|main');
-                  setZoomMode('still', 'this machine cannot decode the main stream — showing the still'); }
-        : () => setZoomMode('still')
+        ? (msg, audioOnly) => {
+            if (audioOnly) return zoomDropAudio(audioOnly);
+            noDecode.remember(zoomCam + '|main');
+            setZoomMode('still', 'this machine cannot decode the main stream — showing the still');
+          }
+        : (msg, audioOnly) => audioOnly ? zoomDropAudio(audioOnly) : setZoomMode('still')
     });
   } else {
     $('#zoomMode').textContent = 'Live video';
@@ -1098,6 +1456,8 @@ function stopZoomVideo() {
 }
 
 function closeZoom() {
+  clearTimeout(zoomListenWait);
+  if (zoomListening) { tileYield(zoomCam, false); zoomListening = false; }
   zoomCam = null;
   clearTimeout(zoomTimer);
   stopZoomVideo();
@@ -1113,6 +1473,9 @@ $('#zoomMode').addEventListener('click', e => {
   setZoomMode(next === 'main' ? mainMode() : next);
 });
 $('#zoom').addEventListener('close', () => {
+  clearTimeout(zoomListenWait);
+  if (zoomListening) { tileYield(zoomCam, false); zoomListening = false; }
+  talkEnd();
   zoomCam = null; clearTimeout(zoomTimer); stopZoomVideo();
   zoomer?.reset();
   $('#zoomTag').hidden = true;
