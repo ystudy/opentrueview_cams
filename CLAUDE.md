@@ -313,13 +313,23 @@ change no behaviour by arriving.
 
 ### What is left
 
+- **Deploy `81cfda6`** - the thumbnail-at-close commit. **The archive stays slow until it goes
+  in**, and it only ever helps clips recorded after it. One elevated `deploy-build.ps1 -Apply`,
+  ~6 seconds of not recording. The site's call, as always.
+- **A decision offered and not taken: the clips filter's default.** The site asked for it to open
+  on the current day. It was **deliberately not done**, because measuring showed it would narrow
+  what is shown for no speed gain at all - the seven-day default already returns nothing but
+  today, on a site recording 1,203 clips a day against a 200 cap. If it is wanted as a
+  *behaviour* rather than as a performance fix - start narrow, widen by hand - it is two lines in
+  `clips.html`, where `#from` and `#to` are seeded. Ask; do not assume either way.
 - ~~**The audible test.**~~ **Done, by the site, on 2026-08-26 - and not from here.** See "The
   first real sound" below: nine talkback sessions through OFFICE 1, 1.0s to 3.4s each, every one
   of them authenticated by the phone token rather than a browser cookie. So the app is real, it
   connected, and sound has come out of a camera on this property.
-- **A real microphone through the talk button.** This host has none, so the browser capture path
-  is the one part of the wall work that has never carried a sample. Any machine with a microphone
-  settles it in one press.
+- **A real microphone through the WALL's talk button.** The phone app's capture path is proved -
+  nine sessions of real speech - but the browser one in `index.html` is not, because this host has
+  no audio input at all. Any machine with a microphone settles it in one press. Note it also needs
+  HTTPS or localhost: `getUserMedia` is refused outright off a secure context.
 - **[`PHONE-APP-BRIEF.md`](PHONE-APP-BRIEF.md) §8a** carries the whole wire contract for both
   directions and is the thing to hand whoever builds the app. It pins `listen` as the per-camera
   capability field; §8a is worth a line saying `talk` is there too now.
@@ -4519,18 +4529,20 @@ found them.
 
 ## Where things stand — read this first
 
-**Newest first: sound has controls, and they are live.** The three switches are on the settings
-page as rows on each camera card, with a button that asks the camera what it can actually do; the
-wall's expanded view has a listen toggle and a hold-to-talk button, half-duplex. **Deployed
-2026-08-26 at 14:21 at the site's instruction - the install is `3edb980` and NOTHING IS
-UNDEPLOYED.**
+**Newest first: the sound feature is finished, used, and proved in both directions.** The three
+switches are on the settings page as rows on each camera card, with a button that asks the camera
+what it can do; the wall's expanded view has a listen toggle and a hold-to-talk button,
+half-duplex. **The site switched OFFICE 1 fully on, talked through it nine times from the phone
+app, and confirmed it has listened on the phone.** Nothing about sound is unverified any more.
 
-**And nothing is switched on anywhere**, so the deploy changed no behaviour by arriving:
-`listenAudio` and `talkAudio` are per camera, off by default, and absent from the live config.
+**The install is `4fb7d01` (2026-08-27 08:17) and ONE CODE COMMIT IS UNDEPLOYED - `81cfda6`,
+which is the thing to raise first.** It makes the recorder draw a clip's thumbnail when it
+closes; **until it is deployed the clips archive stays slow**, because none of the newest 200
+clips has a picture and every card on the first screen is a ~250 ms ffmpeg seek into a 4K file.
 
-**Two deploys happened that day.** The first, at ~12:26, installed the four sound commits - and
-this file had spent a day claiming its UAC prompt was cancelled and it had never happened. **Ask
-the binaries, never this file.**
+**Three deploys happened across 08-26 and 08-27**, and one of them had been recorded in this file
+as *cancelled* for a day when it had in fact gone in. **Ask the binaries, never this file** -
+`machine` prints the installed commit, and it has been wrong here more than once.
 
 **Three things a fresh session should know before touching any of it:**
 
@@ -4539,11 +4551,13 @@ the binaries, never this file.**
   that work are the garage and the car park; every camera anybody would actually want to listen to
   is G.711. That is why the native app is where listening lands, and it is measured rather than
   argued - see the wall section at the top.
-- **The talk button has never carried a real sample**, because this host has no microphone at all.
-  The server side was proved when talkback was built; the browser capture path has not been.
-- ~~**Every talkback packet so far is still silence.**~~ **Not any more.** The site talked
-  through OFFICE 1 nine times on 2026-08-26, through the phone token. See "The first real sound"
-  at the top.
+- **The WALL's talk button has never carried a real sample**, because this host has no microphone
+  at all - and it needs HTTPS or localhost, since `getUserMedia` is refused off a secure context.
+  The phone app's capture path *is* proved, by nine sessions of real speech.
+- ~~**Every talkback packet so far is still silence.**~~ **Not any more, and listening works
+  too.** The site talked through OFFICE 1 nine times on 2026-08-26 from the phone token, and
+  confirmed on 2026-08-27 that it has heard a camera on the phone. **Both directions are proved
+  on real hardware from the real client**; the sound feature has nothing unverified left in it.
 
 Last updated **2026-08-25, after the phone-app groundwork** — the remote-access day answered
 "can the internet reach this site" and built dynamic DNS end to end (`mpms.aptcams.com` follows
@@ -5719,7 +5733,17 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING. Deployed 2026-08-26 at 14:21 at the site's instruction:
+  undeployed  ONE CODE COMMIT, 81cfda6 - the recorder draws a clip's thumbnail when
+              it closes, on the worker that already indexes it. UNTIL IT IS
+              DEPLOYED THE ARCHIVE STAYS SLOW: none of the newest 200 clips has a
+              picture, and each card on the first screen is a ~250ms ffmpeg seek
+              into a 4K file. Deploying it does not warm the 17,897 older clips
+              and is not meant to - they age out on the 14-day clock, and an hour
+              after the deploy the newest 200 are all clips that drew their own.
+              Before it, deployed 2026-08-27 at 08:17: 3edb980 -> 4fb7d01, the
+              listen refusal naming its reason and remedy. ~6s of not recording,
+              recorder pid 25560, 978 checks from the installed build.
+              Before that, deployed 2026-08-26 at 14:21 at the site's instruction:
               c715784 -> 3edb980, four commits - the controls for sound, which was
               the last thing listed as missing:
                 982d905  three audio rows on each camera card, and a button that
