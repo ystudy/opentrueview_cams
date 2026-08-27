@@ -126,6 +126,35 @@ including a trigger past the end of a short clip, a locale that would write `-ss
 get one, because they age out on the 14-day clock and the archive only ever shows the newest 200 -
 which, an hour after this is deployed, are all clips that drew their own.
 
+### Deployed 2026-08-27 at 08:50, and the close path was watched doing it
+
+`4fb7d01` -> `ed32c96`, ~6 seconds of not recording, at the site's instruction. The prediction in
+the paragraph above stopped being arithmetic and was measured:
+
+```
+  clips closed since the restart      3
+  of those, with a thumbnail          3      <- the close path, in production
+  drawn                               0.5s after the clip closed
+  the picture                         320x180 mjpeg, 9,217 bytes
+  newest 200 clips span               08:01 to 08:53 - 52 minutes
+```
+
+**The last line is what makes "an hour" the right number** rather than a guess: this site cuts
+about 230 clips an hour through a weekday morning, so the 200 the archive shows are all recorded
+inside the previous hour - and an hour after the deploy every card on the first screen is a clip
+that drew its own.
+
+**One honest note about how it was checked.** The commit's own verification hashed the recorder's
+thumbnail against a frame rendered at the trigger and got a byte-for-byte match, because both went
+through the one `ClipThumbnail`. Reproducing that from a console with a hand-written `ffmpeg` does
+**not** work and proves nothing - a different scaler and a different quality setting give
+different bytes for the identical frame, so the mismatch is about the instrument rather than about
+the picture. Comparing the drawn thumbnail against renders at the trigger and at frame zero put it
+**39.6 dB from the first and 37.9 dB from the second**, which leans the right way and is **too
+weak to rest on**: cam-27 is an office, and its pre-roll and its trigger look nearly alike. The
+trigger-frame property is what the **987 checks** pin, and those passed against the staged build
+before anything was stopped.
+
 ## Sound has controls now, and building them found the page asserting the opposite
 
 **Built 2026-08-26, and it is the last item the previous session left: "No UI."** Both switches
@@ -313,9 +342,10 @@ change no behaviour by arriving.
 
 ### What is left
 
-- **Deploy `81cfda6`** - the thumbnail-at-close commit. **The archive stays slow until it goes
-  in**, and it only ever helps clips recorded after it. One elevated `deploy-build.ps1 -Apply`,
-  ~6 seconds of not recording. The site's call, as always.
+- ~~**Deploy `81cfda6`** - the thumbnail-at-close commit.~~ **Done 2026-08-27 at 08:50 at the
+  site's instruction**, `4fb7d01` -> `ed32c96`, ~6 seconds of not recording. The first three clips
+  to close after it each drew their own picture, 0.5s after closing. **Nothing is undeployed.**
+  See "Deployed 2026-08-27 at 08:50" above.
 - **A decision offered and not taken: the clips filter's default.** The site asked for it to open
   on the current day. It was **deliberately not done**, because measuring showed it would narrow
   what is shown for no speed gain at all - the seven-day default already returns nothing but
@@ -4535,12 +4565,13 @@ what it can do; the wall's expanded view has a listen toggle and a hold-to-talk 
 half-duplex. **The site switched OFFICE 1 fully on, talked through it nine times from the phone
 app, and confirmed it has listened on the phone.** Nothing about sound is unverified any more.
 
-**The install is `4fb7d01` (2026-08-27 08:17) and ONE CODE COMMIT IS UNDEPLOYED - `81cfda6`,
-which is the thing to raise first.** It makes the recorder draw a clip's thumbnail when it
-closes; **until it is deployed the clips archive stays slow**, because none of the newest 200
-clips has a picture and every card on the first screen is a ~250 ms ffmpeg seek into a 4K file.
+**The install is `ed32c96` (2026-08-27 08:50) and NOTHING IS UNDEPLOYED.** That deploy carried
+`81cfda6`, which makes the recorder draw a clip's thumbnail when it closes - so **the archive's
+first screen is warm from about an hour after 08:50 onward**, and the ~250 ms ffmpeg seek per card
+is gone for every clip recorded from then on. The 17,897 older clips deliberately stay cold and
+age out on the 14-day clock.
 
-**Three deploys happened across 08-26 and 08-27**, and one of them had been recorded in this file
+**Four deploys happened across 08-26 and 08-27**, and one of them had been recorded in this file
 as *cancelled* for a day when it had in fact gone in. **Ask the binaries, never this file** -
 `machine` prints the installed commit, and it has been wrong here more than once.
 
@@ -5694,13 +5725,13 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-08-27 08:17, commit 4fb7d01
+  install     C:\Program Files\OpenTrueView, deployed 2026-08-27 08:50, commit ed32c96
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. THIS LINE HAS BEEN WRONG BEFORE,
               and it was wrong again the same week: this file spent a day saying a deploy
               had been cancelled when it had gone in. Ask the binaries
-  recorder    pid 25560, started 2026-08-27 08:17:16, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as 4fb7d01
+  recorder    pid 7944, started 2026-08-27 08:50:50, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as ed32c96, not dirty
   SWITCHED ON cam-17 OFFICE 1 - record, listen AND talk, by the site on 2026-08-26.
               cam-27 OFFICE 2 - record and listen. Everything else off.
               AND TALKBACK HAS BEEN USED: nine sessions through OFFICE 1 on
@@ -5727,19 +5758,27 @@ site's instruction, so the site runs everything this repository holds**:
   policy      clips 14 days, substream 14, free floor 20 GB
   footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording on the
               weekend and ~140 on a weekday - see "The first weekday, measured"
-  rollback    C:\Program Files\OpenTrueView.previous - b03a54f, recreated by this deploy
+  rollback    C:\Program Files\OpenTrueView.previous - 4fb7d01, recreated by this deploy
               (the script sets the outgoing install aside every time)
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  ONE CODE COMMIT, 81cfda6 - the recorder draws a clip's thumbnail when
-              it closes, on the worker that already indexes it. UNTIL IT IS
-              DEPLOYED THE ARCHIVE STAYS SLOW: none of the newest 200 clips has a
-              picture, and each card on the first screen is a ~250ms ffmpeg seek
-              into a 4K file. Deploying it does not warm the 17,897 older clips
-              and is not meant to - they age out on the 14-day clock, and an hour
-              after the deploy the newest 200 are all clips that drew their own.
+  undeployed  NOTHING. Deployed 2026-08-27 at 08:50 at the site's instruction:
+              4fb7d01 -> ed32c96, three commits, of which ONE is code - 81cfda6,
+              the recorder drawing a clip's thumbnail when it closes, on the
+              worker that already indexes it. ~6 seconds of not recording.
+              Verified by looking rather than by the script's summary: both
+              installed DLLs stamped ed32c96 and not dirty, the recorder
+              (pid 7944) reporting the same commit in its own heartbeat at 14/14
+              armed and detecting with LiveTunables true, the certificate
+              unchanged, 5444 still answering /api/clips, /settings.html and
+              /login.html with 401 and zero bytes, 5087 serving login.html at 200
+              and 302ing settings.html, and footage growing three minutes after
+              the restart. AND THE THING IT WAS FOR, MEASURED: the first 3 clips
+              to close after the restart each drew their own thumbnail, 0.5s
+              after closing, 320x180 mjpeg. The 17,897 older clips stay cold on
+              purpose. OpenTrueView.previous holds 4fb7d01.
               Before it, deployed 2026-08-27 at 08:17: 3edb980 -> 4fb7d01, the
               listen refusal naming its reason and remedy. ~6s of not recording,
               recorder pid 25560, 978 checks from the installed build.
