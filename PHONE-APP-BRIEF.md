@@ -496,11 +496,14 @@ Five things to design around:
 
 ### What has not been proved yet
 
-**No audible sound has been sent through a camera on this site.** The whole software path is
-verified end to end against cam-17 — negotiation, encoding, pacing, the camera holding the session
-open — but every packet so far has been silence, because sending a tone puts a real noise into a
-real occupied office and that is the site's call. Treat talkback as working and unheard, the same
-way the pairing QR was decoded by jsQR and never by a phone camera.
+~~**No audible sound has been sent through a camera on this site.**~~ **It has, on 2026-08-26** —
+nine sessions through cam-17 OFFICE 1 between 15:40 and 16:44, 1.0s to 3.4s each, PCMA 8000 Hz,
+**every one of them authenticated by the phone token rather than a browser cookie.** So this path
+is proved with a real voice in it, from a real client, against real hardware.
+
+What is still unproved is the other direction: **nothing records whether the app has ever
+listened**, because listening keeps nothing and is deliberately not logged. If you have heard a
+camera, nobody here can tell — say so.
 
 ---
 

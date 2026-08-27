@@ -1,5 +1,45 @@
 # Open True View
 
+## The first real sound went through a camera on 2026-08-26, and the phone app sent it
+
+**Found in the event log on 2026-08-27, and nobody here did it.** Nine `talked` entries, all
+through OFFICE 1, between 15:40 and 16:44 on 2026-08-26:
+
+```
+  15:40:23  admin (token phone)  cam-17  1.8s of PCMA 8000 Hz through its speaker
+  15:40:29  admin (token phone)  cam-17  1.0s
+  15:40:32  admin (token phone)  cam-17  1.2s
+  15:41:09  admin (token phone)  cam-17  1.7s
+  15:41:13  admin (token phone)  cam-17  1.0s
+  15:42:30  admin (token phone)  cam-17  1.2s
+  15:45:59  admin (token phone)  cam-17  2.8s
+  16:43:55  admin (token phone)  cam-17  3.4s
+  16:44:08  admin (token phone)  cam-17  2.6s
+```
+
+**Three things this settles, all of which this file had open:**
+
+- **The audible test happened.** Bursts of 1.0 to 3.4 seconds are somebody speaking, not a tone
+  and not silence. "Every packet so far has been silence" was true for a day and is now history.
+- **The phone app is real and it connected.** `admin (token phone)` is the **Bearer token**
+  issued on 2026-08-25 at 13:54 - a cookie session logs as plain `admin`. So this did not come
+  from the wall; it came from a client presenting the token, which is what the app does and what
+  a browser cannot do on a WebSocket at all.
+- **Talkback works against real hardware, end to end, with a real voice in it.** The whole path -
+  pairing, token, WebSocket upgrade, PCM in, G.711 out, the camera's backchannel - carried actual
+  speech into an occupied office and back out of a speaker.
+
+**PCMA, not PCMU**, which is `Backchannel.Choose` doing its job: cam-17 offers both laws and the
+chooser took A-law. The survey predicted exactly that.
+
+**And the log is the only record that any of it happened**, which is the whole argument for the
+`talked` entry. Talkback deliberately records no audio, so without those nine lines the afternoon
+would be unreconstructable - and each one says so in its own note.
+
+**What it does NOT settle:** whether the app can *listen*. Listening keeps nothing and is
+deliberately not logged, so the log cannot say. The only way to know is to ask whoever holds the
+phone.
+
 ## Sound has controls now, and building them found the page asserting the opposite
 
 **Built 2026-08-26, and it is the last item the previous session left: "No UI."** Both switches
@@ -187,10 +227,10 @@ change no behaviour by arriving.
 
 ### What is left
 
-- **The audible test.** Every packet so far is still silence. **FRONT ENTRY is the least
-  disruptive place to make the first real noise** - outdoors, the doorbell camera, and it can hear
-  itself, so talking a tone into it while listening on it is a complete end-to-end proof. OFFICE 1
-  works the same way and is an occupied room.
+- ~~**The audible test.**~~ **Done, by the site, on 2026-08-26 - and not from here.** See "The
+  first real sound" below: nine talkback sessions through OFFICE 1, 1.0s to 3.4s each, every one
+  of them authenticated by the phone token rather than a browser cookie. So the app is real, it
+  connected, and sound has come out of a camera on this property.
 - **A real microphone through the talk button.** This host has none, so the browser capture path
   is the one part of the wall work that has never carried a sample. Any machine with a microphone
   settles it in one press.
@@ -410,9 +450,13 @@ is recorded here rather than in the self-test, which must run where there is no 
 | no backchannel | refused, `fatal`, so a client does not retry a camera that never can |
 | a viewer token | **403** at the upgrade |
 
-### The honest gap: every packet so far has been silence
+### The honest gap that closed: the first real sound went through on 2026-08-26
 
-**No audible sound has been sent through a camera on this site.** The software path is proved end
+**Superseded - see "The first real sound" near the top of this file.** The site talked through
+OFFICE 1 nine times on the afternoon of 2026-08-26, from the phone app. What follows is the state
+before that, and it is why the gap was worth naming.
+
+**No audible sound had been sent through a camera on this site.** The software path is proved end
 to end - negotiation, encoding, pacing, the camera accepting it - but sending a tone puts a real
 noise into a real occupied office, and that is the site's call rather than a build's. It is the
 same shape as the pairing QR that jsQR decodes and no phone camera has ever scanned.
@@ -4411,8 +4455,9 @@ the binaries, never this file.**
   argued - see the wall section at the top.
 - **The talk button has never carried a real sample**, because this host has no microphone at all.
   The server side was proved when talkback was built; the browser capture path has not been.
-- **Every talkback packet so far is still silence.** No audible sound has been put into the
-  property, and that remains the site's call.
+- ~~**Every talkback packet so far is still silence.**~~ **Not any more.** The site talked
+  through OFFICE 1 nine times on 2026-08-26, through the phone token. See "The first real sound"
+  at the top.
 
 Last updated **2026-08-25, after the phone-app groundwork** — the remote-access day answered
 "can the internet reach this site" and built dynamic DNS end to end (`mpms.aptcams.com` follows
@@ -5549,13 +5594,18 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-08-26 14:21, commit 3edb980
+  install     C:\Program Files\OpenTrueView, deployed 2026-08-27 08:17, commit 4fb7d01
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. THIS LINE HAS BEEN WRONG BEFORE,
               and it was wrong again the same week: this file spent a day saying a deploy
               had been cancelled when it had gone in. Ask the binaries
-  recorder    pid 7744, started 2026-08-26 14:21:49, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as 3edb980
+  recorder    pid 25560, started 2026-08-27 08:17:16, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as 4fb7d01
+  SWITCHED ON cam-17 OFFICE 1 - record, listen AND talk, by the site on 2026-08-26.
+              cam-27 OFFICE 2 - record and listen. Everything else off.
+              AND TALKBACK HAS BEEN USED: nine sessions through OFFICE 1 on
+              2026-08-26, from the phone token. Sound has come out of a camera
+              on this property
   EXPOSED     YES, since 2026-08-25 ~12:45, at the site's instruction, for phone-app
               testing. The web boot entry now runs
                 --urls "http://127.0.0.1:5087" --api-urls "https://0.0.0.0:5444"
