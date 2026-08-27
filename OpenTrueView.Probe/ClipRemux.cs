@@ -1,4 +1,4 @@
-using System.Threading.Channels;
+﻿using System.Threading.Channels;
 
 namespace OpenTrueView.Probe;
 
@@ -115,8 +115,55 @@ public static class ClipRemux
                 log?.Invoke($"clip: could not index {Path.GetFileName(path)} - {ex.Message}; " +
                             "it stays fragmented, which plays and opens slowly");
             }
+
+            // And its picture, on the same worker and for the same reason. The archive renders
+            // one on first view and caches it, which sounds sufficient and is not: the clips
+            // anybody opens the archive to look at are the ones just recorded, so on a busy site
+            // every card on the first screen is a fresh ffmpeg seek into a 4K file. Measured
+            // 2026-08-27: of the 200 newest clips here, NONE had a thumbnail.
+            //
+            // Deliberately after the remux rather than before, so the picture is taken from the
+            // indexed file - and deliberately not fatal, because a clip with no thumbnail is a
+            // card with no picture, while a clip that never got indexed is one that takes half a
+            // minute to open.
+            try { await ThumbnailAsync(path, log); }
+            catch (Exception ex)
+            {
+                log?.Invoke($"clip: could not draw a thumbnail for {Path.GetFileName(path)} - " +
+                            $"{ex.Message}; the archive will render one when somebody looks");
+            }
             finally { lock (Gate) _outstanding--; }
         }
+    }
+
+    /// <summary>
+    /// Draws the clip's thumbnail if it has none, taking the moment from the sidecar the recorder
+    /// has already written - so the picture is of the trigger rather than of the pre-roll.
+    ///
+    /// <para>A clip with no readable sidecar still gets one, from the fallback moment. The
+    /// alternative is no picture at all for exactly the clips whose index entry was lost, which
+    /// are the ones somebody is most likely to be hunting for.</para>
+    /// </summary>
+    private static async Task ThumbnailAsync(string clipPath, Action<string>? log)
+    {
+        if (File.Exists(ClipThumbnail.PathFor(clipPath))) return;
+
+        var (triggerAt, seconds) = (0.0, 0.0);
+
+        try
+        {
+            var sidecar = ClipIndex.SidecarFor(clipPath);
+            if (File.Exists(sidecar))
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(sidecar));
+                if (doc.RootElement.TryGetProperty("triggerAt", out var t)) triggerAt = t.GetDouble();
+                if (doc.RootElement.TryGetProperty("seconds", out var d)) seconds = d.GetDouble();
+            }
+        }
+        catch { /* no sidecar, or an unreadable one - the fallback moment still gives a picture */ }
+
+        if (await ClipThumbnail.EnsureAsync(clipPath, triggerAt, seconds))
+            log?.Invoke($"clip: drew the thumbnail for {Path.GetFileName(clipPath)}");
     }
 
     /// <summary>Where a clip's remux is written before the swap.</summary>

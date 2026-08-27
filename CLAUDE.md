@@ -36,9 +36,95 @@ chooser took A-law. The survey predicted exactly that.
 `talked` entry. Talkback deliberately records no audio, so without those nine lines the afternoon
 would be unreconstructable - and each one says so in its own note.
 
-**What it does NOT settle:** whether the app can *listen*. Listening keeps nothing and is
-deliberately not logged, so the log cannot say. The only way to know is to ask whoever holds the
-phone.
+**And listening works too - confirmed by the site on 2026-08-27**, which is the only way it could
+be: listening keeps nothing and is deliberately not logged, so the log cannot say and neither can
+any check here. *"yes i listened to it on the phone and it worked."* So **both directions are now
+proved on real hardware, from the real client**, and the sound feature has nothing unverified left
+in it.
+
+## The archive was slow, and the reason was not what anybody assumed
+
+**Asked on 2026-08-27 to default the clips filter to the current day, because the page takes a
+long time to load and a smaller set would load faster.** Measured first, and the proposal could
+not have worked - for a reason worth writing down, because it is a good instinct defeated by an
+arithmetic detail.
+
+### The filter was already narrow, and narrowing it further changes nothing
+
+`/clips.html` has defaulted to **the last seven days** since it was written, not to everything.
+And the listing is capped at **200 clips**. This site records **1,203 clips a day**:
+
+```
+  clips today       1,203        the cap        200
+  clips altogether  20,237       day folders    124
+```
+
+So the 200 the page shows are **already all from today** - proved by asking for the seven-day
+default and reading the day headings back: **one heading, "Thu 27 Aug 2026"**, spanning 07:26 to
+08:28. Setting the filter to today returns the identical two hundred cards. On a quiet site it
+would help; on this one it cannot.
+
+### Where the time actually goes: two hundred pictures that do not exist yet
+
+```
+  the index          0.34s for 200 clips          not the problem
+  thumbnails cached  0 of the newest 200          this is the problem
+  one thumbnail      230-280 ms, 4K H.264 clip    measured on five real clips
+  whole archive      2,340 of 20,237 have one
+```
+
+**Every clip on the first screen needs an ffmpeg seek into a 4K file**, six at a time over
+HTTP/1.1. The thumbnails were rendered on first view and cached beside the clip - which sounds
+sufficient and is exactly backwards in practice: **the clips anybody opens the archive to look at
+are the ones just recorded**, so the cache only ever helps somebody who comes back to an old day.
+The busier the site, the slower the page, permanently.
+
+### So the recorder draws it at close, and that reverses a documented decision
+
+`ClipArchive`'s own note says rendering at record time *"would put an FFmpeg launch on the
+recording path for every clip, and most clips are never looked at"*. **That was true when the only
+place to do it was the frame loop.** `ClipRemux` now exists - a single background worker that
+already runs one ffmpeg per closed clip, off the loop, precisely so post-close work cannot stall
+the camera it just recorded. A thumbnail is one more short run on a worker already doing a longer
+one.
+
+**The premise changed, so the decision changed.** What it costs is ~250 ms per clip against a
+recorder writing one every few seconds; what it buys is an archive whose first screen is always
+warm.
+
+**`ClipThumbnail` is the one implementation**, in the recorder, used by both the close path and
+the archive's on-demand render - the same rule that makes `CameraHealth` and `CameraTuner` one
+each. Two copies of *which frame* would drift silently, because **a thumbnail of the wrong moment
+still looks like a thumbnail**.
+
+### Verified by recording, and the moment proved rather than assumed
+
+A real 150-second run on `cam-25` against a scratch footage root:
+
+```
+  08:37:23  clip: closed 192_168_20_25-20260827-083609.mp4 - 345 frames, 86.0s
+  08:37:23  clip: indexed ... for playback (0.3s)
+  08:37:23  clip: drew the thumbnail for ...
+```
+
+The file is a 320x180 mjpeg of 7,555 bytes - and **byte for byte identical to a frame rendered at
+the trigger, and different from one rendered at frame zero**:
+
+```
+  what the recorder drew    e87f77c015f592d6
+  rendered at the trigger   e87f77c015f592d6   <- match
+  rendered at frame zero    595bd7ea36bfafbd
+```
+
+That distinction is the whole of it. Frame zero of every clip is a scene where nothing has
+happened yet - that is what pre-roll is - so a fallback that quietly won would make every card in
+the archive look identical, and nobody would read that as a fault. **987 checks**, up from 978,
+including a trigger past the end of a short clip, a locale that would write `-ss 10,345`, and
+`-ss` staying *before* `-i`.
+
+**The backlog is deliberately not swept.** 17,897 existing clips have no thumbnail and will never
+get one, because they age out on the 14-day clock and the archive only ever shows the newest 200 -
+which, an hour after this is deployed, are all clips that drew their own.
 
 ## Sound has controls now, and building them found the page asserting the opposite
 

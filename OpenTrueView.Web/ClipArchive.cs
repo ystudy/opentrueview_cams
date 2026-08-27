@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using OpenTrueView.Probe;
 
 namespace OpenTrueView.Web;
@@ -22,9 +22,7 @@ namespace OpenTrueView.Web;
 public sealed class ClipArchive(ILogger<ClipArchive> log)
 {
     /// <summary>Wide enough for a card in the archive grid, small enough to send a page of them.</summary>
-    private const int ThumbWidth = 320;
 
-    private static readonly TimeSpan RenderTimeout = TimeSpan.FromSeconds(20);
 
     /// <summary>
     /// One render at a time per clip. Without it, a browser laying out a grid asks for forty
@@ -33,7 +31,7 @@ public sealed class ClipArchive(ILogger<ClipArchive> log)
     /// </summary>
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _renders = new();
 
-    public static string ThumbPathFor(ClipEntry clip) => clip.Path + ".jpg";
+    public static string ThumbPathFor(ClipEntry clip) => ClipThumbnail.PathFor(clip.Path);
 
     public async Task<byte[]?> ThumbnailAsync(ClipEntry clip, CancellationToken ct)
     {
@@ -104,21 +102,15 @@ public sealed class ClipArchive(ILogger<ClipArchive> log)
 
     private async Task<byte[]?> RenderAsync(ClipEntry clip, CancellationToken ct)
     {
-        // Where the trigger landed, when that is known. Clamped inside the clip: a sidecar from a
-        // clip that was cut short at shutdown can name a moment the file does not reach.
-        var at = clip.TriggerAt > 0 && (clip.Seconds <= 0 || clip.TriggerAt < clip.Seconds - 0.5)
-            ? clip.TriggerAt
-            : Math.Max(0, clip.Seconds > 2 ? 1 : 0);
-
-        // -ss before -i seeks by keyframe without decoding everything up to it, which on a
-        // 4K HEVC clip is the difference between a moment and several seconds.
-        var args =
-            $"-hide_banner -loglevel error -ss {at.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)} " +
-            $"-i \"{clip.Path}\" -frames:v 1 -vf scale={ThumbWidth}:-2 -q:v 5 -f mjpeg pipe:1";
+        // Which moment and which arguments both come from ClipThumbnail, because the recorder
+        // now draws one at close and two copies of that decision would drift - one of them
+        // silently, since a thumbnail of the wrong moment still looks like a thumbnail.
+        var at = ClipThumbnail.MomentFor(clip.TriggerAt, clip.Seconds);
 
         try
         {
-            var run = await FfmpegCapture.RunAsync(args, RenderTimeout, ct);
+            var run = await FfmpegCapture.RunAsync(
+                ClipThumbnail.Arguments(clip.Path, at), ClipThumbnail.Timeout, ct);
             if (run is null) return null;
 
             if (run.TimedOut)

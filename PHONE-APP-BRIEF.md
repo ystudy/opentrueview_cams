@@ -501,9 +501,9 @@ nine sessions through cam-17 OFFICE 1 between 15:40 and 16:44, 1.0s to 3.4s each
 **every one of them authenticated by the phone token rather than a browser cookie.** So this path
 is proved with a real voice in it, from a real client, against real hardware.
 
-What is still unproved is the other direction: **nothing records whether the app has ever
-listened**, because listening keeps nothing and is deliberately not logged. If you have heard a
-camera, nobody here can tell — say so.
+**And listening works too**, confirmed by the site on 2026-08-27 — which is the only way it could
+be, since listening keeps nothing and is deliberately not logged, so no check here can see it.
+Both directions are now proved on real hardware from a real client.
 
 ---
 

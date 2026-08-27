@@ -231,6 +231,7 @@ public static class SelfTest
 
         Console.WriteLine("\n== Indexing a closed clip ==\n");
 
+        TheThumbnailIsTakenAtTheTrigger();
         TheRemuxTempCanNeverBeListedAsAClip();
         TheRemuxIsAStreamCopyAndNothingElse();
         AHeldClipIsNeverRewritten();
@@ -7633,6 +7634,57 @@ public static class SelfTest
     // it); what is pinned here is everything around it - the parts whose failure would be silent.
     // None of these checks launches ffmpeg, so they pass on a machine that does not have one,
     // exactly as the build-stamp checks pass on a source copy with no git.
+
+    /// <summary>
+    /// The thumbnail is taken at the TRIGGER, and getting that wrong is invisible.
+    ///
+    /// <para>A thumbnail of the wrong moment still looks like a thumbnail. Frame zero of every
+    /// clip is a scene where nothing has happened yet - that is what pre-roll is - so a fallback
+    /// that quietly won would make every card in the archive look identical, and nobody would
+    /// read that as a fault.</para>
+    /// </summary>
+    private static void TheThumbnailIsTakenAtTheTrigger()
+    {
+        Check("the thumbnail is taken at the trigger, not at the start",
+            ClipThumbnail.MomentFor(10.345, 40.366) == 10.345);
+
+        // A clip cut short at shutdown can carry a sidecar naming a moment the file never
+        // reaches. Seeking past the end returns no frame at all, not the last one.
+        Check("a trigger past the end of the clip falls back rather than seeking off it",
+            ClipThumbnail.MomentFor(95, 40) == 1);
+
+        Check("a trigger in the last half second falls back too",
+            ClipThumbnail.MomentFor(39.9, 40) == 1);
+
+        // No sidecar: 0 for both. One second in beats frame zero, which is always pre-roll.
+        Check("a clip with no index entry still gets a moment past its first frame",
+            ClipThumbnail.MomentFor(0, 40) == 1);
+
+        // A clip shorter than the fallback must not be seeked past its own end either.
+        Check("a very short clip is taken from its first frame",
+            ClipThumbnail.MomentFor(0, 1.5) == 0);
+
+        // Pinned because -ss AFTER -i decodes everything up to the seek point, which on a 4K
+        // HEVC clip is seconds rather than a quarter of one - and it is the difference between
+        // this being affordable at close time and not.
+        var args = ClipThumbnail.Arguments(@"V:\x\clip.mp4", 10.345);
+
+        Check("the thumbnail seeks before the input, not after",
+            args.IndexOf("-ss", StringComparison.Ordinal) < args.IndexOf("-i ", StringComparison.Ordinal),
+            args);
+
+        Check("the thumbnail asks for exactly one frame at the shared width",
+            args.Contains("-frames:v 1") && args.Contains($"scale={ClipThumbnail.Width}:-2"),
+            args);
+
+        // Invariant culture: a machine with a comma decimal separator would hand ffmpeg
+        // "-ss 10,345", which it reads as 10 seconds and silently drops the fraction.
+        Check("the seek time is written with a dot whatever the machine's locale",
+            args.Contains("-ss 10.345"), args);
+
+        Check("the thumbnail lives beside its clip, so retention takes both",
+            ClipThumbnail.PathFor(@"V:\x\clip.mp4") == @"V:\x\clip.mp4.jpg");
+    }
 
     private static void TheRemuxTempCanNeverBeListedAsAClip()
     {
