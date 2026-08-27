@@ -132,8 +132,8 @@ which, an hour after this is deployed, are all clips that drew their own.
 the paragraph above stopped being arithmetic and was measured:
 
 ```
-  clips closed since the restart      3
-  of those, with a thumbnail          3      <- the close path, in production
+  clips closed since the restart      22
+  of those, with a thumbnail          22     <- the close path, in production
   drawn                               0.5s after the clip closed
   the picture                         320x180 mjpeg, 9,217 bytes
   newest 200 clips span               08:01 to 08:53 - 52 minutes
@@ -343,9 +343,9 @@ change no behaviour by arriving.
 ### What is left
 
 - ~~**Deploy `81cfda6`** - the thumbnail-at-close commit.~~ **Done 2026-08-27 at 08:50 at the
-  site's instruction**, `4fb7d01` -> `ed32c96`, ~6 seconds of not recording. The first three clips
-  to close after it each drew their own picture, 0.5s after closing. **Nothing is undeployed.**
-  See "Deployed 2026-08-27 at 08:50" above.
+  site's instruction**, `4fb7d01` -> `ed32c96`, ~6 seconds of not recording. **Every one of the
+  first 22 clips to close after it drew its own picture**, 0.5s after closing. **Nothing is
+  undeployed.** See "Deployed 2026-08-27 at 08:50" above.
 - **A decision offered and not taken: the clips filter's default.** The site asked for it to open
   on the current day. It was **deliberately not done**, because measuring showed it would narrow
   what is shown for no speed gain at all - the seven-day default already returns nothing but
@@ -5775,10 +5775,11 @@ site's instruction, so the site runs everything this repository holds**:
               unchanged, 5444 still answering /api/clips, /settings.html and
               /login.html with 401 and zero bytes, 5087 serving login.html at 200
               and 302ing settings.html, and footage growing three minutes after
-              the restart. AND THE THING IT WAS FOR, MEASURED: the first 3 clips
-              to close after the restart each drew their own thumbnail, 0.5s
-              after closing, 320x180 mjpeg. The 17,897 older clips stay cold on
-              purpose. OpenTrueView.previous holds 4fb7d01.
+              the restart. AND THE THING IT WAS FOR, MEASURED: 22 of the 22
+              clips that closed in the first seven minutes after the restart
+              each drew their own thumbnail, 0.5s after closing, 320x180 mjpeg.
+              The 17,897 older clips stay cold on purpose, by design.
+              OpenTrueView.previous holds 4fb7d01.
               Before it, deployed 2026-08-27 at 08:17: 3edb980 -> 4fb7d01, the
               listen refusal naming its reason and remedy. ~6s of not recording,
               recorder pid 25560, 978 checks from the installed build.
