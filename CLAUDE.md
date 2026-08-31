@@ -4775,10 +4775,10 @@ what it can do; the wall's expanded view has a listen toggle and a hold-to-talk 
 half-duplex. **The site switched OFFICE 1 fully on, talked through it nine times from the phone
 app, and confirmed it has listened on the phone.** Nothing about sound is unverified any more.
 
-**The install is `ed32c96` (2026-08-27 08:50), and TWO CODE COMMITS ARE NOW UNDEPLOYED** -
-`087114c` and `0280eb2`, the config lock, merged 2026-08-31. Nothing about the running site
-changed by their arriving: they are a correctness fix to how settings are written, they need
-a restart like every recorder change, and there is no urgency in them. That deploy carried
+**The install is `930cf38` (2026-08-31 09:31) and NOTHING IS UNDEPLOYED.** That deploy carried
+the config lock - two writers of `opentrueview.json` can no longer lose each other's changes -
+and it is the first deploy this site has taken that was rebased rather than merged as
+written, which is where its one real finding came from. The deploy before it carried
 `81cfda6`, which makes the recorder draw a clip's thumbnail when it closes - so **the archive's
 first screen is warm from about an hour after 08:50 onward**, and the ~250 ms ffmpeg seek per card
 is gone for every clip recorded from then on. The 17,897 older clips deliberately stay cold and
@@ -5938,13 +5938,13 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-08-27 08:50, commit ed32c96
+  install     C:\Program Files\OpenTrueView, deployed 2026-08-31 09:31, commit 930cf38
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. THIS LINE HAS BEEN WRONG BEFORE,
               and it was wrong again the same week: this file spent a day saying a deploy
               had been cancelled when it had gone in. Ask the binaries
-  recorder    pid 7944, started 2026-08-27 08:50:50, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as ed32c96, not dirty
+  recorder    pid 19024, started 2026-08-31 09:31, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as 930cf38, not dirty
   SWITCHED ON cam-17 OFFICE 1 - record, listen AND talk, by the site on 2026-08-26.
               cam-27 OFFICE 2 - record and listen. Everything else off.
               AND TALKBACK HAS BEEN USED: nine sessions through OFFICE 1 on
@@ -5971,13 +5971,26 @@ site's instruction, so the site runs everything this repository holds**:
   policy      clips 14 days, substream 14, free floor 20 GB
   footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording on the
               weekend and ~140 on a weekday - see "The first weekday, measured"
-  rollback    C:\Program Files\OpenTrueView.previous - 4fb7d01, recreated by this deploy
+  rollback    C:\Program Files\OpenTrueView.previous - ed32c96, recreated by this deploy
               (the script sets the outgoing install aside every time)
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  TWO CODE COMMITS, merged 2026-08-31 - the config lock:
+  undeployed  NOTHING. Deployed 2026-08-31 at 09:31 at the site's instruction:
+              ed32c96 -> 930cf38, seven commits, of which TWO are code - the
+              config lock. ~6 seconds of not recording, and the recorder stopped
+              cleanly in about 2 of them.
+              Verified by looking rather than by the script's summary: both
+              installed DLLs stamped 930cf38 and not dirty, the recorder
+              (pid 19024) reporting the same commit in its OWN heartbeat at
+              14/14 armed and detecting with LiveTunables true, the certificate
+              unchanged (6F:9C:96:77:...:59:2E), 5444 still answering
+              /api/clips, /settings.html and /login.html with 401 and ZERO
+              bytes so the API-only exposure survived, 5087 serving login.html
+              at 200 and 302ing settings.html, and four cameras cutting clips
+              within two minutes of the restart.
+              What went in:
               087114c  two writers of the config could lose an update; a lock
                        beside it and a content stamp for the paths that cannot
                        hold one for their whole span
@@ -5988,8 +6001,8 @@ site's instruction, so the site runs everything this repository holds**:
               the ten ConfigDirectory.Changed() calls - a save followed by a read
               of the value it had just overwritten, for up to a second, reported as
               success. Measured both ways; see the section near the top.
-              1,010 checks, up from 987. Nothing else is undeployed.
-              Before them, deployed 2026-08-27 at 08:50 at the site's instruction:
+              1,010 checks, up from 987.
+              Before it, deployed 2026-08-27 at 08:50 at the site's instruction:
               4fb7d01 -> ed32c96, three commits, of which ONE is code - 81cfda6,
               the recorder drawing a clip's thumbnail when it closes, on the
               worker that already indexes it. ~6 seconds of not recording.
