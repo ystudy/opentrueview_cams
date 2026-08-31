@@ -1,5 +1,88 @@
 # Open True View
 
+## The heartbeat going is not the recorder having stopped, and that cost four minutes
+
+**2026-08-31, restarting the recorder by hand at the site's instruction, and it took the property
+off air for 4m14s instead of the six seconds a restart costs.** Nothing was lost and nothing is
+broken - but the cause is a trap anybody restarting this by hand will walk into, and it is this
+file's own signature shape one layer further out: *a signal that is correct about what it measures
+and silent about the question it is being read for.*
+
+### What was done, and what actually happened
+
+The documented procedure, followed: a stop file rather than a kill, wait for the heartbeat to go,
+then `schtasks /run` - never a console, because a recorder started from one dies with it.
+
+```
+  09:43:32  recorder.stop down
+  09:43:33  heartbeat gone after 0.8s  ->  read as "it has stopped"
+  09:43:33  schtasks /run issued. Task: Last Run Time 09:43:33, Last Result 0
+  09:43:35  THE OLD RECORDER WROTE FOOTAGE - two seconds after the new one was launched
+  09:47:49  recording resumed, after a second /run against a genuinely idle task
+```
+
+**The fourth line is the proof and it is not a hypothesis.** The old process was still writing
+clips two seconds after the replacement had been launched, so the replacement started into a site
+that already had a recorder, declined, and exited **0**. A clean exit, a task reporting success,
+and nothing recording the property.
+
+### Why the heartbeat cannot answer that question
+
+**The recorder removes its heartbeat early in a clean shutdown and then spends seconds closing and
+indexing every open clip** - which is exactly the work the stop file exists to allow, on a fleet
+where a clip can be ten minutes long and its sidecar is only written when the clip closes. So
+between "no heartbeat" and "no process" there is a window several seconds wide, and on this fleet
+it is fourteen cameras' worth of it.
+
+Waiting on the heartbeat is right for *"is anything recording"*, which is what it was built for and
+what the wall and the menu-bar light read it for. It is wrong for **"may I start another one"**,
+and nothing about it says so.
+
+**And the failure presents as success at every level**: the task says Last Result 0, the process
+exits cleanly, no error is written anywhere, and the only symptom is a site that is not recording -
+which is the fourth time this file has recorded *an install indistinguishable from no install*,
+after the boot entry armed over nothing, the six blind cameras, and the DPAPI entropy.
+
+### The deploy script is safe, and for a reason its own comment does not claim
+
+`deploy-build.ps1` waits on the heartbeat in exactly the same way. It survives because its **next**
+step - headed *"Stopping the web app"* - ends both scheduled tasks and then force-stops anything
+still running, `OpenTrueView.Probe` included, before anything is started again:
+
+```
+    foreach ($t in $Tasks) { schtasks /end /tn $t 2>&1 | Out-Null }
+    Get-Process -Name 'OpenTrueView.Web', 'OpenTrueView.Probe' ... | Stop-Process -Force
+```
+
+So the step that makes deploys safe from this is the one about the *other* process, and it reaps
+the recorder incidentally. That is worth knowing before somebody tidies it, and it is why the six
+seconds a deploy costs is real while a hand restart following the same documented steps is not.
+
+**A hand restart therefore needs one more wait than the documentation implies**: after the
+heartbeat goes, wait for `OpenTrueView.Probe` to be absent from the process list, *then* run the
+task. A force-kill is not needed and is not wanted - the whole point of the stop file is to let
+those clips close.
+
+### What it cost, measured rather than estimated
+
+```
+  not recording          4m14s   09:43:35 -> 09:47:49
+  clips lost             none
+  sidecars lost          none - the 3 without one were 11-31s old, which is an open clip
+  recorder afterwards    pid 16744, 930cf38 not dirty, 14/14 armed and detecting
+```
+
+**The clean stop did its job throughout**, which is the consolation and the point: the old recorder
+was still closing and indexing clips at the moment the restart was going wrong, and every one of
+them has its sidecar. The startup catch-up then indexed the clips left fragmented by the gap, which
+is visible as files from 09:29 being rewritten at 09:48.
+
+**And the restart applied nothing, which was known before it was run.** The config was last written
+on 2026-08-26 and the recorder had started on 08-31 at 09:31 on the installed build, so there was
+no saved-but-not-in-force change waiting for it. Said at the time rather than discovered
+afterwards; the outage is the cost of the procedure, not of the request.
+
+
 ## The first real sound went through a camera on 2026-08-26, and the phone app sent it
 
 **Found in the event log on 2026-08-27, and nobody here did it.** Nine `talked` entries, all
@@ -6826,6 +6909,7 @@ question is what found both:
 | holding an arrow key down on the new control | **two requests rewriting `opentrueview.json` at once, and the second 500s** - every save endpoint does load-modify-save, so two of them can collide on the file or, worse, silently lose an update. Fixed where this feature caused it and deliberately *not* in the config writer: a retry there converts a loud refusal into a quiet lost update. **The writer itself was fixed the next day** - a lock rather than a retry, which is the row below |
 | the line marked "should never fire", firing | **a queued save is the wall being legitimately ahead of the config**, and rebuilding on that difference threw away every move made while the first request was in the air. Three presses moved a tile three places and it came back one |
 | taking the loud failure seriously enough to ask what the quiet one was | **two load-modify-saves that interleave both SUCCEED, and the second write wins whole** - so the sharing violation everybody saw was the survivable half, and the half nothing reported at all was a change vanishing while its own response cheerfully described it. The obvious repair - retry the replace, as `EventLog` already does for an append - is the one thing that must not be done here: it converts the loud failure into the silent one. Measured by racing it: **8 concurrent `config set` processes landed 1 change, and land 8 with a lock** |
+| restarting the recorder by hand, following the documented steps | **the heartbeat going is not the recorder having stopped** - it is removed early in a clean shutdown, and the process then spends seconds closing and indexing fourteen cameras' open clips. `schtasks /run` fired into that window launched a replacement that found a recorder already running, declined, and exited **0** - a task reporting success and a property not being recorded. Proved rather than guessed: the OLD recorder wrote footage **two seconds after** the new one was launched. 4m14s off air, nothing lost. `deploy-build.ps1` survives it only because the next step, headed "Stopping the web app", force-reaps `OpenTrueView.Probe` too |
 
 The two smoke tests found their own: a query parameter with no default, and a monitoring page that
 showed stale numbers when its server went away. **And the recording run on Linux found the machine
