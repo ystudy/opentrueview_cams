@@ -1968,7 +1968,9 @@ endpoint makes: twenty seconds of measuring a camera is not twenty seconds to st
 
 ### Verified by driving it, not by reading the diff
 
-**782 checks**, up from 759.
+**1,010 checks**, up from 987 - the count as rebased onto `ed32c96`. It was 782 against 759
+when this was written, and both halves of that pair moved: master gained the thumbnail and
+audio work in between, and this branch's own 23 checks came across unchanged.
 
 | | |
 |---|---|
@@ -2013,6 +2015,63 @@ records.
 `OpenTrueView.Probe.dll` open in the web project's output, so a clean rebuild failed with MSB3021
 - a deployment problem wearing a compiler's clothes, exactly as recorded. Stop the scratch app
 before rebuilding.
+
+### Rebased onto `ed32c96`, and it found the one thing the lock did not know about
+
+**This work was written against `822c6ae` and sat unmerged for seventy commits.** Rebasing it
+found a conflict that would have been a silent regression if it had been resolved the obvious way,
+and it is worth writing down because the obvious way looks entirely correct.
+
+**`ConfigDirectory` did not exist when this branch was written.** It is the web app's config read
+memo - added by the review work afterwards, because thirty-odd call sites were re-reading and
+re-parsing `opentrueview.json` per request, including the snapshot endpoint polled several times a
+second per camera. It caches for at most a second, and every mutating endpoint called
+`ConfigDirectory.Changed()` **by hand, immediately after its own `Save()`**, so that a page which
+saves a setting and reads it straight back sees its own write rather than up to a second of the
+answer it just replaced.
+
+This branch replaced every one of those `Save()` calls with `ConfigWriter.Update`. Taking its side
+of each conflict - which is right, because that is the whole change - **deletes nine of the ten
+invalidations**, and nothing anywhere would have said so:
+
+```
+  master                  10 call sites of ConfigDirectory.Changed()
+  branch side taken        1
+```
+
+**Measured, both ways, by driving a scratch site rather than by reading it.** Save
+`postRollSeconds` 10 -> 47 through `/api/defaults`, then read `/api/settings` immediately:
+
+```
+  with the invalidation      read-back 47      disk 47
+  without it                 read-back 10      disk 47     <- 182 ms elapsed, memo window 1000 ms
+```
+
+The second line is the regression in one number: **the file holds 47 and the page is told 10**, and
+the save reported success. It is invisible after a second, which is exactly what makes it the kind
+of fault this file keeps recording - it would reproduce for whoever clicked fastest and for nobody
+who went looking for it.
+
+**The fix is a hook rather than nine remembered calls**, and that is the same inversion this
+codebase applies to `Auth.UndecidedEndpoints` and `Auth.UnreachableLoginAssets`: *when correctness
+depends on remembering to add something to a list, make the absence impossible instead.*
+`ConfigWriter.Committed` is invoked where the write lands, before `stored` and before the result
+leaves the method, and the web app wires it once at start-up. An endpoint added next year cannot
+forget it. It is a hook and not a direct call because the memo lives in the web app and
+`ConfigWriter` does not - the recorder is referenced **by** the web app and never the other way
+round - and it is null in the recorder and in the self-test, neither of which has a memo.
+
+**And one audit entry was nearly lost the same way.** `SiteEvents.StorageChanged` is also newer
+than this branch: `867838c` moved the storage wording into one writer *because the page's own copy
+had already drifted from the console's*. This branch still carried that drifted copy inline, so
+taking its side reinstated the very duplication that commit removed. The storage endpoint keeps the
+lock and calls the shared writer.
+
+**1,010 checks**, all passing, and both halves of the memo behaviour above were driven rather than
+argued. The third commit on this branch - a hand-over note naming seven undeployed commits against
+`98ded49` - was **dropped as empty**: every claim in it had been overtaken, and a hand-over about a
+state that no longer exists is worse than no hand-over.
+
 
 ## The wall can be rearranged, and posting what it draws would have moved what it does not
 
