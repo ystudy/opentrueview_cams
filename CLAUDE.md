@@ -6026,8 +6026,13 @@ site's instruction, so the site runs everything this repository holds**:
               ProductVersion and `machine` prints it. THIS LINE HAS BEEN WRONG BEFORE,
               and it was wrong again the same week: this file spent a day saying a deploy
               had been cancelled when it had gone in. Ask the binaries
-  recorder    pid 19024, started 2026-08-31 09:31, LiveTunables true
+  recorder    pid 16744, started 2026-08-31 09:47, LiveTunables true
               14 armed, 14 detecting, and it reports its own build as 930cf38, not dirty
+              NOT the process the 09:31 deploy started - that was pid 19024, and it was
+              restarted at the site's instruction at 09:47. The restart applied nothing
+              (nothing was saved-but-not-in-force) and cost 4m14s rather than six
+              seconds - see "The heartbeat going is not the recorder having stopped"
+              at the top, which is the trap and not a fault in the build
   SWITCHED ON cam-17 OFFICE 1 - record, listen AND talk, by the site on 2026-08-26.
               cam-27 OFFICE 2 - record and listen. Everything else off.
               AND TALKBACK HAS BEEN USED: nine sessions through OFFICE 1 on
