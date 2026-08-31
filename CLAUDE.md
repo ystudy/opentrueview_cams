@@ -5971,8 +5971,14 @@ site's instruction, so the site runs everything this repository holds**:
   policy      clips 14 days, substream 14, free floor 20 GB
   footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording on the
               weekend and ~140 on a weekday - see "The first weekday, measured"
-  rollback    C:\Program Files\OpenTrueView.previous - ed32c96, recreated by this deploy
-              (the script sets the outgoing install aside every time)
+  rollback    NONE ON DISK. OpenTrueView.previous held ed32c96 and was deleted at
+              the site's instruction on 2026-08-31, verified gone with the live
+              install (54 files, 930cf38) and the recorder at 14/14 untouched by it.
+              The way back to any earlier build is a fresh publish of its commit
+              through deploy-build.ps1 - slower than a robocopy back, and no
+              slower than it was the last time this directory was deleted.
+              The next deploy recreates it: the script sets the outgoing install
+              aside every time, so this is a recurring tidy-up and not a one-off
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
