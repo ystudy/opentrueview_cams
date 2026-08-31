@@ -4775,7 +4775,10 @@ what it can do; the wall's expanded view has a listen toggle and a hold-to-talk 
 half-duplex. **The site switched OFFICE 1 fully on, talked through it nine times from the phone
 app, and confirmed it has listened on the phone.** Nothing about sound is unverified any more.
 
-**The install is `ed32c96` (2026-08-27 08:50) and NOTHING IS UNDEPLOYED.** That deploy carried
+**The install is `ed32c96` (2026-08-27 08:50), and TWO CODE COMMITS ARE NOW UNDEPLOYED** -
+`087114c` and `0280eb2`, the config lock, merged 2026-08-31. Nothing about the running site
+changed by their arriving: they are a correctness fix to how settings are written, they need
+a restart like every recorder change, and there is no urgency in them. That deploy carried
 `81cfda6`, which makes the recorder draw a clip's thumbnail when it closes - so **the archive's
 first screen is warm from about an hour after 08:50 onward**, and the ~250 ms ffmpeg seek per card
 is gone for every clip recorded from then on. The 17,897 older clips deliberately stay cold and
@@ -5792,7 +5795,7 @@ correctly on screen.
 | **Which camera is which** | **14 of 14 MAC addresses read and stored — the four Reolinks share an OUI, and `.29`/`.30` differ in one byte** |
 | **The clock on the picture** | **`config time --history` and a line under the review clock — 12 of 14 cameras have an overlay an hour behind their own correct UTC, and the page now says so against the footage** |
 | **Tuning without a restart** | **the motion threshold, the detection zone, all three retention clocks, all three clip timings, the substream segment length, a camera's trigger topics and object classes, and — per camera, where its substream is already open — the object detector's mode all change under a running recorder. From `config set` *and* from the settings page, which say which keys were picked up, which still want a restart, *when* a picked-up one lands, and *why* a key that is live elsewhere is not live on this camera — all of it off the one table. Everything else needs a restart and says so honestly; see item 0** |
-| Self-test | **978 checks, all passing** — `dotnet run -- selftest` |
+| Self-test | **1,010 checks, all passing** — `dotnet run -- selftest` |
 
 Everything the CLI can do about a camera, the pages now do through the **same code** —
 `CameraProvision`, `CameraHealth`, `CameraTuner`. That is deliberate: a second implementation
@@ -5974,7 +5977,19 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING. Deployed 2026-08-27 at 08:50 at the site's instruction:
+  undeployed  TWO CODE COMMITS, merged 2026-08-31 - the config lock:
+              087114c  two writers of the config could lose an update; a lock
+                       beside it and a content stamp for the paths that cannot
+                       hold one for their whole span
+              0280eb2  ... and every surface that writes the config moved onto it.
+                       8 concurrent `config set` processes go from 1 landing to 8
+              Rebased onto ed32c96 rather than merged as written, which found that
+              taking the branch's side of the conflicts would have deleted nine of
+              the ten ConfigDirectory.Changed() calls - a save followed by a read
+              of the value it had just overwritten, for up to a second, reported as
+              success. Measured both ways; see the section near the top.
+              1,010 checks, up from 987. Nothing else is undeployed.
+              Before them, deployed 2026-08-27 at 08:50 at the site's instruction:
               4fb7d01 -> ed32c96, three commits, of which ONE is code - 81cfda6,
               the recorder drawing a clip's thumbnail when it closes, on the
               worker that already indexes it. ~6 seconds of not recording.
@@ -6128,7 +6143,10 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    978 checks, all passing, and the INSTALLED build passes them too
+  selftest    1,010 checks on master, all passing. The INSTALLED build is ed32c96
+              and passes its own 987 - both counted by running them rather than
+              read off this file, which carried 978 in two places and 987 in two
+              others at the same time
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every
