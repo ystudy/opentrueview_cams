@@ -6285,18 +6285,15 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-08-31 09:31, commit 930cf38
+  install     C:\Program Files\OpenTrueView, deployed 2026-09-01 14:58, commit cbd9546
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. THIS LINE HAS BEEN WRONG BEFORE,
               and it was wrong again the same week: this file spent a day saying a deploy
               had been cancelled when it had gone in. Ask the binaries
-  recorder    pid 16744, started 2026-08-31 09:47, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as 930cf38, not dirty
-              NOT the process the 09:31 deploy started - that was pid 19024, and it was
-              restarted at the site's instruction at 09:47. The restart applied nothing
-              (nothing was saved-but-not-in-force) and cost 4m14s rather than six
-              seconds - see "The heartbeat going is not the recorder having stopped"
-              at the top, which is the trap and not a fault in the build
+  recorder    pid 5344, started 2026-09-01 14:58 by the deploy, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as cbd9546, not dirty
+              This one IS the process the deploy started, unlike the 08-31 entry that
+              had to be corrected. Read it off the heartbeat, not off this line
   SWITCHED ON cam-17 OFFICE 1 - record, listen AND talk, by the site on 2026-08-26.
               cam-27 OFFICE 2 - record and listen. Everything else off.
               AND TALKBACK HAS BEEN USED: nine sessions through OFFICE 1 on
@@ -6323,28 +6320,37 @@ site's instruction, so the site runs everything this repository holds**:
   policy      clips 14 days, substream 14, free floor 20 GB
   footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording on the
               weekend and ~140 on a weekday - see "The first weekday, measured"
-  rollback    NONE ON DISK. OpenTrueView.previous held ed32c96 and was deleted at
-              the site's instruction on 2026-08-31, verified gone with the live
-              install (54 files, 930cf38) and the recorder at 14/14 untouched by it.
-              The way back to any earlier build is a fresh publish of its commit
-              through deploy-build.ps1 - slower than a robocopy back, and no
-              slower than it was the last time this directory was deleted.
-              The next deploy recreates it: the script sets the outgoing install
-              aside every time, so this is a recurring tidy-up and not a one-off
+  rollback    C:\Program Files\OpenTrueView.previous holds 930cf38, recreated by
+              the 2026-09-01 deploy exactly as the previous entry predicted it would
+              be. Delete it when the site is satisfied with this build; the next
+              deploy will make another
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  FOUR code commits, all built 2026-09-01 - camera movement. The ptz
-              survey, an ONVIF PTZ transport, a Reolink one for the four cameras
-              whose ONVIF does not mention their motor, and two API endpoints.
+  undeployed  NOTHING. Deployed 2026-09-01 at 14:58 at the site's instruction:
+              930cf38 -> cbd9546, seven commits, of which THREE are code - camera
+              movement. ~6 seconds of not recording, and the recorder stopped
+              cleanly in about 2 of them.
+              Verified by looking rather than by the script's summary: both
+              installed DLLs stamped cbd9546 and not dirty, the recorder (pid
+              5344) reporting the same commit in its OWN heartbeat at 14/14 armed
+              and detecting with LiveTunables true, the certificate unchanged
+              (6F:9C:96:77:...:59:2E), 5087 serving login.html at 200, 5444 still
+              answering /api/clips AND /login.html with 401 and ZERO bytes so the
+              API-only exposure survived, five cameras cutting clips within three
+              minutes of the restart, and the installed build answering `ptz`
+              against the real fleet.
               NOTHING IS SWITCHED ON: ptzControl is per camera, off by default and
-              absent from the live config, so a deploy changes no behaviour by
-              arriving. cam-32 HAS been moved, at the site's instruction, and it
-              worked - see "Driven for real" at the top. That run found a session
-              leak of ours that locked cam-32's HTTP API out for an hour; it is
-              fixed, and RECORDING WAS NEVER AFFECTED at any point.
-              Before them, deployed 2026-08-31 at 09:31 at the site's instruction:
+              there is no ptzControl key in the live config and no camera-moved
+              entry in the live event log - so this deploy changed no behaviour by
+              arriving, which is the whole point of the per-camera default.
+              cam-32 HAS been moved, at the site's instruction, before the deploy
+              and against a scratch config - see "Driven for real" at the top. That
+              run found a session leak of ours that locked cam-32's HTTP API out
+              for an hour; it is fixed in what was just deployed, the camera is
+              reachable again, and RECORDING WAS NEVER AFFECTED at any point.
+              Before it, deployed 2026-08-31 at 09:31 at the site's instruction:
               ed32c96 -> 930cf38, seven commits, of which TWO are code - the
               config lock. ~6 seconds of not recording, and the recorder stopped
               cleanly in about 2 of them.
