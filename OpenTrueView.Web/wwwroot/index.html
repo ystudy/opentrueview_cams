@@ -114,6 +114,11 @@
   .ebar{display:flex;gap:1rem;align-items:center;padding:.7rem .9rem;background:var(--surface);flex-wrap:wrap}
   .ebar .nm{font-family:Saira,sans-serif;font-weight:600;font-size:1rem}
   .ebar .meta{font-family:"IBM Plex Mono",monospace;font-size:.72rem;color:var(--muted)}
+  /* The arrow pad. Tight on purpose: six more controls must not push Main stream and Close off
+     a narrow bar, and those two are the ones somebody reaches for in a hurry. */
+  .ptzpad{display:inline-flex;gap:.15rem;align-items:center}
+  .ptzpad button{min-width:2rem;padding:.25rem .4rem;line-height:1}
+  .ptzpad button[disabled]{opacity:.45}
   .ebar .spacer{flex:1 1 auto}
 
   .empty{padding:3rem 1rem;text-align:center;color:var(--muted)}
@@ -187,6 +192,23 @@ focused, the arrow keys move it one place. Escape puts a drag back where it star
         <span class="spacer"></span>
         <button class="ghost" type="button" id="zoomListen" hidden></button>
         <button class="ghost" type="button" id="zoomTalk" data-needs="operator" hidden>Hold to talk</button>
+
+        <!-- Arrows rather than a drag on the picture, deliberately. A drag over #zoomPic already
+             means pan-the-magnified-image, and giving one gesture two meanings depending on how
+             far somebody has zoomed in is how a camera gets moved by accident on the way to
+             looking at something. Buttons say what they do and cannot be started by a twitch.
+
+             data-needs="operator" so session.js REMOVES the whole pad for a viewer - and
+             everything touching it below is guarded for exactly that, because an unguarded
+             reference to a removed control is what once stopped a viewer expanding any camera. -->
+        <span class="ptzpad" id="zoomPtz" data-needs="operator" hidden>
+          <button class="ghost" type="button" data-move="up"    title="Tilt up">&#9650;</button>
+          <button class="ghost" type="button" data-move="left"  title="Pan left">&#9664;</button>
+          <button class="ghost" type="button" data-move="right" title="Pan right">&#9654;</button>
+          <button class="ghost" type="button" data-move="down"  title="Tilt down">&#9660;</button>
+          <button class="ghost" type="button" data-move="out"   title="Zoom out">&minus;</button>
+          <button class="ghost" type="button" data-move="in"    title="Zoom in">+</button>
+        </span>
         <button class="ghost" type="button" id="zoomMode" hidden></button>
         <button class="ghost" type="button" id="zoomClose">Close</button>
       </div>
@@ -1348,6 +1370,67 @@ function initZoom() {
   });
 }
 
+/* ------------------------------------------------------------------ moving the camera
+
+   One press, one bounded nudge, and the server stops it. Deliberately NOT a hold-to-pan: that
+   puts the stop in a second request, so a closed laptop or a phone through a tunnel leaves a
+   security camera turning until it hits its own limit - pointing somewhere nobody chose, with the
+   recorder still recording and every signal on the site still green. Several presses is what a
+   long pan looks like here, and the worst a lost client costs is the tail of one nudge.
+
+   The pad is removed outright for a viewer by session.js, so every reference to it is guarded.  */
+
+let ptzBusy = false;
+
+function ptzIdle(msg) {
+  const pad = $('#zoomPtz');
+  if (!pad) return;
+
+  for (const b of pad.querySelectorAll('button')) b.disabled = ptzBusy;
+
+  // Refusals share the sound line rather than taking a line of their own: the bar is already
+  // crowded, and a camera that will not move is the same kind of news as a camera that will not
+  // be listened to.
+  if (msg !== undefined) $('#zoomSound').textContent = msg;
+}
+
+async function ptzNudge(direction) {
+  // One at a time. The server refuses a second mover with 429 anyway - two clients driving one
+  // motor is the same fault as two talkers into one decoder - but a held-down button should not
+  // be finding that out once a frame.
+  if (ptzBusy) return;
+
+  const cam = cameras.find(c => c.id === zoomCam);
+  if (!cam) return;
+
+  ptzBusy = true;
+  ptzIdle('moving…');
+
+  try {
+    const r = await fetch(`/api/cameras/${cam.id}/ptz/move`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ direction, speed: 0.5, seconds: 0.35 })
+    });
+
+    if (r.ok) {
+      ptzIdle('');
+    } else {
+      // The server's own wording, which names the exact remedy - the settings control by the name
+      // that page actually uses. Repeating it here in different words is how the two come to
+      // disagree, and this project has paid for that three times.
+      let why = 'the camera would not move';
+      try { why = (await r.json()).errors?.[0] || why; } catch { /* no body to read */ }
+      ptzIdle(why);
+    }
+  } catch {
+    ptzIdle('could not reach the Open True View service');
+  } finally {
+    ptzBusy = false;
+    for (const b of ($('#zoomPtz')?.querySelectorAll('button') || [])) b.disabled = false;
+  }
+}
+
 function openZoom(id) {
   const cam = cameras.find(c => c.id === id);
   if (!cam) return;
@@ -1377,6 +1460,14 @@ function openZoom(id) {
   const talkBtn = $('#zoomTalk');
   if (talkBtn) talkBtn.hidden = !cam.talk;
   talkIdle();
+
+  // Same rule as sound: off per camera and off by default, so most cameras get no pad at all.
+  // Shown on the SWITCH rather than on whether the camera can really move - asking that costs an
+  // ONVIF conversation and possibly a vendor login, and doing it every time somebody expands a
+  // tile would be real load on a fleet that is also recording. A camera switched on that cannot
+  // move says so when a button is pressed, which is one refusal rather than a survey per open.
+  const pad = $('#zoomPtz');
+  if (pad) { pad.hidden = !cam.ptz; ptzIdle(); }
 
   $('#zoomMode').hidden = !canVideo;
   $('#zoom').showModal();
@@ -1470,6 +1561,11 @@ function closeZoom() {
   $('#zoomImg').removeAttribute('src');
   $('#zoom').close();
 }
+
+$('#zoomPtz')?.addEventListener('click', e => {
+  const b = e.target.closest('[data-move]');
+  if (b) ptzNudge(b.dataset.move);
+});
 
 $('#zoomClose').addEventListener('click', closeZoom);
 $('#zoomMode').addEventListener('click', e => {
