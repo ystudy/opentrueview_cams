@@ -6369,13 +6369,13 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-09-01 15:45, commit 0118d72
+  install     C:\Program Files\OpenTrueView, deployed 2026-09-01 16:27, commit d94c806
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. THIS LINE HAS BEEN WRONG BEFORE,
               and it was wrong again the same week: this file spent a day saying a deploy
               had been cancelled when it had gone in. Ask the binaries
-  recorder    pid 22184, started 2026-09-01 15:45 by the deploy, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as 0118d72, not dirty
+  recorder    pid 16604, started 2026-09-01 16:27 by the deploy, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as d94c806, not dirty
               Read it off the heartbeat, not off this line
   SWITCHED ON cam-20 GARAGE DOOR 1 - MOVEMENT, by the site on 2026-09-01, and
               driven end to end through the live API: it moved, and a preset recall
@@ -6407,13 +6407,29 @@ site's instruction, so the site runs everything this repository holds**:
   policy      clips 14 days, substream 14, free floor 20 GB
   footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording on the
               weekend and ~140 on a weekday - see "The first weekday, measured"
-  rollback    C:\Program Files\OpenTrueView.previous holds 8e571fc. Delete it when
+  rollback    C:\Program Files\OpenTrueView.previous holds 0118d72. Delete it when
               the site is satisfied with this build; the next deploy makes another
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING. Deployed 2026-09-01 at 15:45 at the site's instruction:
+  undeployed  NOTHING. Deployed 2026-09-01 at 16:27 at the site's instruction:
+              0118d72 -> d94c806, two commits, of which ONE is code - arrows on the
+              wall's expanded view. ~6 seconds of not recording.
+              THE FIRST ATTEMPT SILENTLY DID NOTHING and is worth knowing about:
+              Start-Process -Verb RunAs threw InvalidOperationException because the
+              UAC prompt was not accepted, and the wrapper's own transcript from the
+              PREVIOUS deploy was still on disk - so tailing it printed a complete
+              "Deployed, and verified" block for a deploy that never ran. Caught by
+              checking the recorder's build rather than the log. The log is now
+              deleted before each run, so a stale one cannot read as success.
+              Verified in the INSTALLED wwwroot, not assumed: the pad and the nudge
+              handler are both in index.html, and settings.html still carries the
+              Movement row. Both DLLs stamped d94c806 not dirty, the recorder (pid
+              16604) reporting the same commit at 14/14, certificate unchanged,
+              5087 at 200 and 5444 at 401 with zero bytes, and cam-20 still the one
+              camera switched on.
+              Before it, deployed 2026-09-01 at 15:45 at the site's instruction:
               8e571fc -> 0118d72, two commits, of which ONE is code - the settings
               page's Movement row. It fixes a live fault as well as adding the
               control: the card posted no ptzControl and the server reads an absent
