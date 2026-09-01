@@ -6369,15 +6369,14 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-09-01 14:58, commit cbd9546
+  install     C:\Program Files\OpenTrueView, deployed 2026-09-01 15:27, commit 8e571fc
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. THIS LINE HAS BEEN WRONG BEFORE,
               and it was wrong again the same week: this file spent a day saying a deploy
               had been cancelled when it had gone in. Ask the binaries
-  recorder    pid 5344, started 2026-09-01 14:58 by the deploy, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as cbd9546, not dirty
-              This one IS the process the deploy started, unlike the 08-31 entry that
-              had to be corrected. Read it off the heartbeat, not off this line
+  recorder    pid 15632, started 2026-09-01 15:27 by the deploy, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as 8e571fc, not dirty
+              Read it off the heartbeat, not off this line
   SWITCHED ON cam-20 GARAGE DOOR 1 - MOVEMENT, by the site on 2026-09-01, and
               driven end to end through the live API: it moved, and a preset recall
               put it back to within a whisker. It is the only camera here with
@@ -6408,23 +6407,27 @@ site's instruction, so the site runs everything this repository holds**:
   policy      clips 14 days, substream 14, free floor 20 GB
   footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording on the
               weekend and ~140 on a weekday - see "The first weekday, measured"
-  rollback    C:\Program Files\OpenTrueView.previous holds 930cf38, recreated by
-              the 2026-09-01 deploy exactly as the previous entry predicted it would
-              be. Delete it when the site is satisfied with this build; the next
-              deploy will make another
+  rollback    C:\Program Files\OpenTrueView.previous holds cbd9546. Delete it when
+              the site is satisfied with this build; the next deploy makes another
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  ONE code commit, built 2026-09-01 after the 14:58 deploy: the config
-              lock reporting a permissions refusal as a busy file. It is a LIVE
-              fault on the installed build - if a SYSTEM process creates the lock
-              file first, every `config set` from an ordinary console is refused
-              for ten seconds and told to look for a hung process that does not
-              exist. It happened here at 15:06 and cost an afternoon's confusion.
-              The lock file on this site was removed from an elevated console and
-              recreated correctly, so the console works again NOW - but nothing
-              stops it recurring until this is deployed.
+  undeployed  NOTHING. Deployed 2026-09-01 at 15:27 at the site's instruction:
+              cbd9546 -> 8e571fc, two commits, of which ONE is code - the config
+              lock telling a permissions refusal apart from a busy file, and giving
+              a new lock file the config's own access rules so it cannot recur.
+              ~6 seconds of not recording.
+              Verified by looking: both installed DLLs stamped 8e571fc not dirty,
+              the recorder (pid 15632) reporting the same commit in its own
+              heartbeat at 14/14 with LiveTunables true, certificate unchanged,
+              5087 at 200 and 5444 answering 401 with zero bytes, four cameras
+              cutting clips within a minute of the restart.
+              AND THE THING IT WAS FOR, MEASURED: the lock file was deleted and a
+              console write recreated it, and its DACL now matches the config's
+              exactly - including the explicit MPMS-CAM\Camera FullControl ACE the
+              old one was missing. That is the fix working in production rather
+              than in a test.
               Before it, deployed 2026-09-01 at 14:58 at the site's instruction:
               930cf38 -> cbd9546, seven commits, of which THREE are code - camera
               movement. ~6 seconds of not recording, and the recorder stopped
