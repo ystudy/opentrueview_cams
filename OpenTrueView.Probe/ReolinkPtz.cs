@@ -15,7 +15,7 @@ namespace OpenTrueView.Probe;
 ///
 /// <para>That is the same lesson this project has already paid for four times on these exact
 /// units - they accept encoder writes and ignore them, discard clock writes entirely, publish no
-/// ONVIF events, and answer ONVIF on port 8000 - and it is why <see cref="PtzTransport"/> chooses
+/// ONVIF events, and answer ONVIF on port 8000 - and it is why <see cref="CameraPtz"/> chooses
 /// by asking rather than by matching a model string.</para>
 ///
 /// <para><b>The credential goes in a token, never in the URL.</b> Reolink accepts
@@ -24,7 +24,7 @@ namespace OpenTrueView.Probe;
 /// URLs land in logs, in histories and in <c>Referer</c> headers on both ends. One extra round
 /// trip buys a credential that does not.</para>
 /// </summary>
-public sealed class ReolinkPtz(string host, string user, string pass)
+public sealed class ReolinkPtz(string host, string user, string pass) : IAsyncDisposable
 {
     // Port 80, always, and never the ONVIF port. These cameras serve ONVIF on 8000 and their own
     // API on 80, so reusing the stored ONVIF port - the obvious shortcut, since it is right there
@@ -211,6 +211,37 @@ public sealed class ReolinkPtz(string host, string user, string pass)
         return first.Clone();
     }
 
+    /// <summary>
+    /// Hands the session back.
+    ///
+    /// <para><b>Not housekeeping - the camera has a small fixed number of login slots and holds
+    /// each one for an hour.</b> Driving this against a real RLC-423 exhausted them in an
+    /// afternoon: every command was its own process, so every command logged in and none logged
+    /// out, and the camera began answering <c>rspCode -5</c> to every further login. Two moves a
+    /// minute for twenty minutes is enough to lock a site out of its own camera until the leases
+    /// expire.</para>
+    ///
+    /// <para>Failure here is swallowed on purpose. A logout that does not land costs a slot for an
+    /// hour; an exception thrown out of a dispose would take down the operation that had already
+    /// succeeded.</para>
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        var token = _token;
+        if (token is null) return;
+        _token = null;
+
+        try
+        {
+            using var content = new StringContent(
+                JsonSerializer.Serialize(new object[] { new { cmd = "Logout", action = 0, param = new { } } }),
+                Encoding.UTF8, "application/json");
+
+            using var _ = await Http.PostAsync($"{_endpoint}?cmd=Logout&token={token}", content);
+        }
+        catch { }
+    }
+
     private async Task<string> TokenAsync(CancellationToken ct)
     {
         // Renewed a minute early. A token that expires between the move and the stop would leave a
@@ -235,8 +266,11 @@ public sealed class ReolinkPtz(string host, string user, string pass)
         var first = doc.RootElement[0];
 
         if (first.TryGetProperty("error", out var err))
-            throw new InvalidOperationException(
-                $"Login refused: {(err.TryGetProperty("detail", out var d) ? d.GetString() : "no detail")}");
+            throw new ReolinkLoginException(
+                err.TryGetProperty("rspCode", out var rc) && rc.GetInt32() == -5
+                    ? "the camera has no login slots left - every session it hands out is held for " +
+                      "an hour, so something has been logging in without logging out"
+                    : err.TryGetProperty("detail", out var d) ? d.GetString() ?? "refused" : "refused");
 
         var tok = first.GetProperty("value").GetProperty("Token");
 
@@ -255,3 +289,13 @@ public sealed class ReolinkPtz(string host, string user, string pass)
     private static int Permit(JsonElement chan, string key) =>
         chan.TryGetProperty(key, out var e) && e.TryGetProperty("permit", out var p) ? p.GetInt32() : 0;
 }
+
+/// <summary>
+/// A login the camera refused, as distinct from a camera that has nothing to say about movement.
+///
+/// <para>It exists so the survey can tell those apart. Rounding "I could not log in" down to
+/// "this camera does not move" is the reassuring direction, and it is exactly what this class did
+/// on its first outing against a real camera: the login slots ran out and the survey reported four
+/// PTZ domes as fixed.</para>
+/// </summary>
+public sealed class ReolinkLoginException(string message) : Exception(message);

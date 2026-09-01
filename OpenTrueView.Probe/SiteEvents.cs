@@ -138,6 +138,20 @@ public static class SiteEvents
             "record of the change", path);
 
     /// <summary>
+    /// A camera put back on one of its own saved positions.
+    ///
+    /// <para>Recorded separately from a nudge because it is the entry that closes the story a
+    /// nudge opens. It also names the preset by both its token and its name, since the name is
+    /// what somebody at the camera's own app will recognise and the token is what was sent.</para>
+    /// </summary>
+    public static void CameraSentToPreset(
+        Actor by, CameraConfig cam, PtzPreset preset, PtzVia via, string? path = null) =>
+        EventLog.Write(EventLog.CameraSentToPreset, by, cam.Id,
+            $"{cam.Name} at {cam.Host}; sent to preset {preset.Token} ({preset.Name}) over " +
+            $"{via.ToString().ToUpperInvariant()}. Unlike a nudge this lands somewhere definite, " +
+            "which is why it is the way back", path);
+
+    /// <summary>
     /// An encoder write that actually happened.
     ///
     /// <para>Never a dry run: the log is what was done to the fleet, and a dry run is by

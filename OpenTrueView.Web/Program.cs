@@ -2211,6 +2211,44 @@ app.MapPost("/api/cameras/{id}/ptz/move", async (
     }
 }).RequireAuthorization(OpenTrueView.Web.Auth.Operator);
 
+/// <summary>
+/// Sends a camera back to one of its own saved positions.
+///
+/// <para>Here rather than left to the nudge endpoint because it is the only call that lands a
+/// camera anywhere definite. Driving cam-32 for real settled it: an equal-and-opposite pair of
+/// timed nudges came back 23.0 dB from where it started against a 34.6 dB still-scene floor, and
+/// two preset recalls landed within 0.005 dB of each other. Anything that needs a camera to end up
+/// somewhere in particular names a preset; a nudge is for looking around.</para>
+///
+/// <para>It needs no stop machinery, because a camera driving itself to a stored position stops
+/// when it arrives - which is the whole reason this is the safe half of the feature.</para>
+/// </summary>
+app.MapPost("/api/cameras/{id}/ptz/preset", async (
+    string id, PtzPresetRecall body, HttpContext http, CancellationToken ct) =>
+{
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
+    if (config.Find(id) is not { } cam) return Results.NotFound();
+
+    if (string.IsNullOrWhiteSpace(body.Preset))
+        return Results.BadRequest(new { errors = new[] { "Name a preset - its token or its name." } });
+
+    if (OpenTrueView.Probe.CameraPtz.RefuseMove(config, cam, atAConsole: false) is { } refusal)
+        return Results.Json(new { errors = new[] { refusal.Reason }, refusal.Fatal },
+            statusCode: refusal.Fatal ? 409 : 429);
+
+    try
+    {
+        await OpenTrueView.Probe.CameraPtz.GotoPresetAsync(
+            config, cam, body.Preset, OpenTrueView.Web.Auth.ActorOf(http), ct);
+
+        return Results.Ok(new { sent = true, body.Preset });
+    }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+        return Results.BadRequest(new { errors = new[] { ex.Message } });
+    }
+}).RequireAuthorization(OpenTrueView.Web.Auth.Operator);
+
 /// Re-enters a camera's password.
 ///
 /// It goes straight into DPAPI and is never echoed back: everything this app reports about a
@@ -2719,6 +2757,9 @@ record PasswordUpdate(string Password, bool MachineScope);
 /// move is asking for a camera that keeps turning if the client goes away.
 /// </summary>
 record PtzMove(string Direction, double? Speed, double? Seconds);
+
+/// <summary>A saved position, named by its token or by its name - both are accepted.</summary>
+record PtzPresetRecall(string Preset);
 
 record CameraAdd(string Host, string? Username, string? Password, string? Name, bool MachineScope);
 

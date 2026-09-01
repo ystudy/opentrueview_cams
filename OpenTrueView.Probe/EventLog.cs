@@ -218,6 +218,14 @@ public static class EventLog
     /// </summary>
     public const string CameraMoved = "camera-moved";
 
+    /// <summary>
+    /// A camera sent back to one of its own saved positions. Its own slug rather than a note on
+    /// camera-moved, because the question somebody arrives with is different: a nudge asks who
+    /// changed the view, and this asks who put it back - and on this fleet the second is the only
+    /// one that lands the camera anywhere definite.
+    /// </summary>
+    public const string CameraSentToPreset = "camera-preset-recalled";
+
     public const string WebStarted = "web-started";
     public const string CertificateReplaced = "certificate-replaced";
 

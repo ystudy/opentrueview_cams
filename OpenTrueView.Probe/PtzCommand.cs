@@ -28,6 +28,19 @@ public static class PtzCommand
             return 1;
         }
 
+        var goTo = Flag(args, "--goto");
+
+        if (goTo is not null)
+        {
+            if (which is null)
+            {
+                Console.Error.WriteLine("--goto needs a camera.");
+                return 1;
+            }
+
+            return await GotoAsync(config, config.Find(which)!, goTo, ct);
+        }
+
         var move = Flag(args, "--move");
 
         if (move is not null)
@@ -225,6 +238,30 @@ public static class PtzCommand
                   Look at it. A camera that took the command and did not move is a state this
                   fleet's cameras have been in for four other settings.
                 """);
+            return 0;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.Error.WriteLine($"  refused: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static async Task<int> GotoAsync(
+        OpenTrueViewConfig config, CameraConfig cam, string preset, CancellationToken ct)
+    {
+        if (CameraPtz.RefuseMove(config, cam, atAConsole: true) is { } refusal)
+        {
+            Console.Error.WriteLine(refusal.Reason);
+            return 1;
+        }
+
+        Console.WriteLine($"  {cam.Id} {cam.Name}: going to preset {preset}");
+
+        try
+        {
+            await CameraPtz.GotoPresetAsync(config, cam, preset, Actor.AtTheConsole(), ct);
+            Console.WriteLine("  sent. A preset lands somewhere definite, which a timed nudge does not.");
             return 0;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

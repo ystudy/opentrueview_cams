@@ -82,6 +82,9 @@ int Usage()
           ptz   <camera> --move <left|right|up|down|in|out> [--for secs] [--speed 0..1]
                                                MOVES a camera and stops it. Off per camera:
                                                'config set <camera> ptzControl true'
+          ptz   <camera> --goto <preset>       send it back to one of its OWN saved positions.
+                                               The only call that lands anywhere definite - a
+                                               timed nudge does not come back where it started
 
         Who can use the web app
         """);

@@ -129,17 +129,25 @@ That last row is the documented trap rather than a courtesy: `listen` was once s
 across those two payloads, so the control appeared for an operator and vanished for an
 administrator, and nothing shows it unless both roles are driven.
 
-**The honest gap: no camera on this property has been moved.** Every number above is what a camera
-*says*, and neither protocol offers a way to ask whether a motor turns - which is the whole point of
-the finding at the top. Moving one points a live security camera somewhere else and leaves it there,
-and that is the site's call rather than a build's, exactly as the audible talkback test was. It is
-one command whenever the site wants it, and the four Reolinks hold saved presets, so there is a
-defined way back:
+**~~The honest gap: no camera on this property has been moved.~~ Closed the same day at the
+site's instruction - see "Driven for real" below, where one was.** The paragraph that stood
+here is kept because it is why the gap was worth naming rather than glossing:
+
+> Every number above is what a camera *says*, and neither protocol offers a way to ask whether
+> a motor turns - which is the whole point of the finding at the top. Moving one points a live
+> security camera somewhere else and leaves it there, and that is the site's call rather than a
+> build's, exactly as the audible talkback test was.
+
+Switching a camera on and moving it is two commands:
 
 ```
   config set cam-20 ptzControl true
   ptz cam-20 --move left --for 1
 ```
+
+**The "defined way back" that sentence promised turned out not to exist**, which is the first thing
+driving it found: the presets on these cameras are positions somebody saved, not the position the
+camera is parked on, so recalling one does not undo a nudge. See below.
 
 **Nothing on the live installation was touched.** `opentrueview.json` is unchanged since
 2026-08-26, every verification ran against a scratch config with its own account store and its own
@@ -147,6 +155,101 @@ port, the scratch web app was killed by matching its own path so the SYSTEM-owne
 a candidate, and the live recorder (pid 10068, `930cf38`) ran at **14/14 armed and detecting**
 throughout. **No camera on this site has `ptzControl` set**, so a deploy of this changes no
 behaviour by arriving.
+
+### Driven for real on 2026-09-01, and it moved - plus a session leak that was mine
+
+**The site said this is development rather than production - Blue Iris is doing the recording - and
+to run it.** So it was run against `cam-32` GARAGE BAY 1, the quietest camera on the fleet, and the
+honest gap above is closed: **a camera on this property has been moved by this code.**
+
+**The proof is the picture, measured rather than eyeballed.** Two frames of the still scene are the
+control; the move is what has to beat it:
+
+```
+  two frames, nothing moved        34.6 dB     <- the noise floor
+  before vs after 'left --for 1'   15.0 dB     <- it moved
+```
+
+Later in the run, with the warehouse completely still, the control read **50.1 dB** - so the scene
+itself was not the variable.
+
+### Three fleet facts came out of it, and two change how this should be used
+
+**1. A timed nudge is not reversible, and a preset is.** Left for a second and then right for a
+second came back **23.0 dB** from the start - closer, plainly not the same place. Recalling a preset
+twice landed at **16.326 and 16.321 dB**: the same position to three decimals. So anything that
+needs a camera to end up somewhere definite names a preset, and a nudge is for looking around.
+That is why `--goto` and `/api/cameras/{id}/ptz/preset` exist at all - they were added *because*
+driving it showed the nudge could not do that job.
+
+**2. Pan does not respond below about half speed on an RLC-423, and tilt does.** Six consecutive
+`left` nudges at speed 0.05 moved the camera **not at all** - 17.561, 17.561, 17.561 dB, flat to
+three decimals - and speeds 0.15 and 0.25 were the same. The same camera's tilt moved happily at
+0.05. So **a slow pan is accepted and silently does nothing**, which is this fleet's signature
+shape arriving in one more place. It is not compensated for, because clamping the speed up would be
+this code overriding what a caller asked for; it is written down here instead.
+
+**3. The presets on these cameras are not where the site leaves them parked.** None of `cam-32`'s
+three saved positions matched the view it was actually on - the closest, `pos3`, was 16.3 dB away.
+So a preset is a place somebody saved, not a home position, and "put it back" is not the same as
+"go to preset 1".
+
+### The bug this found, which was mine and would have bitten a real site hard
+
+**Driving it exhausted the camera's login slots, and the survey then reported the camera as unable
+to move.** Both halves are bad and the second is worse.
+
+Reolink hands out a small number of sessions, holds each for an hour, and rate-limits rapid logins.
+`ReolinkPtz` logged in per call and **never logged out** - and because every `ptz` invocation is its
+own process, no token could ever be reused. Worse, a single `--move` logged in **twice**: once for
+the survey inside `NudgeAsync` and once for the move itself. Twenty minutes of driving the camera
+and it began answering **`rspCode -5`** to every further login.
+
+**And nothing looked wrong, which is the part worth keeping.** RTSP is a completely separate path,
+so the recorder never noticed: **14 armed, 14 detecting, throughout**. The camera went on recording
+perfectly while refusing to talk to anything else, and the only visible symptom was `ptz` reporting
+
+```
+  cam-32    GARAGE BAY 1      no       -         -         -      -        yes
+```
+
+**a camera with a 360-degree motor, reported as not moving.** That is the reassuring direction on
+the exact question this feature exists to answer, and it is the same fault this file records for
+`AskReolinkAsync` swallowing everything: *silence read as absence.*
+
+Three fixes, and the third is the one that matters:
+
+- **`ReolinkPtz` is `IAsyncDisposable` and logs out.** Failure to log out is swallowed - it costs a
+  slot for an hour, and an exception out of a dispose would take down the operation that had
+  already succeeded.
+- **A move costs one login, not two.** `TransportOnlyAsync` answers *which transport* without
+  opening a vendor session: ONVIF costs none, and the Reolink answer is confirmed by the move
+  itself, which was going to happen anyway. `--goto` likewise lists and recalls on one session.
+- **A refused login is its own type.** `ReolinkLoginException` exists so the survey can say *"it
+  answers its own API and refused the login"* rather than *"this camera does not move"*. Those are
+  different findings with different remedies and only one of them is about the hardware.
+
+**Proved by repetition rather than by reading**: twelve surveys back to back, plus a fresh login
+afterwards, all succeeded - where the same thing had locked the camera out before.
+
+**1,030 checks**, up from 1,028. The two new ones are tripwires rather than tests of logic, because
+the behaviour needs a camera: that `ReolinkPtz` is disposable at all, and that a refused login is a
+distinct type. Both are the shape that makes the bug possible, pinned so it cannot quietly come
+back.
+
+### What it cost, stated plainly
+
+- **`cam-32` is pointing very slightly differently from where it was.** Same scene, same floor, same
+  forklift, framed a little lower - the stacked before/after is near-identical coverage. The exact
+  original framing was never a preset, so there is nothing to recall it from; **one tap in the
+  Reolink app puts it exactly back**, and that is the honest remedy.
+- **Its HTTP API is locked out until the leaked sessions expire**, which is up to an hour from
+  ~12:00 on 2026-09-01. **Recording is unaffected and always was** - `cam-32` stayed armed and
+  detecting throughout, and the other three Reolinks were never touched and log in normally.
+- **Nothing on the live installation was changed.** `ptzControl` was switched on in the *scratch*
+  config only; `opentrueview.json` is unchanged since 2026-08-26 and the live event log holds no
+  `camera-moved` entry. The moves are recorded in the scratch log, which is where they belong.
+
 
 ### What is deliberately not built
 
@@ -6237,9 +6340,10 @@ site's instruction, so the site runs everything this repository holds**:
               whose ONVIF does not mention their motor, and two API endpoints.
               NOTHING IS SWITCHED ON: ptzControl is per camera, off by default and
               absent from the live config, so a deploy changes no behaviour by
-              arriving. NO CAMERA ON THIS SITE HAS BEEN MOVED - see the section at
-              the top of this file; that is the site's call, as the audible
-              talkback test was.
+              arriving. cam-32 HAS been moved, at the site's instruction, and it
+              worked - see "Driven for real" at the top. That run found a session
+              leak of ours that locked cam-32's HTTP API out for an hour; it is
+              fixed, and RECORDING WAS NEVER AFFECTED at any point.
               Before them, deployed 2026-08-31 at 09:31 at the site's instruction:
               ed32c96 -> 930cf38, seven commits, of which TWO are code - the
               config lock. ~6 seconds of not recording, and the recorder stopped
@@ -6419,7 +6523,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    1,028 checks on master, all passing. The INSTALLED build is ed32c96
+  selftest    1,030 checks on master, all passing. The INSTALLED build is ed32c96
               and passes its own 987 - both counted by running them rather than
               read off this file, which carried 978 in two places and 987 in two
               others at the same time

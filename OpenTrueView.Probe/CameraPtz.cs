@@ -281,10 +281,14 @@ public static class CameraPtz
     private static async Task<CameraPtzReport> AskReolinkAsync(
         CameraPtzReport report, CameraConfig cam, string pass, List<string> problems, CancellationToken ct)
     {
+        // Disposed, always. The camera hands out a small fixed number of login slots and holds
+        // each for an hour, so a survey that logged in and walked away would lock a site out of
+        // its own camera after a couple of dozen runs - which is exactly what happened the first
+        // afternoon this was driven for real.
+        await using var api = new ReolinkPtz(cam.Host, cam.Username, pass);
+
         try
         {
-            var api = new ReolinkPtz(cam.Host, cam.Username, pass);
-
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limit.CancelAfter(Patience);
 
@@ -300,11 +304,20 @@ public static class CameraPtz
 
             return report with { Via = PtzVia.Reolink, Native = ability, Presets = presets };
         }
+        catch (ReolinkLoginException refused)
+        {
+            // Said out loud, because it is the one failure here that must never be rounded down.
+            // "I could not log in" and "this camera does not move" are different findings with
+            // different remedies, and silence would report four PTZ domes as fixed - which is what
+            // this did on its first real outing, after its own leaked sessions filled the camera.
+            problems.Add($"it answers its own API and refused the login: {refused.Message}");
+            return report;
+        }
         catch (Exception)
         {
-            // Not a problem worth reporting. Almost every camera on a fleet is not a Reolink, and
-            // a line saying so on each of them is a survey nobody reads - the crying-wolf shape
-            // this project already rejects for the retention warning and the ONVIF-down note.
+            // Everything else stays quiet. Almost every camera on a fleet is not a Reolink, and a
+            // line saying so on each of them is a survey nobody reads - the crying-wolf shape this
+            // project already rejects for the retention warning and the ONVIF-down note.
             return report;
         }
     }
@@ -375,10 +388,12 @@ public static class CameraPtz
         if (hold <= TimeSpan.Zero) hold = TimeSpan.FromMilliseconds(300);
         speed = Math.Clamp(Math.Abs(speed) is 0 ? DefaultSpeed : Math.Abs(speed), 0.05, 1.0);
 
-        // Asked again rather than remembered. Which transport a camera answers on is a fact about
-        // the camera at this moment, and a firmware update between the survey and the move would
-        // otherwise have this driving a service that is no longer there.
-        var report = await InspectAsync(config, cam, ct);
+        // Which transport this camera takes, asked cheaply. Deliberately NOT a full InspectAsync:
+        // that opens a vendor session of its own, and a move that inspected and then moved would
+        // log in TWICE per nudge. Reolink hands out few sessions and rate-limits rapid logins, so
+        // two per press is what turns a minute of driving a camera into a camera that refuses to
+        // talk to anybody - measured, on cam-32, the first afternoon this was used for real.
+        var report = await TransportOnlyAsync(cam, pass, ct);
 
         if (report.Via is PtzVia.None)
             throw new InvalidOperationException(
@@ -405,6 +420,47 @@ public static class CameraPtz
         SiteEvents.CameraMoved(by, cam, direction, speed, hold, report.Via);
 
         return took;
+    }
+
+    /// <summary>
+    /// Which transport a camera takes, and nothing else.
+    ///
+    /// <para>Split out of <see cref=InspectAsync/> because the survey opens a vendor session to
+    /// read abilities and presets, and a mover does not need either - it needs to know whom to
+    /// talk to. ONVIF costs no session at all; the Reolink answer is inferred from ONVIF having
+    /// none, and confirmed by the move itself, which is the call that was going to happen anyway.
+    /// One login per press instead of two.</para>
+    /// </summary>
+    private static async Task<CameraPtzReport> TransportOnlyAsync(
+        CameraConfig cam, string pass, CancellationToken ct)
+    {
+        var report = new CameraPtzReport(cam.Id, cam.Name, cam.Host);
+
+        try
+        {
+            var onvif = new OnvifDevice(
+                cam.DeviceServiceUrl ?? OnvifDevice.DeviceUrlFor(cam.Host), cam.Username, pass);
+
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(Patience);
+            await onvif.ResolveServicesAsync(limit.Token);
+
+            if (onvif.PtzUrl is not null)
+            {
+                var nodes = await onvif.GetPtzNodesAsync(limit.Token);
+                var profile = cam.Record?.Token ?? cam.View?.Token;
+
+                if (profile is not null && nodes.Any(n => n.PanTilts || n.Zooms))
+                    return report with { Via = PtzVia.Onvif, OnvifService = true,
+                                         Nodes = nodes, ProfileToken = profile };
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { }
+
+        // No usable ONVIF PTZ. On this fleet that is the shape of a camera whose motor lives
+        // behind its own API, so the move is attempted there - and a camera that has neither says
+        // so by refusing, which is a better answer than a second session spent asking.
+        return report with { Via = PtzVia.Reolink };
     }
 
     private static async Task OnvifNudgeAsync(
@@ -452,7 +508,7 @@ public static class CameraPtz
         CameraConfig cam, string pass, PtzDirection direction, double speed, TimeSpan hold,
         CancellationToken ct)
     {
-        var api = new ReolinkPtz(cam.Host, cam.Username, pass);
+        await using var api = new ReolinkPtz(cam.Host, cam.Username, pass);
         var moved = false;
 
         try
@@ -490,6 +546,90 @@ public static class CameraPtz
             throw;
         }
     }
+
+    /// <summary>
+    /// Sends a camera back to one of its own saved positions.
+    ///
+    /// <para><b>This is the only way back, and driving one proved it.</b> A timed nudge is not
+    /// reversible by an equal timed nudge in the opposite direction: moving cam-32 left for a
+    /// second and then right for a second landed 23.0 dB from where it started, against a 34.6 dB
+    /// noise floor for two frames of a still scene. Recalling a preset twice landed at 16.326 and
+    /// 16.321 dB - the same place to three decimals. <b>Presets are repeatable and nudges are
+    /// not</b>, so anything that needs a camera to end up somewhere definite names a preset.</para>
+    ///
+    /// <para>It moves and it emits, so it takes the same switch, the same role and the same log
+    /// entry as a nudge - and it needs no stop machinery at all, because a camera driving itself
+    /// to a stored position stops when it arrives. That is the whole reason it is safe in a way a
+    /// continuous move is not.</para>
+    ///
+    /// <para><b>The presets are the camera's own and nothing here stores one.</b> Reading them and
+    /// recalling them is using what the site already set up; keeping our own copy would be a second
+    /// source of truth about where a camera should point, which is the fault this project has paid
+    /// to remove twice.</para>
+    /// </summary>
+    public static async Task GotoPresetAsync(
+        OpenTrueViewConfig config, CameraConfig cam, string preset, Actor by, CancellationToken ct = default)
+    {
+        if (RefuseMove(config, cam, atAConsole: true) is { } refusal)
+            throw new InvalidOperationException(refusal.Reason);
+
+        var pass = cam.Password.Reveal(_ => { })
+            ?? throw new InvalidOperationException("This camera's password could not be read.");
+
+        var report = await TransportOnlyAsync(cam, pass, ct);
+
+        if (!Moving.TryAdd(cam.Id, 0))
+            throw new InvalidOperationException("Somebody else is already moving this camera.");
+
+        PtzPreset match;
+
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(Patience);
+
+            if (report.Via is PtzVia.Onvif)
+            {
+                var onvif = new OnvifDevice(
+                    cam.DeviceServiceUrl ?? OnvifDevice.DeviceUrlFor(cam.Host), cam.Username, pass);
+
+                await onvif.ResolveServicesAsync(limit.Token);
+
+                var profile = report.ProfileToken
+                    ?? throw new InvalidOperationException("No profile a move could name.");
+
+                match = Match(await onvif.GetPtzPresetsAsync(profile, limit.Token), preset);
+                await onvif.PtzGotoPresetAsync(profile, match.Token, limit.Token);
+            }
+            else
+            {
+                // ONE session for both halves. Listing the presets and recalling one are two calls
+                // on the same login, not two logins - see TransportOnlyAsync for what the second
+                // one costs on a camera that rate-limits them.
+                await using var api = new ReolinkPtz(cam.Host, cam.Username, pass);
+
+                match = Match(await api.GetPresetsAsync(limit.Token), preset);
+                await api.GotoPresetAsync(match.Token, limit.Token);
+            }
+        }
+        finally { Moving.TryRemove(cam.Id, out _); }
+
+        SiteEvents.CameraSentToPreset(by, cam, match, report.Via);
+    }
+
+    /// <summary>
+    /// Finds a preset by its token or by its name, because a caller who saw "pos2" in the survey
+    /// should be able to type either and the token is a bare number on this fleet.
+    /// </summary>
+    private static PtzPreset Match(IReadOnlyList<PtzPreset> presets, string wanted) =>
+        presets.FirstOrDefault(p =>
+            p.Token.Equals(wanted, StringComparison.OrdinalIgnoreCase) ||
+            p.Name.Equals(wanted, StringComparison.OrdinalIgnoreCase))
+        ?? throw new InvalidOperationException(
+            presets.Count == 0
+                ? "This camera has no saved positions to go back to."
+                : $"No preset '{wanted}'. It has: " +
+                  string.Join(", ", presets.Select(p => $"{p.Token} ({p.Name})")));
 
     internal static (double Pan, double Tilt, double Zoom) Velocity(PtzDirection direction, double speed) =>
         direction switch

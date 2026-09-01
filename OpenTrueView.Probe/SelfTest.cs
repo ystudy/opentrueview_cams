@@ -8933,6 +8933,24 @@ public static class SelfTest
 
         Check("a camera answering on its own API is never called a stub",
             !(stub with { Via = PtzVia.Reolink }).LooksLikeAStub);
+
+        // ---- the session leak, pinned as a tripwire --------------------------------------
+        //
+        // A behaviour rather than a value, and it cannot be tested without a camera - so what is
+        // pinned is the SHAPE that makes it possible. Driving this for real exhausted a live
+        // RLC-423's login slots in an afternoon: every command was its own process, every one
+        // logged in, none logged out, and the camera then refused every further login with
+        // rspCode -5 while still recording perfectly over RTSP. Recording never stopped, which is
+        // exactly why nothing looked wrong.
+        Check("the Reolink client can be disposed, which is how its session gets handed back",
+            typeof(IAsyncDisposable).IsAssignableFrom(typeof(ReolinkPtz)));
+
+        // And that a refused login is its own type, so a survey can tell "I could not ask" from
+        // "this camera does not move". Rounding the first down to the second reported four PTZ
+        // domes as fixed - the reassuring direction, on the one question this feature exists for.
+        Check("a refused login is distinguishable from a camera with nothing to move",
+            typeof(ReolinkLoginException).IsSubclassOf(typeof(Exception)) &&
+            !typeof(ReolinkLoginException).IsAssignableFrom(typeof(InvalidOperationException)));
     }
 
     private static void Check(string label, bool ok, string? detail = null)
