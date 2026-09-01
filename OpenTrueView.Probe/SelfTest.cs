@@ -243,6 +243,7 @@ public static class SelfTest
         Console.WriteLine("\n== Moving a camera ==\n");
 
         MovementIsReadOffTheCameraAndBoundedWhenItIsSent();
+        ALockThatIsForbiddenIsNotALockThatIsBusy();
 
         Console.WriteLine("\n== Indexing a closed clip ==\n");
 
@@ -8951,6 +8952,116 @@ public static class SelfTest
         Check("a refused login is distinguishable from a camera with nothing to move",
             typeof(ReolinkLoginException).IsSubclassOf(typeof(Exception)) &&
             !typeof(ReolinkLoginException).IsAssignableFrom(typeof(InvalidOperationException)));
+    }
+
+    /// <summary>
+    /// A lock this account cannot open is not a lock that is busy, and saying so cost a live site
+    /// an afternoon.
+    ///
+    /// <para>The config lock had one predicate for both failures - <c>ex is IOException or
+    /// UnauthorizedAccessException</c> - with a comment asserting they "mean the same thing here".
+    /// They do not. A sharing violation is an IOException and clears by itself; an
+    /// UnauthorizedAccessException is the ACL refusing and never clears. On this site a service
+    /// running as SYSTEM created the lock file first, under a ProgramData ACL granting Users only
+    /// ReadAndExecute, and every <c>config set</c> from an ordinary console then waited ten
+    /// seconds and reported the file as being written by something else. Nothing was writing it.
+    /// The message sent somebody hunting a process that did not exist.</para>
+    ///
+    /// <para>Driven with a real denied ACL rather than a mocked exception, because the thing worth
+    /// pinning is which exception Windows actually raises - that is the whole of what went wrong,
+    /// and a fixture that threw the exception the test expected would have agreed with the
+    /// original bug.</para>
+    /// </summary>
+    private static void ALockThatIsForbiddenIsNotALockThatIsBusy()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Check("a forbidden lock is told apart from a busy one (Windows only)", true,
+                "skipped off Windows - the ACL is the whole mechanism");
+            return;
+        }
+
+        var dir = Path.Combine(Path.GetTempPath(), $"otv-lockacl-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+
+        var configPath = Path.Combine(dir, "opentrueview.json");
+        var lockPath = ConfigWriter.LockPathFor(configPath);
+
+        System.Security.Principal.NTAccount? me = null;
+        System.Security.AccessControl.FileSystemAccessRule? deny = null;
+
+        try
+        {
+            new OpenTrueViewConfig
+            {
+                Storage = new StorageOptions { Root = Path.Combine(dir, "footage") },
+                Cameras = { new CameraConfig { Id = "cam-1", Host = "192.168.20.1", Username = "x",
+                                               Password = Secret.Plain("") } }
+            }.Save(configPath);
+
+            // The lock file, then an explicit Deny on writing it - which is what a file created by
+            // another account under ProgramData amounts to for this one.
+            File.WriteAllBytes(lockPath, []);
+
+            me = new System.Security.Principal.NTAccount(
+                System.Security.Principal.WindowsIdentity.GetCurrent().Name);
+
+            var acl = new FileInfo(lockPath).GetAccessControl();
+
+            deny = new System.Security.AccessControl.FileSystemAccessRule(
+                me,
+                System.Security.AccessControl.FileSystemRights.Write |
+                System.Security.AccessControl.FileSystemRights.ReadData,
+                System.Security.AccessControl.AccessControlType.Deny);
+
+            acl.AddAccessRule(deny);
+            new FileInfo(lockPath).SetAccessControl(acl);
+
+            // Confirm the denial is real before asserting anything about it. A check that passed
+            // because the ACL never took would be testing nothing at all.
+            var denied = false;
+            try
+            {
+                using var probe = new FileStream(lockPath, FileMode.Open, FileAccess.ReadWrite,
+                    FileShare.None);
+            }
+            catch (UnauthorizedAccessException) { denied = true; }
+
+            Check("the fixture really is denied, so the check below means something", denied);
+
+            if (!denied) return;
+
+            Exception? thrown = null;
+            try
+            {
+                ConfigWriter.Update<bool>(c => (c, true), path: configPath);
+            }
+            catch (Exception ex) { thrown = ex; }
+
+            Check("a lock the ACL forbids is reported as forbidden, not as busy",
+                thrown is ConfigLockDeniedException,
+                thrown?.GetType().Name ?? "nothing was thrown");
+
+            Check("and it names the lock file and the remedy rather than a phantom process",
+                thrown?.Message.Contains("not allowed to open") == true &&
+                thrown.Message.Contains("waiting will not help"),
+                thrown?.Message);
+        }
+        finally
+        {
+            try
+            {
+                if (me is not null && deny is not null && File.Exists(lockPath))
+                {
+                    var acl = new FileInfo(lockPath).GetAccessControl();
+                    acl.RemoveAccessRule(deny);
+                    new FileInfo(lockPath).SetAccessControl(acl);
+                }
+            }
+            catch { }
+
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 
     private static void Check(string label, bool ok, string? detail = null)

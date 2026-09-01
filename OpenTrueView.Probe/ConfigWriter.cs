@@ -1,3 +1,4 @@
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 
 namespace OpenTrueView.Probe;
@@ -287,9 +288,23 @@ public static class ConfigWriter
         {
             try
             {
+                var fresh = !File.Exists(lockPath);
+
                 var file = new FileStream(
                     lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None,
                     bufferSize: 1, FileOptions.None);
+
+                // A lock nobody else can take is not a lock, it is an outage. Whoever creates
+                // this file first decides who may ever write the config again, and on Windows a
+                // file created under ProgramData inherits Users:ReadAndExecute - so a service
+                // running as SYSTEM getting here first locks every ordinary console out of
+                // 'config set' permanently, with nothing on the machine looking wrong.
+                //
+                // That is not hypothetical: it happened on this site, and the console reported it
+                // as a busy file for ten seconds at a time. So the lock is given the same access
+                // as the thing it guards, which makes "anyone who may write the config may take
+                // the lock" true by construction rather than by whoever ran first.
+                if (fresh) MatchConfigAccess(lockPath, path);
 
                 _held = path;
                 return new Release(file, path);
@@ -299,15 +314,60 @@ public static class ConfigWriter
                 // The honest hold is milliseconds, so short waits that grow a little: long
                 // enough not to spin a core, short enough that the ordinary case is
                 // indistinguishable from no lock at all.
-                if (DateTime.UtcNow >= deadline) throw new ConfigBusyException(path, Wait);
+                if (DateTime.UtcNow >= deadline)
+                {
+                    // WHICH failure it was decides what to say, and getting this wrong cost a
+                    // live site an afternoon. A sharing violation is an IOException and clears
+                    // by itself; an UnauthorizedAccessException is the ACL refusing, and no
+                    // amount of waiting will change it. Reporting the second as the first sends
+                    // somebody hunting a hung process that does not exist, on a site where the
+                    // real answer is that this account cannot open the lock file at all.
+                    if (ex is UnauthorizedAccessException) throw new ConfigLockDeniedException(path, lockPath);
+
+                    throw new ConfigBusyException(path, Wait);
+                }
 
                 Thread.Sleep(Math.Min(5 * (attempt + 1), 50));
             }
         }
 
-        // Windows reports a lock another process holds as either of these depending on how the
-        // handle was opened, and both mean the same thing here.
+        // Both are retried, because a transient can wear either coat and waiting costs nothing.
+        // What they are NOT is the same answer - see the deadline above, which is where the two
+        // part company and where the message is chosen.
         static bool Contended(Exception ex) => ex is IOException or UnauthorizedAccessException;
+    }
+
+    /// <summary>
+    /// Gives a newly created lock file the same access as the config it guards.
+    ///
+    /// <para>Best-effort and deliberately silent on failure: a lock that could be taken is worth
+    /// more than a lock with tidy permissions, and an exception here would fail a write that had
+    /// otherwise succeeded. Windows only - elsewhere the mode comes from the umask and the
+    /// question does not arise in this form.</para>
+    /// </summary>
+    private static void MatchConfigAccess(string lockPath, string configPath)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        try
+        {
+            if (!File.Exists(configPath)) return;
+
+            // The config's DACL, not its owner: copying an owner needs a privilege this process
+            // may not have, and what matters is who can open the file.
+            var from = new FileInfo(configPath).GetAccessControl(AccessControlSections.Access);
+            var to = new FileInfo(lockPath).GetAccessControl(AccessControlSections.Access);
+
+            to.SetSecurityDescriptorSddlForm(
+                from.GetSecurityDescriptorSddlForm(AccessControlSections.Access),
+                AccessControlSections.Access);
+
+            new FileInfo(lockPath).SetAccessControl(to);
+        }
+        catch
+        {
+            // Nothing to do about it here, and nothing worth failing the write for.
+        }
     }
 
     private sealed class Release(FileStream file, string path) : IDisposable
@@ -323,4 +383,23 @@ public static class ConfigWriter
     {
         public void Dispose() { }
     }
+}
+
+/// <summary>
+/// Raised when the lock file cannot be opened because the ACL forbids it - as distinct from
+/// <see cref="ConfigBusyException"/>, which means somebody else is mid-write and will finish.
+///
+/// <para>Its own type because the remedies share nothing. A busy config is waited out; a denied
+/// one never clears, and the fix is a permission on a file rather than finding a process. Told
+/// apart only at the deadline, because a transient can present either way and waiting is cheap.</para>
+/// </summary>
+public sealed class ConfigLockDeniedException(string path, string lockPath) : Exception(
+    $"{path} could not be locked: this account is not allowed to open {System.IO.Path.GetFileName(lockPath)}, " +
+    "so nothing was written. Nothing is holding it and waiting will not help - the lock file was " +
+    "created by another account (a service running as SYSTEM, most likely) and does not grant this " +
+    "one write access. Grant it, or delete the lock file from an elevated console and let the next " +
+    "write recreate it.")
+{
+    public string Path { get; } = path;
+    public string LockPath { get; } = lockPath;
 }

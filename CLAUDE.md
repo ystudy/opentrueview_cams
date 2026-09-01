@@ -1,5 +1,89 @@
 # Open True View
 
+## A lock this account could not open was reported as a lock somebody else was holding
+
+**Found 2026-09-01 by trying to switch movement on for cam-20, and it is a live fault the config
+lock has carried since it shipped on 08-31.** `config set` refused:
+
+```
+  ERROR: opentrueview.json is being written by something else and did not come free within 10s
+```
+
+**Nothing was writing it.** The lock file simply could not be opened by this account:
+
+```
+  opentrueview.json       owner SYSTEM    ... plus MPMS-CAM\Camera  FullControl
+  opentrueview.json.lock  owner SYSTEM    BUILTIN\Users  ReadAndExecute      <- and nothing else
+```
+
+The config carries an explicit ACE for the account that administers this site. **The lock file
+does not** - it was created by a SYSTEM process at 15:06 and inherited the default ProgramData
+rules, where `Users` get read and execute. `ConfigWriter` opens the lock **for write**, so from
+that moment every `config set` from an ordinary console was refused, permanently, and told to go
+looking for a hung process.
+
+### Two separate faults, and the message is the worse one
+
+`Acquire` had one predicate for both ways the open can fail, with a comment asserting they are the
+same thing:
+
+```csharp
+    // Windows reports a lock another process holds as either of these depending on how the
+    // handle was opened, and both mean the same thing here.
+    static bool Contended(Exception ex) => ex is IOException or UnauthorizedAccessException;
+```
+
+They are not the same thing. **A sharing violation is an `IOException` and clears by itself; an
+`UnauthorizedAccessException` is the ACL refusing and never clears.** Retrying the second for ten
+seconds and then reporting it as a busy file is this project's oldest shape once more - a message
+that is confident about the wrong cause - and it is expensive here because the true cause is
+invisible: nothing looks wrong on the machine, the settings page still works, and the advice in the
+message is to look for something that does not exist.
+
+**Both are still retried**, because a transient can wear either coat and waiting costs nothing.
+What changed is that they part company **at the deadline**, where the message is chosen:
+`ConfigLockDeniedException` names the lock file, says waiting will not help, and gives the remedy.
+
+### And the lock is now given the access of the thing it guards
+
+The message fix makes the failure legible; it does not stop it. **Whoever creates the lock file
+first decides who may ever write the config again** - and on this fleet the web app and the
+recorder both run as SYSTEM, so on any site administered from a console as well as from the page,
+SYSTEM winning that race is the ordinary case rather than the unlucky one.
+
+So a newly created lock file has the config's own DACL copied onto it, which makes *"anyone who may
+write the config may take the lock"* true by construction rather than by who ran first. Best-effort
+and silent on failure: a lock that can be taken is worth more than one with tidy permissions, and
+an exception there would fail a write that had otherwise succeeded.
+
+**The existing lock file on this site was removed from an elevated console** - it holds no data,
+and the next write recreated it. Verified afterwards: it now carries `SYSTEM FullControl`,
+`Administrators FullControl` **and** `MPMS-CAM\Camera FullControl`, so the console and the two
+services can each take it.
+
+### Pinned with a real denied ACL rather than a mocked exception
+
+**1,033 checks**, up from 1,030. The check builds a config, creates its lock file, puts an explicit
+Deny on writing it, **asserts the denial is real before asserting anything about it** - a fixture
+whose ACL silently failed to apply would be testing nothing - and then drives the real
+`ConfigWriter.Update`.
+
+Driven with the real exception rather than a thrown stand-in on purpose: *which* exception Windows
+actually raises is the entire content of the bug, and a fixture that threw the one the test
+expected would have agreed with the original code.
+
+**Broken on purpose**: commenting the one line out fails **exactly the two** intended checks and
+prints the original misleading sentence as the detail.
+
+### One thing seen and not chased
+
+**Something rewrote the live config with byte-identical content at 15:06:04**, as SYSTEM, with no
+event-log entry - which is what created the badly-permissioned lock file in the first place. The
+content is unchanged from this morning's copy, so nothing was lost and nothing is wrong with the
+file. What is unexplained is which loop did it and why a no-op write took the lock at all; a write
+that changes nothing should ideally not be a write. Recorded here rather than guessed at.
+
+
 ## Cameras can be moved now, and ONVIF was wrong about which ones in both directions
 
 **Built 2026-09-01, from the site asking whether camera movement could be coded and given an API.**
@@ -6294,7 +6378,11 @@ site's instruction, so the site runs everything this repository holds**:
               14 armed, 14 detecting, and it reports its own build as cbd9546, not dirty
               This one IS the process the deploy started, unlike the 08-31 entry that
               had to be corrected. Read it off the heartbeat, not off this line
-  SWITCHED ON cam-17 OFFICE 1 - record, listen AND talk, by the site on 2026-08-26.
+  SWITCHED ON cam-20 GARAGE DOOR 1 - MOVEMENT, by the site on 2026-09-01, and
+              driven end to end through the live API: it moved, and a preset recall
+              put it back to within a whisker. It is the only camera here with
+              ptzControl set.
+              cam-17 OFFICE 1 - record, listen AND talk, by the site on 2026-08-26.
               cam-27 OFFICE 2 - record and listen. Everything else off.
               AND TALKBACK HAS BEEN USED: nine sessions through OFFICE 1 on
               2026-08-26, from the phone token. Sound has come out of a camera
@@ -6328,7 +6416,16 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING. Deployed 2026-09-01 at 14:58 at the site's instruction:
+  undeployed  ONE code commit, built 2026-09-01 after the 14:58 deploy: the config
+              lock reporting a permissions refusal as a busy file. It is a LIVE
+              fault on the installed build - if a SYSTEM process creates the lock
+              file first, every `config set` from an ordinary console is refused
+              for ten seconds and told to look for a hung process that does not
+              exist. It happened here at 15:06 and cost an afternoon's confusion.
+              The lock file on this site was removed from an elevated console and
+              recreated correctly, so the console works again NOW - but nothing
+              stops it recurring until this is deployed.
+              Before it, deployed 2026-09-01 at 14:58 at the site's instruction:
               930cf38 -> cbd9546, seven commits, of which THREE are code - camera
               movement. ~6 seconds of not recording, and the recorder stopped
               cleanly in about 2 of them.
@@ -6529,10 +6626,10 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    1,030 checks on master, all passing. The INSTALLED build is ed32c96
-              and passes its own 987 - both counted by running them rather than
-              read off this file, which carried 978 in two places and 987 in two
-              others at the same time
+  selftest    1,033 checks on master, all passing. The INSTALLED build is cbd9546
+              and passes its own 1,030 - both counted by running them rather than
+              read off this file, which has carried four different numbers at once
+              before now
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every
