@@ -1135,6 +1135,21 @@ All three are off until somebody switches them on, per camera, with no site-wide
 
         <div class="msgs" data-audioout></div>
 
+        <div class="row" style="gap:.9rem">
+          <span style="font-size:.78rem;font-weight:600" data-info-title="Moving the camera"
+                data-info="Pan, tilt and zoom. The second thing in Open True View that acts on the property rather than watching it, after talking - so it is an operator's job, off until somebody switches it on, per camera, with no site-wide default.
+
+A move leaves physical state behind, which talking does not: the camera stays pointing where it was left, indefinitely, and nothing on the camera itself says who left it there. Every move is written to the log for that reason.
+
+Whether a camera CAN move is a separate question from whether it may, and the cameras lie about it in both directions. Ask below rather than assuming - on this fleet the four that actually have motors advertise no ONVIF PTZ service at all, and one that has none advertises every axis there is.
+
+A nudge does not come back where it started. If a camera needs to end up somewhere definite, send it to one of its own saved positions.">Movement</span>
+          <label class="row" style="gap:.5rem"><input type="checkbox" data-f="ptzControl" ${c.ptzControl?'checked':''}><span>Move this camera</span></label>
+          <button class="ghost" data-ptz>Can this camera move?</button>
+        </div>
+
+        <div class="msgs" data-ptzout></div>
+
         <p class="inherit" style="margin:0">
           ${c.audioOffered
             ? `It last said it offers <b>${esc(c.audioOffered)}</b> on its record stream.`
@@ -1240,6 +1255,7 @@ It fills the form; nothing is written until you press Save.">Back to site defaul
     d.querySelector('[data-apply]').addEventListener('click', () => tune(d, true));
     d.querySelector('[data-topics]').addEventListener('click', () => readTopics(d));
     d.querySelector('[data-audio]').addEventListener('click', () => readAudio(d));
+    d.querySelector('[data-ptz]').addEventListener('click', () => readPtz(d));
     d.querySelector('[data-inherit]').addEventListener('click', () => inheritDefaults(d));
     for (const f of d.querySelectorAll('[data-f]'))
       f.addEventListener(f.tagName === 'SELECT' ? 'change' : 'input', () => renderInheritState(d));
@@ -1671,6 +1687,79 @@ const list = el => el.value.split(',').map(s => s.trim()).filter(Boolean);
 /// switched ON - because they are different facts and the interesting cases are where they
 /// disagree. A camera with a speaker and no microphone can announce into a car park for ever and
 /// can never answer anybody; reporting it as talkable is true, reporting it as a doorbell is not.
+/* Asks one camera whether it can move.
+
+   On a click and never on load, like the audio survey and the machine page's Ask button, and for
+   the same reason: answering costs an ONVIF conversation and possibly a vendor-API login per
+   camera, and doing that for fourteen cards as the page renders would be forty-odd calls against
+   a fleet that is also recording the property, to answer a question nobody asked.
+
+   It goes through the same CameraPtz.InspectAsync the ptz verb runs, so the console and this page
+   cannot come to disagree - the rule that already makes CameraHealth, CameraTuner and CameraAudio
+   one implementation each.                                                                       */
+async function readPtz(d) {
+  const out = d.querySelector('[data-ptzout]');
+  out.innerHTML = msg('warn', 'Asking the camera&hellip;');
+
+  let j;
+  try {
+    const r = await fetch(`/api/cameras/${d.dataset.id}/ptz`);
+    if (!r.ok) { out.innerHTML = msg('err', 'Could not ask this camera.'); return; }
+    j = await r.json();
+  } catch {
+    out.innerHTML = msg('err', 'Could not reach the Open True View service.');
+    return;
+  }
+
+  const lines = [];
+
+  if (!j.canMove) {
+    lines.push(msg('warn', '<span><b>Nothing here can move this camera.</b> ' +
+      (j.onvifService
+        ? 'It lists an ONVIF PTZ service with nothing movable behind it.'
+        : 'It offers no PTZ service, and does not answer a vendor API this understands.') +
+      '</span>'));
+  } else {
+    // WHICH transport is worth showing rather than hiding behind a yes, because on this fleet it
+    // is the whole story: the cameras that actually move answer on their own API and list no
+    // ONVIF PTZ service at all, while a fixed dome advertises every axis there is.
+    const axes = [j.panTilts ? 'pan and tilt' : null, j.zooms ? 'zoom' : null]
+      .filter(Boolean).join(', ') || 'nothing it will name';
+
+    lines.push(msg('ok', '<span><b>It can be moved</b> &mdash; ' + esc(axes) +
+      ', over ' + (j.via === 'reolink' ? "the camera's own API" : 'ONVIF') +
+      (j.head ? ' (' + esc(j.head) + ')' : '') + '</span>'));
+
+    // Capped, like the console listing. cam-17 answers with 255 of them - every empty slot it
+    // has, each named by its own number - and a page that printed all of them would bury the
+    // three or four a site actually saved under two hundred that mean nothing.
+    if (j.presets && j.presets.length) {
+      const show = j.presets.slice(0, 8).map(p => esc(p.name)).join(', ');
+      const rest = j.presets.length > 8 ? ' and ' + (j.presets.length - 8) + ' more' : '';
+
+      lines.push(msg('ok', '<span><b>Saved positions</b> &mdash; ' + show + rest +
+        '. A nudge does not come back where it started; one of these does.</span>'));
+    }
+  }
+
+  // The honest caveat, and it is not decoration: neither protocol offers a way to ask whether a
+  // motor actually turns, and this fleet has met that gap in BOTH directions at once.
+  if (j.looksLikeAStub) {
+    lines.push(msg('warn', '<span>It describes a full set of axes and reports a position pinned ' +
+      'at the origin with no move status &mdash; which is what firmware advertising PTZ it has no ' +
+      'motor for looks like. That is a hint, not a verdict: only moving it settles it.</span>'));
+  }
+
+  if (!j.enabled && j.canMove) {
+    lines.push(msg('warn', '<span>Movement is <b>switched off</b> for this camera. Tick ' +
+      '<b>Move this camera</b> above and save.</span>'));
+  }
+
+  for (const p of (j.problems || [])) lines.push(msg('err', esc(p)));
+
+  out.innerHTML = lines.join('');
+}
+
 async function readAudio(d) {
   const out = d.querySelector('[data-audioout]');
   out.innerHTML = msg('warn', 'Asking the camera&hellip;');
@@ -1823,6 +1912,13 @@ async function saveCamera(d) {
     // sit, so a site that later changed its own default found that change did not reach any
     // camera anybody had touched.
     continuous: f('continuous').value === '' ? null : f('continuous').value === '1',
+    // Sent explicitly, like the three sound switches beside it and for the same reason: the
+    // server reads an absent field as OFF, so a control that renders and is never sent switches
+    // itself off on every unrelated save of the card. That is exactly what this page did to
+    // recordAudio for months, and what it did to ptzControl between the control existing on the
+    // server and existing here.
+    ptzControl: f('ptzControl').checked,
+
     motionMode: f('motionMode').value,
     // Shown as a percentage because "0.25% of the frame" is what the threshold means to a person;
     // stored as a fraction because that is what the detector compares against.
