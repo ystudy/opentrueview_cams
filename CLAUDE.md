@@ -1,5 +1,166 @@
 # Open True View
 
+## Cameras can be moved now, and ONVIF was wrong about which ones in both directions
+
+**Built 2026-09-01, from the site asking whether camera movement could be coded and given an API.**
+The answer is yes on both counts - `ptz` on the console, two endpoints on the web app - and the
+survey that had to come first found something sharper than the feature: **on this fleet ONVIF is
+wrong about movement in both directions at once.**
+
+```
+  ptz [camera]                    what each camera says it can move
+  ptz <camera> --move <left|right|up|down|in|out> [--for secs] [--speed 0..1]
+```
+
+### The finding, and it would have shipped as a broken feature
+
+```
+  camera    name              moves    how       pan/tilt  zoom   presets
+  cam-17    OFFICE 1          YES      ONVIF     yes       yes    255      <- a fixed dome
+  cam-23    PARKING 2         YES      ONVIF     no        yes    -
+  cam-24    DRIVE ENTRY       YES      ONVIF     no        yes    -
+  cam-20    GARAGE DOOR 1     YES      REOLINK   yes       yes    4        <- RLC-423, 360 deg
+  cam-25    SIDE PARKING      YES      REOLINK   yes       yes    3
+  cam-31    GARAGE BAY 2      YES      REOLINK   yes       yes    3
+  cam-32    GARAGE BAY 1      YES      REOLINK   yes       yes    3
+```
+
+**The four cameras that actually have motors advertise no ONVIF PTZ service at all.** They are
+**RLC-423** domes - the site said so, and the cameras confirm it: `GetDevInfo` reports the model,
+cam-20's own device name is literally `PTZ`, their ability map reports `ptzType` at version 2
+(Reolink's code for a full pan/tilt/zoom head), and **each of them holds preset positions somebody
+aimed by hand** - `pos1`, `pos2`, `pos3`, and four on cam-20. Nobody accumulates named saved
+positions on a camera with no motor.
+
+**And the camera that advertises PTZ most confidently is a fixed dome over an office.** cam-17
+answers `GetNodes` with every axis, absolute and relative and continuous, 255 preset slots, Home,
+and auxiliary Wiper and Lamp commands - then reports a position pinned at the origin, **no
+`MoveStatus` element at all, and a clock at the Unix epoch**.
+
+**So a PTZ feature that spoke only the standard would have driven the one camera that cannot move
+and refused the four that can.** That is not hypothetical: it is exactly what the first version of
+this did, and the survey is the only reason it was caught before the control was written.
+
+It is the fifth time this fleet's Reolinks have done this shape, and the previous four are already
+in this file: they accept encoder writes and ignore them, discard clock writes entirely, publish no
+ONVIF events, and answer ONVIF on port 8000. **Their ONVIF surface is decorative; the thing that is
+real is somewhere else.** Here that somewhere else is their own HTTP API.
+
+### So there are two transports, chosen by asking
+
+`PtzVia` is `Onvif`, `Reolink` or `None`, and `CameraPtz.InspectAsync` asks ONVIF first and falls
+through to the vendor API only where the standard came up empty. **Decided by measuring, never by
+matching a model string** - the standing rule that already governs the codec, the picture size, the
+keyframe interval and whether a browser can decode HEVC. A firmware update that gives these
+Reolinks a real ONVIF PTZ service is picked up without anybody editing a list, and the next vendor
+with the same gap is handled for free.
+
+**ONVIF is preferred where it genuinely answers**, because it is the interoperable one and a camera
+describing real axes and a bound profile has said everything a mover needs. The vendor API is the
+fallback for the gap, not a second opinion about cameras that already answered.
+
+**The credential goes in a token, never in the URL.** Reolink takes `?user=&password=` as query
+parameters and that is the shortest way to make this work; it is also the exact fault this file
+records finding on cam-17 and going to trouble to strip, because URLs land in logs, histories and
+`Referer` headers on both ends. One extra round trip buys a credential that does not.
+
+### The stop is the feature, not the move
+
+**Both transports move until something stops them.** ONVIF's `ContinuousMove` at least carries a
+timeout the camera may honour; **Reolink's `PtzCtrl` carries no duration at all**, so on four of
+these cameras the caller's stop is the only thing that exists. A camera left panning drives into its
+own limit and stays there, and nothing about that looks like a fault: the recorder goes on
+recording, every tile is live, and the picture is simply of somewhere else.
+
+So the stop is defended three ways and the layering is deliberate:
+
+- **the camera's own timeout**, sent and never trusted, because a camera accepting a value and
+  ignoring it is this fleet's most reproducible behaviour;
+- **a hard ceiling of two seconds** on one nudge, whatever the caller asks for - clamped rather than
+  refused, because a caller asking for eight seconds still wants the safe version of it;
+- **the stop issued from a `finally` on `CancellationToken.None`**, so a cancelled request, a
+  dropped socket or an exception mid-move still stops the camera. A stop on the caller's own token
+  would not be sent at all, precisely when it matters most.
+
+A failed stop is **shouted rather than swallowed**, because it is the one outcome here worth waking
+somebody for and it is silent by nature.
+
+**One nudge per request, never a start/stop pair.** A hold-to-pan control is the obvious API shape
+and it is the wrong one across a network: it puts the stop in a second request, so a closed laptop
+or a phone in a tunnel leaves a security camera turning. A client that wants a smooth pan sends
+several nudges; the worst a lost client costs is the tail of one.
+
+### Movement emits, so it inherits talkback's three rules
+
+It is the second thing in this product that acts on a place rather than observing one, and the
+rules are the same for the same reasons: **operator** not viewer, because the line is between
+watching a place and changing it; **off per camera** with no site default (`ptzControl`), because a
+site default is a way to arm fourteen motors with one edit; and **written to the event log**.
+
+**The log entry matters more here than for talkback**, and that is the one place this departs. A
+voice is over when it ends and the entry is the only record it happened at all. A move **leaves
+physical state behind** - the camera stays pointing where it was left, indefinitely, and nothing on
+the camera says who left it there. So `camera-moved` records the direction, the speed, how long it
+ran and which transport carried it, because "why is this camera looking at the wrong thing" is a
+question somebody arrives with days later, and the footage that would have shown the change is
+footage of somewhere else.
+
+### Verified, and the one thing that is not
+
+**1,028 self-test checks**, up from 1,010, and the direction map was broken on purpose to prove it:
+inverting the tilt sign fails **exactly one** check and nothing else. Two of the existing structural
+gates caught this work while it was being written - the sweep that drives every `LiveTunable` key
+through the real `config set`, and the one that asserts every key is reachable from a diff - which
+is those gates doing precisely the job they were built for.
+
+Driven against the real fleet and the real endpoints, through a scratch site:
+
+| | |
+|---|---|
+| the survey, all fourteen | 3 answer over ONVIF, 4 over their own API, 7 not at all |
+| `GET /api/cameras/cam-20/ptz` | `via: reolink`, pan/tilt/zoom, four presets by name |
+| `GET /api/cameras/cam-17/ptz` | `via: onvif`, and `looksLikeAStub: true` |
+| a move while switched off | **409**, `fatal: true`, naming the control that switches it on |
+| a direction that is not one | 400 |
+| **as a viewer** | **403** on both endpoints, 200 on `/api/settings` |
+| the `ptz` flag | spelled **identically** in the viewer and admin payloads |
+
+That last row is the documented trap rather than a courtesy: `listen` was once spelled two ways
+across those two payloads, so the control appeared for an operator and vanished for an
+administrator, and nothing shows it unless both roles are driven.
+
+**The honest gap: no camera on this property has been moved.** Every number above is what a camera
+*says*, and neither protocol offers a way to ask whether a motor turns - which is the whole point of
+the finding at the top. Moving one points a live security camera somewhere else and leaves it there,
+and that is the site's call rather than a build's, exactly as the audible talkback test was. It is
+one command whenever the site wants it, and the four Reolinks hold saved presets, so there is a
+defined way back:
+
+```
+  config set cam-20 ptzControl true
+  ptz cam-20 --move left --for 1
+```
+
+**Nothing on the live installation was touched.** `opentrueview.json` is unchanged since
+2026-08-26, every verification ran against a scratch config with its own account store and its own
+port, the scratch web app was killed by matching its own path so the SYSTEM-owned live one was never
+a candidate, and the live recorder (pid 10068, `930cf38`) ran at **14/14 armed and detecting**
+throughout. **No camera on this site has `ptzControl` set**, so a deploy of this changes no
+behaviour by arriving.
+
+### What is deliberately not built
+
+- **No wall control.** The API is there and the settings switch is there; a drag-to-pan overlay on
+  the expanded view is a design question about a gesture that already means two things on that page,
+  and it wants the site to have moved a camera once first.
+- **No presets on our side.** The cameras' own presets are read and reported, and `GotoPreset`
+  exists on both transports - but storing a position from this product would be a second source of
+  truth about where a camera should point, which is the fault this project has paid to remove twice.
+- **Absolute and relative moves are implemented and unused.** Both are self-limiting, so neither
+  needs the stop machinery; they are what a preset recall or a click-to-centre would use, and
+  nothing calls them yet.
+
+
 ## The heartbeat going is not the recorder having stopped, and that cost four minutes
 
 **2026-08-31, restarting the recorder by hand at the site's instruction, and it took the property
@@ -6071,7 +6232,15 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING. Deployed 2026-08-31 at 09:31 at the site's instruction:
+  undeployed  FOUR code commits, all built 2026-09-01 - camera movement. The ptz
+              survey, an ONVIF PTZ transport, a Reolink one for the four cameras
+              whose ONVIF does not mention their motor, and two API endpoints.
+              NOTHING IS SWITCHED ON: ptzControl is per camera, off by default and
+              absent from the live config, so a deploy changes no behaviour by
+              arriving. NO CAMERA ON THIS SITE HAS BEEN MOVED - see the section at
+              the top of this file; that is the site's call, as the audible
+              talkback test was.
+              Before them, deployed 2026-08-31 at 09:31 at the site's instruction:
               ed32c96 -> 930cf38, seven commits, of which TWO are code - the
               config lock. ~6 seconds of not recording, and the recorder stopped
               cleanly in about 2 of them.
@@ -6250,7 +6419,7 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    1,010 checks on master, all passing. The INSTALLED build is ed32c96
+  selftest    1,028 checks on master, all passing. The INSTALLED build is ed32c96
               and passes its own 987 - both counted by running them rather than
               read off this file, which carried 978 in two places and 987 in two
               others at the same time
