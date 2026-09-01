@@ -1046,7 +1046,14 @@ app.MapGet("/api/settings", (HttpContext http) =>
                 // the page hides the control by role separately, and sending the switch to
                 // everybody keeps this payload a statement about the fleet rather than about who
                 // happens to be asking.
-                talk = config.TalkEnabledFor(c)
+                talk = config.TalkEnabledFor(c),
+
+                // And movement, spelled EXACTLY as it is in the admin payload below. That is not
+                // tidiness: the wall reads whichever payload the signed-in role gets, and a fact
+                // spelled one way for a viewer and another for an admin is a control that appears
+                // for an operator and vanishes for an administrator. It happened to `listen`, and
+                // nothing shows it unless both roles are driven.
+                ptz = config.PtzEnabledFor(c)
             })
         });
 
@@ -1107,6 +1114,7 @@ app.MapGet("/api/settings", (HttpContext http) =>
             recordAudio = config.AudioEnabledFor(c),
             listenAudio = config.ListenEnabledFor(c),
             talkAudio = config.TalkEnabledFor(c),
+            ptzControl = config.PtzEnabledFor(c),
 
             // The same two facts again under the names the VIEWER payload uses, and this is not
             // redundancy for its own sake. The wall reads whichever of these two payloads the
@@ -1118,6 +1126,7 @@ app.MapGet("/api/settings", (HttpContext http) =>
             // `listenAudio` is the settings page's, matching the key `config set` takes.
             listen = config.ListenEnabledFor(c),
             talk = config.TalkEnabledFor(c),
+            ptz = config.PtzEnabledFor(c),
 
             // What the camera last said it offers, so the page can say "this would record
             // silence" rather than letting somebody tick a box on one of the three cameras here
@@ -1887,6 +1896,12 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update, HttpContext ht
         ListenAudio = update.ListenAudio ?? false,
         TalkAudio = update.TalkAudio ?? false,
 
+        // The same rule for the same reason - and the same standing hazard: this reads an absent
+        // field as OFF, which is only safe while this page is the one caller and sends it every
+        // time. A client that rendered the control and forgot to send it would switch movement off
+        // on every unrelated save of that card, exactly as the page did to RecordAudio for months.
+        PtzControl = update.PtzControl ?? false,
+
         // Empty means "inherit", which is not the same as any of the modes - and 'auto' is a
         // real choice rather than the absence of one, now that it audits the camera's detector.
         MotionMode = string.IsNullOrWhiteSpace(update.MotionMode) ? null : update.MotionMode,
@@ -2097,6 +2112,104 @@ app.MapGet("/api/cameras/{id}/audio", async (string id, CancellationToken ct) =>
         problems = report.Problems
     });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+
+/// <summary>
+/// What this camera says it can move, asked of the camera on a click and never on page load.
+///
+/// <para>Never on load, for the same reason the audio survey is not: answering costs an ONVIF
+/// conversation and possibly a vendor-API login per camera, and doing that for fourteen cards as
+/// the page renders would be forty-odd calls against a fleet that is also recording the property,
+/// to answer a question nobody asked.</para>
+///
+/// <para>It goes through the same <see cref="OpenTrueView.Probe.CameraPtz.InspectAsync"/> the
+/// <c>ptz</c> verb runs, so the console and the page cannot drift - the rule that already makes
+/// CameraHealth, CameraTuner, CameraProvision and CameraAudio one implementation each.</para>
+/// </summary>
+app.MapGet("/api/cameras/{id}/ptz", async (string id, CancellationToken ct) =>
+{
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
+    if (config.Find(id) is not { } cam) return Results.NotFound();
+
+    var report = await OpenTrueView.Probe.CameraPtz.InspectAsync(config, cam, ct);
+
+    return Results.Ok(new
+    {
+        // Which transport answered, and it is worth reporting rather than hiding behind a
+        // boolean: on this fleet the four cameras that actually move answer on their own API and
+        // list no ONVIF PTZ service at all, while a fixed dome advertises every ONVIF axis there
+        // is. "How" is the difference between those two, and a page that showed only "yes" would
+        // be hiding the one fact that explains the fleet.
+        via = report.Via.ToString().ToLowerInvariant(),
+
+        canMove = report.Addressable,
+        report.PanTilts,
+        report.Zooms,
+
+        head = report.Native?.Describe,
+        onvifService = report.OnvifService,
+
+        presets = report.Presets.Select(p => new { p.Token, p.Name }),
+
+        // The honest caveat, carried in the payload rather than left to the page to remember.
+        // Neither protocol offers a way to ask whether a motor turns, so a client that renders
+        // canMove as "this camera moves" is overstating what was measured.
+        looksLikeAStub = report.LooksLikeAStub,
+
+        // What the site has allowed, beside what the camera can do. Read together, because a
+        // camera that can move and is switched off is a different sentence from one that cannot.
+        report.Enabled,
+
+        problems = report.Problems
+    });
+}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+
+/// <summary>
+/// Moves a camera. <b>The second endpoint in this app that acts on the property rather than
+/// observing it</b>, after talkback, and operator work for the same reason: a viewer may watch
+/// everything here, and this is the line between watching a place and changing it.
+///
+/// <para>One bounded nudge per request, never a start/stop pair. A hold-to-pan control is the
+/// obvious shape and it is the wrong one across a network: it puts the stop in a second request,
+/// so a dropped socket, a closed laptop or a phone going through a tunnel leaves a security camera
+/// turning until it hits its limit - pointing somewhere nobody chose, with the recorder still
+/// recording and every other signal on the site still green. A client that wants a smooth pan
+/// sends several of these; each one stops itself, so the worst a lost client costs is the tail of
+/// one nudge.</para>
+/// </summary>
+app.MapPost("/api/cameras/{id}/ptz/move", async (
+    string id, PtzMove body, HttpContext http, CancellationToken ct) =>
+{
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
+    if (config.Find(id) is not { } cam) return Results.NotFound();
+
+    if (!Enum.TryParse<OpenTrueView.Probe.PtzDirection>(body.Direction, ignoreCase: true, out var direction))
+        return Results.BadRequest(new
+        {
+            errors = new[] { "Direction must be one of: left, right, up, down, in, out." }
+        });
+
+    // Asked before a single packet reaches the camera, and the refusal says which kind it is: a
+    // client must not retry a camera that can never move, and must be free to retry one that is
+    // merely busy because somebody else is driving it.
+    if (OpenTrueView.Probe.CameraPtz.RefuseMove(config, cam, atAConsole: false) is { } refusal)
+        return Results.Json(new { errors = new[] { refusal.Reason }, refusal.Fatal },
+            statusCode: refusal.Fatal ? 409 : 429);
+
+    try
+    {
+        var took = await OpenTrueView.Probe.CameraPtz.NudgeAsync(
+            config, cam, direction,
+            body.Speed ?? OpenTrueView.Probe.CameraPtz.DefaultSpeed,
+            TimeSpan.FromSeconds(body.Seconds ?? 0.4),
+            OpenTrueView.Web.Auth.ActorOf(http), ct);
+
+        return Results.Ok(new { moved = true, seconds = took.TotalSeconds });
+    }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+        return Results.BadRequest(new { errors = new[] { ex.Message } });
+    }
+}).RequireAuthorization(OpenTrueView.Web.Auth.Operator);
 
 /// Re-enters a camera's password.
 ///
@@ -2573,6 +2686,11 @@ record CameraUpdate(
     // are different exposures and a doorbell wants two of them and not the third - see
     // RecordingOverrides.ListenAudio.
     bool? ListenAudio, bool? TalkAudio,
+
+    // And movement, the fourth switch on this record that acts on the property rather than
+    // recording it. Off by default, per camera, no site default - see RecordingOverrides.PtzControl.
+    bool? PtzControl,
+
     string? MotionMode, double? MotionThreshold,
 
     // The same "x,y,w,h;x,y,w,h" text the CLI takes, parsed by the same Mask.Parse, so the page
@@ -2594,6 +2712,13 @@ record CameraUpdate(
 /// carries only how a password is held, never the value.
 /// </summary>
 record PasswordUpdate(string Password, bool MachineScope);
+
+/// <summary>
+/// One nudge. Seconds is a request rather than an instruction - it is clamped by
+/// <see cref="OpenTrueView.Probe.CameraPtz.LongestNudge"/>, because a client asking for a long
+/// move is asking for a camera that keeps turning if the client goes away.
+/// </summary>
+record PtzMove(string Direction, double? Speed, double? Seconds);
 
 record CameraAdd(string Host, string? Username, string? Password, string? Name, bool MachineScope);
 

@@ -1357,6 +1357,9 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
             case "talkaudio":
                 updated = cam with { Tuning = tuning with { TalkAudio = clear ? null : Bool(value) } }; break;
+
+            case "ptzcontrol":
+                updated = cam with { Tuning = tuning with { PtzControl = clear ? null : Bool(value) } }; break;
             case "segmentminutes":
                 updated = cam with { Tuning = tuning with { SegmentMinutes = clear ? null : Int(value) } }; break;
             case "motionmode":

@@ -15,12 +15,19 @@ public sealed record StreamProfile(
 /// <summary>One of a camera's audio outputs - a speaker, or a socket for one.</summary>
 public sealed record AudioOutput(string Token, int? Level);
 
-public sealed class OnvifDevice(string deviceServiceUrl, string user, string pass)
+public sealed partial class OnvifDevice(string deviceServiceUrl, string user, string pass)
 {
     public string DeviceServiceUrl { get; } = deviceServiceUrl;
     public string? MediaUrl { get; private set; }
     public string? Media2Url { get; private set; }
     public string? EventsUrl { get; private set; }
+
+    /// <summary>
+    /// The PTZ service, when the camera lists one. Null means it did not - which is a clean "this
+    /// camera does not move" only in the sense that nothing here can ask it to. See
+    /// <see cref="CameraPtz"/> for why a service that IS listed still settles nothing.
+    /// </summary>
+    public string? PtzUrl { get; private set; }
 
     public static string DeviceUrlFor(string host) =>
         host.StartsWith("http", StringComparison.OrdinalIgnoreCase)
@@ -167,6 +174,7 @@ public sealed class OnvifDevice(string deviceServiceUrl, string user, string pas
                 if (ns.Contains("/ver10/media/wsdl")) MediaUrl ??= addr;
                 if (ns.Contains("/ver20/media/wsdl")) Media2Url ??= addr;
                 if (ns.Contains("/events/wsdl")) EventsUrl ??= addr;
+                if (ns.Contains("/ptz/wsdl")) PtzUrl ??= addr;
             }
         }
         catch (Exception ex) when (ex is SoapFaultException or InvalidOperationException)
@@ -174,6 +182,10 @@ public sealed class OnvifDevice(string deviceServiceUrl, string user, string pas
             // Older firmware only answers GetCapabilities; fall through to it.
         }
 
+        // PTZ is deliberately NOT part of this early return. Most cameras here list it in
+        // GetServices or not at all, and a camera that answered GetServices completely has said
+        // all it is going to; falling through to GetCapabilities for a service the device just
+        // enumerated would cost every camera a second round trip to learn nothing.
         if (MediaUrl is not null && EventsUrl is not null) return;
 
         var caps = await Soap.CallAsync(DeviceServiceUrl,
@@ -182,6 +194,7 @@ public sealed class OnvifDevice(string deviceServiceUrl, string user, string pas
 
         MediaUrl ??= caps.Descendants(Soap.Tt + "Media").Elements(Soap.Tt + "XAddr").FirstOrDefault()?.Value;
         EventsUrl ??= caps.Descendants(Soap.Tt + "Events").Elements(Soap.Tt + "XAddr").FirstOrDefault()?.Value;
+        PtzUrl ??= caps.Descendants(Soap.Tt + "PTZ").Elements(Soap.Tt + "XAddr").FirstOrDefault()?.Value;
     }
 
     public async Task<List<StreamProfile>> GetProfilesAsync(CancellationToken ct = default)

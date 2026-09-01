@@ -259,7 +259,12 @@ public static class LiveTunable
             // Talkback likewise: the web app opens a session of its own to the camera's
             // backchannel while somebody is holding the button, and the recorder is not involved
             // in it at any point.
-            ["talkaudio"] = SettingEffect.NotTheRecorder
+            ["talkaudio"] = SettingEffect.NotTheRecorder,
+
+            // Movement likewise, and for the same reason one step further out: the recorder reads
+            // a stream, and where the camera is pointing while it does is not something the
+            // recorder has an opinion about. Restarting it would change nothing at all.
+            ["ptzcontrol"] = SettingEffect.NotTheRecorder
         };
 
     /// <summary>

@@ -116,6 +116,28 @@ public static class SiteEvents
             "Nothing about it is recorded, so this entry is the only record of it", path);
 
     /// <summary>
+    /// A camera that was moved.
+    ///
+    /// <para>Written when the move has <b>ended</b> and only when one actually started - the same
+    /// rule <see cref="Talked"/> follows, for the same reason. An entry written up front records
+    /// an intention, and a camera that refused the command would leave a line saying it had been
+    /// moved when it had not.</para>
+    ///
+    /// <para>The direction and how long it ran go in rather than a position, deliberately. A
+    /// position is what the camera reports and this fleet has cameras that report a position of
+    /// zero whatever they are doing; what was <i>asked for</i> is a fact about the request and is
+    /// true whether or not the motor obeyed.</para>
+    /// </summary>
+    public static void CameraMoved(
+        Actor by, CameraConfig cam, PtzDirection direction, double speed, TimeSpan held,
+        PtzVia via, string? path = null) =>
+        EventLog.Write(EventLog.CameraMoved, by, cam.Id,
+            $"{cam.Name} at {cam.Host}; {direction.ToString().ToLowerInvariant()} at " +
+            $"{speed:0.##} for {held.TotalSeconds:0.0}s over {via.ToString().ToUpperInvariant()}. " +
+            "Where a camera points is not recorded anywhere else, so this entry is the only " +
+            "record of the change", path);
+
+    /// <summary>
     /// An encoder write that actually happened.
     ///
     /// <para>Never a dry run: the log is what was done to the fleet, and a dry run is by

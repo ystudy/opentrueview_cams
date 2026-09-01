@@ -27,6 +27,7 @@ try
         ["reindex", ..] => ReindexCommand.Run(args, cts.Token),
         ["triggers", ..] => Triggers_(args),
         ["audio", ..] => await AudioCommand.RunAsync(args, cts.Token),
+        ["ptz", ..] => await PtzCommand.RunAsync(args, cts.Token),
         ["hold", ..] => Hold_(args),
         ["users", ..] => UserCommands.Run(args),
         ["cert", ..] => CertCommand.Run(args),
@@ -74,6 +75,13 @@ int Usage()
           hold [clip-id] [reason]              stop retention deleting a clip  [--release] [--list]
           export <clip-id|camera from to>    cut footage out to hand to somebody  [--write]
           autostart [--install|--remove]      does the recorder come back after a reboot  [--at-logon]
+
+        What the fleet can actually do, asked of the cameras
+          audio [camera] [--sdp]               what each camera will send us, and what it will accept
+          ptz   [camera]                       what each camera says it can move - pan, tilt, zoom
+          ptz   <camera> --move <left|right|up|down|in|out> [--for secs] [--speed 0..1]
+                                               MOVES a camera and stops it. Off per camera:
+                                               'config set <camera> ptzControl true'
 
         Who can use the web app
         """);

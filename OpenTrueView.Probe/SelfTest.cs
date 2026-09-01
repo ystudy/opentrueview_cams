@@ -240,6 +240,10 @@ public static class SelfTest
         ADayWithClipsAndNoSubstreamIsStillADayWithFootage();
         StorageIsMeasuredAgainstRecordingTimeNotTheCalendar();
 
+        Console.WriteLine("\n== Moving a camera ==\n");
+
+        MovementIsReadOffTheCameraAndBoundedWhenItIsSent();
+
         Console.WriteLine("\n== Indexing a closed clip ==\n");
 
         TheThumbnailIsTakenAtTheTrigger();
@@ -1209,6 +1213,7 @@ public static class SelfTest
             ["recordaudio"] = "false",
             ["listenaudio"] = "false",
             ["talkaudio"] = "false",
+            ["ptzcontrol"] = "false",
             ["motionmode"] = "pixel",
             ["motionthreshold"] = "0.0025",
             ["motionignore"] = "0.5,0.5,0.25,0.25",
@@ -1803,7 +1808,7 @@ public static class SelfTest
             {
                 PreRollSeconds = 1, PostRollSeconds = 2, MergeWindowSeconds = 3,
                 MaxClipMinutes = 4, SegmentMinutes = 5, Continuous = true, RecordAudio = true,
-                ListenAudio = true, TalkAudio = true,
+                ListenAudio = true, TalkAudio = true, PtzControl = true,
                 MotionMode = "pixel", MotionThreshold = 0.5,
                 MotionIgnore = [new MotionRegion(0, 0, 0.1, 0.1)], AiMode = "observe"
             }
@@ -8763,6 +8768,171 @@ public static class SelfTest
 
         Check("an empty host and an impossible port are",
             Pairing.Problems("", 5443).Count > 0 && Pairing.Problems("x.example", 0).Count > 0);
+    }
+
+    /// <summary>
+    /// The movement path, pinned where its failures would be silent.
+    ///
+    /// <para>Two of these are tripwires rather than tests of logic. The direction map is one sign
+    /// inversion away from a camera that pans the wrong way on every press, which nobody would
+    /// read as a bug in a sign; and the nudge ceiling is the only thing standing between a lost
+    /// client and a security camera that turns until it hits its own limit.</para>
+    /// </summary>
+    private static void MovementIsReadOffTheCameraAndBoundedWhenItIsSent()
+    {
+        // ---- the node, parsed out of a real camera's own reply ---------------------------
+        //
+        // cam-17's actual GetNodes body, trimmed. A hand-written fixture would agree with
+        // whatever the parser happened to do; this is what the fleet really sends.
+        var spaces = System.Xml.Linq.XElement.Parse(
+            "<SupportedPTZSpaces xmlns=\"http://www.onvif.org/ver10/schema\">" +
+            "<ContinuousPanTiltVelocitySpace>" +
+            "<URI>http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace</URI>" +
+            "<XRange><Min>-1</Min><Max>1</Max></XRange>" +
+            "<YRange><Min>-1</Min><Max>1</Max></YRange>" +
+            "</ContinuousPanTiltVelocitySpace>" +
+            "<AbsoluteZoomPositionSpace>" +
+            "<URI>http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace</URI>" +
+            "<XRange><Min>0</Min><Max>1</Max></XRange>" +
+            "</AbsoluteZoomPositionSpace>" +
+            "</SupportedPTZSpaces>");
+
+        var pt = OnvifDevice.AxisFrom(spaces, "ContinuousPanTiltVelocitySpace");
+        var zoom = OnvifDevice.AxisFrom(spaces, "AbsoluteZoomPositionSpace");
+
+        Check("an axis the camera describes is read with its range",
+            pt is { Min: -1, Max: 1 } && zoom is { Min: 0, Max: 1 });
+
+        Check("an axis the camera does not describe reads as absent, not as zero",
+            OnvifDevice.AxisFrom(spaces, "ContinuousZoomVelocitySpace") is null);
+
+        // ---- the locale trap ------------------------------------------------------------
+        //
+        // A velocity written as "0,5" under a comma-decimal locale is either a SOAP fault or a
+        // number the camera reads as something else entirely. This project has already paid once
+        // for a locale writing "-ss 10,345" into an ffmpeg command line.
+        var was = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            // Built by cloning the invariant culture and changing its separator rather than by
+            // asking for "de-DE" by name: this project runs with InvariantGlobalization on, so a
+            // culture lookup by name throws outright. The property under test is the same either
+            // way - a comma-decimal ambient culture must not reach the wire.
+            var comma = (System.Globalization.CultureInfo)
+                System.Globalization.CultureInfo.InvariantCulture.Clone();
+            comma.NumberFormat.NumberDecimalSeparator = ",";
+            System.Globalization.CultureInfo.CurrentCulture = comma;
+
+            Check("a velocity is written invariant even under a comma-decimal locale",
+                OnvifDevice.Num(0.5) == "0.5" && OnvifDevice.Num(-0.25) == "-0.25");
+
+            Check("the move timeout is xs:duration, not a bare count of seconds",
+                OnvifDevice.Duration(TimeSpan.FromSeconds(2.5)) == "PT2.5S");
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = was; }
+
+        // ---- the direction map ----------------------------------------------------------
+        //
+        // Pinned per direction rather than as "left is negative", because the failure is one
+        // inverted sign and it looks exactly like a camera wired backwards.
+        Check("left and right are opposite, and neither touches tilt or zoom",
+            CameraPtz.Velocity(PtzDirection.Left, 0.5) == (-0.5, 0, 0) &&
+            CameraPtz.Velocity(PtzDirection.Right, 0.5) == (0.5, 0, 0));
+
+        Check("up is positive tilt and down is negative, and neither touches pan",
+            CameraPtz.Velocity(PtzDirection.Up, 0.5) == (0, 0.5, 0) &&
+            CameraPtz.Velocity(PtzDirection.Down, 0.5) == (0, -0.5, 0));
+
+        Check("zooming in and out moves only the zoom axis",
+            CameraPtz.Velocity(PtzDirection.In, 0.5) == (0, 0, 0.5) &&
+            CameraPtz.Velocity(PtzDirection.Out, 0.5) == (0, 0, -0.5));
+
+        // ---- Reolink speaks 1..64, not 0..1 ---------------------------------------------
+        //
+        // Two speed vocabularies on one control is how somebody eventually sends 0.5 to a camera
+        // that reads it as stopped.
+        Check("a normalised speed is mapped into the camera's own 1..64 range",
+            ReolinkPtz.Speed(1.0) == 64 && ReolinkPtz.Speed(0.5) == 32);
+
+        Check("and a zero or a silly speed is clamped rather than sent",
+            ReolinkPtz.Speed(0) >= 1 && ReolinkPtz.Speed(99) == 64 && ReolinkPtz.Speed(-1) == 64);
+
+        // ---- the ceiling, which is the safety property ----------------------------------
+
+        Check("one nudge may not run longer than the ceiling",
+            CameraPtz.LongestNudge <= TimeSpan.FromSeconds(2));
+
+        // ---- the switch -----------------------------------------------------------------
+
+        var cam = new CameraConfig
+        {
+            Id = "cam-20", Name = "GARAGE DOOR 1", Host = "192.168.20.20",
+            Username = "admin", Password = Secret.Plain("")
+        };
+
+        var off = new OpenTrueViewConfig { Cameras = { cam } };
+
+        Check("movement is off unless somebody switched it on", !off.PtzEnabledFor(cam));
+
+        Check("and a move is refused before a single packet reaches the camera, fatally",
+            CameraPtz.RefuseMove(off, cam, atAConsole: true) is { Fatal: true });
+
+        var on = new OpenTrueViewConfig
+        {
+            Cameras = { cam with { Tuning = new RecordingOverrides { PtzControl = true } } }
+        };
+
+        Check("switched on, nothing refuses it up front",
+            CameraPtz.RefuseMove(on, on.Cameras[0], atAConsole: true) is null);
+
+        // ---- the recorder does not read it ----------------------------------------------
+
+        Check("moving a camera is nothing the recorder reads, so no restart applies it",
+            LiveTunable.EffectOf("ptzControl") == SettingEffect.NotTheRecorder);
+
+        // ---- reported once, which is the documented trap --------------------------------
+        //
+        // A field compared explicitly and left out of the catch-all's normalisation is reported
+        // TWICE - once correctly and once as Unclassified, which resolves to NeedsRestart. That
+        // shipped once already, on listenAudio and talkAudio, and was unreachable until a surface
+        // existed that could move them.
+        var plain = new CameraConfig { Id = "cam-20", Tuning = new RecordingOverrides() };
+
+        var moved = SettingChanges.Between(
+            plain,
+            plain with { Tuning = new RecordingOverrides { PtzControl = true } });
+
+        Check("moving only ptzControl reports exactly that key and nothing else",
+            moved.Count == 1 && moved[0] == "ptzControl",
+            string.Join(", ", moved));
+
+        // ---- the stub heuristic, both ways ----------------------------------------------
+        //
+        // It must fire on the shape cam-17 answers with, and it must NOT fire on a camera that
+        // reports a real position - cam-23 sits at zoom 0.065 with MoveStatus IDLE, and a
+        // heuristic that condemned that would be refusing to believe a lens that plainly works.
+        var stub = new CameraPtzReport("cam-17", "OFFICE 1", "x")
+        {
+            Via = PtzVia.Onvif,
+            Nodes = [new PtzNodeFacts("ptz0", "ptz0") { ContinuousPanTilt = pt }],
+            Status = new PtzStatus(0, 0, 0) { At = DateTimeOffset.UnixEpoch }
+        };
+
+        Check("a node reporting the origin, no move status and an epoch clock reads as a stub",
+            stub.LooksLikeAStub);
+
+        var real = stub with
+        {
+            Status = new PtzStatus(0, 0, 0.065) { PanTiltState = null, ZoomState = "IDLE" }
+        };
+
+        Check("but a camera reporting a real position and a move status does not",
+            !real.LooksLikeAStub);
+
+        // ---- and it is only ever asked of ONVIF ------------------------------------------
+
+        Check("a camera answering on its own API is never called a stub",
+            !(stub with { Via = PtzVia.Reolink }).LooksLikeAStub);
     }
 
     private static void Check(string label, bool ok, string? detail = null)

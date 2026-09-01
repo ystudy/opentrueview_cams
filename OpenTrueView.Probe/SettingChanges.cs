@@ -76,6 +76,7 @@ public static class SettingChanges
         Add(keys, a.RecordAudio != b.RecordAudio, prefix + "recordAudio");
         Add(keys, a.ListenAudio != b.ListenAudio, prefix + "listenAudio");
         Add(keys, a.TalkAudio != b.TalkAudio, prefix + "talkAudio");
+        Add(keys, a.PtzControl != b.PtzControl, prefix + "ptzControl");
         Add(keys, a.MotionMode != b.MotionMode, prefix + "motionMode");
         Add(keys, a.MotionThreshold != b.MotionThreshold, prefix + "motionThreshold");
         Add(keys, !Same(a.MotionIgnore, b.MotionIgnore), prefix + "motionIgnore");
@@ -96,7 +97,8 @@ public static class SettingChanges
             // resolves to needing a restart, on two keys the recorder never reads. It was
             // unreachable until the settings page grew the controls, because nothing else could
             // move them.
-            ListenAudio = b.ListenAudio, TalkAudio = b.TalkAudio
+            ListenAudio = b.ListenAudio, TalkAudio = b.TalkAudio,
+            PtzControl = b.PtzControl
         };
 
         Add(keys, rest != b, prefix + Unclassified);

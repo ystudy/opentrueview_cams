@@ -212,6 +212,24 @@ public sealed record RecordingOverrides
     /// </summary>
     public bool? TalkAudio { get; init; }
 
+    /// <summary>
+    /// Let somebody <b>move</b> this camera - pan, tilt, zoom. <b>Off unless explicitly set</b>,
+    /// per camera, no site default.
+    ///
+    /// <para>The same rule as <see cref="TalkAudio"/> and for the same reason: this is the second
+    /// thing in Open True View that acts on the property rather than observing it. Talkback puts a
+    /// sound into a room and it is over; a move leaves the camera pointing somewhere else, and it
+    /// stays there. On a security camera that is the whole of what the camera is for, changed - so
+    /// a site default would be a way to arm fourteen motors with one edit, and there is not
+    /// one.</para>
+    ///
+    /// <para>It also needs hardware, and hardware is the part ONVIF will lie about. A camera can
+    /// list a PTZ service, answer GetNodes with a full set of axes and have no motor behind any of
+    /// it; <c>ptz</c> is what asks, and switching this on for a camera that cannot move buys
+    /// nothing but a control that faults. The recorder never reads this.</para>
+    /// </summary>
+    public bool? PtzControl { get; init; }
+
     /// <summary>Length of each continuous file. Shorter costs more files; longer loses more to a power cut.</summary>
     public int? SegmentMinutes { get; init; }
 
@@ -269,7 +287,7 @@ public sealed record RecordingOverrides
         PreRollSeconds is null && PostRollSeconds is null &&
         MergeWindowSeconds is null && MaxClipMinutes is null &&
         Continuous is null && SegmentMinutes is null && RecordAudio is null &&
-        ListenAudio is null && TalkAudio is null &&
+        ListenAudio is null && TalkAudio is null && PtzControl is null &&
         MotionMode is null && MotionThreshold is null && AiMode is null &&
         (MotionIgnore is null || MotionIgnore.Length == 0);
 }
@@ -313,6 +331,9 @@ public static class RecordingDefaults
 
     /// <summary>Nor this. The one setting that puts sound into the property rather than taking it out.</summary>
     public const bool TalkAudio = false;
+
+    /// <summary>Nor this. The one setting that changes where a camera is pointing.</summary>
+    public const bool PtzControl = false;
 
     public const string MotionMode = "auto";
 
@@ -541,6 +562,13 @@ public sealed record OpenTrueViewConfig
     /// physically do it is a separate question and is answered by the camera, not by this.
     /// </summary>
     public bool TalkEnabledFor(CameraConfig cam) => cam.Tuning?.TalkAudio ?? RecordingDefaults.TalkAudio;
+
+    /// <summary>
+    /// Whether somebody may move this camera. Defaults to <b>false</b> and takes no site-wide
+    /// default - see <see cref="RecordingOverrides.PtzControl"/>. Whether the camera has a motor
+    /// is a separate question, and only the camera can answer it.
+    /// </summary>
+    public bool PtzEnabledFor(CameraConfig cam) => cam.Tuning?.PtzControl ?? RecordingDefaults.PtzControl;
 
     /// <summary>
     /// Whether this camera <b>keeps</b> its substream, as opposed to only watching it for motion.

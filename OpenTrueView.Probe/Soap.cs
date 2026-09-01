@@ -19,6 +19,7 @@ public static class Soap
     public static readonly XNamespace Trt  = "http://www.onvif.org/ver10/media/wsdl";
     public static readonly XNamespace Tr2  = "http://www.onvif.org/ver20/media/wsdl";
     public static readonly XNamespace Tev  = "http://www.onvif.org/ver10/events/wsdl";
+    public static readonly XNamespace Tptz = "http://www.onvif.org/ver20/ptz/wsdl";
     public static readonly XNamespace Tt   = "http://www.onvif.org/ver10/schema";
     public static readonly XNamespace Wsnt = "http://docs.oasis-open.org/wsn/b-2";
     public static readonly XNamespace Wstop = "http://docs.oasis-open.org/wsn/t-1";

@@ -205,6 +205,19 @@ public static class EventLog
     /// </summary>
     public const string Talked = "talked";
 
+    /// <summary>
+    /// A camera that was pointed somewhere else.
+    ///
+    /// <para>Its own entry rather than a note on something else, because it is the only act here
+    /// that leaves <b>physical state behind</b>. Talkback is over when it ends and the log entry
+    /// is the only record it happened at all; a move ends with the camera still pointing where it
+    /// was left, indefinitely, and nothing on the camera says who left it there. So the question
+    /// this answers - "why is this camera looking at the wrong thing" - is one somebody arrives
+    /// with days later, and the footage that would have shown the change is footage of somewhere
+    /// else.</para>
+    /// </summary>
+    public const string CameraMoved = "camera-moved";
+
     public const string WebStarted = "web-started";
     public const string CertificateReplaced = "certificate-replaced";
 
