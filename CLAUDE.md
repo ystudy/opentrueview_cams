@@ -238,10 +238,10 @@ deployment-problem-wearing-a-compiler's-clothes this file already records.
 
 ## Hand over, 2026-09-03: movement is in use, and the disk is about to become the story
 
-**Nothing is undeployed and nothing is broken.** ~~The install is `d94c806`~~ - it is **`6e68bd2`**
-since 12:02 on 2026-09-03, which added the movement power setting described in the section above
-this one. The recorder is at 14/14. What follows is what a fresh session most needs, in the order
-it matters.
+**Nothing is undeployed and nothing is broken.** ~~The install is `d94c806`~~ - it is **`520c7e9`**
+since 12:22 on 2026-09-03, which added the movement power setting and then stopped the expanded
+view jumping when an arrow is pressed. Both are described in the two sections above this one. The
+recorder is at 14/14. What follows is what a fresh session most needs, in the order it matters.
 
 ### 1. The disk fills in about a day and a half, and that is the one live thing
 
@@ -6712,13 +6712,13 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-09-03 12:02, commit 6e68bd2
+  install     C:\Program Files\OpenTrueView, deployed 2026-09-03 12:22, commit 520c7e9
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. THIS LINE HAS BEEN WRONG BEFORE,
               and it was wrong again the same week: this file spent a day saying a deploy
               had been cancelled when it had gone in. Ask the binaries
-  recorder    pid 11340, started 2026-09-03 12:02 by the deploy, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as 6e68bd2, not dirty
+  recorder    pid 10452, started 2026-09-03 12:22 by the deploy, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as 520c7e9, not dirty
               Read it off the heartbeat, not off this line
   MOVEMENT POWER is live: ptzPower, per camera, 1-10, built-in 5. NOTHING IS
               PINNED, so every camera reads 5/10 and moves exactly as it did before.
@@ -6760,13 +6760,25 @@ site's instruction, so the site runs everything this repository holds**:
   policy      clips 14 days, substream 14, free floor 20 GB
   footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording on the
               weekend and ~140 on a weekday - see "The first weekday, measured"
-  rollback    C:\Program Files\OpenTrueView.previous holds d94c806. Delete it when
+  rollback    C:\Program Files\OpenTrueView.previous holds 6e68bd2. Delete it when
               the site is satisfied with this build; the next deploy makes another
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING. Deployed 2026-09-03 at 12:02 at the site's instruction:
+  undeployed  NOTHING. Deployed 2026-09-03 at 12:22 at the site's instruction:
+              6e68bd2 -> 520c7e9, two commits, of which ONE is code - and it is
+              HTML and CSS only, so it had to be deployed to reach anybody: a
+              published app serves its pages from a static-asset manifest, and
+              editing the install by hand does nothing at all.
+              It stops the expanded view jumping when an arrow is pressed, and
+              makes the picture box match the picture instead of the control bar.
+              ~6 seconds of not recording. Verified in the INSTALLED wwwroot:
+              .zoomsay present, zoomSound now inside the picture, the bar carrying
+              width:0/min-width:100%, and the old bar-resident span gone. Recorder
+              (pid 10452) reports 520c7e9 at 14/14, certificate unchanged, 5087 at
+              200 and 5444 at 401 with zero bytes.
+              Before it, deployed 2026-09-03 at 12:02 at the site's instruction:
               d94c806 -> 6e68bd2, three commits, of which ONE is code - the movement
               power setting, ptzPower. ~6 seconds of not recording, and the recorder
               stopped cleanly in about 2 of them.
