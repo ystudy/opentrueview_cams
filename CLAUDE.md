@@ -5,7 +5,10 @@
 **Built 2026-09-03, from the site saying the movement is too strong and asking for a 1-to-10 power
 setting that the phone app can use too.** `ptzPower` is per camera, 1 to 10, and every surface
 speaks it: `config set <cam> ptzPower 3`, a select on the settings page's Movement row, the wall's
-arrows, and two endpoints of its own for the app. **Undeployed** - see the state block.
+arrows, and two endpoints of its own for the app. **Committed as `6e68bd2` and deployed the same
+day at 12:02 at the site's instruction**, for about six seconds of not recording - and it changed
+no behaviour by arriving, because no camera has a power pinned and the built-in 5 is the 0.5 every
+move already used. `ptz` off the installed build reads `5/10` on all fourteen.
 
 ```
   config set <cam> ptzPower 3          1 is the gentlest nudge, 10 is full speed, 5 is the built-in
@@ -168,10 +171,10 @@ deployment-problem-wearing-a-compiler's-clothes this file already records.
 
 ## Hand over, 2026-09-03: movement is in use, and the disk is about to become the story
 
-~~**Nothing is undeployed and nothing is broken.**~~ **Nothing is broken; the movement power
-setting is built, uncommitted and undeployed** - see the section above this one. The install is
-`d94c806`, and the recorder is at 14/14. What follows is what a fresh session most needs, in the
-order it matters.
+**Nothing is undeployed and nothing is broken.** ~~The install is `d94c806`~~ - it is **`6e68bd2`**
+since 12:02 on 2026-09-03, which added the movement power setting described in the section above
+this one. The recorder is at 14/14. What follows is what a fresh session most needs, in the order
+it matters.
 
 ### 1. The disk fills in about a day and a half, and that is the one live thing
 
@@ -6642,14 +6645,22 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-09-01 16:27, commit d94c806
+  install     C:\Program Files\OpenTrueView, deployed 2026-09-03 12:02, commit 6e68bd2
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. THIS LINE HAS BEEN WRONG BEFORE,
               and it was wrong again the same week: this file spent a day saying a deploy
               had been cancelled when it had gone in. Ask the binaries
-  recorder    pid 16604, started 2026-09-01 16:27 by the deploy, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as d94c806, not dirty
+  recorder    pid 11340, started 2026-09-03 12:02 by the deploy, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as 6e68bd2, not dirty
               Read it off the heartbeat, not off this line
+  MOVEMENT POWER is live: ptzPower, per camera, 1-10, built-in 5. NOTHING IS
+              PINNED, so every camera reads 5/10 and moves exactly as it did before.
+              The site asked for this because movement is too strong; the number is
+              theirs to pick. `config set cam-32 ptzPower 3`, the Movement row on the
+              settings page, or POST /api/cameras/{id}/ptz/power from the phone.
+              Powers below about half speed pan these cameras no faster - the motor
+              ignores a slow pan - so they shorten the nudge instead. See the section
+              at the top of this file
   SWITCHED ON MOVEMENT on all four RLC-423s - cam-20, cam-25, cam-31, cam-32.
               cam-20 by the site on 2026-09-01, the other three on 2026-09-03, and
               the site then moved cam-32 five times FROM THE WALL ARROWS - the
@@ -6682,22 +6693,37 @@ site's instruction, so the site runs everything this repository holds**:
   policy      clips 14 days, substream 14, free floor 20 GB
   footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording on the
               weekend and ~140 on a weekday - see "The first weekday, measured"
-  rollback    C:\Program Files\OpenTrueView.previous holds 0118d72. Delete it when
+  rollback    C:\Program Files\OpenTrueView.previous holds d94c806. Delete it when
               the site is satisfied with this build; the next deploy makes another
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  The movement power setting (ptzPower), BUILT AND UNCOMMITTED in the working
-              tree as of 2026-09-03 - commit it before deploying. Per camera, 1-10,
-              built-in 5 - which maps to the 0.5 every move already used, so the deploy
-              changes no behaviour by arriving and nothing on this site moves differently
-              until somebody picks a number. See the section at the top of this file.
-              It reaches the console, the settings page, the wall's arrows and two new
-              operator endpoints for the phone app.
-              NOT worth a restart on its own; fold it into the next deploy - though the
-              site asked for it because movement is too strong, so it is the one
-              undeployed thing they are actually waiting on.
+  undeployed  NOTHING. Deployed 2026-09-03 at 12:02 at the site's instruction:
+              d94c806 -> 6e68bd2, three commits, of which ONE is code - the movement
+              power setting, ptzPower. ~6 seconds of not recording, and the recorder
+              stopped cleanly in about 2 of them.
+              NOTHING IS SWITCHED ON BY IT: no camera has a power pinned, and the
+              built-in 5 maps to the 0.5 every move already used, so it changed no
+              behaviour by arriving - `ptz` off the installed build reads 5/10 on all
+              fourteen. The site sets a number when it wants one:
+                  config set cam-32 ptzPower 3
+              Verified by looking rather than by the script's summary: both installed
+              DLLs stamped 6e68bd2 not dirty, the recorder (pid 11340) reporting the
+              same commit in its OWN heartbeat at 14/14 armed and detecting with
+              LiveTunables true, the certificate unchanged, 5087 serving login.html at
+              200 and 302ing settings.html, 5444 still answering /api/clips,
+              /settings.html AND /login.html with 401 and ZERO bytes so the API-only
+              exposure survived, 15 clips written in the first minutes, and all four
+              movable cameras still switched on.
+              Checked in the INSTALLED wwwroot rather than assumed, because a published
+              app serves its pages from a static-asset manifest: the power select and
+              its save are both in settings.html, and index.html no longer hard-codes
+              speed 0.5.
+              The elevated run used a transcript DELETED FIRST - the previous deploy's
+              first attempt died at the UAC prompt and a stale log read as a complete
+              success. The recorder's pid changing from 16604 to 11340 is the
+              independent evidence that this one ran.
               Before it, deployed 2026-09-01 at 16:27 at the site's instruction:
               0118d72 -> d94c806, two commits, of which ONE is code - arrows on the
               wall's expanded view. ~6 seconds of not recording.
