@@ -1053,7 +1053,13 @@ app.MapGet("/api/settings", (HttpContext http) =>
                 // spelled one way for a viewer and another for an admin is a control that appears
                 // for an operator and vanishes for an administrator. It happened to `listen`, and
                 // nothing shows it unless both roles are driven.
-                ptz = config.PtzEnabledFor(c)
+                ptz = config.PtzEnabledFor(c),
+
+                // And how hard it moves, under the same name the admin payload uses. A viewer
+                // cannot move anything, but the wall reads whichever payload the signed-in role
+                // gets and a field present for one role and absent for the other is the fault
+                // `listen` had - so it goes in both or in neither.
+                ptzPower = config.PtzPowerFor(c)
             })
         });
 
@@ -1083,6 +1089,16 @@ app.MapGet("/api/settings", (HttpContext http) =>
             motionThreshold = RecordingDefaults.MotionThreshold,
             motionMode = RecordingDefaults.MotionMode,
             recordAudio = RecordingDefaults.RecordAudio,
+
+            // Beside the other per-camera-only built-ins rather than in `recording` above, which
+            // is the SITE defaults block - and movement power has no site default, so putting it
+            // there would seed every new config with a key nothing can set.
+            //
+            // The page needs it for one specific reason: the inherit option has to say what
+            // inheriting would GIVE, and the per-camera ptzPower says what the camera currently
+            // resolves to. On a pinned camera those differ, and reading the second would label the
+            // inherit option with the pin - offering "inherit (7)" as the way off 7.
+            ptzPower = RecordingDefaults.PtzPower,
             storage = new
             {
                 retentionDays = StorageOptions.DefaultRetentionDays,
@@ -1115,6 +1131,17 @@ app.MapGet("/api/settings", (HttpContext http) =>
             listenAudio = config.ListenEnabledFor(c),
             talkAudio = config.TalkEnabledFor(c),
             ptzControl = config.PtzEnabledFor(c),
+
+            // How hard a nudge pushes, 1 to 10. Spelled identically in the viewer payload above -
+            // see the note there, and the one below about `listen`.
+            ptzPower = config.PtzPowerFor(c),
+
+            // And what is *pinned*, which is a different question - null is "follows the built-in".
+            // The settings page needs both or its control cannot express inherit, and a control
+            // that cannot express inherit pins whichever value it happened to be showing on every
+            // save. That is precisely what the substream tick-box did to ten of these fourteen
+            // cameras before it became a three-state select.
+            ptzPowerSet = c.Tuning?.PtzPower,
 
             // The same two facts again under the names the VIEWER payload uses, and this is not
             // redundancy for its own sake. The wall reads whichever of these two payloads the
@@ -1836,6 +1863,23 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update, HttpContext ht
     var cam = config.Find(id);
     if (cam is null) return (null, Results.NotFound(new { errors = new[] { $"No camera '{id}'." } }));
 
+    // Refused rather than clamped, matching 'config set' and the move endpoint. Every *read* of
+    // this value clamps, because a config that will not load is worse than a fleet moving at 10;
+    // every *write* refuses, because a number outside the scale is somebody who has misunderstood
+    // it and saving the nearest legal value teaches them the scale is wider than it is.
+    if (update.PtzPower is { } power &&
+        (power < OpenTrueView.Probe.PtzPower.Lowest || power > OpenTrueView.Probe.PtzPower.Highest))
+        return (null, Results.BadRequest(new
+        {
+            errors = new[]
+            {
+                $"Movement power is {OpenTrueView.Probe.PtzPower.Lowest} to " +
+                $"{OpenTrueView.Probe.PtzPower.Highest} - " +
+                $"{OpenTrueView.Probe.PtzPower.Lowest} is the gentlest nudge and " +
+                $"{OpenTrueView.Probe.PtzPower.Highest} is full speed."
+            }
+        }));
+
     // Parsed before anything is changed, and a rectangle that will not parse refuses the whole
     // save. Saving the half that was understood would leave a camera watching a region somebody
     // believes it is ignoring, which is the one outcome this feature must never produce.
@@ -1901,6 +1945,21 @@ app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update, HttpContext ht
         // time. A client that rendered the control and forgot to send it would switch movement off
         // on every unrelated save of that card, exactly as the page did to RecordAudio for months.
         PtzControl = update.PtzControl ?? false,
+
+        // Absent means "unchanged", which is the opposite reading from the switch above and is the
+        // right one for a number: there is no keep-what-is-stored value a boolean could carry, and
+        // there is every reason for a client to save a card without an opinion about how hard the
+        // camera should move. Out of range is refused before this point rather than clamped here.
+        // Null is "follow the built-in", not "leave whatever is stored" - the same convention as
+        // the four switches above, where an absent field means the no-override state. It has to be
+        // one or the other and this way the page's inherit option can actually clear the pin;
+        // an unchanged reading would leave a camera pinned for ever once anybody had touched it.
+        //
+        // Which carries the same standing hazard as those switches: a client that renders this
+        // control and forgets to send it puts the camera back on the built-in every time it saves
+        // the card. The dedicated ptz/power endpoint exists so a client with a slider and nothing
+        // else - a phone - never has to post this record at all.
+        PtzPower = update.PtzPower,
 
         // Empty means "inherit", which is not the same as any of the modes - and 'auto' is a
         // real choice rather than the absence of one, now that it audits the camera's detector.
@@ -2159,6 +2218,12 @@ app.MapGet("/api/cameras/{id}/ptz", async (string id, CancellationToken ct) =>
         // camera that can move and is switched off is a different sentence from one that cannot.
         report.Enabled,
 
+        // And how hard it has been allowed to push, 1 to 10. Same field name as both /api/settings
+        // payloads carry, deliberately: three spellings of one fact across three payloads is how a
+        // control comes to appear on one surface and vanish on another.
+        ptzPower = report.Power,
+        powerRange = new { min = OpenTrueView.Probe.PtzPower.Lowest, max = OpenTrueView.Probe.PtzPower.Highest },
+
         problems = report.Problems
     });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
@@ -2188,6 +2253,20 @@ app.MapPost("/api/cameras/{id}/ptz/move", async (
             errors = new[] { "Direction must be one of: left, right, up, down, in, out." }
         });
 
+    // Refused rather than clamped, the same way 'config set' refuses it. A client sending 40 has
+    // misunderstood the scale, and quietly moving at 10 would teach it the scale runs further than
+    // it does - on a control that points a security camera somewhere else.
+    if (body.Power is { } asked &&
+        (asked < OpenTrueView.Probe.PtzPower.Lowest || asked > OpenTrueView.Probe.PtzPower.Highest))
+        return Results.BadRequest(new
+        {
+            errors = new[]
+            {
+                $"power is {OpenTrueView.Probe.PtzPower.Lowest} to " +
+                $"{OpenTrueView.Probe.PtzPower.Highest}. Leave it out to use this camera's own setting."
+            }
+        });
+
     // Asked before a single packet reaches the camera, and the refusal says which kind it is: a
     // client must not retry a camera that can never move, and must be free to retry one that is
     // merely busy because somebody else is driving it.
@@ -2197,19 +2276,126 @@ app.MapPost("/api/cameras/{id}/ptz/move", async (
 
     try
     {
-        var took = await OpenTrueView.Probe.CameraPtz.NudgeAsync(
-            config, cam, direction,
-            body.Speed ?? OpenTrueView.Probe.CameraPtz.DefaultSpeed,
+        var result = await OpenTrueView.Probe.CameraPtz.NudgeAsync(
+            config, cam, direction, body.Speed, body.Power,
             TimeSpan.FromSeconds(body.Seconds ?? 0.4),
             OpenTrueView.Web.Auth.ActorOf(http), ct);
 
-        return Results.Ok(new { moved = true, seconds = took.TotalSeconds });
+        return Results.Ok(new
+        {
+            moved = true,
+            seconds = result.Took.TotalSeconds,
+
+            // What actually went out, not what was asked for. Below a transport's measured floor
+            // the speed is raised and the hold cut to match, and a client that asked for power 1
+            // and drew a slider at 1 should be able to see that the camera was told 0.5 - which is
+            // the difference between a compensation and a lie.
+            power = result.Effort.Power,
+            speed = result.Effort.Speed,
+            held = result.Effort.Hold.TotalSeconds,
+            adjusted = result.Effort.Adjusted,
+            note = result.Effort.Describe
+        });
     }
     catch (Exception ex) when (ex is not OperationCanceledException)
     {
         return Results.BadRequest(new { errors = new[] { ex.Message } });
     }
 }).RequireAuthorization(OpenTrueView.Web.Auth.Operator);
+
+/// <summary>
+/// How hard this camera's nudges push, 1 to 10 - read it, and set it.
+///
+/// <para><b>Its own endpoint because the settings page is not the only client any more.</b> The
+/// power lives on the camera card with fourteen other fields, and a phone with a slider on the
+/// movement screen has no business posting fifteen fields to change one - a client that renders a
+/// control and forgets to send a neighbour switches that neighbour off, which is exactly what this
+/// page did to <c>recordAudio</c> for months and to <c>ptzControl</c> for a day. One field in, one
+/// field out, nothing else touched.</para>
+///
+/// <para><b>Operator rather than admin</b>, which is a deliberate departure from every other
+/// camera setting, and the line is consent. <c>ptzControl</c> - whether this camera may be driven
+/// at all - stays admin, because that is the decision that arms a motor. This one only says how
+/// far a press moves a camera somebody has already been allowed to move, and refusing it to the
+/// role that does the moving would mean an operator who finds a camera whipping across a car park
+/// can drive it and cannot calm it down.</para>
+///
+/// <para>Deliberately not an event. Camera settings are not logged here - only whether a camera is
+/// in service is - and this one is reconstructable from the config in a way "where is this camera
+/// pointing" never is. What <i>is</i> logged is every move it governs, with the speed and hold
+/// that actually went out.</para>
+/// </summary>
+app.MapGet("/api/cameras/{id}/ptz/power", (string id) =>
+{
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
+    if (config.Find(id) is not { } cam) return Results.NotFound();
+
+    return Results.Ok(new
+    {
+        // The same spelling the two /api/settings payloads and the ptz survey use. Four payloads
+        // now carry this fact and all four spell it one way.
+        ptzPower = config.PtzPowerFor(cam),
+
+        // What is actually pinned, as opposed to what it resolves to - null is "follows the
+        // built-in", which a slider cannot express and a client showing "5" would misreport as a
+        // choice somebody made.
+        pinned = cam.Tuning?.PtzPower,
+
+        min = OpenTrueView.Probe.PtzPower.Lowest,
+        max = OpenTrueView.Probe.PtzPower.Highest,
+        builtIn = RecordingDefaults.PtzPower,
+
+        // Whether this is worth showing at all. A power on a camera nothing can move is a control
+        // that does nothing, and the client should not have to run the survey to find that out.
+        enabled = config.PtzEnabledFor(cam)
+    });
+}).RequireAuthorization(OpenTrueView.Web.Auth.Operator);
+
+app.MapPost("/api/cameras/{id}/ptz/power", (string id, PtzPowerUpdate body, HttpContext http) =>
+    ConfigWriter.Update<IResult>(config =>
+    {
+        var cam = config.Find(id);
+        if (cam is null) return (null, Results.NotFound(new { errors = new[] { $"No camera '{id}'." } }));
+
+        // Null clears the override, so a client can put a camera back on the built-in rather than
+        // pinning 5 and calling it the same thing. They are the same number today and different
+        // futures the day the built-in moves.
+        if (body.Power is { } power &&
+            (power < OpenTrueView.Probe.PtzPower.Lowest || power > OpenTrueView.Probe.PtzPower.Highest))
+            return (null, Results.BadRequest(new
+            {
+                errors = new[]
+                {
+                    $"Movement power is {OpenTrueView.Probe.PtzPower.Lowest} to " +
+                    $"{OpenTrueView.Probe.PtzPower.Highest} - " +
+                    $"{OpenTrueView.Probe.PtzPower.Lowest} is the gentlest nudge and " +
+                    $"{OpenTrueView.Probe.PtzPower.Highest} is full speed. Send null to follow the built-in."
+                }
+            }));
+
+        var tuning = cam.Tuning ?? new RecordingOverrides();
+        var updated = cam with { Tuning = tuning with { PtzPower = body.Power } };
+
+        // An override block that has been emptied goes back to null, so clearing the last pinned
+        // field leaves an absent key rather than an empty object - the same rule the camera card's
+        // save follows.
+        updated = updated with { Tuning = updated.Tuning!.IsEmpty ? null : updated.Tuning };
+
+        var i = config.Cameras.FindIndex(c => c.Id == cam.Id);
+        config.Cameras[i] = updated;
+
+        return (config, Results.Ok(new
+        {
+            saved = true,
+            ptzPower = config.PtzPowerFor(updated),
+            pinned = updated.Tuning?.PtzPower,
+
+            // Nothing latches this, so there is nothing to restart and nothing to wait for. Said
+            // rather than left out, because every other setting on this camera answers the
+            // question and silence here would read as "unknown".
+            inForce = "the next press"
+        }));
+    })).RequireAuthorization(OpenTrueView.Web.Auth.Operator);
 
 /// <summary>
 /// Sends a camera back to one of its own saved positions.
@@ -2729,6 +2915,12 @@ record CameraUpdate(
     // recording it. Off by default, per camera, no site default - see RecordingOverrides.PtzControl.
     bool? PtzControl,
 
+    // How hard that movement pushes, 1 to 10, and null is "follow the built-in" - a real choice
+    // rather than an omission, which is why the page's control is a select with an empty option
+    // and not a number box. See where it is applied for what that costs a client that forgets to
+    // send it, and for the one-field endpoint that exists so a phone never has to.
+    int? PtzPower,
+
     string? MotionMode, double? MotionThreshold,
 
     // The same "x,y,w,h;x,y,w,h" text the CLI takes, parsed by the same Mask.Parse, so the page
@@ -2756,10 +2948,27 @@ record PasswordUpdate(string Password, bool MachineScope);
 /// <see cref="OpenTrueView.Probe.CameraPtz.LongestNudge"/>, because a client asking for a long
 /// move is asking for a camera that keeps turning if the client goes away.
 /// </summary>
-record PtzMove(string Direction, double? Speed, double? Seconds);
+/// <summary>
+/// One nudge. <paramref name="Power"/> is 1 to 10 and is the vocabulary every surface speaks;
+/// omitting it uses the camera's own <c>ptzPower</c>, which is what a client should normally do,
+/// so a site that softens a camera softens it for the wall and the phone at once.
+///
+/// <para><paramref name="Speed"/> is a raw 0-to-1 velocity sent verbatim, kept because it shipped
+/// and because it is the instrument that measures where a motor stops responding. It wins over
+/// <paramref name="Power"/> if a caller sends both - see CameraPtz.NudgeAsync, where that
+/// precedence is written down once.</para>
+/// </summary>
+record PtzMove(string Direction, double? Speed, int? Power, double? Seconds);
 
 /// <summary>A saved position, named by its token or by its name - both are accepted.</summary>
 record PtzPresetRecall(string Preset);
+
+/// <summary>
+/// How hard this camera's nudges push, 1 to 10. <b>Null clears the override</b> and puts the
+/// camera back on the built-in, which is a different thing from pinning the built-in's current
+/// value - they agree today and would part company the day that value moves.
+/// </summary>
+record PtzPowerUpdate(int? Power);
 
 record CameraAdd(string Host, string? Username, string? Password, string? Name, bool MachineScope);
 

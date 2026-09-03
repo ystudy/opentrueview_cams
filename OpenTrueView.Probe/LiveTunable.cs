@@ -264,7 +264,13 @@ public static class LiveTunable
             // Movement likewise, and for the same reason one step further out: the recorder reads
             // a stream, and where the camera is pointing while it does is not something the
             // recorder has an opinion about. Restarting it would change nothing at all.
-            ["ptzcontrol"] = SettingEffect.NotTheRecorder
+            ["ptzcontrol"] = SettingEffect.NotTheRecorder,
+
+            // And how hard a move pushes, for the same reason: it is read when somebody presses an
+            // arrow, by the web app or by the console, and the recorder is not in that path at any
+            // point. Nothing is latched anywhere, so the next press after a save is the first press
+            // that uses it.
+            ["ptzpower"] = SettingEffect.NotTheRecorder
         };
 
     /// <summary>

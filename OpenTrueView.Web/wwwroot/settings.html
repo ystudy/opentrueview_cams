@@ -1145,6 +1145,32 @@ Whether a camera CAN move is a separate question from whether it may, and the ca
 
 A nudge does not come back where it started. If a camera needs to end up somewhere definite, send it to one of its own saved positions.">Movement</span>
           <label class="row" style="gap:.5rem"><input type="checkbox" data-f="ptzControl" ${c.ptzControl?'checked':''}><span>Move this camera</span></label>
+
+          <!-- Three states, not ten: the empty option means "follow the built-in", which a plain
+               1-10 picker cannot say. A control that cannot express inherit pins whatever it was
+               showing on every unrelated save, which is what the substream tick-box did to ten of
+               these fourteen cameras before it became a select.
+
+               No backticks in the data-info below - one ended the template literal this card is
+               built in and rendered NO cameras at all, twice, in consecutive sessions. -->
+          <label class="row" style="gap:.5rem"><span>Power</span>
+            <select data-f="ptzPower" data-info-title="How hard a press moves it"
+                    data-info="1 is the gentlest nudge this will send and 10 is full speed. 5 is the built-in, and is what every move did before this setting existed.
+
+It is per camera because how far a press should move one is a fact about that camera - its lens, its mount, and how much of the property is in frame. A dome over a car park and one over a doorway want different answers.
+
+Low powers do not always arrive as a slower move. These cameras' pan ignores a slow command outright - it is accepted, answered, and the camera does not turn - so below about half speed the move goes out at the slowest speed the motor is known to act on and runs for less time instead. A lower power is still a smaller movement; it is just spent on the other lever. Tilt and zoom have no such floor.
+
+The wall and the phone app both use this, so softening a camera here softens it everywhere.">
+              <!-- What inheriting would GIVE, not what this camera currently resolves to. On a
+                   pinned camera those differ, and the second would label the way off 7 as
+                   "inherit (7)". -->
+              <option value="" ${c.ptzPowerSet == null ? 'selected' : ''}>inherit (${esc(String(S.builtins?.ptzPower ?? 5))})</option>
+              ${[1,2,3,4,5,6,7,8,9,10].map(n =>
+                  `<option value="${n}" ${c.ptzPowerSet === n ? 'selected' : ''}>${n}</option>`).join('')}
+            </select>
+          </label>
+
           <button class="ghost" data-ptz>Can this camera move?</button>
         </div>
 
@@ -1918,6 +1944,12 @@ async function saveCamera(d) {
     // recordAudio for months, and what it did to ptzControl between the control existing on the
     // server and existing here.
     ptzControl: f('ptzControl').checked,
+
+    // Null is "follow the built-in" and is a real choice rather than an omission - which is why
+    // this is a select with an empty option rather than a number box. Sent explicitly like the
+    // switch above it, and null here means unchanged on the server rather than off, because
+    // there is no keep-what-is-stored value a number could carry.
+    ptzPower: f('ptzPower').value === '' ? null : Number(f('ptzPower').value),
 
     motionMode: f('motionMode').value,
     // Shown as a percentage because "0.25% of the frame" is what the threshold means to a person;

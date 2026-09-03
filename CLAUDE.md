@@ -1,10 +1,177 @@
 # Open True View
 
+## Movement has a power setting now, and a straight 1-to-10 map would have done nothing
+
+**Built 2026-09-03, from the site saying the movement is too strong and asking for a 1-to-10 power
+setting that the phone app can use too.** `ptzPower` is per camera, 1 to 10, and every surface
+speaks it: `config set <cam> ptzPower 3`, a select on the settings page's Movement row, the wall's
+arrows, and two endpoints of its own for the app. **Undeployed** - see the state block.
+
+```
+  config set <cam> ptzPower 3          1 is the gentlest nudge, 10 is full speed, 5 is the built-in
+  ptz <cam> --move left --power 2      one press, at a power, without storing it
+  GET/POST /api/cameras/{id}/ptz/power operator - the phone's slider reads and writes this
+```
+
+### The finding, and it would have shipped as a setting that does nothing
+
+**Powers 1 to 4 would have silently not moved any camera on this fleet.** This file already
+records the measurement, from driving cam-32 on 2026-09-01: *pan does not respond below about half
+speed on an RLC-423* - six consecutive `left` nudges at 0.05 moved it not at all, flat to three
+decimals, and 0.15 and 0.25 were the same, while the same camera's **tilt moved happily at 0.05**.
+
+**Every camera on this fleet that has a motor is one of those.** So the obvious implementation -
+power divided by ten, sent as the speed - hands a site that asks for "gentler" a control that is
+accepted, reported as applied, and changes neither the picture nor anything a person could see.
+That is this project's signature failure arriving through the one setting whose entire purpose is
+to make movement gentler, and it is what the last session's own note predicted when it wrote *"a
+slow pan is accepted and silently does nothing"* and left it uncompensated.
+
+**So below the floor the ask is spent on the other lever.** A nudge is speed times time, and only
+one of the two has a deadband: the move goes out at **0.5** - the slowest speed measured to work -
+and runs for proportionally less of the hold. A low power is still a smaller movement; it is spent
+on duration rather than velocity.
+
+```
+  power 5, pan     0.5 for 0.40s      at the floor, so untouched - and this is what every move
+                                      did before the setting existed
+  power 1, pan     0.5 for 0.12s      raised, and held for less to match
+  power 1, tilt    0.1 for 0.40s      no floor - tilt was measured moving at 0.05
+```
+
+**0.5 rather than something lower and prettier**, because 0.5 is the value observed to move the
+camera and 0.25 is the value observed not to. The real floor is between them and nobody has
+measured where, so this is the lowest number this project can honestly claim works.
+
+**Keyed on the transport and never on a model string** - `PtzVia.Reolink` is itself decided by
+asking the camera, so a firmware update that gives these a real ONVIF PTZ service moves them out of
+the compensated case without anybody editing a list. And **pan only**: tilt was measured moving at
+0.05 in the same session and zoom was never measured at all, so applying a pan's floor to either
+would be this code inventing a limit rather than reporting one.
+
+**It is reported, never swallowed.** `PtzEffort.Adjusted` rides through the console, the API
+response and the event log, because the difference between a compensation and a lie is whether it
+says so. The console prints *"it went out as power 1 of 10 (0.5 for 0.12s) - raised to the slowest
+speed this camera is known to act on, held for less to match"*, and the move endpoint returns the
+same four fields.
+
+### `--speed` stays verbatim, and that is the point of having both
+
+A raw `--speed` is **not** put through the floor. A power says *move it about this far* and may be
+spent across both levers; `--speed` says *send exactly this*, and it is the instrument that found
+the deadband in the first place. A version of it that quietly corrected itself would have hidden
+the finding. Precedence is written down once, on `NudgeAsync`: an explicit speed wins, then an
+explicit power, then the camera's stored `ptzPower`.
+
+**And the wall now sends neither.** It hard-coded `speed: 0.5`, so a site that softened a camera on
+the settings page would have found the arrows ignoring it - the setting reaching the console and
+the phone and not the one surface the site actually uses. Sending nothing lets the server read that
+camera's own power, so there is one answer to *how hard does this camera move* and every surface
+gets it from the same place.
+
+### Per camera with no site default, and the reason is not `ptzControl`'s
+
+`ptzControl` has no site default because a site default there is a way to arm fourteen motors with
+one edit. **This one has none for a different reason**: how far a press should move a camera is a
+fact about that camera's lens, its mount and what it is watching, and a fleet-wide number would be
+wrong for a car park and a doorway at once. What every camera falls back to is the built-in **5**,
+which maps to 0.5 - **so a deploy of this changes no behaviour by arriving**, which is the rule the
+talkback and movement switches already follow. The self-test asserts that equality rather than
+assuming it.
+
+**Three states on the page, not ten.** The select's empty option means *follow the built-in*, which
+a plain 1-10 picker cannot say - and a control that cannot express inherit pins whatever it was
+showing on every unrelated save. That is exactly what the substream tick-box did to ten of these
+fourteen cameras. Driven both ways: saving an untouched card leaves a pinned 7 at 7, and choosing
+inherit actually clears the pin.
+
+### The endpoint the app asked for, and why it is operator
+
+`GET`/`POST /api/cameras/{id}/ptz/power`, **operator**, which is a deliberate departure from every
+other camera write on this app. The line is consent: `ptzControl` decides whether a motor may be
+driven at all and stays admin; this only says how far a press moves a camera somebody has already
+been allowed to move. Refusing it to the role that does the moving would mean an operator who finds
+a camera whipping across a car park can drive it and cannot calm it down.
+
+**Its own endpoint rather than the camera card**, because the card posts fifteen fields and a phone
+with a slider has no business sending fourteen of them - a client that renders a control and
+forgets a neighbour switches that neighbour off, which is what this page did to `recordAudio` for
+months and to `ptzControl` for a day. One field in, one field out.
+
+**Reads clamp and writes refuse**, and the split is deliberate: a stored 40 has to keep loading, so
+`PtzPowerFor` clamps it; a typed 40 is somebody who has misunderstood the scale, so `config set`,
+the card and both endpoints all refuse it rather than quietly saving 10 and teaching them the scale
+runs further than it does.
+
+### Verified by driving it, and one fault found that way
+
+**1,047 self-test checks**, up from 1,033, and **the two structural gates caught this work while it
+was being written** - the sweep that drives every `LiveTunable` key through the real `config set`,
+and the one asserting every key is reachable from a diff. Both failed on `ptzpower` until it was
+wired up, which is those gates doing precisely their job.
+
+**Broken on purpose**: making `FloorFor` return 0 unconditionally fails **exactly two** checks and
+nothing else - and the three beside them are the ones asserting the compensation stays *off* where
+it was never measured, so they pass either way, which is the whole of what the floor buys.
+
+Driven against a scratch site with its own config, account store, footage root and port:
+
+| | |
+|---|---|
+| `config set cam-20 ptzPower 3` / `40` / `gentle` / `-` | stored, refused (exit 2), refused, cleared |
+| `ptz cam-20` against the real camera | the new power column reads `2/10`, presets still read |
+| the two payloads, both roles | `ptzPower` spelled **identically** in the viewer and admin ones |
+| `GET .../ptz/power` | resolved, pinned, min, max, builtIn, and whether movement is on at all |
+| `POST` 7 / 40 / null | 200, **400**, 200 and the pin cleared |
+| a move with `power: 40` | **400 before a single packet reaches the camera** |
+| a move on a camera that is switched off | **409, `fatal: true`** |
+| roles | viewer **403** on both, operator 200 on both, anonymous **401** |
+| the settings page | **14 cards**, 14 power selects, and no console errors |
+| a card saved with a new power | power lands **and `ptzControl` is still on** - the documented trap |
+
+**The fault it found is mine and it was in the inherit label.** The option read
+`inherit (${c.ptzPower})`, which is what the camera *resolves to* - so on a camera pinned to 7 the
+way off 7 was labelled **"inherit (7)"**. It needs what inheriting would *give*, which is the
+built-in, so `builtins.ptzPower` is now in the payload beside `recordAudio` and `motionMode` - the
+other per-camera-only built-ins - rather than in `builtins.recording`, which is the site-defaults
+block and would have seeded every new config with a key nothing can set.
+
+**And it was nearly missed twice over**, which is worth writing down: the first check of that label
+was made against a **stale page**, because navigating from `/settings.html#cameras` to the same URL
+changes only the hash and the browser does not reload. A reload is what showed the fix had landed.
+*A page checked without a reload is a page checked before the change.*
+
+### Two honest gaps
+
+- **Nobody has looked at it.** The browser pane would not composite - screenshots come back blank,
+  the same gap this file records for the settings-page split, the sortable wall and the API-only
+  panel - so every check above is structural or numerical. What is unverified is the aesthetic of
+  one select in a row that already holds a tick-box and a button.
+- **No camera has been moved at a power.** The arithmetic is pinned in nine self-test checks and
+  the transports are unchanged, but pointing a live security camera somewhere else is the site's
+  call rather than a build's, exactly as the first move was. **Two commands settle it**, and the
+  console prints what actually went out:
+
+  ```
+    ptz cam-32 --move left --power 1
+    ptz cam-32 --move left --power 10
+  ```
+
+  What to look for is that **power 1 visibly moves it less than power 10 does** - and, on pan, that
+  it moves at all, which is the whole thing the floor exists to guarantee.
+
+**Nothing on the live installation was touched.** Every check ran against a scratch site through
+`OPENTRUEVIEW_CONFIG` with its own account store and its own port; the scratch web app was killed
+by matching its own executable path, so the SYSTEM-owned live one was never a candidate - and the
+documented MSB3021 caught me once when I rebuilt with it still running, which is the same
+deployment-problem-wearing-a-compiler's-clothes this file already records.
+
 ## Hand over, 2026-09-03: movement is in use, and the disk is about to become the story
 
-**Nothing is undeployed and nothing is broken.** The install is `d94c806`, `master` is level with
-`origin/master`, and the recorder is at 14/14. What follows is what a fresh session most needs, in
-the order it matters.
+~~**Nothing is undeployed and nothing is broken.**~~ **Nothing is broken; the movement power
+setting is built, uncommitted and undeployed** - see the section above this one. The install is
+`d94c806`, and the recorder is at 14/14. What follows is what a fresh session most needs, in the
+order it matters.
 
 ### 1. The disk fills in about a day and a half, and that is the one live thing
 
@@ -368,8 +535,16 @@ driving it showed the nudge could not do that job.
 `left` nudges at speed 0.05 moved the camera **not at all** - 17.561, 17.561, 17.561 dB, flat to
 three decimals - and speeds 0.15 and 0.25 were the same. The same camera's tilt moved happily at
 0.05. So **a slow pan is accepted and silently does nothing**, which is this fleet's signature
-shape arriving in one more place. It is not compensated for, because clamping the speed up would be
-this code overriding what a caller asked for; it is written down here instead.
+shape arriving in one more place. ~~It is not compensated for, because clamping the speed up would
+be this code overriding what a caller asked for; it is written down here instead.~~
+
+**That held until the site asked for a power setting, and then it had to be compensated** - see
+"Movement has a power setting now" at the top of this file. The reasoning above is still exactly
+right about `--speed`, which is a caller naming a velocity and is still sent verbatim; it is wrong
+about a *power*, which names how far a press should move the camera and may honestly be spent
+across speed and duration. Powers below the floor now go out at 0.5 and hold for proportionally
+less. **This measurement is the reason that code exists**, and a straight power-to-speed map would
+have shipped a setting that does nothing on every camera on this fleet.
 
 **3. The presets on these cameras are not where the site leaves them parked.** None of `cam-32`'s
 three saved positions matched the view it was actually on - the closest, `pos3`, was 16.3 dB away.
@@ -6513,7 +6688,17 @@ site's instruction, so the site runs everything this repository holds**:
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING. Deployed 2026-09-01 at 16:27 at the site's instruction:
+  undeployed  The movement power setting (ptzPower), BUILT AND UNCOMMITTED in the working
+              tree as of 2026-09-03 - commit it before deploying. Per camera, 1-10,
+              built-in 5 - which maps to the 0.5 every move already used, so the deploy
+              changes no behaviour by arriving and nothing on this site moves differently
+              until somebody picks a number. See the section at the top of this file.
+              It reaches the console, the settings page, the wall's arrows and two new
+              operator endpoints for the phone app.
+              NOT worth a restart on its own; fold it into the next deploy - though the
+              site asked for it because movement is too strong, so it is the one
+              undeployed thing they are actually waiting on.
+              Before it, deployed 2026-09-01 at 16:27 at the site's instruction:
               0118d72 -> d94c806, two commits, of which ONE is code - arrows on the
               wall's expanded view. ~6 seconds of not recording.
               THE FIRST ATTEMPT SILENTLY DID NOTHING and is worth knowing about:
@@ -6761,10 +6946,9 @@ site's instruction, so the site runs everything this repository holds**:
                   git show --stat --format= --name-only $c \
                     | grep -qv '^\(CLAUDE.md\|CODE-REVIEW-2026-08-24.md\)$' \
                     && echo "$c CODE" || echo "$c doc"; done
-  selftest    1,033 checks on master, all passing. The INSTALLED build is cbd9546
-              and passes its own 1,030 - both counted by running them rather than
-              read off this file, which has carried four different numbers at once
-              before now
+  selftest    1,047 checks on master, all passing, up from 1,033 - both counted by
+              running them rather than read off this file, which has carried four
+              different numbers at once before now
 ```
 
 **What the thirteenth session did** is the "review's P and M sections" section above: every

@@ -129,11 +129,11 @@ public static class SiteEvents
     /// true whether or not the motor obeyed.</para>
     /// </summary>
     public static void CameraMoved(
-        Actor by, CameraConfig cam, PtzDirection direction, double speed, TimeSpan held,
+        Actor by, CameraConfig cam, PtzDirection direction, PtzEffort effort,
         PtzVia via, string? path = null) =>
         EventLog.Write(EventLog.CameraMoved, by, cam.Id,
             $"{cam.Name} at {cam.Host}; {direction.ToString().ToLowerInvariant()} at " +
-            $"{speed:0.##} for {held.TotalSeconds:0.0}s over {via.ToString().ToUpperInvariant()}. " +
+            $"{effort.Describe} over {via.ToString().ToUpperInvariant()}. " +
             "Where a camera points is not recorded anywhere else, so this entry is the only " +
             "record of the change", path);
 

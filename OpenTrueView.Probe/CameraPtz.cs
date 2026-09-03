@@ -16,6 +16,16 @@ public enum PtzVia
     Reolink
 }
 
+/// <summary>
+/// What a nudge actually did, as opposed to what was asked of it.
+///
+/// <para>It returns the resolved <see cref="Effort"/> and not just the elapsed time because a
+/// power does not always survive contact with the camera: below a transport's measured floor the
+/// speed is raised and the hold cut to match, and a caller who asked for 1 and got 0.5 is entitled
+/// to be told. Every surface prints this rather than repeating what it sent.</para>
+/// </summary>
+public readonly record struct PtzMoveResult(PtzEffort Effort, TimeSpan Took, PtzVia Via);
+
 /// <summary>What one camera says it can move, and what this site has allowed it to.</summary>
 public sealed record CameraPtzReport(string Camera, string Name, string Host)
 {
@@ -48,6 +58,12 @@ public sealed record CameraPtzReport(string Camera, string Name, string Host)
 
     /// <summary>Whether this site has switched movement on for this camera.</summary>
     public bool Enabled { get; init; }
+
+    /// <summary>
+    /// How hard a nudge pushes this camera, 1 to 10 - what the site chose, beside what the camera
+    /// can do. Always answered, because every camera resolves to something.
+    /// </summary>
+    public int Power { get; init; } = PtzPower.Default;
 
     /// <summary>Anything that went wrong on the way to the answers above.</summary>
     public List<string> Problems { get; init; } = [];
@@ -161,6 +177,7 @@ public static class CameraPtz
         var report = new CameraPtzReport(cam.Id, cam.Name, cam.Host)
         {
             Enabled = config.PtzEnabledFor(cam),
+            Power = config.PtzPowerFor(cam),
             Problems = problems
         };
 
@@ -371,9 +388,26 @@ public static class CameraPtz
     /// exception mid-move still stops the camera - which a stop on the caller's own token would
     /// not, precisely when it matters most.</para>
     /// </summary>
-    public static async Task<TimeSpan> NudgeAsync(
+    /// <param name="speed">
+    /// A raw velocity, 0 to 1, sent to the camera <b>exactly as given</b>. The escape hatch and the
+    /// instrument rather than the control: it is the only way to measure where a motor stops
+    /// responding, which is how this fleet's pan deadband was found in the first place, and
+    /// compensating it would have hidden that finding.
+    /// </param>
+    /// <param name="power">
+    /// How hard to push, 1 to 10 - the vocabulary the setting, the pages and the API all speak.
+    /// Spent across speed and duration according to what the answering transport is known to
+    /// honour, so a low power is a smaller move rather than an ignored one.
+    /// </param>
+    /// <remarks>
+    /// The precedence is stated once and it is here: an explicit <paramref name="speed"/> wins, an
+    /// explicit <paramref name="power"/> is next, and with neither this camera's stored
+    /// <c>ptzPower</c> decides - which is what an ordinary move should be, and what makes one
+    /// setting reach the wall, the phone and the console without any of them repeating it.
+    /// </remarks>
+    public static async Task<PtzMoveResult> NudgeAsync(
         OpenTrueViewConfig config, CameraConfig cam, PtzDirection direction,
-        double speed, TimeSpan hold, Actor by, CancellationToken ct = default)
+        double? speed, int? power, TimeSpan hold, Actor by, CancellationToken ct = default)
     {
         if (RefuseMove(config, cam, atAConsole: true) is { } refusal)
             throw new InvalidOperationException(refusal.Reason);
@@ -386,7 +420,6 @@ public static class CameraPtz
         // safe version of what they wanted is right there.
         if (hold > LongestNudge) hold = LongestNudge;
         if (hold <= TimeSpan.Zero) hold = TimeSpan.FromMilliseconds(300);
-        speed = Math.Clamp(Math.Abs(speed) is 0 ? DefaultSpeed : Math.Abs(speed), 0.05, 1.0);
 
         // Which transport this camera takes, asked cheaply. Deliberately NOT a full InspectAsync:
         // that opens a vendor session of its own, and a move that inspected and then moved would
@@ -400,6 +433,14 @@ public static class CameraPtz
                 "Nothing here can move this camera: its ONVIF lists no PTZ service with an axis " +
                 "and a profile, and it does not answer a vendor API this understands.");
 
+        // How hard to push, decided only now - because how a power spends itself depends on the
+        // transport, and the transport is not known until the line above. On this fleet's Reolinks
+        // a slow pan is accepted and silently does nothing, so a low power buys a shorter move at a
+        // speed the motor acts on rather than a long move at a speed it ignores. See PtzPower.
+        var effort = speed is { } raw
+            ? PtzPower.Verbatim(raw, hold)
+            : PtzPower.Resolve(power ?? config.PtzPowerFor(cam), report.Via, direction, hold);
+
         var started = DateTimeOffset.UtcNow;
 
         if (!Moving.TryAdd(cam.Id, 0))
@@ -407,8 +448,10 @@ public static class CameraPtz
 
         try
         {
-            if (report.Via is PtzVia.Onvif) await OnvifNudgeAsync(cam, pass, report, direction, speed, hold, ct);
-            else await ReolinkNudgeAsync(cam, pass, direction, speed, hold, ct);
+            if (report.Via is PtzVia.Onvif)
+                await OnvifNudgeAsync(cam, pass, report, direction, effort.Speed, effort.Hold, ct);
+            else
+                await ReolinkNudgeAsync(cam, pass, direction, effort.Speed, effort.Hold, ct);
         }
         finally { Moving.TryRemove(cam.Id, out _); }
 
@@ -417,9 +460,13 @@ public static class CameraPtz
         // Written when the move has ended and only when one actually started, which is the rule
         // the talkback entry follows - an entry written up front records an intention, and a
         // camera that refused the command would leave a line saying it had been moved.
-        SiteEvents.CameraMoved(by, cam, direction, speed, hold, report.Via);
+        //
+        // It records what was SENT rather than what was asked for. A power of 1 that went out as
+        // 0.5 for a fifth of the hold is a camera that moved the way 0.5 moves it, and "why is this
+        // camera looking at the wrong thing" is answered by the second number and not the first.
+        SiteEvents.CameraMoved(by, cam, direction, effort, report.Via);
 
-        return took;
+        return new PtzMoveResult(effort, took, report.Via);
     }
 
     /// <summary>

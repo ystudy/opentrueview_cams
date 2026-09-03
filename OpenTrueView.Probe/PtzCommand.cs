@@ -51,9 +51,18 @@ public static class PtzCommand
                 return 1;
             }
 
+            var power = (int?)Number(args, "--power");
+
+            if (power is { } p && (p < PtzPower.Lowest || p > PtzPower.Highest))
+            {
+                Console.Error.WriteLine(
+                    $"--power is {PtzPower.Lowest} to {PtzPower.Highest}. Leave it out to use this " +
+                    $"camera's own setting - 'config set {which} ptzPower <n>'.");
+                return 1;
+            }
+
             return await MoveAsync(config, config.Find(which)!, move,
-                Number(args, "--speed") ?? CameraPtz.DefaultSpeed,
-                Number(args, "--for") ?? 0.5, ct);
+                Number(args, "--speed"), power, Number(args, "--for") ?? 0.5, ct);
         }
 
         var cameras = which is null
@@ -74,8 +83,8 @@ public static class PtzCommand
             reports.Add(await CameraPtz.InspectAsync(config, cam, ct));
         }
 
-        Console.WriteLine("  camera    name              moves    how       pan/tilt  zoom   presets  switched on");
-        Console.WriteLine("  --------  ----------------  -------  --------  --------  -----  -------  -----------");
+        Console.WriteLine("  camera    name              moves    how       pan/tilt  zoom   presets  switched on  power");
+        Console.WriteLine("  --------  ----------------  -------  --------  --------  -----  -------  -----------  -----");
 
         foreach (var r in reports)
         {
@@ -87,7 +96,11 @@ public static class PtzCommand
                 $"{(r.Addressable ? r.PanTilts ? "yes" : "no" : "-"),-8}  " +
                 $"{(r.Addressable ? r.Zooms ? "yes" : "no" : "-"),-5}  " +
                 $"{(r.Presets.Count > 0 ? r.Presets.Count.ToString() : "-"),-7}  " +
-                (r.Enabled ? "yes" : "no"));
+                $"{(r.Enabled ? "yes" : "no"),-11}  " +
+                // Printed for every camera rather than only the armed ones: a site turning
+                // movement on wants to see what it is about to turn on at, not find out by
+                // pressing an arrow.
+                $"{r.Power}/{PtzPower.Highest}");
         }
 
         if (reports.Any(r => !r.Addressable && r.OnvifService))
@@ -190,6 +203,12 @@ public static class PtzCommand
                     off by default and per camera:
 
                         config set <camera> ptzControl true
+
+                    How far one press moves it is the other per-camera setting. 5 of 10 is the
+                    built-in and is what every move did before the setting existed; 1 is the
+                    gentlest nudge this will send:
+
+                        config set <camera> ptzPower 3
                     """);
 
         return 0;
@@ -198,8 +217,8 @@ public static class PtzCommand
     // ---------------------------------------------------------------- moving
 
     private static async Task<int> MoveAsync(
-        OpenTrueViewConfig config, CameraConfig cam, string where, double speed, double seconds,
-        CancellationToken ct)
+        OpenTrueViewConfig config, CameraConfig cam, string where, double? speed, int? power,
+        double seconds, CancellationToken ct)
     {
         if (!Enum.TryParse<PtzDirection>(where, ignoreCase: true, out var direction))
         {
@@ -223,15 +242,37 @@ public static class PtzCommand
             hold = CameraPtz.LongestNudge;
         }
 
+        // What was ASKED for. What it becomes is printed afterwards, because it depends on the
+        // transport and the transport is not known until the move is under way.
+        var asked = speed is { } s
+            ? $"at {s:0.##} (a raw speed, sent as typed)"
+            : $"at power {power ?? config.PtzPowerFor(cam)} of {PtzPower.Highest}" +
+              (power is null ? " - this camera's own setting" : "");
+
         Console.WriteLine($"  {cam.Id} {cam.Name}: {direction.ToString().ToLowerInvariant()} " +
-                          $"at {speed:0.##} for {hold.TotalSeconds:0.#}s");
+                          $"{asked} for up to {hold.TotalSeconds:0.#}s");
 
         try
         {
-            var took = await CameraPtz.NudgeAsync(
-                config, cam, direction, speed, hold, Actor.AtTheConsole(), ct);
+            var result = await CameraPtz.NudgeAsync(
+                config, cam, direction, speed, power, hold, Actor.AtTheConsole(), ct);
 
-            Console.WriteLine($"  moved and stopped, {took.TotalSeconds:0.0}s end to end.");
+            Console.WriteLine($"  moved and stopped, {result.Took.TotalSeconds:0.0}s end to end.");
+            Console.WriteLine($"  it went out as {result.Effort.Describe}");
+
+            // Said at the moment it happens rather than left in the documentation. A power below
+            // this transport's measured floor is the one case where what the camera was told is
+            // not what was typed, and somebody tuning a camera by pressing and looking needs to
+            // know that the number stopped being the variable.
+            if (result.Effort.Adjusted)
+                Console.WriteLine($"""
+
+                      Powers below {PtzPower.PowerOf(PtzPower.ReolinkPanFloor)} pan this camera no faster, because it
+                      ignores a slow pan outright - accepted, answered, and not a degree of
+                      movement. They shorten the nudge instead, so a lower power is still a
+                      smaller move. Tilt and zoom have no such floor.
+                    """);
+
             Console.WriteLine("""
 
                   Whether the picture changed is the only thing that says this camera has a motor.

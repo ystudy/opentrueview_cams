@@ -1215,6 +1215,7 @@ public static class SelfTest
             ["listenaudio"] = "false",
             ["talkaudio"] = "false",
             ["ptzcontrol"] = "false",
+            ["ptzpower"] = "3",
             ["motionmode"] = "pixel",
             ["motionthreshold"] = "0.0025",
             ["motionignore"] = "0.5,0.5,0.25,0.25",
@@ -1809,7 +1810,7 @@ public static class SelfTest
             {
                 PreRollSeconds = 1, PostRollSeconds = 2, MergeWindowSeconds = 3,
                 MaxClipMinutes = 4, SegmentMinutes = 5, Continuous = true, RecordAudio = true,
-                ListenAudio = true, TalkAudio = true, PtzControl = true,
+                ListenAudio = true, TalkAudio = true, PtzControl = true, PtzPower = 3,
                 MotionMode = "pixel", MotionThreshold = 0.5,
                 MotionIgnore = [new MotionRegion(0, 0, 0.1, 0.1)], AiMode = "observe"
             }
@@ -8906,6 +8907,105 @@ public static class SelfTest
         Check("moving only ptzControl reports exactly that key and nothing else",
             moved.Count == 1 && moved[0] == "ptzControl",
             string.Join(", ", moved));
+
+        var powered = SettingChanges.Between(
+            plain,
+            plain with { Tuning = new RecordingOverrides { PtzPower = 3 } });
+
+        Check("and moving only ptzPower reports exactly that key and nothing else",
+            powered.Count == 1 && powered[0] == "ptzPower",
+            string.Join(", ", powered));
+
+        // ---- movement power -------------------------------------------------------------
+
+        Check("power is nothing the recorder reads either, so no restart applies it",
+            LiveTunable.EffectOf("ptzPower") == SettingEffect.NotTheRecorder);
+
+        // The whole reason the built-in is 5: a fleet nobody has re-tuned must move exactly as it
+        // did before this setting existed, so a deploy of it changes no behaviour by arriving.
+        // That is the same rule the talkback and movement switches follow, and the number is the
+        // one both halves have to agree on - which is why it is asserted rather than assumed.
+        Check("the built-in power is what every move used before the setting existed",
+            PtzPower.SpeedOf(RecordingDefaults.PtzPower) == CameraPtz.DefaultSpeed,
+            $"power {RecordingDefaults.PtzPower} is {PtzPower.SpeedOf(RecordingDefaults.PtzPower)}, " +
+            $"DefaultSpeed is {CameraPtz.DefaultSpeed}");
+
+        Check("a camera nobody has re-tuned resolves to the built-in power",
+            off.PtzPowerFor(cam) == RecordingDefaults.PtzPower);
+
+        Check("and one that has been re-tuned resolves to what it was given",
+            new OpenTrueViewConfig
+            {
+                Cameras = { cam with { Tuning = new RecordingOverrides { PtzPower = 2 } } }
+            }.PtzPowerFor(cam with { Tuning = new RecordingOverrides { PtzPower = 2 } }) == 2);
+
+        // Reads clamp and writes refuse, and the split is deliberate: a config holding 40 has to
+        // keep loading, and a person typing 40 has misunderstood the scale.
+        Check("a stored power outside the scale is clamped rather than refusing to load",
+            new OpenTrueViewConfig
+            {
+                Cameras = { cam with { Tuning = new RecordingOverrides { PtzPower = 40 } } }
+            }.PtzPowerFor(cam with { Tuning = new RecordingOverrides { PtzPower = 40 } }) == PtzPower.Highest &&
+            new OpenTrueViewConfig
+            {
+                Cameras = { cam with { Tuning = new RecordingOverrides { PtzPower = -3 } } }
+            }.PtzPowerFor(cam with { Tuning = new RecordingOverrides { PtzPower = -3 } }) == PtzPower.Lowest);
+
+        Check("power runs 1 to 10 and maps onto the whole velocity range",
+            PtzPower.SpeedOf(PtzPower.Lowest) == 0.1 && PtzPower.SpeedOf(PtzPower.Highest) == 1.0);
+
+        // ---- the measured deadband, which is the whole content of PtzPower ---------------
+        //
+        // A Reolink pan does not respond below about half speed - six consecutive nudges at 0.05
+        // moved cam-32 not at all, flat to three decimals, and 0.15 and 0.25 were the same, while
+        // the same camera's tilt moved happily at 0.05. So a straight power-to-speed map would make
+        // powers 1 to 4 silently do nothing for left and right on every camera on this fleet that
+        // has a motor: accepted, reported as applied, and changing nothing anybody could see.
+        //
+        // Broken on purpose to prove these hold: making FloorFor return 0 unconditionally fails
+        // exactly the next two checks and nothing else - the tilt, ONVIF and verbatim checks below
+        // are the ones asserting that the compensation stays OFF where it was never measured, so
+        // they pass either way and the pair above is the whole of what the floor buys.
+        var hold = TimeSpan.FromSeconds(0.4);
+
+        var gentlePan = PtzPower.Resolve(1, PtzVia.Reolink, PtzDirection.Left, hold);
+
+        Check("a Reolink pan below the measured floor goes out AT the floor, not below it",
+            gentlePan.Speed == PtzPower.ReolinkPanFloor && gentlePan.Adjusted,
+            gentlePan.Describe);
+
+        Check("and it is held for less, so a low power is a smaller move rather than an ignored one",
+            gentlePan.Hold < hold && gentlePan.Hold >= PtzPower.ShortestNudge,
+            $"{gentlePan.Hold.TotalSeconds:0.###}s of {hold.TotalSeconds:0.###}s");
+
+        // Tilt was measured moving at 0.05 on that same camera in that same session, so applying
+        // pan's floor to it would be this code inventing a limit rather than reporting one.
+        var gentleTilt = PtzPower.Resolve(1, PtzVia.Reolink, PtzDirection.Up, hold);
+
+        Check("tilt has no such floor, because tilt was measured moving at 0.05",
+            gentleTilt.Speed == 0.1 && gentleTilt.Hold == hold && !gentleTilt.Adjusted,
+            gentleTilt.Describe);
+
+        // Keyed on the transport, never on a model string - PtzVia.Reolink is itself decided by
+        // asking the camera, so a firmware update that gives these a real ONVIF PTZ service moves
+        // them out of this case without anybody editing a list.
+        Check("ONVIF is not compensated, because the floor was measured on the vendor API",
+            !PtzPower.Resolve(1, PtzVia.Onvif, PtzDirection.Left, hold).Adjusted);
+
+        Check("a power at or above the floor is left entirely alone",
+            PtzPower.Resolve(5, PtzVia.Reolink, PtzDirection.Left, hold) is
+                { Speed: 0.5, Adjusted: false } settled && settled.Hold == hold);
+
+        // A hold may only ever come down here. Somebody asking for a gentle move must not be handed
+        // a longer one because the arithmetic went the wrong way on an already-short nudge.
+        Check("compensating never lengthens a nudge, however short the caller's hold",
+            PtzPower.Resolve(1, PtzVia.Reolink, PtzDirection.Left, TimeSpan.FromMilliseconds(50))
+                .Hold <= TimeSpan.FromMilliseconds(50));
+
+        // The escape hatch stays an escape hatch. --speed is the instrument that FOUND the
+        // deadband, and a version of it that quietly corrected itself would have hidden it.
+        Check("a raw speed is sent verbatim, deadband and all",
+            PtzPower.Verbatim(0.05, hold) is { Speed: 0.05, Adjusted: false } raw && raw.Hold == hold);
 
         // ---- the stub heuristic, both ways ----------------------------------------------
         //

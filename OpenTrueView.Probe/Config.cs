@@ -230,6 +230,24 @@ public sealed record RecordingOverrides
     /// </summary>
     public bool? PtzControl { get; init; }
 
+    /// <summary>
+    /// How hard a nudge pushes this camera: <b>1 to 10</b>, null meaning the built-in
+    /// <see cref="RecordingDefaults.PtzPower"/> of 5.
+    ///
+    /// <para><b>Per camera, like <see cref="PtzControl"/> beside it, and for a different
+    /// reason.</b> That one has no site default because a site default there is a way to arm
+    /// fourteen motors with one edit. This one has none because how far a press should move a
+    /// camera is a fact about that camera's lens, its mount and what it is watching - a dome over a
+    /// car park and one over a doorway want different answers, and a fleet-wide number would be
+    /// wrong for both. What every camera falls back to is the built-in
+    /// <see cref="RecordingDefaults.PtzPower"/>, which is what movement already did.</para>
+    ///
+    /// <para>How much movement a given power buys is the camera's business rather than ours, and
+    /// the answer is not linear on this fleet - see <see cref="PtzPower"/>, which owns the whole
+    /// conversion and the one measured floor in it.</para>
+    /// </summary>
+    public int? PtzPower { get; init; }
+
     /// <summary>Length of each continuous file. Shorter costs more files; longer loses more to a power cut.</summary>
     public int? SegmentMinutes { get; init; }
 
@@ -287,7 +305,7 @@ public sealed record RecordingOverrides
         PreRollSeconds is null && PostRollSeconds is null &&
         MergeWindowSeconds is null && MaxClipMinutes is null &&
         Continuous is null && SegmentMinutes is null && RecordAudio is null &&
-        ListenAudio is null && TalkAudio is null && PtzControl is null &&
+        ListenAudio is null && TalkAudio is null && PtzControl is null && PtzPower is null &&
         MotionMode is null && MotionThreshold is null && AiMode is null &&
         (MotionIgnore is null || MotionIgnore.Length == 0);
 }
@@ -334,6 +352,13 @@ public static class RecordingDefaults
 
     /// <summary>Nor this. The one setting that changes where a camera is pointing.</summary>
     public const bool PtzControl = false;
+
+    /// <summary>
+    /// Half power. It maps to the 0.5 every move used before the setting existed, so a fleet
+    /// nobody has re-tuned behaves exactly as it did - the same rule the audio switches follow,
+    /// where a deploy of a feature changes no behaviour by arriving.
+    /// </summary>
+    public const int PtzPower = OpenTrueView.Probe.PtzPower.Default;
 
     public const string MotionMode = "auto";
 
@@ -569,6 +594,15 @@ public sealed record OpenTrueViewConfig
     /// is a separate question, and only the camera can answer it.
     /// </summary>
     public bool PtzEnabledFor(CameraConfig cam) => cam.Tuning?.PtzControl ?? RecordingDefaults.PtzControl;
+
+    /// <summary>
+    /// How hard a nudge pushes this camera, 1 to 10. Always answers - a camera with nothing pinned
+    /// gets <see cref="RecordingDefaults.PtzPower"/>, and a stored value outside the range is
+    /// clamped rather than refused, because a config that will not load is worse than a fleet
+    /// moving at 10.
+    /// </summary>
+    public int PtzPowerFor(CameraConfig cam) =>
+        PtzPower.Clamp(cam.Tuning?.PtzPower ?? RecordingDefaults.PtzPower);
 
     /// <summary>
     /// Whether this camera <b>keeps</b> its substream, as opposed to only watching it for motion.

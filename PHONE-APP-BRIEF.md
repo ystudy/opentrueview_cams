@@ -257,9 +257,13 @@ Everything else is a **uniform empty 401**: no body, no hint which rule it tripp
 
 ## 7. The endpoints
 
-Everything the app needs is `viewer`, except holds, export and **talking through a camera**,
-which are `operator`. That last one is the only endpoint in this product that puts something into
-the property rather than taking something out of it, and the role split is exactly that line.
+Everything the app needs is `viewer`, except holds, export, **talking through a camera** and
+**moving one**, which are `operator`. Those last two are the endpoints that put something into the
+property rather than taking something out of it, and the role split is exactly that line.
+
+**`/api/cameras/{id}/ptz/power` is the one exception to the rule below** that the app should not
+touch camera writes: it is served at `operator` on purpose, so a paired phone can soften a camera
+it is allowed to drive. Every other `/api/cameras/*` write stays admin.
 
 | method | path | role | what |
 |---|---|---|---|
@@ -270,6 +274,10 @@ the property rather than taking something out of it, and the role split is exact
 | GET | `/api/cameras/{id}/snapshot` | viewer | a JPEG still |
 | WS | `/api/cameras/{id}/live` | viewer | live video as fragmented MP4 — `?audio=true` adds sound |
 | WS | `/api/cameras/{id}/talk` | **operator** | talk through the camera's speaker — see §8a |
+| POST | `/api/cameras/{id}/ptz/move` | **operator** | one bounded nudge — see §8b |
+| POST | `/api/cameras/{id}/ptz/preset` | **operator** | send it to one of its own saved positions |
+| GET | `/api/cameras/{id}/ptz/power` | **operator** | how hard this camera's nudges push, 1–10 |
+| POST | `/api/cameras/{id}/ptz/power` | **operator** | set that, or clear it back to the built-in |
 | GET | `/api/clips` | viewer | the clip listing, and the poster strip |
 | GET | `/api/clips/thumb` | viewer | one clip's thumbnail |
 | GET | `/api/clips/video` | viewer | the clip, range-served |
@@ -297,11 +305,20 @@ run. No storage root, no retention policy, no passwords in any form:
  "cameras":[{"id":"cam-25","name":"SIDE PARKING","host":"192.168.20.25","enabled":true,
              "record":{"width":2560,"height":1440,"codec":"H264"},
              "view":{"width":640,"height":360,"codec":"H264"},
-             "live":true}]}
+             "live":true,
+             "listen":false,"talk":false,
+             "ptz":true,"ptzPower":5}]}
 ```
 
 `live` is the server's answer to *should this camera get a video socket or a stills poll* — it says
 only whether the camera has a substream at all, not whether your device can decode it.
+
+`listen`, `talk` and `ptz` say what this site has **switched on** for that camera — all three are
+off by default and per camera. They are spelled identically in the admin payload, which is not
+tidiness: the wall reads whichever payload the signed-in role gets, and `listen` was once spelled
+two ways, so a control appeared for an operator and vanished for an administrator. `ptzPower` is
+here too, so a movement screen can draw its slider from the inventory it already has rather than
+asking per camera.
 
 ---
 
@@ -504,6 +521,108 @@ is proved with a real voice in it, from a real client, against real hardware.
 **And listening works too**, confirmed by the site on 2026-08-27 — which is the only way it could
 be, since listening keeps nothing and is deliberately not logged, so no check here can see it.
 Both directions are now proved on real hardware from a real client.
+
+---
+
+## 8b. Moving a camera, and how hard
+
+Four cameras on this fleet have motors. Moving one is **operator** work for the same reason
+talking is: it is the second thing in this product that acts on the property rather than observing
+it, and unlike a voice it leaves state behind — the camera stays pointing where you left it,
+indefinitely, and nothing on the camera says who left it there. Every move is written to the event
+log for that reason.
+
+```
+POST /api/cameras/{id}/ptz/move      {"direction":"left"}          operator
+POST /api/cameras/{id}/ptz/preset    {"preset":"1"}                operator
+GET  /api/cameras/{id}/ptz/power                                   operator
+POST /api/cameras/{id}/ptz/power     {"power":3}                   operator
+```
+
+### One request is one nudge. Never a start/stop pair
+
+The obvious shape is hold-to-pan: one request on press, another on release. **Do not build that.**
+It puts the stop in a second request, so a dropped socket, a locked phone or a tunnel leaves a
+security camera turning until it hits its own limit — pointing somewhere nobody chose, with the
+recorder still recording and every signal on the site still green.
+
+Each request moves and stops itself. A long pan is several of them; the worst a lost client costs
+is the tail of one. The server refuses a second mover with **429** while one is in flight, so
+serialise your own presses rather than finding that out once a frame.
+
+`direction` is one of `left right up down in out`. `seconds` is optional and is clamped to 2.
+
+### Power is 1 to 10, and it is a stored per-camera setting
+
+This is the control a site actually tunes, because the fleet's default was too strong for these
+domes. **Send no `power` at all on an ordinary move** and the server uses that camera's own
+setting — which means the wall, the console and your app all move a camera the same way, and a
+site that softens a camera softens it everywhere. Send one only if you are giving the user a
+per-press override.
+
+`GET .../ptz/power` is what a slider reads:
+
+```json
+{"ptzPower":3,"pinned":3,"min":1,"max":10,"builtIn":5,"enabled":true}
+```
+
+- `ptzPower` — what this camera resolves to. Always present. Draw the slider here.
+- `pinned` — what is actually stored. **Absent means nothing is pinned** and the camera follows
+  `builtIn`; JSON nulls are omitted throughout (§6), so absent is the null.
+- `enabled` — whether movement is switched on for this camera at all. Off is the normal state and
+  the control should be hidden or greyed, not offered and then refused.
+
+`POST .../ptz/power` with `{"power":3}` stores it; `{"power":null}` clears the pin and puts the
+camera back on the built-in. Out of range is a **400**, not a clamp. It takes effect on the next
+press — nothing is latched and there is nothing to restart.
+
+It is the one camera setting an `operator` may write, deliberately: `ptzControl`, which decides
+whether the camera may be driven at all, stays admin, and refusing the power to the role that does
+the moving would mean an operator who finds a camera whipping across a car park can drive it and
+cannot calm it down.
+
+### Low power is not always a slower move, and your UI should not promise it is
+
+**Measured on cam-32 on 2026-09-01: these cameras ignore a slow pan outright.** Six consecutive
+`left` nudges at 0.05 moved it *not at all* — flat to three decimals — and 0.15 and 0.25 were the
+same, while the same camera's tilt moved happily at 0.05. So below about half speed the server
+sends the slowest speed the motor is known to act on and **shortens the nudge instead**. A lower
+power is still a smaller movement; it is just spent on the other lever.
+
+The move response says what actually went out, so you never have to guess:
+
+```json
+{"moved":true,"seconds":0.42,"power":1,"speed":0.5,"held":0.12,"adjusted":true,
+ "note":"power 1 of 10 (0.5 for 0.12s) - raised to the slowest speed this camera is known to act on, held for less to match"}
+```
+
+`adjusted` is true exactly when that happened. Tilt and zoom have no such floor.
+
+### A nudge does not come back where it started — a preset does
+
+Driven for real: an equal-and-opposite pair of timed nudges came back **23.0 dB** from where it
+started against a **34.6 dB** still-scene floor, while two preset recalls landed within **0.005 dB**
+of each other. So a nudge is for looking around, and anything that has to end up somewhere definite
+names a preset.
+
+The presets are **the camera's own**, saved by somebody in the vendor app — this product stores no
+positions. `GET /api/cameras/{id}/ptz` lists them, but it is **admin-only** and costs the camera a
+session, so do not call it on a screen a paired operator will open. If you need the preset list on
+an operator token, raise it (§19); today the honest answer is to offer the arrows and not a preset
+picker.
+
+### The refusals, and which to retry
+
+| | |
+|---|---|
+| **409** with `"fatal":true` | movement is switched off for this camera, or nothing here can move it. **Never retry** — no press will fix it |
+| **429** | somebody else is moving this camera right now. Retry once, after the nudge would have ended |
+| **400** | a direction that is not one, or a power outside 1–10. A bug in the client |
+| **403** | a viewer token. Hide the control rather than showing it and failing |
+
+The server's own wording names the exact remedy in the site's own vocabulary. Show it rather than
+writing your own — this repository has paid three times for two surfaces describing one refusal
+two ways.
 
 ---
 

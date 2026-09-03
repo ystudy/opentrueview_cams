@@ -1120,6 +1120,14 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
                                                   speaker. Off unless set, per camera, no site
                                                   default - the only setting that puts sound INTO
                                                   the property. 'audio' says which cameras can
+                                  ptzControl      let somebody move this camera. Off unless set,
+                                                  per camera, no site default - the other setting
+                                                  that acts on the property rather than watching
+                                                  it. 'ptz' says which cameras have a motor
+                                  ptzPower        1-10, how hard a nudge pushes this camera.
+                                                  5 is the built-in and is what every move did
+                                                  before this setting existed; 1 is the
+                                                  gentlest. '-' returns it to 5
                                   objectClasses   e.g. Human,Vehicle   ('any' to clear)
                                   triggerTopics   e.g. CrossLineDetection   ('auto' to clear)
                                   aiMode          off | observe | gate. What the outside
@@ -1360,6 +1368,32 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
 
             case "ptzcontrol":
                 updated = cam with { Tuning = tuning with { PtzControl = clear ? null : Bool(value) } }; break;
+
+            case "ptzpower":
+            {
+                if (clear)
+                {
+                    updated = cam with { Tuning = tuning with { PtzPower = null } };
+                    break;
+                }
+
+                // Refused rather than clamped, unlike every read of this value. A stored 40 is a
+                // config that has to keep working, so PtzPowerFor clamps it; a typed 40 is
+                // somebody who has misunderstood the scale, and quietly saving 10 would teach them
+                // the scale runs further than it does.
+                if (!int.TryParse(value, out var power) ||
+                    power < PtzPower.Lowest || power > PtzPower.Highest)
+                {
+                    Console.Error.WriteLine(
+                        $"Movement power is {PtzPower.Lowest} to {PtzPower.Highest} - " +
+                        $"{PtzPower.Lowest} is the gentlest nudge and {PtzPower.Highest} is full speed. " +
+                        $"'-' returns this camera to the built-in {RecordingDefaults.PtzPower}.");
+                    return 2;
+                }
+
+                updated = cam with { Tuning = tuning with { PtzPower = power } };
+                break;
+            }
             case "segmentminutes":
                 updated = cam with { Tuning = tuning with { SegmentMinutes = clear ? null : Int(value) } }; break;
             case "motionmode":

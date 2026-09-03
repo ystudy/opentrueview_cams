@@ -1410,7 +1410,12 @@ async function ptzNudge(direction) {
     const r = await fetch(`/api/cameras/${cam.id}/ptz/move`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ direction, speed: 0.5, seconds: 0.35 })
+      // No speed and no power, deliberately. Both were hard-coded here at 0.5, which meant the
+      // wall moved every camera identically and a site that had softened one on the settings page
+      // found the arrows ignoring it. Sending neither lets the server read that camera's own
+      // ptzPower, so there is one answer to "how hard does this camera move" and every surface
+      // gets it from the same place.
+      body: JSON.stringify({ direction, seconds: 0.35 })
     });
 
     if (r.ok) {
