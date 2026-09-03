@@ -111,7 +111,27 @@
            background:rgba(0,0,0,.72);color:#fff;pointer-events:none;display:flex;gap:.5rem}
   .zoomtag b{font-weight:600}
   .zoomtag em{font-style:normal;color:var(--signal)}
-  .ebar{display:flex;gap:1rem;align-items:center;padding:.7rem .9rem;background:var(--surface);flex-wrap:wrap}
+
+  /* What is happening to the sound or the motor, said ON the picture rather than in the bar.
+     It used to be a span in the bar, and the bar is what sized the dialog - so every message
+     resized the expanded view and the dialog re-centred itself. Pressing an arrow moved the
+     whole thing 49px wider and 24px sideways, and a refusal moved it 642px wider and 320px
+     across, on the one control somebody presses over and over. Overlaid, a message of any
+     length moves nothing at all. Empty means gone, so an idle view carries no box. */
+  .zoomsay{position:absolute;left:.6rem;right:.6rem;bottom:.6rem;
+           font-family:"IBM Plex Mono",monospace;font-size:.72rem;line-height:1.35;
+           padding:.35rem .55rem;border-radius:4px;background:rgba(0,0,0,.78);color:#fff;
+           pointer-events:none}
+  .zoomsay:empty{display:none}
+
+  .ebar{display:flex;gap:1rem;align-items:center;padding:.7rem .9rem;background:var(--surface);flex-wrap:wrap;
+        /* And the bar may no longer decide how wide the dialog is - the PICTURE does.
+           `width:0` takes the bar out of the dialog's intrinsic width, and `min-width:100%`
+           stretches it back to whatever the picture made that. Without this the dialog was as
+           wide as the bar's longest row, so a 640px substream sat in an 892px black box with
+           the image jammed against the left edge - which is what "not an image in a frame"
+           was describing. It wraps inside the frame now instead of widening it. */
+        width:0;min-width:100%;box-sizing:border-box}
   .ebar .nm{font-family:Saira,sans-serif;font-weight:600;font-size:1rem}
   .ebar .meta{font-family:"IBM Plex Mono",monospace;font-size:.72rem;color:var(--muted)}
   /* The arrow pad. Tight on purpose: six more controls must not push Main stream and Close off
@@ -184,11 +204,16 @@ focused, the arrow keys move it one place. Escape puts a drag back where it star
         <img id="zoomImg" alt="" hidden>
         <video id="zoomVideo" muted playsinline hidden></video>
         <span class="zoomtag" id="zoomTag" hidden></span>
+
+        <!-- Listening, talking and moving all say what they are doing here, and all eleven
+             writers still address it by this id. It lives on the picture rather than in the bar
+             below because the bar sized the dialog: any message resized the expanded view and
+             re-centred it, which on the arrows meant the picture jumped on every single press. -->
+        <span class="zoomsay" id="zoomSound"></span>
       </div>
       <div class="ebar">
         <span class="nm" id="zoomName"></span>
         <span class="meta" id="zoomMeta"></span>
-        <span class="meta" id="zoomSound"></span>
         <span class="spacer"></span>
         <button class="ghost" type="button" id="zoomListen" hidden></button>
         <button class="ghost" type="button" id="zoomTalk" data-needs="operator" hidden>Hold to talk</button>

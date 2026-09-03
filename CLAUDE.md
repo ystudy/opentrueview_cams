@@ -1,5 +1,72 @@
 # Open True View
 
+## Pressing an arrow resized the expanded view, and the control bar was sizing the dialog
+
+**Reported 2026-09-03 by the site, in the best possible words:** *"the picture box is changing on
+the webpage. like it deforms the page and then rebuilds it. it not an image in a frame and the
+image just changes as one would expect."* Both halves of that sentence were a real fault, and they
+have the same cause.
+
+**It is not the power work.** The diff of that commit against `d94c806` touches one line of
+`index.html` - the request body - so this arrived with the arrows themselves on 2026-09-01 and
+went unnoticed because nobody had pressed them repeatedly on the live wall until now. Checked
+rather than assumed, because "the thing I changed last" is the wrong first suspect and the diff
+settles it in one command.
+
+### The measurement, which is the whole diagnosis
+
+The expanded dialog has **no width of its own**. `.expanded` is a shrink-to-fit flex column, so its
+width is whichever is wider: the picture, or the control bar. The bar holds `#zoomSound`, the line
+that says what the sound or the motor is doing - so **any message resized the whole dialog**, and
+`<dialog>` re-centres itself, so it moved sideways too. Measured at 1600x900 on cam-32:
+
+```
+                    dialog      picture     position
+  idle              894x411     892x352     x=345
+  pressing          943x411     941x352     x=321      <- 49px wider, 24px sideways
+  a refusal        1536x451    1534x352     x=25       <- 642px wider, 320px sideways
+```
+
+**And the second half of the complaint is in the same table.** The video's natural size is
+**640x352** and the picture box at idle was **892** wide - because the bar was the width authority
+even when nothing was happening. So the image sat in a black box a quarter wider than itself,
+jammed against the left edge. That is exactly *"not an image in a frame"*, and it was not a
+rendering artefact of the arrows; it was the resting state of every expanded camera on the fleet.
+
+### Two fixes, at the layout level, because eleven writers share that line
+
+`#zoomSound` is written by listening, by talking and by movement - **eleven call sites** - so
+fixing this in `ptzNudge` would have left the same jump on the listen toggle. It is fixed once, in
+the layout:
+
+- **The message moved onto the picture** as `.zoomsay`, an absolutely positioned strip along the
+  bottom - the idiom `.zoomtag` already established on this page. It is out of the flow entirely,
+  so a message of any length moves nothing, and `:empty{display:none}` means an idle view carries
+  no box at all. All eleven writers address it by id and none of them changed.
+- **The bar may no longer decide how wide the dialog is.** `width:0;min-width:100%` takes it out of
+  the dialog's intrinsic width and stretches it back to whatever the picture made that, so it
+  **wraps inside the frame instead of widening it**. The picture is now the width authority, which
+  is what the site expected all along.
+
+### Verified by measuring, not by looking
+
+Same camera, same viewport, driving the real handlers:
+
+| | |
+|---|---|
+| idle -> pressing -> refusal -> idle | **642x451 @ 472,225 for all four** - not one pixel moves |
+| black bars, substream video | **0** - the picture is 640x352, exactly the video |
+| black bars, main-stream video and the main still | **0 and 0** - 1280x720 in a 1280x720 frame |
+| the narrow case, cam-23's 352x240 | 352x240 frame, bar wraps to three rows inside it, nothing clipped |
+| all six arrows | present, unclipped, none overflowing the frame |
+| the real click handler | built `{"direction":"right","seconds":0.35}` - no speed, no power, so the server still reads the camera's own `ptzPower` |
+| the overlay's contrast | white on 78% black composites to **11.7:1** against a white frame, 21:1 against a black one |
+| the wall behind it | **14 tiles, 15 videos playing**, no console errors |
+
+**No camera was moved to test it.** The layout states were driven directly, and the one real button
+press had its `/ptz/move` call answered with the exact 409 body the server returns - verified by
+curl separately - so the whole client path ran and nothing left the machine.
+
 ## Movement has a power setting now, and a straight 1-to-10 map would have done nothing
 
 **Built 2026-09-03, from the site saying the movement is too strong and asking for a 1-to-10 power
