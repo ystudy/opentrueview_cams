@@ -5,6 +5,11 @@ server source, so this file is the contract rather than a summary of one. Everyt
 either read off the server code or measured against the running system; where something is
 reasoned rather than measured, it says so.
 
+**Moving a camera has a file of its own: [`PHONE-APP-PTZ.md`](PHONE-APP-PTZ.md).** §8b below is the
+short version and that is the long one — the four endpoints, the power setting, the two fleet facts
+that will otherwise make you build the wrong control, and what to draw. Read it before writing any
+movement code.
+
 ```
   server commit      b06e935, 2026-08-25 (plus in-flight work that does not touch this surface)
   live install       b03a54f, C:\Program Files\OpenTrueView, recorder 14/14 armed and detecting
@@ -525,6 +530,9 @@ Both directions are now proved on real hardware from a real client.
 ---
 
 ## 8b. Moving a camera, and how hard
+
+> **The long version is [`PHONE-APP-PTZ.md`](PHONE-APP-PTZ.md)**, which is the authority on
+> everything in this section. What follows is enough to know the shape of it.
 
 Four cameras on this fleet have motors. Moving one is **operator** work for the same reason
 talking is: it is the second thing in this product that acts on the property rather than observing

@@ -5613,11 +5613,14 @@ exposed binding" stopped being the same value. Found and fixed the same day, pin
 port 5444. Everything on this side is armed and measured; nothing from the internet arrives until
 that forward exists, and whether it works is only testable from outside the router. **No phone has
 scanned a pairing QR yet** - jsQR decodes the served code exactly, but the first real camera scan
-is the last inch. Two documents are ready to hand to whoever builds the app:
+is the last inch. **Three** documents are ready to hand to whoever builds the app:
 [`PHONE-APP-BRIEF.md`](PHONE-APP-BRIEF.md) (the authority - wire contract, every endpoint, live
-video) and [`PHONE-APP-CONNECT.md`](PHONE-APP-CONNECT.md) (only the live facts the brief predates:
-build, port, base URL, the fingerprint in both forms, and the first-request recipe). **No token is
-in either, deliberately.**
+video), [`PHONE-APP-CONNECT.md`](PHONE-APP-CONNECT.md) (only the live facts the brief predates:
+build, port, base URL, the fingerprint in both forms, and the first-request recipe), and
+[`PHONE-APP-PTZ.md`](PHONE-APP-PTZ.md) (**written 2026-09-03 at the site's request** - the whole of
+movement: the four endpoints, the power setting, the measured pan deadband that decides what the
+slider may promise, the preset-list gap, and what to draw. The brief's §8b is the short version and
+points at it). **No token is in any of them, deliberately.**
 
 **And one decision is cheaper now than it will ever be again**: reissuing the certificate to name
 `mpms.aptcams.com`. It changes the fingerprint, so it has to happen **before** any phone is paired.
