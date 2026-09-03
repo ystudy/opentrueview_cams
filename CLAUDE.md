@@ -1,5 +1,103 @@
 # Open True View
 
+## Hand over, 2026-09-03: movement is in use, and the disk is about to become the story
+
+**Nothing is undeployed and nothing is broken.** The install is `d94c806`, `master` is level with
+`origin/master`, and the recorder is at 14/14. What follows is what a fresh session most needs, in
+the order it matters.
+
+### 1. The disk fills in about a day and a half, and that is the one live thing
+
+```
+  free now        241.2 GB on V:        floor 20 GB
+  measured        159.9 GB/day over 242.3h of recording
+  held now        1,614.9 GB  ->  ~2.24 TB at the 14-day policy
+  retention says  nothing to remove
+```
+
+**Read those two last lines together, because separately each is reassuring and together they are
+not.** Retention has nothing to remove because the oldest footage is still inside fourteen days and
+free space is still above the floor. It projects 2.24 TB against 241 GB free. So within about
+**1.6 days** the age clock stops being what is in force and the **space pass** takes over.
+
+**On this fleet that pass has nothing expendable to take.** No camera keeps its substream, so the
+first thing it reaches for is a day folder of motion clips - the evidence. That is not a fault and
+the sweep is doing its job; what it means is that the effective policy quietly becomes eleven or
+twelve days rather than the fourteen written down, and nothing announces the change.
+
+**And the rate has climbed.** This file recorded ~96 GB/day at weekends and ~140 on a weekday in
+August; it is now **159.9**. Where it goes is unchanged in shape - `cam-25` 19.6%, `cam-17` 15.2%,
+`cam-23` 14.6%, `cam-27` 12.9%, `cam-26` 11.3% - and `config check`'s own line is the right advice:
+*a camera far above the others is usually a detector to tune, not a policy to cut.*
+
+**Retiring Blue Iris is still the whole answer** and it is now worth more than when this file last
+priced it: it holds ~2.0 TB on this same volume, which is more than a fortnight of headroom.
+
+### 2. Movement is being used, and the log is the only record of it
+
+The site switched **three more cameras on** at 11:19 today - `cam-25`, `cam-31`, `cam-32` join
+`cam-20` - and then moved `cam-32` five times from the wall's arrows between 11:19:36 and 11:20:02:
+right, left, out, left, right, all over REOLINK.
+
+```
+  2026-09-03 11:16:56  admin  signed-in
+  2026-09-03 11:19:36  admin  camera-moved  cam-32  right at 0.5 for 0.4s over REOLINK
+  ...five in all
+```
+
+**Attributed to `admin` rather than `admin (token ...)`, which is the useful detail**: a bare name
+means a cookie, so those came from a browser - the arrows on the expanded view, used by a person,
+which is the first time this feature has been exercised by anybody but its author.
+
+**Six `camera-moved` entries exist in total** and one preset recall; the sixth and the recall are
+the 09-01 API test. That log is the only record of where any of these cameras is pointing, which is
+exactly why the entry exists.
+
+### 3. What is switched on, and the one thing that is still not built
+
+```
+  movement on   cam-20 GARAGE DOOR 1, cam-25 SIDE PARKING, cam-31 GARAGE BAY 2, cam-32 GARAGE BAY 1
+  sound         cam-17 record+listen+talk, cam-27 record+listen
+  object tier   cam-17 on observe
+```
+
+All four movable cameras are now armed, which is every RLC-423 on the fleet. **`cam-17` is
+deliberately not**, and should stay that way until somebody moves it by hand and watches: it
+advertises a full ONVIF PTZ node and is a fixed dome over an office, and `ptz` flags it as the
+firmware-stub shape.
+
+**Still not built: presets on our side.** The cameras' own presets are read, listed and recallable,
+and `--goto` and `/api/cameras/{id}/ptz/preset` work - but nothing here stores a position. That is
+deliberate and the reasoning is in the movement section; it is also the gap somebody will feel
+first, because a nudge does not come back where it started and none of `cam-32`'s saved positions is
+where the site actually parks it.
+
+### 4. Two loose ends, both small, neither urgent
+
+- **`cam-32` is framed slightly differently from where it was on 09-01**, from the first real move
+  before the preset safety net existed. Same scene, framed a little lower. One tap in the Reolink
+  app puts it back; nothing here can, because that framing was never a preset. The site has since
+  moved it again from the wall, so this may already be moot.
+- **Something rewrote the live config with byte-identical content at 15:06 on 09-01**, as SYSTEM,
+  with no event-log entry - which is what created the badly-permissioned lock file that cost an
+  afternoon. The lock fault is fixed; the unexplained writer is not. A write that changes nothing
+  should not be taking the lock, and finding which loop does it is a small piece of real work.
+- **`C:\Program Files\OpenTrueView.previous` holds `0118d72`** and can go whenever the site is
+  satisfied. The next deploy makes another.
+
+### 5. How to check any of this rather than believing this file
+
+Every number above was read off the machine, and this file has been wrong about its own install
+three times. The commands are cheap:
+
+```
+  machine                what build is installed, and what OpenTrueView costs this host
+  config check           storage, the per-camera split, and every camera on the wire
+  retention              what the policy would delete today
+  ptz                    what each camera can move, and what is switched on
+  log --days 3           what has been done to the site
+```
+
 ## A lock this account could not open was reported as a lock somebody else was holding
 
 **Found 2026-09-01 by trying to switch movement on for cam-20, and it is a live fault the config
@@ -6377,10 +6475,12 @@ site's instruction, so the site runs everything this repository holds**:
   recorder    pid 16604, started 2026-09-01 16:27 by the deploy, LiveTunables true
               14 armed, 14 detecting, and it reports its own build as d94c806, not dirty
               Read it off the heartbeat, not off this line
-  SWITCHED ON cam-20 GARAGE DOOR 1 - MOVEMENT, by the site on 2026-09-01, and
-              driven end to end through the live API: it moved, and a preset recall
-              put it back to within a whisker. It is the only camera here with
-              ptzControl set.
+  SWITCHED ON MOVEMENT on all four RLC-423s - cam-20, cam-25, cam-31, cam-32.
+              cam-20 by the site on 2026-09-01, the other three on 2026-09-03, and
+              the site then moved cam-32 five times FROM THE WALL ARROWS - the
+              first use of this feature by anybody but its author. cam-17 is
+              deliberately NOT on: it advertises a full ONVIF PTZ node and is a
+              fixed dome over an office.
               cam-17 OFFICE 1 - record, listen AND talk, by the site on 2026-08-26.
               cam-27 OFFICE 2 - record and listen. Everything else off.
               AND TALKBACK HAS BEEN USED: nine sessions through OFFICE 1 on
