@@ -129,6 +129,22 @@ Had the old reconstruction been used, the file would have begun at frame 1. It d
 with its own footage root, `opentrueview.json` unchanged since 2026-09-03, and the live recorder
 (`520c7e9`) at **14/14 armed and detecting** throughout.
 
+### Deployed 2026-09-04 at 10:07, and the fleet proved it within minutes
+
+`520c7e9` -> `9dad9c7`, ~6 seconds of not recording. **Five clips were open at once shortly after
+the restart and every one carried a sidecar with `open:true` and its true footage start** - and a
+16-second export was taken from cam-27's still-open clip through the installed build: 18.87 MB,
+120 frames, zero decode errors, the manifest listing the source as starting **10:08:12** where its
+filename says **10:08:23**.
+
+**And the fleet immediately made the case stronger than the 10s this section quotes.** cam-25's
+open clip read `triggerAt 39.49` - so on that camera the filename is **39 seconds** later than the
+footage, not ten. Checked rather than assumed to be a fault: its recorded start is consistent with
+what is on disk, 131.3s flushed against 124.0s of wall clock since that start, which is the
+ordinary direction for a Reolink's bursty clock. Why that clip's pre-roll reached back 39s on a
+camera configured for 10 is **observed and not explained**, and it is worth knowing before somebody
+reads a `triggerAt` and assumes the pre-roll setting.
+
 ### One honest gap
 
 **Nobody has driven this from the browser.** Every check above went through the CLI and the
@@ -6852,13 +6868,13 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-09-03 12:22, commit 520c7e9
+  install     C:\Program Files\OpenTrueView, deployed 2026-09-04 10:07, commit 9dad9c7
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. THIS LINE HAS BEEN WRONG BEFORE,
               and it was wrong again the same week: this file spent a day saying a deploy
               had been cancelled when it had gone in. Ask the binaries
-  recorder    pid 10452, started 2026-09-03 12:22 by the deploy, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as 520c7e9, not dirty
+  recorder    pid 21008, started 2026-09-04 10:07 by the deploy, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as 9dad9c7, not dirty
               Read it off the heartbeat, not off this line
   MOVEMENT POWER is live: ptzPower, per camera, 1-10, built-in 5. NOTHING IS
               PINNED, so every camera reads 5/10 and moves exactly as it did before.
@@ -6900,13 +6916,37 @@ site's instruction, so the site runs everything this repository holds**:
   policy      clips 14 days, substream 14, free floor 20 GB
   footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording on the
               weekend and ~140 on a weekday - see "The first weekday, measured"
-  rollback    C:\Program Files\OpenTrueView.previous holds 6e68bd2. Delete it when
+  rollback    C:\Program Files\OpenTrueView.previous holds 520c7e9. Delete it when
               the site is satisfied with this build; the next deploy makes another
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING. Deployed 2026-09-03 at 12:22 at the site's instruction:
+  undeployed  NOTHING. Deployed 2026-09-04 at 10:07 at the site's instruction:
+              520c7e9 -> 9dad9c7, three commits, of which ONE is code - exporting
+              from a clip that is still being recorded. ~6 seconds of not
+              recording, and the recorder stopped cleanly in about 2 of them.
+              THE FIRST ATTEMPT DID NOT RUN: the UAC prompt was cancelled, and
+              Start-Process reported it. It cost nothing, because the transcript
+              is now deleted before each run - so unlike the 2026-09-01 deploy
+              there was no stale log to read as a complete success.
+              Verified by looking rather than by the script's summary: both
+              installed DLLs stamped 9dad9c7 not dirty, the recorder (pid 21008)
+              reporting the same commit in its OWN heartbeat at 14/14 armed and
+              detecting with LiveTunables true, the certificate unchanged
+              (6F:9C:96:77:...:59:2E), 5087 serving login.html at 200 and 5444
+              still answering /api/clips AND /login.html with 401 and ZERO bytes
+              so the API-only exposure survived.
+              AND THE THING IT WAS FOR, MEASURED IN PRODUCTION: five clips were
+              open at once minutes after the restart and every one carried a
+              sidecar with open:true and its true footage start. A 16-second
+              export was then taken from cam-27's still-open clip through the
+              INSTALLED build - 18.87 MB, 120 frames, zero decode errors, the
+              manifest carrying STILL BEING RECORDED and listing the source as
+              starting 10:08:12 where its filename says 10:08:23. It is in the
+              live event log as an `exported` entry, which is correct: it was a
+              real export and saying so is better than a vague label.
+              Before it, deployed 2026-09-03 at 12:22 at the site's instruction:
               6e68bd2 -> 520c7e9, two commits, of which ONE is code - and it is
               HTML and CSS only, so it had to be deployed to reach anybody: a
               published app serves its pages from a static-asset manifest, and
