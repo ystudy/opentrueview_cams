@@ -6969,13 +6969,13 @@ The state of the site in one block, as of the end of 2026-08-24 - **deployed at 
 site's instruction, so the site runs everything this repository holds**:
 
 ```
-  install     C:\Program Files\OpenTrueView, deployed 2026-09-04 10:07, commit 9dad9c7
+  install     C:\Program Files\OpenTrueView, deployed 2026-09-04 11:39, commit b44a1dd
               READ OFF THE BINARIES, never off this file - the SDK stamps it into
               ProductVersion and `machine` prints it. THIS LINE HAS BEEN WRONG BEFORE,
               and it was wrong again the same week: this file spent a day saying a deploy
               had been cancelled when it had gone in. Ask the binaries
-  recorder    pid 21008, started 2026-09-04 10:07 by the deploy, LiveTunables true
-              14 armed, 14 detecting, and it reports its own build as 9dad9c7, not dirty
+  recorder    pid 22164, started 2026-09-04 11:39 by the deploy, LiveTunables true
+              14 armed, 14 detecting, and it reports its own build as b44a1dd, not dirty
               Read it off the heartbeat, not off this line
   MOVEMENT POWER is live: ptzPower, per camera, 1-10, built-in 5. NOTHING IS
               PINNED, so every camera reads 5/10 and moves exactly as it did before.
@@ -7017,13 +7017,25 @@ site's instruction, so the site runs everything this repository holds**:
   policy      clips 14 days, substream 14, free floor 20 GB
   footage     V:\OpenTrueView, oldest 2026-08-19, ~96 GB/day per 24h of recording on the
               weekend and ~140 on a weekday - see "The first weekday, measured"
-  rollback    C:\Program Files\OpenTrueView.previous holds 520c7e9. Delete it when
+  rollback    C:\Program Files\OpenTrueView.previous holds 9dad9c7. Delete it when
               the site is satisfied with this build; the next deploy makes another
   certificate 6F:9C:96:77:...:59:2E, unchanged by the deploy
   object tier cam-17 on observe; classes person, car, truck, bicycle, motorcycle
               the 'bus' drop of 2026-08-23 20:28 IS IN FORCE NOW - the deploy's restart
               applied it, which is what that panel's notice said a restart would do
-  undeployed  NOTHING. Deployed 2026-09-04 at 10:07 at the site's instruction:
+  undeployed  NOTHING. Deployed 2026-09-04 at 11:39 at the site's instruction:
+              9dad9c7 -> b44a1dd, one commit, and it is code: an export can now
+              draw the camera and a running clock onto the picture. OPT-IN - a
+              tick-box beside the H.264 one, off by default - so a deploy of it
+              changes no export by arriving. ~6 seconds of not recording.
+              Verified by looking: both DLLs stamped b44a1dd not dirty, the
+              recorder (pid 22164) reporting the same commit in its own
+              heartbeat at 14/14, certificate unchanged, 5087 at 200 and 5444
+              at 401 with zero bytes. Checked in the INSTALLED wwwroot rather
+              than assumed, because a published app serves its pages from a
+              static-asset manifest: the tick-box is in the installed
+              export.js.
+              Before it, deployed 2026-09-04 at 10:07 at the site's instruction:
               520c7e9 -> 9dad9c7, three commits, of which ONE is code - exporting
               from a clip that is still being recorded. ~6 seconds of not
               recording, and the recorder stopped cleanly in about 2 of them.
