@@ -301,11 +301,31 @@ public static class Export
     /// "a gap must never be silently closed up" is only true if it is impossible to do by
     /// accident.</para>
     /// </summary>
+    /// <param name="stamp">
+    /// Burn the camera and a running wall clock onto the picture.
+    ///
+    /// <para>Opt-in, and it <b>forces the re-encode</b>, because there is no way to draw on a
+    /// picture without encoding it again - so a stamped export is no longer the camera's own
+    /// bytes, and the manifest says so beside the same sentence <see cref="ExportMode.H264"/>
+    /// already earns. That is the whole reason it is not the default: the ordinary export stays
+    /// exactly what the camera encoded, which is the stronger position to hand anybody.</para>
+    ///
+    /// <para>The clock drawn is <b>this recorder's</b>, which is the point rather than a detail.
+    /// Twelve of the fourteen cameras here burn their own clock an hour behind, measured; a
+    /// caption taken from the camera would be confidently wrong on most of the fleet.</para>
+    /// </param>
     public static async Task<ExportResult> WriteAsync(
         OpenTrueViewConfig config, ExportPlan plan, string outputPath,
         ExportMode mode = ExportMode.Copy, bool acknowledgeGaps = false,
-        string? by = null, string? reason = null, CancellationToken ct = default)
+        string? by = null, string? reason = null, bool stamp = false,
+        CancellationToken ct = default)
     {
+        // Drawing on the picture means encoding it again, so asking for both a stamp and an
+        // untouched copy is asking for two different files. The stamp wins and the manifest
+        // records the re-encode - quietly producing an unstamped file, or a stamped one still
+        // described as copied, are both worse than saying which happened.
+        if (stamp && mode == ExportMode.Copy) mode = ExportMode.H264;
+
         if (plan.Problems.Count > 0)
             throw new InvalidOperationException(string.Join(" ", plan.Problems));
 
@@ -348,6 +368,33 @@ public static class Export
         // frame accurate, precisely because it re-encodes, so it gets no slack.
         var asked = mode == ExportMode.Copy ? duration + 4.0 : duration;
 
+        // Built before anything is cut, so a missing font is a refusal rather than a file that
+        // silently came out without the caption somebody asked for.
+        string? caption = null;
+
+        if (stamp)
+        {
+            if (FontFile() is not { } font)
+                throw new InvalidOperationException(
+                    "A stamped export needs a font and none of the usual ones is on this machine, so " +
+                    "the caption could not be drawn. Export without the stamp, or install a TrueType " +
+                    "font - the manifest beside the file carries the camera and the times either way.");
+
+            // One linear clock cannot be right across a splice: the file runs continuously while
+            // the wall clock does not, so every frame after the first gap would carry a caption
+            // that is confidently wrong. That is the same failure the gap machinery exists to
+            // prevent, arriving on the picture instead of in the manifest - so it is refused
+            // rather than footnoted.
+            if (plan.Gaps.Count > 0)
+                throw new InvalidOperationException(
+                    "A caption cannot be drawn on an export that splices across a gap: the file runs " +
+                    "continuously where the wall clock does not, so the time shown would be wrong for " +
+                    "everything after the first gap. Export the window without the caption, or export " +
+                    "a stretch with no gap in it.");
+
+            caption = CaptionFilter(plan, await HeightAsync(first.Path, ct), font);
+        }
+
         var list = Path.Combine(Path.GetTempPath(), $"opentrueview-export-{Guid.NewGuid():N}.txt");
 
         try
@@ -373,7 +420,7 @@ public static class Export
             // -f mp4 is explicit because the staged name has no extension FFmpeg recognises.
             var staged = outputPath + ".part";
 
-            var error = await CutAsync(list, staged, cut, asked, mode, ct);
+            var error = await CutAsync(list, staged, cut, asked, mode, caption, ct);
 
             // Measured off the cut rather than taken from the request, because the two are not the
             // same number and the manifest has to state the one that is true.
@@ -390,7 +437,7 @@ public static class Export
                 // concat demuxer will not read back, decided by attempting rather than by
                 // inspecting which camera it came from. That is the same rule this project already
                 // applies to every decode question.
-                await ViaTransportStreamAsync(plan, staged, cut, asked, mode, ct);
+                await ViaTransportStreamAsync(plan, staged, cut, asked, mode, caption, ct);
                 actual = await DurationAsync(staged, ct);
             }
 
@@ -398,7 +445,7 @@ public static class Export
                 throw new InvalidOperationException(
                     "The export was written but nothing can read it back, so it is not something to " +
                     "hand to anybody. " + (error.Length > 0 ? error : "FFmpeg reported no error."));
-            var manifest = Manifest(plan, mode, by, reason, starts, actual);
+            var manifest = Manifest(plan, mode, by, reason, starts, actual, stamp);
 
             // Arguments go in as a list rather than a command line, so nothing has to be quoted
             // and a path with a space in it cannot break an export. It also has to be a list: the
@@ -480,7 +527,7 @@ public static class Export
     /// </summary>
     public static string Manifest(
         ExportPlan plan, ExportMode mode, string? by, string? reason,
-        DateTimeOffset starts, double seconds)
+        DateTimeOffset starts, double seconds, bool stamped = false)
     {
         var text = new StringBuilder();
         var ends = starts + TimeSpan.FromSeconds(seconds);
@@ -517,10 +564,29 @@ public static class Export
             ? "Processing        Copied, not re-encoded. Every picture in this file is exactly as\n" +
               "                  the camera encoded it. The cut is on a keyframe, which is why the\n" +
               "                  start time above may differ by a second or two from the request."
+            : stamped
+            ? "Processing        RE-ENCODED to H.264, because the caption below is drawn onto the\n" +
+              "                  picture and there is no way to do that without encoding it again.\n" +
+              "                  The pictures are no longer the camera's own bytes. Ask for an\n" +
+              "                  export without the caption if that matters - the times and the\n" +
+              "                  camera are in this manifest either way."
             : "Processing        RE-ENCODED to H.264 from the camera's original H.265, for a player\n" +
               "                  that cannot decode H.265. The pictures are no longer the camera's\n" +
               "                  own bytes. Ask for the original if that matters.");
         text.AppendLine();
+
+        // Said on the manifest as well as being visible, because the caption is a claim the file
+        // makes about itself and a reader deserves to know where it came from - in particular that
+        // it is this recorder's clock rather than the camera's, which on most of this fleet reads
+        // an hour behind.
+        if (stamped)
+        {
+            text.AppendLine("Caption           Drawn onto the picture by Open True View, NOT by the camera:");
+            text.AppendLine("                  the camera bottom-left and the time bottom-right. The clock is");
+            text.AppendLine("                  this recorder's, which is the one the times above are in. A");
+            text.AppendLine("                  clock burnt in by the camera itself may differ.");
+            text.AppendLine();
+        }
 
         // Provenance rather than a warning. The cut itself is complete - what had been written by
         // then is what is in this file - but the original has gone on growing, so somebody
@@ -574,11 +640,138 @@ public static class Export
         return text.ToString();
     }
 
+    // ------------------------------------------------------------------ the caption
+
+    /// <summary>
+    /// The overlay a stamped export carries: the camera bottom-left, a running wall clock
+    /// bottom-right, both in white on a half-black box so they survive a bright scene and a dark
+    /// one alike.
+    ///
+    /// <para><b>The clock is this recorder's, not the camera's.</b> That is the whole reason to
+    /// draw one rather than switch on the cameras' own OSD: twelve of the fourteen here burn their
+    /// own clock an hour behind - measured, and unchanged since - so a caption taken from the
+    /// camera would be confidently wrong on most of the fleet. It runs off <c>pts</c>, so it
+    /// advances with the footage rather than sitting at the moment of the cut.</para>
+    ///
+    /// <para><b>Two draws rather than one string.</b> The camera's name is somebody's typing and
+    /// goes through <c>expansion=none</c>, so a name containing <c>%{</c> is drawn rather than
+    /// interpreted; the clock has to be expanded and cannot share that.</para>
+    /// </summary>
+    public static string CaptionFilter(ExportPlan plan, int height, string fontFile)
+    {
+        // Derived here rather than passed in, so there is no anchor for a caller to get wrong.
+        // Passing it was how this shipped its first draft, and the wrong value looked entirely
+        // plausible: a clock exactly one seek fast, on evidence, with nothing to notice.
+        var anchor = plan.Pieces[0].Started;
+
+        var size = Math.Max(14, height / 26);
+        var pad = Math.Max(8, size / 2);
+        var font = Quote(fontFile.Replace('\\', '/'));
+
+        var name = Quote(plan.CameraName is { Length: > 0 } n && n != plan.Camera
+            ? $"{plan.Camera} - {n}"
+            : plan.Camera);
+
+        // Ours rather than somebody's typing, so its colons are written escaped here rather than
+        // going through Quote - which would escape the backslashes too and leave drawtext drawing
+        // the expression as text. It runs off pts, so the clock advances with the footage instead
+        // of sitting at the moment of the cut.
+        // Anchored to where the SOURCE begins, not to where the cut begins - measured, because
+        // the obvious choice is wrong and looks right. drawtext sees the concatenated input's own
+        // timeline, so a clock anchored to the cut ran exactly one seek fast: 20s on the first
+        // stamped export taken, which is precisely the distance from the file's start to the cut.
+        // setpts=PTS-STARTPTS does not move it either, which was checked by hand rather than
+        // assumed. Anchoring to the source makes the caption independent of how the seek is done.
+        //
+        // Rounded rather than truncated, so the sub-second part of a footage start cannot make the
+        // caption read a second LATE. Early is the direction this project errs in everywhere else.
+        var epoch = (long)Math.Round(anchor.ToUnixTimeMilliseconds() / 1000.0);
+        var clock = Quote($@"%{{pts\:localtime\:{epoch}}}", already: true);
+
+        var common = $"fontfile={font}:fontsize={size}:fontcolor=white:" +
+                     $"box=1:boxcolor=black@0.5:boxborderw={Math.Max(4, size / 6)}";
+
+        return $"drawtext=text={name}:expansion=none:x={pad}:y=h-th-{pad}:{common}," +
+               $"drawtext=text={clock}:x=w-tw-{pad}:y=h-th-{pad}:{common}";
+    }
+
+    /// <summary>
+    /// One value inside a filtergraph, quoted and escaped the way FFmpeg actually wants it.
+    ///
+    /// <para><b>Settled by trying every plausible form against this FFmpeg rather than by reading
+    /// about it</b>, because the rules are two layers deep and four of the five obvious spellings
+    /// are silently wrong. Measured: a Windows font path is accepted <i>only</i> as
+    /// <c>'C\:/Windows/Fonts/consola.ttf'</c> - quoted <b>and</b> with the drive colon escaped.
+    /// Quoting alone fails, escaping alone fails, and doubling the backslash fails.</para>
+    ///
+    /// <para>Once quoted, <c>,</c> <c>;</c> <c>[</c> <c>]</c> <c>%</c> and <c>=</c> need nothing,
+    /// which was checked rather than assumed - a camera called <i>Bay 2: rear</i> or
+    /// <i>Ann's door</i> would otherwise not draw a wrong caption but <b>refuse the export</b>, at
+    /// the moment somebody needs the footage. This project has been bitten five times by quoting
+    /// handed to a native executable, and the standing remedy is one named thing that is pinned.
+    /// </para>
+    /// </summary>
+    /// <param name="already">
+    /// The value already carries its own filtergraph escapes. True only for expressions this code
+    /// builds itself, never for anything a person typed.
+    /// </param>
+    public static string Quote(string value, bool already = false)
+    {
+        if (!already)
+            value = value.Replace(@"\", @"\\")
+                         .Replace(":", @"\:")
+                         .Replace("'", @"'\''");
+
+        return "'" + value + "'";
+    }
+
+    /// <summary>
+    /// A TrueType font this machine actually has, or null.
+    ///
+    /// <para>Answered by looking for the file rather than by asking a font system, for the same
+    /// reason <see cref="StorageTarget"/> validates a footage root by writing to it: what matters
+    /// is whether FFmpeg can open the path about to be handed to it. A monospaced face is
+    /// preferred so the clock does not jitter as its digits change.</para>
+    /// </summary>
+    public static string? FontFile() => Candidates().FirstOrDefault(File.Exists);
+
+    private static IEnumerable<string> Candidates()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var fonts = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts");
+
+            yield return Path.Combine(fonts, "consola.ttf");
+            yield return Path.Combine(fonts, "arial.ttf");
+            yield return Path.Combine(fonts, "segoeui.ttf");
+            yield break;
+        }
+
+        yield return "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf";
+        yield return "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+        yield return "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf";
+        yield return "/usr/share/fonts/TTF/DejaVuSansMono.ttf";
+        yield return "/Library/Fonts/Arial.ttf";
+        yield return "/System/Library/Fonts/Supplemental/Arial.ttf";
+    }
+
+    /// <summary>The picture's height, so the caption is sized to the tier it is drawn on.</summary>
+    private static async Task<int> HeightAsync(string path, CancellationToken ct)
+    {
+        var output = await RunAsync("ffprobe",
+            ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=height",
+             "-of", "csv=p=0", path], ct, wantStdout: true);
+
+        return int.TryParse(output.Trim(), out var h) && h > 0 ? h : 1080;
+    }
+
     // ------------------------------------------------------------------ ffmpeg
 
     /// <summary>The ordinary cut: the concat demuxer straight onto the source files.</summary>
     private static Task<string> CutAsync(
-        string list, string output, double cut, double asked, ExportMode mode, CancellationToken ct)
+        string list, string output, double cut, double asked, ExportMode mode,
+        string? caption, CancellationToken ct)
     {
         var args = new List<string>
         {
@@ -587,6 +780,11 @@ public static class Export
             "-ss", cut.ToString("0.###", Inv),
             "-t", asked.ToString("0.###", Inv)
         };
+
+        // The caption goes on here rather than in a pass of its own, so the fallback route below
+        // gets it for free by ending in this method - an export that quietly lost its caption on
+        // the one camera that needs the fallback would be the worst possible place to lose it.
+        if (caption is not null) args.AddRange(["-vf", caption]);
 
         args.AddRange(mode == ExportMode.Copy
             ? ["-c", "copy"]
@@ -618,7 +816,8 @@ public static class Export
     /// nothing can open.</para>
     /// </summary>
     private static async Task ViaTransportStreamAsync(
-        ExportPlan plan, string output, double cut, double asked, ExportMode mode, CancellationToken ct)
+        ExportPlan plan, string output, double cut, double asked, ExportMode mode,
+        string? caption, CancellationToken ct)
     {
         var scratch = Path.Combine(Path.GetTempPath(), $"opentrueview-ts-{Guid.NewGuid():N}");
         Directory.CreateDirectory(scratch);
@@ -654,7 +853,7 @@ public static class Export
             if (entries.Length == 0) return;
 
             await File.WriteAllTextAsync(list, entries.ToString(), ct);
-            await CutAsync(list, output, cut, asked, mode, ct);
+            await CutAsync(list, output, cut, asked, mode, caption, ct);
         }
         finally
         {

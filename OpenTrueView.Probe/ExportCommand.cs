@@ -17,8 +17,12 @@ public static class ExportCommand
         Console.WriteLine("""
           export <clip-id> [out.mp4]           hand over one whole clip or segment
           export <camera> <from> <to> [out.mp4]   a window: "2026-08-20 14:20:00" "+20m"
-                                               [--continuous] [--h264] [--allow-gaps] [--write]
-                                               [--by <name>] [--reason <text>]
+                                               [--continuous] [--h264] [--stamp] [--allow-gaps]
+                                               [--write] [--by <name>] [--reason <text>]
+
+          --stamp draws the camera and a running clock onto the picture. It re-encodes,
+          because there is no way to draw on a picture without encoding it again, so the
+          ordinary export is left as the camera's own bytes.
         """);
     }
 
@@ -48,6 +52,12 @@ public static class ExportCommand
 
         var tier = args.Contains("--continuous") ? ExportTier.Continuous : ExportTier.Clips;
         var mode = args.Contains("--h264") ? ExportMode.H264 : ExportMode.Copy;
+        var stamp = args.Contains("--stamp");
+
+        // Coerced here as well as inside WriteAsync, because Describe runs first: a dry run that
+        // said "copy - the camera's own pictures" and then produced a re-encoded file would be
+        // this file's oldest fault in the one place that must not have it.
+        if (stamp) mode = ExportMode.H264;
 
         ExportPlan plan;
         string? output;
@@ -76,7 +86,7 @@ public static class ExportCommand
             return 1;
         }
 
-        Describe(plan, mode);
+        Describe(plan, mode, stamp);
 
         if (!args.Contains("--write"))
         {
@@ -99,6 +109,7 @@ public static class ExportCommand
                 acknowledgeGaps: args.Contains("--allow-gaps"),
                 by: Value(args, "--by") ?? Environment.UserName,
                 reason: Value(args, "--reason"),
+                stamp: stamp,
                 ct: ct);
 
             SiteEvents.Exported(Actor.AtTheConsole(), plan, result, Value(args, "--reason"));
@@ -125,7 +136,7 @@ public static class ExportCommand
         }
     }
 
-    private static void Describe(ExportPlan plan, ExportMode mode)
+    private static void Describe(ExportPlan plan, ExportMode mode, bool stamped)
     {
         var span = (plan.To - plan.From).TotalSeconds;
 
@@ -137,6 +148,9 @@ public static class ExportCommand
         Console.WriteLine($"  mode     {(mode == ExportMode.Copy
             ? "copy - the camera's own pictures, no re-encode"
             : "H.264 re-encode - for a player that cannot decode H.265")}");
+
+        if (stamped)
+            Console.WriteLine("  caption  the camera and a running clock, drawn onto the picture");
 
         if (plan.Gaps.Count == 0)
         {

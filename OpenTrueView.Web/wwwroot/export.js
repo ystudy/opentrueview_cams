@@ -83,6 +83,11 @@
           <span id="cwx-h264text"></span>
         </label>
 
+        <label class="check" id="cwx-stamprow">
+          <input type="checkbox" id="cwx-stamp">
+          <span id="cwx-stamptext"></span>
+        </label>
+
         <label class="check" id="cwx-gaprow" hidden>
           <input type="checkbox" id="cwx-gaps">
           <span>I understand this file splices footage across the gaps above, with nothing in it
@@ -151,6 +156,20 @@
     $d('#cwx-h264').checked = false;
     $d('#cwx-h264row').hidden = false;
 
+    // The camera burns nothing onto the picture on this fleet, so an exported file carries no
+    // visible time at all - the manifest has it, which is no use to somebody just watching. The
+    // clock drawn here is the RECORDER'S, and that is the point rather than a detail: twelve of
+    // these fourteen cameras burn their own clock an hour behind, so switching on the cameras'
+    // OSD instead would put a confidently wrong time on the evidence.
+    $d('#cwx-stamptext').innerHTML =
+      `Draw the camera and a running clock onto the picture. <b>This re-encodes</b>, so the
+       pictures will no longer be the camera's own bytes &mdash; the file says so, and the times
+       and the camera are in the manifest either way. The clock drawn is this recorder's, not
+       the camera's.`;
+
+    $d('#cwx-stamp').checked = false;
+    $d('#cwx-stamprow').hidden = false;
+
     refreshButton();
   }
 
@@ -158,7 +177,9 @@
     $d('#cwx-go').disabled = true;
     $d('#cwx-msg').innerHTML = '';
     $d('#cwx-state').textContent =
-      $d('#cwx-h264').checked ? 'Re-encoding — this takes a moment…' : 'Cutting…';
+      $d('#cwx-h264').checked || $d('#cwx-stamp').checked
+        ? 'Re-encoding — this takes a moment…'
+        : 'Cutting…';
 
     try {
       const res = await fetch('/api/export', {
@@ -167,6 +188,7 @@
         body: JSON.stringify({
           ...ask,
           h264: $d('#cwx-h264').checked,
+          stamp: $d('#cwx-stamp').checked,
           allowGaps: $d('#cwx-gaps').checked,
           reason: $d('#cwx-reason').value.trim() || null
         })
@@ -225,6 +247,7 @@
     $d('#cwx-state').textContent = '';
     $d('#cwx-gaprow').hidden = true;
     $d('#cwx-h264row').hidden = true;
+    $d('#cwx-stamprow').hidden = true;
     $d('#cwx-trim').hidden = true;
     $d('#cwx-go').disabled = true;
 

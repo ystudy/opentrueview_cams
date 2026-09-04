@@ -1,5 +1,106 @@
 # Open True View
 
+## An export can carry its own caption, and the obvious clock was twenty seconds fast
+
+**Built 2026-09-04, from the site exporting successfully and finding no time and no camera name on
+the video.** Both observations were right, and the first thing worth saying is that nothing was
+broken: the export copies the camera's own encoded pictures, and **this fleet's cameras burn
+nothing onto them** - checked by cropping the top and bottom strips of a frame from the site's own
+export rather than assumed. What OpenTrueView knew was in the manifest, beside the file and inside
+it (`title`, and the whole manifest as `comment`), which is provenance a court can read and no use
+whatever to somebody watching the video.
+
+```
+  export --stamp        the camera bottom-left, a running clock bottom-right
+```
+
+### Opt-in, because drawing on a picture means encoding it again
+
+There is no way to burn text into a frame without re-encoding, and the whole export path is built
+around the opposite promise: *"every picture in this file is exactly as the camera encoded it"*. So
+the caption is a tick-box rather than the default, it **forces the re-encode**, and the manifest
+says both things - a paragraph of its own beside the one `--h264` already earns.
+
+**The clock drawn is this recorder's, and that is the reason to draw one at all rather than switch
+on the cameras' own OSD.** Twelve of these fourteen cameras burn their own clock **an hour behind**
+- measured, recorded here, unchanged - so the camera-side answer would put a confidently wrong time
+onto the evidence, on all footage rather than only on exports, and would need fourteen web UIs by
+hand, four of which discard settings.
+
+### Two things were wrong first time, and only one of them failed loudly
+
+**The filtergraph quoting was refused outright**, which at least stopped the export - the read-back
+check that exists because FFmpeg can write a large file nothing will open caught it. **The clock
+was worse: it ran twenty seconds fast and looked entirely plausible.** A caption on evidence that
+is confidently wrong is the exact failure this feature exists to remove, arriving inside the fix
+for it.
+
+**The quoting was settled by trying every plausible form against this FFmpeg rather than by reading
+about it**, because four of the five obvious spellings are silently wrong:
+
+```
+  fontfile=C:/Windows/Fonts/consola.ttf         refused
+  fontfile=C\:/Windows/Fonts/consola.ttf        refused
+  fontfile=C\\:/Windows/Fonts/consola.ttf       refused
+  fontfile='C:/Windows/Fonts/consola.ttf'       refused
+  fontfile='C\:/Windows/Fonts/consola.ttf'      WORKS - quoted AND escaped
+```
+
+Once quoted, `,` `;` `[` `]` `%` and `=` need nothing, which was checked against nine awkward
+camera names rather than assumed. A camera called *Bay 2: rear* or *Ann's door* would not have
+drawn a wrong caption - it would have **refused the export**, at the moment somebody needed the
+footage. That is the fifth time quoting handed to a native executable has cost this project
+something, and the remedy is the standing one: one named thing, `Export.Quote`, pinned.
+
+**The clock was anchored to the wrong end, and the wrong end is the obvious one.** The natural
+choice is where the cut starts - it is what the manifest quotes and what a reader would expect.
+`drawtext` sees the **concatenated input's** timeline, so a clock anchored there ran exactly one
+seek ahead: **20 seconds**, which is precisely the distance from the source file's start to the
+cut. `setpts=PTS-STARTPTS` does not move it either; that was tried by hand and reproduced outside
+the product before anything was changed. So the anchor is **where the source begins**, which makes
+the caption independent of how the seek is done - and it is **derived inside `CaptionFilter` rather
+than passed in**, so there is no anchor left for a caller to get wrong.
+
+**Rounded rather than truncated**, so the sub-second part of a footage start cannot make the
+caption read a second *late*. Early is the direction this project errs in everywhere else.
+
+### And it is refused on a spliced export
+
+One linear clock cannot be right across a gap: the file runs continuously where the wall clock does
+not, so every frame after the first splice would carry a caption that is wrong. That is the same
+failure the whole gap mechanism exists to prevent, arriving on the picture rather than in the
+manifest - so a stamped export of a gapped window is refused rather than footnoted.
+
+### Verified by looking at the picture, which is the only way
+
+**1,074 self-test checks**, up from 1,063, and broken on purpose:
+
+| broken | fails |
+|---|---|
+| truncate the anchor instead of rounding | **exactly 2** - the anchor and the rounding |
+| drop the quoting | **4** |
+
+Then a real export from the live archive, cropped and read:
+
+```
+  t=0     cam-27 - OFFICE 2                2026-09-04 10:08:33
+  t=15    cam-27 - OFFICE 2                2026-09-04 10:08:48
+  manifest       "This file covers  2026-09-04 10:08:33 to 10:08:48"
+```
+
+The drawn clock and the manifest agree to the second at both ends. White on a half-black box, sized
+from the picture's own height - 83px on a 4K clip, with a floor of 14 so the substream tier is not
+captioned in something nobody can read.
+
+### Two honest gaps
+
+- **The continuous tier's caption has not been seen.** Its size is pinned by a check and no camera
+  on this fleet keeps a substream, so there is nothing here to draw one on.
+- **The tick-box has not been clicked.** The panel gained one next to the H.264 box, with the
+  re-encode said in the same breath; the endpoint and the CLI both carry the flag and both build
+  clean, and the CLI path is what every measurement above went through.
+
+
 ## An export from a clip that is still recording, and the refusal was about the wrong half
 
 **Built 2026-09-04, from the site marking sixteen seconds on the wall and being told to wait.**

@@ -188,6 +188,7 @@ public static class SelfTest
         ASplicedExportIsNotDescribedAsARange();
         AWindowCanBeTypedTheWayPeopleSayIt();
         AClipStillBeingRecordedCanBeExportedFromWhereItReallyBegan();
+        AStampedExportSaysTheRightTime();
 
         Console.WriteLine("\n== Coming back after a reboot ==\n");
 
@@ -6889,6 +6890,79 @@ public static class SelfTest
     /// A spliced file is shorter than the span it was drawn from, and describing it as a range
     /// would be the same false impression the gap list exists to correct.
     /// </summary>
+    /// <summary>
+    /// The caption a stamped export burns onto the picture, and the filtergraph quoting under it.
+    ///
+    /// <para><b>Both halves of this were wrong first time and neither failed loudly.</b> The
+    /// quoting was refused outright by FFmpeg - which at least stopped the export - and the clock
+    /// ran <b>twenty seconds fast</b> while looking perfectly plausible, which is the failure this
+    /// whole feature exists to avoid: a time on evidence that is confidently wrong.</para>
+    ///
+    /// <para>The escaping is pinned against the forms measured to work rather than described, and
+    /// the anchor is pinned because the obvious choice - where the cut starts - is the wrong one.
+    /// drawtext sees the concatenated input's own timeline, so the clock is anchored to where the
+    /// source begins and the seek takes care of itself.</para>
+    /// </summary>
+    private static void AStampedExportSaysTheRightTime()
+    {
+        // Measured against this FFmpeg: quoted AND with the colon escaped. Quoting alone,
+        // escaping alone, and a doubled backslash were all refused.
+        Check("a filtergraph value is quoted and its colons escaped",
+            Export.Quote("C:/Windows/Fonts/consola.ttf") == @"'C\:/Windows/Fonts/consola.ttf'",
+            Export.Quote("C:/Windows/Fonts/consola.ttf"));
+
+        // A camera called this would not draw a wrong caption - it would refuse the export, at
+        // the moment somebody needs the footage.
+        Check("a camera name with a colon in it is escaped rather than splitting the filter",
+            Export.Quote("Bay 2: rear") == @"'Bay 2\: rear'");
+
+        Check("and one with an apostrophe closes, escapes and reopens the quoting",
+            Export.Quote("Ann's door") == @"'Ann'\''s door'");
+
+        Check("a backslash is doubled before anything else is escaped",
+            Export.Quote(@"back\side") == @"'back\\side'");
+
+        Check("an expression this code built itself is quoted and not re-escaped",
+            Export.Quote(@"%{pts\:localtime\:1}", already: true) == @"'%{pts\:localtime\:1}'");
+
+        var plan = new ExportPlan
+        {
+            Camera = "cam-27",
+            CameraName = "OFFICE 2",
+            Tier = ExportTier.Clips,
+            Pieces = [new ExportPiece("x.mp4", DateTimeOffset.Parse("2026-09-04T10:08:12.9-07:00"), 70, 1)]
+        };
+
+        var caption = Export.CaptionFilter(plan, 2160, "C:/Windows/Fonts/consola.ttf");
+
+        Check("the caption names the camera and its name",
+            caption.Contains("'cam-27 - OFFICE 2'"), caption);
+
+        // 10:08:12.900 rounds to :13. Truncating would anchor at :12 and draw every caption a
+        // second LATE, which is the one direction this project never errs in.
+        var epoch = DateTimeOffset.Parse("2026-09-04T10:08:13-07:00").ToUnixTimeSeconds();
+
+        Check("the clock is anchored to where the SOURCE begins, not where the cut does",
+            caption.Contains($@"localtime\:{epoch}"), caption);
+
+        Check("and it is rounded to the nearest second, so it can only read early",
+            !caption.Contains($@"localtime\:{epoch - 1}"));
+
+        // setpts was tried and does not move what drawtext reads, so its presence would mean
+        // somebody had gone back to anchoring on the cut.
+        Check("nothing tries to renumber the timeline, which was measured not to help",
+            !caption.Contains("setpts"));
+
+        Check("the camera's name is drawn literally, so a name containing %{ is not expanded",
+            caption.Contains("expansion=none"));
+
+        var small = Export.CaptionFilter(plan, 240, "f.ttf");
+
+        Check("the caption is sized to the picture, with a floor for the substream tier",
+            small.Contains("fontsize=14") && caption.Contains("fontsize=83"),
+            $"{small.Contains("fontsize=14")} / {caption.Contains("fontsize=83")}");
+    }
+
     /// <summary>
     /// Exporting from a clip that has not closed yet, which used to be refused outright.
     ///

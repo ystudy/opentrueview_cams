@@ -5,7 +5,7 @@ namespace OpenTrueView.Web;
 
 public sealed record ExportAsk(
     string? Camera, string? From, string? To, string? Id,
-    bool Continuous, bool H264, bool AllowGaps, string? Reason);
+    bool Continuous, bool H264, bool AllowGaps, string? Reason, bool Stamp = false);
 
 /// <summary>
 /// Handing a piece of the archive to somebody outside.
@@ -77,7 +77,7 @@ public static class Exports
             // export is not footage, and anything living in that tree is walked by the archive,
             // counted by the storage figures and eventually deleted by retention.
             var scratch = Path.Combine(Path.GetTempPath(), $"opentrueview-export-{Guid.NewGuid():N}");
-            var name = FileName(plan, ask.H264);
+            var name = FileName(plan, ask.H264 || ask.Stamp);
             var output = Path.Combine(scratch, name);
 
             await Slots.WaitAsync(ct);
@@ -90,6 +90,7 @@ public static class Exports
                     acknowledgeGaps: ask.AllowGaps,
                     by: Auth.NameOf(http.User),
                     reason: ask.Reason,
+                    stamp: ask.Stamp,
                     ct: ct);
 
                 log.LogInformation(
