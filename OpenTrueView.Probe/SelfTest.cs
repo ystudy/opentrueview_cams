@@ -187,6 +187,7 @@ public static class SelfTest
         AGapIsNeverClosedUpQuietly();
         ASplicedExportIsNotDescribedAsARange();
         AWindowCanBeTypedTheWayPeopleSayIt();
+        AClipStillBeingRecordedCanBeExportedFromWhereItReallyBegan();
 
         Console.WriteLine("\n== Coming back after a reboot ==\n");
 
@@ -6888,6 +6889,156 @@ public static class SelfTest
     /// A spliced file is shorter than the span it was drawn from, and describing it as a range
     /// would be the same false impression the gap list exists to correct.
     /// </summary>
+    /// <summary>
+    /// Exporting from a clip that has not closed yet, which used to be refused outright.
+    ///
+    /// <para><b>The refusal was about the start, not the length.</b> Without a sidecar a clip's
+    /// start is reconstructed from its filename, and the filename is stamped when the clip opens -
+    /// which is the moment of the <i>trigger</i>, while the footage began a whole pre-roll
+    /// earlier. Measured on this fleet that is ten seconds and more. Cut a wall-clock window
+    /// against that start and the file handed over is of the wrong moment under the right label,
+    /// which is the one failure an evidence export must never have. So the recorder now writes the
+    /// sidecar when it opens the clip, carrying the true footage start, and only the length waits
+    /// for the close.</para>
+    ///
+    /// <para>The flushed length is measured rather than assumed, and the measurement is injected
+    /// here: what is worth pinning is what the planner does with the answer, and a check needing
+    /// FFmpeg present would fail on machines where nothing is wrong.</para>
+    /// </summary>
+    private static void AClipStillBeingRecordedCanBeExportedFromWhereItReallyBegan()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"opentrueview-selftest-{Guid.NewGuid():N}");
+
+        try
+        {
+            var config = new OpenTrueViewConfig
+            {
+                Storage = new StorageOptions { Root = root },
+                Cameras = { new CameraConfig { Id = "cam-17", Host = "192.168.20.17" } }
+            };
+
+            var today = DateTime.Today;
+            var dir = Path.Combine(root, "cam-17", today.ToString("yyyy-MM-dd"));
+            Directory.CreateDirectory(dir);
+
+            // The trigger fired at 09:08:30 and the clip carries ten seconds of pre-roll, so the
+            // footage begins at 09:08:20 - and the filename says the later of the two. That
+            // difference is the whole of what this check exists for.
+            var trigger = new DateTimeOffset(today.AddHours(9).AddMinutes(8).AddSeconds(30));
+            var began = trigger.AddSeconds(-10);
+
+            var path = Path.Combine(dir, $"192_168_20_17-{trigger.LocalDateTime:yyyyMMdd-HHmmss}.mp4");
+            File.WriteAllBytes(path, new byte[4096]);
+
+            // What the recorder writes the moment it opens a clip: everything already known, and
+            // no length.
+            ClipIndex.WriteSidecar(
+                new ClipResult(path, began, Frames: 45, Fragments: 1, Bytes: 4096, Trigger: "pixel")
+                {
+                    TriggerAt = trigger - began,
+                    Width = 4096,
+                    Height = 1944,
+                    Codec = "hvc1"
+                },
+                open: true);
+
+            var entry = ClipIndex.Find(config, $"cam-17/{today:yyyy-MM-dd}/{Path.GetFileName(path)}");
+
+            Check("a clip that has just opened has an index entry",
+                entry is not null);
+
+            Check("it carries the moment the footage began, not the moment of the trigger",
+                entry!.Started == began, $"{entry.Started:HH:mm:ss} against {began:HH:mm:ss}");
+
+            Check("it carries no length, because that is the one thing not yet knowable",
+                entry.Seconds == 0);
+
+            Check("and it reads as a clip in progress",
+                entry.Recording);
+
+            // 90 seconds have been flushed. The stand-in is what ffprobe reports on the real
+            // thing - measured at 185.917s against a last packet of 185.810s on a live cam-17
+            // clip, so the container does answer this while it is still being written.
+            Task<double> Flushed(string _, CancellationToken __) => Task.FromResult(90.0);
+
+            // Sixteen seconds out of the middle, which is what the review page's in and out marks
+            // produce and what was refused before.
+            var from = began.AddSeconds(20);
+            var to = began.AddSeconds(36);
+
+            var plan = Export.PlanAsync(config, "cam-17", from, to, ExportTier.Clips,
+                                        measure: Flushed).GetAwaiter().GetResult();
+
+            Check("a window inside what has been flushed is exportable while the clip is open",
+                plan.Problems.Count == 0 && plan.Pieces.Count == 1,
+                plan.Problems.Count > 0 ? plan.Problems[0] : $"{plan.Pieces.Count} piece(s)");
+
+            // Guarded rather than indexed straight into: a check that throws takes the rest of
+            // the suite down with it, so a regression here would hide every check after it.
+            Check("and the piece is cut from where the footage really began",
+                plan.Pieces is [{ } only] && only.Started == began);
+
+            Check("with the measured length rather than the sidecar's zero",
+                plan.Pieces is [{ } cut] && Math.Abs(cut.Seconds - 90) < 0.001);
+
+            Check("nothing is missing from a window the flushed footage covers",
+                plan.Gaps.Count == 0);
+
+            Check("and the file says it was still being recorded when the cut was taken",
+                plan.SourceStillRecording);
+
+            Check("which reaches the manifest, because the original will have grown since",
+                Export.Manifest(plan, ExportMode.Copy, "tester", "claim 2026-114", from, 16)
+                      .Contains("STILL BEING RECORDED"));
+
+            // The half nobody may be allowed to discover afterwards: asking for more than has been
+            // written must come back as a declared gap, never as a quietly short file.
+            var past = Export.PlanAsync(config, "cam-17", began.AddSeconds(80), began.AddSeconds(140),
+                                        ExportTier.Clips, measure: Flushed).GetAwaiter().GetResult();
+
+            Check("asking past the last flushed frame is a declared gap, not a short file",
+                past.Gaps is [{ } tail] && Math.Abs(tail.Seconds - 50) < 0.001,
+                $"{past.Gaps.Count} gap(s)");
+
+            // A recorder that died leaves the entry flagged open for ever. It is not being
+            // recorded - and it is still exportable, because its sidecar recorded where its
+            // footage began before anything went wrong.
+            File.SetLastWriteTime(path, DateTime.Now.AddMinutes(-10));
+            var stale = ClipIndex.Find(config, $"cam-17/{today:yyyy-MM-dd}/{Path.GetFileName(path)}");
+
+            Check("a clip left open by a recorder that died is not reported as recording",
+                stale is { Recording: false });
+
+            var abandoned = Export.PlanAsync(config, "cam-17", from, to, ExportTier.Clips,
+                                             measure: Flushed).GetAwaiter().GetResult();
+
+            Check("but it can still be exported, because its start was written down",
+                abandoned.Problems.Count == 0 && abandoned.Pieces.Count == 1);
+
+            Check("and that one is not described as still recording",
+                !abandoned.SourceStillRecording);
+
+            // The case that is still refused, and must be: no sidecar at all, so the start is the
+            // filename's and is late by the pre-roll.
+            File.Delete(ClipIndex.SidecarFor(path));
+            File.SetLastWriteTime(path, DateTime.Now);
+
+            var nameOnly = Export.PlanAsync(config, "cam-17", from, to, ExportTier.Clips,
+                                            measure: Flushed).GetAwaiter().GetResult();
+
+            Check("a clip recording with no index entry at all is still refused",
+                nameOnly.Problems.Exists(x => x.Contains("not known to the second")),
+                nameOnly.Problems.Count > 0 ? nameOnly.Problems[0] : "no problem reported");
+
+            Check("and nothing is planned from a start that is late by the pre-roll",
+                nameOnly.Pieces.Count == 0);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
     private static void ASplicedExportIsNotDescribedAsARange()
     {
         var from = DateTimeOffset.Parse("2026-08-20T10:00:00-07:00");

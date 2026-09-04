@@ -1,5 +1,142 @@
 # Open True View
 
+## An export from a clip that is still recording, and the refusal was about the wrong half
+
+**Built 2026-09-04, from the site marking sixteen seconds on the wall and being told to wait.**
+`export` refused any clip that had not closed, in these words: *"192_168_20_17-...mp4 is still
+recording - wait for it to close, or export the continuous tier instead."* On a fleet where an
+occupied office merges clips until the ten-minute cap, that is a wait of up to ten minutes for
+footage that was recorded a minute ago - and the second half of the sentence is advice this site
+cannot take, because no camera here keeps its substream.
+
+### The refusal was right and its reason was the smaller half
+
+Its own comment said the length is not known, *"so exporting it would hand over a file that is a
+different length by the time anybody opens it"*. That is true of the source and does not matter:
+the export is a fresh file whose duration is measured off the cut, so it is frozen the moment it
+is written.
+
+**What actually made it unsafe is the start.** With no sidecar a clip is reconstructed from its
+filename (`ClipIndex.FromFile`), and the filename is stamped when the clip **opens** - which is the
+moment of the trigger, while the footage began a whole pre-roll earlier. Measured on the live
+cam-27 clip this was driven against:
+
+```
+  the sidecar written at open   09:23:14.92      the footage
+  the filename                  09:23:25         the trigger      <- 10.08s later
+```
+
+Cut a wall-clock window against the second and the file handed over is **of the wrong moment under
+the right label**, silently. For evidence that is worse than refusing, which is why the refusal was
+worth keeping until the start could be known.
+
+**None of the mechanics were ever in the way.** The recorder has opened every file
+`FileShare.Read` since the soak, ffmpeg was measured pulling a clean frame out of a file being
+written, and fragmented MP4 reads up to its last complete fragment by design. It was bookkeeping.
+
+### So the sidecar is written when the clip opens, and only the length waits
+
+`ClipRecorder` already knows the true footage start at that moment - it has just written the
+pre-roll - along with the trigger, where it fell, and the picture shape. `ClipEntry.Open` says the
+entry is provisional; `Seconds` stays 0, because the length is the one thing genuinely not knowable
+yet.
+
+**One construction for all three writes.** The close path already carried a comment warning that
+writing it twice would let a field differ on exactly the clips open when a run ended; a third site
+made that sharper, so `Snapshot(length)` is now the only place the entry is built.
+
+**Best-effort, and for a harder reason than the close is.** This runs on the frame loop at the one
+moment fourteen cameras may all be opening a clip. A sidecar that cannot be written costs an export
+that has to wait, which is where this started; a recording it took down would cost the footage.
+
+**`Recording` changed meaning** from *no sidecar plus a recent write* to *flagged open plus a
+recent write*. A clip left open by a recorder that died is therefore no longer reported as
+recording - and is still exportable, because its start was written down before anything went wrong.
+A clip with no sidecar at all keeps the old rule, so the listing behaves as it always did.
+
+### The planner measures what has been flushed, and declares the rest
+
+`Export.PlanAsync` asks ffprobe for the length of a clip that has none. **Measured on this fleet
+rather than assumed to work**: `format=duration` on a live open clip reads **185.917s against a
+last packet of 185.810s**, in ~150 ms on a 155 MB file, and agreed to a frame on three cameras and
+two codecs. It is one process launch on a path that already runs ffprobe for the keyframe and
+ffmpeg twice, and it is **emphatically not something the archive listing may do** - that has to
+stay a directory walk.
+
+**Anything the window asks for beyond the flushed end is an ordinary gap**, declared exactly as
+every other gap is. A silently short export is the fault that whole mechanism exists to prevent,
+and this is the newest way to produce one.
+
+**The measurement is injectable**, the same way the retention sweep takes its clock and its
+free-space probe: what is worth pinning is what the planner does with the answer, and a check
+needing FFmpeg present is a check that fails where nothing is wrong.
+
+**What is still refused, and must be:** a clip recording with no sidecar at all. There the start is
+the filename's, and the ten seconds above are unrecoverable.
+
+**And the manifest says the source was still recording.** Provenance rather than a warning: the cut
+is complete as it stands, and the original has gone on growing, so somebody comparing the two next
+year would otherwise find them disagreeing about their length with no way to know which had
+changed.
+
+### Two wordings fixed while in there
+
+- **"or export the continuous tier instead" was dead advice on this site.** No camera keeps its
+  substream, so it sent whoever read it to a second refusal - which reads as the system not knowing
+  its own footage rather than as the site not recording that tier. It is only offered where that
+  tier exists.
+- **"No clips for cam-17 between ..." contradicted the line above it**, which had just named a clip
+  covering exactly that window. It fired because the only clip in range had been excluded a moment
+  earlier; with the exclusion gone, so is the contradiction.
+
+### Verified by driving it, and one instrument was worthless
+
+**1,063 self-test checks**, up from 1,047, and broken on purpose in both directions:
+
+| broken | fails |
+|---|---|
+| do not measure an open clip | **exactly 5** - and the first attempt at these checks *threw* on an empty `Pieces`, which took the rest of the suite with it. Guarded, so a regression here cannot hide every check after it |
+| ignore the `open` flag | **exactly 3** - the provenance line and nothing about the cut, which is the right split: losing the flag costs the manifest a sentence, not the footage its alignment |
+
+Then the real recorder on **cam-27**, against a scratch config and a scratch footage root, exporting
+while the clip was open:
+
+| | |
+|---|---|
+| the sidecar at open | `started 09:23:14.92, seconds 0, open true, triggerAt 10.189` |
+| the export | 19.9 MB, 20.1s, **zero decode errors**, 125 frames |
+| the manifest | carries **STILL BEING RECORDED**, and lists the source as starting 09:23:14 |
+| every clip in the run | opened with a sidecar, closed with the length filled in and the flag gone, still indexed and still drew its thumbnail |
+| shutdown | clean, 4 clips, the trigger audit reporting cam-27's own detector working |
+
+**The alignment proof had to be thrown away and done again**, which is the lesson worth keeping.
+Comparing the exported picture against the source at each candidate offset gave **37.3 dB against
+36.4 dB** - indistinguishable, because cam-27 is an office and nothing in it moved. This file
+already records that exact trap on that exact camera, and it would have been reported as a pass.
+
+So the export's first frame was matched **by hash** inside the source instead, which owes nothing
+to the scene:
+
+```
+  requested 09:23:20  ->  5.08s from the TRUE start   ->  keyframe at or before = 5.000s
+                      -> -5.00s from the FILENAME     ->  would clamp to     0.000s
+  measured            ->  source frame #31, pts 5.000s          exact
+```
+
+Had the old reconstruction been used, the file would have begun at frame 1. It did not.
+
+**Nothing on the live installation was touched.** Scratch config through `OPENTRUEVIEW_CONFIG`
+with its own footage root, `opentrueview.json` unchanged since 2026-09-03, and the live recorder
+(`520c7e9`) at **14/14 armed and detecting** throughout.
+
+### One honest gap
+
+**Nobody has driven this from the browser.** Every check above went through the CLI and the
+planner; the review page's in-and-out marks post to the same `/api/export/plan` and `/api/export`,
+which were updated and build clean, but the button itself has not been pressed against an open
+clip. That is one click to settle once this is deployed.
+
+
 ## Pressing an arrow resized the expanded view, and the control bar was sizing the dialog
 
 **Reported 2026-09-03 by the site, in the best possible words:** *"the picture box is changing on

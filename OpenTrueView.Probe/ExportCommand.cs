@@ -61,12 +61,12 @@ public static class ExportCommand
             if (When(positional[2], from) is not { } to)
                 return Bad($"'{positional[2]}' is not a time or a duration. Try \"+20m\" or \"14:40:00\".");
 
-            plan = Export.Plan(config, positional[0], from, to, tier);
+            plan = await Export.PlanAsync(config, positional[0], from, to, tier, ct);
             output = positional.Count > 3 ? positional[3] : null;
         }
         else
         {
-            plan = Export.PlanFor(config, positional[0]);
+            plan = await Export.PlanForAsync(config, positional[0], ct);
             output = positional.Count > 1 ? positional[1] : null;
         }
 

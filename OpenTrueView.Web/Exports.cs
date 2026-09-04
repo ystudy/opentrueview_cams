@@ -33,9 +33,9 @@ public static class Exports
     {
         /// What an export would contain, without producing one. The page shows this first, because
         /// the thing worth seeing before you commit is the gap list.
-        app.MapPost("/api/export/plan", ([FromBody] ExportAsk ask) =>
+        app.MapPost("/api/export/plan", async ([FromBody] ExportAsk ask, CancellationToken ct) =>
         {
-            if (Resolve(ask) is not { } plan)
+            if (await ResolveAsync(ask, ct) is not { } plan)
                 return Results.BadRequest(new { errors = new[] { "That is not a window or an id." } });
 
             if (plan.Problems.Count > 0) return Results.BadRequest(new { errors = plan.Problems });
@@ -68,7 +68,7 @@ public static class Exports
         {
             var log = logs.CreateLogger("export");
 
-            if (Resolve(ask) is not { } plan)
+            if (await ResolveAsync(ask, ct) is not { } plan)
                 return Results.BadRequest(new { errors = new[] { "That is not a window or an id." } });
 
             if (plan.Problems.Count > 0) return Results.BadRequest(new { errors = plan.Problems });
@@ -128,21 +128,21 @@ public static class Exports
     }
 
     /// <summary>Either a whole clip by id, or a window on a camera.</summary>
-    private static ExportPlan? Resolve(ExportAsk ask)
+    private static async Task<ExportPlan?> ResolveAsync(ExportAsk ask, CancellationToken ct)
     {
         // Through the memo like every other read path; falls through to Load so a missing
         // config still surfaces as the error it always was rather than a null dereference.
         var config = ConfigDirectory.Current ?? OpenTrueViewConfig.Load();
 
-        if (ask.Id is { Length: > 0 }) return Export.PlanFor(config, ask.Id);
+        if (ask.Id is { Length: > 0 }) return await Export.PlanForAsync(config, ask.Id, ct);
 
         if (ask.Camera is not { Length: > 0 } ||
             !DateTimeOffset.TryParse(ask.From, out var from) ||
             !DateTimeOffset.TryParse(ask.To, out var to))
             return null;
 
-        return Export.Plan(config, ask.Camera, from, to,
-            ask.Continuous ? ExportTier.Continuous : ExportTier.Clips);
+        return await Export.PlanAsync(config, ask.Camera, from, to,
+            ask.Continuous ? ExportTier.Continuous : ExportTier.Clips, ct);
     }
 
     /// <summary>

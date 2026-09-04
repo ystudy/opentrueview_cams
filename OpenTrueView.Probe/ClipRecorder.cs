@@ -484,6 +484,21 @@ public sealed class ClipRecorder(
         return clip;
     }
 
+    /// <summary>
+    /// Writes the sidecar for a clip that has just opened, carrying everything already known and
+    /// leaving the length to <see cref="Finish"/>.
+    ///
+    /// <para>Best-effort exactly as the close is, and for a sharper reason: this runs on the frame
+    /// loop, at the one moment fourteen cameras may all be opening a clip at once. A sidecar that
+    /// could not be written costs an export that has to wait for the close, which is where this
+    /// started. A recording it took down would cost the footage itself.</para>
+    /// </summary>
+    private void Begin(ClipResult clip)
+    {
+        try { ClipIndex.WriteSidecar(clip, open: true); }
+        catch (Exception ex) { Log?.Invoke($"clip: could not write the index entry - {ex.Message}"); }
+    }
+
     private void Consider(CameraEvent e)
     {
         EventsSeen++;
@@ -670,12 +685,11 @@ public sealed class ClipRecorder(
         uint lastWritten = 0;
         var haveLastWritten = false;
 
-        // One construction for both ways a clip closes - the ordinary close and the shutdown
-        // finally. Written twice, a sidecar field added to one would silently differ on exactly
-        // the clips that were open when the run ended.
-        void CloseClip(TimeSpan length, string logSuffix)
-        {
-            Clips.Add(Finish(new ClipResult(path!, clipStart, clipFrames, writer!.FragmentsWritten, clipBytes, trigger)
+        // One construction for all three places a sidecar is written - when the clip opens, the
+        // ordinary close, and the shutdown finally. Written out three times, a field added to one
+        // would silently differ on exactly the clips that were open when the run ended.
+        ClipResult Snapshot(TimeSpan length) =>
+            new(path!, clipStart, clipFrames, writer!.FragmentsWritten, clipBytes, trigger)
             {
                 Length = length,
                 TriggerAt = clipTrigger - clipStart,
@@ -683,7 +697,11 @@ public sealed class ClipRecorder(
                 Height = writer.Height,
                 Codec = writer.Codec,
                 Subject = subject
-            }));
+            };
+
+        void CloseClip(TimeSpan length, string logSuffix)
+        {
+            Clips.Add(Finish(Snapshot(length)));
 
             Log?.Invoke($"clip: closed {Path.GetFileName(path!)}{logSuffix}");
 
@@ -812,6 +830,13 @@ public sealed class ClipRecorder(
 
                     Log?.Invoke($"clip: opened {Path.GetFileName(path)} with " +
                                 $"{preRoll.Count} pre-roll frames ({(triggeredAt - clipStart).TotalSeconds:0.0}s before trigger)");
+
+                    // The length is the only thing not yet knowable, and the footage start is the
+                    // thing nothing else can recover: the filename is stamped at the trigger, so a
+                    // reader left to reconstruct it from there is late by the whole pre-roll -
+                    // 10.4s in the line just logged. Written now, an export taken while this clip
+                    // is still open cuts from the right moment instead of being refused.
+                    Begin(Snapshot(TimeSpan.Zero));
                 }
 
                 // ---- feed an open clip -------------------------------------------

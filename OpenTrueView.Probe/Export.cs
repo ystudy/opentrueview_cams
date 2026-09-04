@@ -59,6 +59,14 @@ public sealed record ExportPlan
     /// <summary>Problems that stop this being exported at all.</summary>
     public List<string> Problems { get; init; } = [];
 
+    /// <summary>
+    /// At least one source clip was still being recorded when this plan was made. The export is
+    /// complete as far as it goes - what had been flushed is what was cut - but the original will
+    /// have grown since, so the manifest says so rather than leaving somebody to discover that the
+    /// two files disagree about their length.
+    /// </summary>
+    public bool SourceStillRecording { get; init; }
+
     public long SourceBytes => Pieces.Sum(p => p.Bytes);
 
     public bool Any => Pieces.Count > 0;
@@ -121,10 +129,20 @@ public static class Export
     /// Works out what would be exported. Pure, apart from reading the footage tree, so the plan
     /// can be shown before anybody commits to writing a file.
     /// </summary>
-    public static ExportPlan Plan(
-        OpenTrueViewConfig config, string cameraId, DateTimeOffset from, DateTimeOffset to, ExportTier tier)
+    /// <param name="measure">
+    /// How to find the flushed length of a clip that has not closed yet. Defaults to asking
+    /// ffprobe. Injectable for the same reason the retention sweep takes its clock and its
+    /// free-space probe: what is worth pinning is what the planner does with the answer, and a
+    /// check that needed FFmpeg on the machine would be a check that fails where nothing is
+    /// wrong - which is a check people learn to skip.
+    /// </param>
+    public static async Task<ExportPlan> PlanAsync(
+        OpenTrueViewConfig config, string cameraId, DateTimeOffset from, DateTimeOffset to,
+        ExportTier tier, CancellationToken ct = default,
+        Func<string, CancellationToken, Task<double>>? measure = null)
     {
         var problems = new List<string>();
+        var stillRecording = false;
 
         if (config.Find(cameraId) is not { } cam)
             return new ExportPlan { Camera = cameraId, From = from, To = to, Tier = tier,
@@ -151,18 +169,41 @@ public static class Export
             {
                 foreach (var clip in ClipIndex.Query(config, cam.Id, day, day, limit: 0))
                 {
-                    if (clip.Recording)
+                    var seconds = clip.Seconds;
+
+                    // A clip still being written carries no length, because the length is the one
+                    // thing not knowable until it closes. Measure what has been flushed rather
+                    // than refuse: the recorder opens every file FileShare.Read and a fragmented
+                    // MP4 reads up to its last complete fragment, so everything already recorded
+                    // is available now. Whatever the window asks for beyond that becomes an
+                    // ordinary gap below - declared, never a silently short file.
+                    //
+                    // One process launch, on a path that already runs ffprobe for the keyframe and
+                    // ffmpeg twice. It is emphatically not something the archive listing may do.
+                    if (seconds <= 0 && clip.FromSidecar)
                     {
-                        // Still being written to. Its length is not known and its sidecar does not
-                        // exist yet, so exporting it would hand over a file that is a different
-                        // length by the time anybody opens it.
-                        problems.Add($"{Path.GetFileName(clip.Path)} is still recording - " +
-                                     "wait for it to close, or export the continuous tier instead.");
+                        seconds = await (measure ?? DurationAsync)(clip.Path, ct);
+                        if (clip.Recording) stillRecording = true;
+                    }
+
+                    // With no sidecar at all the start is reconstructed from the filename, which
+                    // is stamped at the trigger - so the footage began a whole pre-roll earlier
+                    // and the entry is late by it. Cutting a wall-clock window against that start
+                    // hands over footage of the wrong moment under the right label, which is the
+                    // one thing an evidence export must not do.
+                    if (seconds <= 0)
+                    {
+                        if (clip.Recording)
+                            problems.Add($"{Path.GetFileName(clip.Path)} is being recorded by a build " +
+                                         "that writes no index entry until a clip closes, so where its " +
+                                         "footage begins is not known to the second. It can be exported " +
+                                         "once it closes.");
+
                         continue;
                     }
 
-                    if (clip.Started < to && clip.Ended > from)
-                        pieces.Add(new ExportPiece(clip.Path, clip.Started, clip.Seconds, clip.Bytes));
+                    if (clip.Started < to && clip.Started + TimeSpan.FromSeconds(seconds) > from)
+                        pieces.Add(new ExportPiece(clip.Path, clip.Started, seconds, clip.Bytes));
                 }
             }
         }
@@ -170,9 +211,19 @@ public static class Export
         pieces.Sort((a, b) => a.Started.CompareTo(b.Started));
 
         if (pieces.Count == 0)
+        {
             problems.Add($"No {(tier == ExportTier.Continuous ? "continuous footage" : "clips")} " +
                          $"for {cam.Id} between {from.LocalDateTime:yyyy-MM-dd HH:mm:ss} and " +
                          $"{to.LocalDateTime:HH:mm:ss}.");
+
+            // Naming the other tier is only advice where that tier exists. No camera keeps its
+            // substream by default, so on a motion-first fleet "try the continuous tier" sends
+            // somebody to a second refusal - which reads as the system not knowing its own
+            // footage rather than as the site not recording that tier.
+            if (tier == ExportTier.Continuous && !config.ContinuousEnabledFor(cam))
+                problems.Add($"{cam.Id} does not keep its substream, so there is no continuous " +
+                             "footage for it at all. Its motion clips are the whole of what exists.");
+        }
 
         return new ExportPlan
         {
@@ -183,18 +234,28 @@ public static class Export
             To = to,
             Pieces = pieces,
             Gaps = GapsIn(pieces, from, to),
-            Problems = problems
+            Problems = problems,
+            SourceStillRecording = stillRecording
         };
     }
 
     /// <summary>The whole of one clip or one segment, which is the common case from the archive.</summary>
-    public static ExportPlan PlanFor(OpenTrueViewConfig config, string id)
+    public static async Task<ExportPlan> PlanForAsync(
+        OpenTrueViewConfig config, string id, CancellationToken ct = default,
+        Func<string, CancellationToken, Task<double>>? measure = null)
     {
         if (ClipIndex.Find(config, id) is { } clip)
-            return Plan(config, clip.Camera, clip.Started, clip.Ended, ExportTier.Clips);
+        {
+            // An open clip has no end of its own yet, so ask for everything from its start to now
+            // and let the planner measure what has actually been flushed. Asking for clip.Ended -
+            // which equals its start while the length is zero - would be a window of no duration.
+            var ends = clip.Seconds > 0 ? clip.Ended : DateTimeOffset.Now;
+            return await PlanAsync(config, clip.Camera, clip.Started, ends, ExportTier.Clips, ct, measure);
+        }
 
         if (ContinuousIndex.Find(config, id) is { } segment)
-            return Plan(config, segment.Camera, segment.Started, segment.Ended, ExportTier.Continuous);
+            return await PlanAsync(config, segment.Camera, segment.Started, segment.Ended,
+                                   ExportTier.Continuous, ct, measure);
 
         return new ExportPlan { Problems = [$"No clip or segment with the id '{id}'."] };
     }
@@ -460,6 +521,19 @@ public static class Export
               "                  that cannot decode H.265. The pictures are no longer the camera's\n" +
               "                  own bytes. Ask for the original if that matters.");
         text.AppendLine();
+
+        // Provenance rather than a warning. The cut itself is complete - what had been written by
+        // then is what is in this file - but the original has gone on growing, so somebody
+        // comparing the two next year would otherwise find them disagreeing about their length
+        // and have no way to know which of the two had changed.
+        if (plan.SourceStillRecording)
+        {
+            text.AppendLine("Source            One or more of the clips below was STILL BEING RECORDED when");
+            text.AppendLine("                  this cut was taken. What had been written by then is what is");
+            text.AppendLine("                  in this file, and it is complete as it stands - but the");
+            text.AppendLine("                  original has grown since and is now longer than shown below.");
+            text.AppendLine();
+        }
 
         if (by is { Length: > 0 }) text.AppendLine($"Exported by       {by}");
         if (reason is { Length: > 0 }) text.AppendLine($"Reason            {reason}");

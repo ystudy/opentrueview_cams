@@ -42,18 +42,41 @@ public sealed record ClipEntry
     /// <summary>Seconds into the clip at which the trigger fired. The pre-roll, as it came out.</summary>
     public double TriggerAt { get; init; }
 
+    /// <summary>
+    /// Present and true while the clip is still being written, absent once it has closed.
+    ///
+    /// <para><b>Why a sidecar exists before there is a length to put in it.</b> One used to be
+    /// written only at close, which made "no sidecar" and "still being recorded" the same
+    /// observation - and it left an open clip's start time recoverable only from its filename,
+    /// which is stamped at the <i>trigger</i> and is therefore a whole pre-roll late. Measured on
+    /// this fleet that is ten seconds and more. Anything mapping a wall clock onto such a file
+    /// would be out by that much and would say nothing about it, which for evidence is worse than
+    /// refusing outright. So the recorder writes what it already knows the moment it opens the
+    /// clip - the true footage start above all - and fills in the length when it closes.</para>
+    ///
+    /// <para><see cref="Seconds"/> is 0 while this is true, because the length is the one thing
+    /// that genuinely is not knowable yet. Anything needing the extent of an open clip has to
+    /// measure the file, which is what <see cref="Export"/> does on a path that can afford one
+    /// process launch, and what the archive listing deliberately does not.</para>
+    /// </summary>
+    public bool? Open { get; init; }
+
     /// <summary>False when there was no sidecar and this was read off the file itself.</summary>
     [JsonIgnore] public bool FromSidecar { get; init; }
 
     /// <summary>
     /// Whether this clip is being written right now.
     ///
-    /// <para>Answered from the filesystem alone, because the archive is the footage tree and
-    /// nothing else: a clip has no sidecar until it closes, so <b>no sidecar plus a write in the
-    /// last half-minute</b> is a clip in progress. Anything older than that with no sidecar is a
-    /// clip whose recorder died - a different thing entirely, and the two used to be
-    /// indistinguishable in the listing: both show a length of zero, because the length is one of
-    /// the things the sidecar carries.</para>
+    /// <para>Answered from the tree and nothing else, because the archive is the footage tree:
+    /// <b>a sidecar saying <see cref="Open"/>, plus a write in the last half-minute</b>. Anything
+    /// carrying that flag and not written to since is a clip whose recorder died - a different
+    /// thing entirely, and one that can still be exported, because its sidecar recorded where its
+    /// footage began before anything went wrong.</para>
+    ///
+    /// <para>A clip with <b>no sidecar at all</b> is older than this arrangement, or lost its
+    /// index entry; the same half-minute rule is applied to it so the listing behaves as it always
+    /// did. What cannot be recovered there is the start, and that is the one case an export still
+    /// refuses.</para>
     ///
     /// <para>It matters most exactly when the archive matters most. A clip merges for as long as
     /// motion continues, up to ten minutes, so an incident unfolding now is a zero-length entry
@@ -108,12 +131,19 @@ public static class ClipIndex
 
     public static string SidecarFor(string clipPath) => clipPath + SidecarExtension;
 
-    public static void WriteSidecar(ClipResult clip)
+    /// <param name="open">
+    /// True when the clip is still being written. The entry is then everything already known -
+    /// the footage start, the trigger and where it fell, the picture shape - with the length left
+    /// at zero and <see cref="ClipEntry.Open"/> set to say so. Called again at close with the
+    /// length filled in, which replaces it.
+    /// </param>
+    public static void WriteSidecar(ClipResult clip, bool open = false)
     {
         var entry = new ClipEntry
         {
             Started = clip.Started,
-            Seconds = Math.Round(clip.Length.TotalSeconds, 3),
+            Seconds = open ? 0 : Math.Round(clip.Length.TotalSeconds, 3),
+            Open = open ? true : null,
             Bytes = clip.Bytes,
             Frames = clip.Frames,
             Width = clip.Width,
@@ -352,6 +382,11 @@ public static class ClipIndex
                         FromSidecar = true,
                         Held = held,
 
+                        // An entry written at open says so, and is only a clip in progress while
+                        // the file is still growing. One left flagged open by a recorder that died
+                        // is not being recorded and must not be reported as though it were.
+                        Recording = e.Open == true && RecentlyWritten(info),
+
                         // The file on disk is the authority for its own size. A sidecar written
                         // before the last fragment was flushed would otherwise under-report it.
                         Bytes = info.Length
@@ -390,12 +425,18 @@ public static class ClipIndex
             Bytes = info.Length,
             FromSidecar = false,
 
-            // Still being written, as against abandoned at zero length. Half a minute is
-            // comfortably longer than the gap between fragments on the slowest camera here - 4 fps
-            // with a 4s keyframe interval - and far shorter than any clip worth calling stale.
-            Recording = DateTimeOffset.Now - new DateTimeOffset(info.LastWriteTime) < RecordingWindow
+            // Still being written, as against abandoned at zero length.
+            Recording = RecentlyWritten(info)
         };
     }
+
+    /// <summary>
+    /// Written to recently enough to still be in progress. Half a minute is comfortably longer
+    /// than the gap between fragments on the slowest camera here - 4 fps with a 4s keyframe
+    /// interval - and far shorter than any clip worth calling stale.
+    /// </summary>
+    private static bool RecentlyWritten(FileInfo info) =>
+        DateTimeOffset.Now - new DateTimeOffset(info.LastWriteTime) < RecordingWindow;
 
     /// <summary>How recently a sidecar-less clip must have been written to count as in progress.</summary>
     private static readonly TimeSpan RecordingWindow = TimeSpan.FromSeconds(30);
