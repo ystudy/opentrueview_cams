@@ -51,6 +51,33 @@ cameras gave. Verified on a scratch site (`OPENTRUEVIEW_CONFIG`, own accounts an
 password, no console errors, 401 when not signed in. The live config, accounts and recorder were
 not touched. **Not deployed.**
 
+### Deployed 2026-12-18 at 15:03 - and the restart replaced the web certificate
+
+`32c973f` -> `5492048`, ~6 seconds of not recording, the recorder stopped cleanly in ~2s.
+Verified by the script and by looking: recorder pid 17472 reporting `5492048` at **14/14 armed
+and detecting**, 5087 serving, 5444 still an empty 401 to anything without a token, the Find
+cameras button in the installed page. `OpenTrueView.previous` holds `32c973f`.
+
+**The certificate fingerprint changed, and it was not this commit.** The web app had been running
+since 2026-10-05; at its first restart since, `WebCertificate.Ensure` found this machine now
+answers to **Tailscale addresses** (`100.110.195.64`, `fd7a:115c:a1e0::cd35:c341`) the old
+certificate did not name, and made a new one - exactly as designed, and logged as
+`certificate-replaced`. Any restart would have done it.
+
+```
+  was   6F:9C:96:77:...:59:2E
+  now   C9:D5:A5:0B:86:FC:6C:C0:21:7A:48:14:3E:9E:E3:28:45:23:D2:5E:68:E7:57:3D:B7:BC:C5:7B:C1:96:84:33
+```
+
+**Every paired phone must pair again**, because the app pins the fingerprint. One was paired the
+same afternoon (`phonex2`, 14:16) and moved cameras over Tailscale at 14:24. The old key is gone -
+the file is overwritten in place - so there is no going back, only re-pairing from the Pairing tab.
+
+**And the rule that did it is now the wrong trade.** Remaking on a new name was right when a
+browser checked the name; a paired phone checks the pin and never the name - it was already
+connecting by a Tailscale address the old certificate did not carry. So for every client that
+matters now, a remade certificate buys nothing and breaks all of them.
+
 ### Two development computers now
 
 **MPMS-CAM** (this NVR, repo at `C:\Users\Camera\Desktop\CODE\OpenTrueView`) and **TOMPC2**
