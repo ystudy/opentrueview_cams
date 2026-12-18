@@ -36,7 +36,7 @@ public static class Discovery
         if (interfaces.Count == 0)
             throw new InvalidOperationException("No usable IPv4 interfaces found.");
 
-        Console.WriteLine($"Probing from {interfaces.Count} interface(s): {string.Join(", ", interfaces)}");
+
 
         var tasks = interfaces.Select(ip => ProbeFromAsync(ip, timeout, found, ct)).ToArray();
         await Task.WhenAll(tasks);

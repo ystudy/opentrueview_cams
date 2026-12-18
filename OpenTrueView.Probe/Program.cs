@@ -9,6 +9,7 @@ try
     {
         ["discover", ..] => await DiscoverAsync(SecondsArg(args, 1) ?? 5),
         ["scan", var subnet, ..] => await ScanAsync(subnet),
+        ["find", ..] => await FindCommand.RunAsync(args, cts.Token),
         ["selftest", ..] => SelfTest.Run(),
         ["probe", var host, ..] => await ProbeAsync(host, Arg(args, 2), Arg(args, 3)),
         ["events", var host, ..] => await EventsAsync(host, Arg(args, 2), Arg(args, 3), SecondsArg(args, 4) ?? 120),
@@ -97,6 +98,8 @@ int Usage()
     Console.WriteLine("""
 
         Inspecting one camera (no config needed)
+          find     [seconds]                   every camera on this machine's subnets, asked five ways at
+                                               once and swept - and which are already added
           discover [seconds]                   find ONVIF cameras via multicast (no credentials needed)
           scan     <192.168.10>                TCP sweep a /24 for camera ports (works when multicast is blocked)
           probe    <camera|host> [user] [pass]  dump device info, MAC, profiles, stream URLs, event topics

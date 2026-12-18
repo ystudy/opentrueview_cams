@@ -1,5 +1,62 @@
 # Open True View
 
+## Find cameras: five questions and a sweep, because no one of them finds this fleet
+
+**Built 2026-12-18**, the first work done from this machine after the second development computer
+(TOMPC2) joined. `CameraFinder` in the recorder, `find [secs]` on the console, `GET
+/api/cameras/find` (admin), and a **Find cameras** button in the settings page's *Add a camera*
+panel. Nothing in it needs a password, and it adds nothing: picking a row fills in the address
+and the existing probe-and-add does the rest, so there is still one way into the config.
+
+### Measured before a line was written, on all fifteen cameras
+
+| asked | answered | what the answer carries |
+|---|---|---|
+| ONVIF WS-Discovery | 6 - the Dahua family `.23 .24 .26 .28 .29 .30` | model, ONVIF address |
+| SSDP | the same 6 | a URL and a serial - nothing the others lack |
+| Hikvision SADP (239.255.255.250:37020) | 3 - `.21 .27 .45`. **`.22` never, on three runs** | model, serial, MAC, firmware, DHCP, **activated** |
+| Dahua DHIP (37810) | the same Dahua 6 | model, serial, MAC, firmware, address settings |
+| Reolink (`AAAA0000` to 2000, answers on 3000) | 4 - the Reolinks, **which nothing else finds** | MAC, the camera's own name, UID |
+| TCP sweep | all 15 | ports only |
+
+So the broadcasts together find **13 of 15**: `.17` and `.22` answer no broadcast at all, and
+only the sweep finds them. The sweep therefore runs **alongside** the broadcasts, not as a
+fallback - the whole search takes about 5.5 seconds.
+
+**The sweep's vendor guess is not used.** `Scanner` calls anything with port 8000 open a
+Hikvision, which is wrong about all four Reolinks and `.17`. A camera only the sweep found is
+shown as *unknown* with its ports; the add flow's ONVIF probe is what identifies it.
+
+**`.28` is on the network and in no config** - the camera Blue Iris has disabled. Four methods
+find it, and it is the one row the picker offers to add.
+
+### Decisions worth knowing
+
+- **Merged by address, matched to the config by MAC first.** A camera that moved under DHCP is
+  still recognised as the camera it is; one whose MAC was never read matches by host.
+- **The vendor protocols outrank ONVIF**, which outranks SSDP - ONVIF calls three different
+  Dahua models `IP Camera`. Broken on purpose: ranking ONVIF first fails exactly one check.
+- **An unactivated Hikvision is shouted** on both surfaces: it has no password, and anybody on
+  the subnet can set one.
+- **Shared-port listeners** (`ReuseAddress`), because SADP and Dahua answer to their own
+  well-known port, where Blue Iris or a vendor tool may also be listening. A protocol that cannot
+  bind finds nothing and does not sink the others.
+- **Private /24s only.** The Tailscale address (100.64/10) is not a camera network, and a sweep
+  of 254 hosts is what a /24 honestly is.
+- **One search at a time** on the web app.
+
+**1,087 self-test checks**, up from 1,074, every parser fed the answer one of this site's own
+cameras gave. Verified on a scratch site (`OPENTRUEVIEW_CONFIG`, own accounts and footage root):
+15 rows, 14 matched to their ids, `.28` offered, *Use this one* fills the address and focuses the
+password, no console errors, 401 when not signed in. The live config, accounts and recorder were
+not touched. **Not deployed.**
+
+### Two development computers now
+
+**MPMS-CAM** (this NVR, repo at `C:\Users\Camera\Desktop\CODE\OpenTrueView`) and **TOMPC2**
+share code through GitHub, `origin` = `ystudy/opentrueview_cams`. Pull before working, push
+after. Only this machine can reach the cameras or deploy.
+
 ## An export can carry its own caption, and the obvious clock was twenty seconds fast
 
 **Built 2026-09-04, from the site exporting successfully and finding no time and no camera name on

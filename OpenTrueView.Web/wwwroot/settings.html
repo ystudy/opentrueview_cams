@@ -115,6 +115,16 @@
   table.days td{padding:.2rem .5rem .2rem 0;border-top:1px solid var(--line-soft)}
   table.days .mono{font-family:"IBM Plex Mono",monospace;font-variant-numeric:tabular-nums}
 
+  /* Find cameras */
+  table.found{width:100%;border-collapse:collapse;margin:.4rem 0 .9rem;font-size:.8rem}
+  table.found th{text-align:left;font-weight:500;color:var(--muted);font-size:.68rem;
+                 text-transform:uppercase;letter-spacing:.08em;padding:.25rem .6rem .35rem 0}
+  table.found td{padding:.35rem .6rem .35rem 0;border-top:1px solid var(--line-soft);vertical-align:top}
+  table.found td small{display:block;color:var(--muted);font-size:.72rem}
+  table.found tr.added td{color:var(--muted)}
+  table.found button.ghost{padding:.3rem .65rem;font-size:.78rem}
+  .found-wrap{overflow-x:auto}
+
   /* cameras */
   .cams{display:flex;flex-direction:column;gap:.6rem}
   details.cam{background:var(--surface);border:1px solid var(--line);border-radius:7px;overflow:hidden}
@@ -453,6 +463,18 @@ The numbers come from the recorder itself rather than from a copy kept by this p
           camera and written down &mdash; none of them is something you should have to know.
           Adding an address that is already configured refreshes it and keeps its name and settings.
         </p>
+        <div class="row">
+          <button class="ghost" id="findCams">Find cameras</button>
+          <span id="findState" class="hint"></span>
+        </div>
+        <p class="hint">
+          Asks this machine's network for cameras every way they answer &mdash; ONVIF, Hikvision,
+          Dahua and Reolink discovery, SSDP &mdash; and sweeps it for camera ports alongside, because
+          on this fleet no single one of those finds every camera. None of it needs a password. Pick
+          one to fill in its address below.
+        </p>
+        <div class="msgs" id="findmsgs"></div>
+        <div id="findList"></div>
         <div class="grid">
           <label><span class="lab">Address</span>
             <input type="text" id="a_host" placeholder="the camera's address" spellcheck="false" autocomplete="off"></label>
@@ -1596,6 +1618,73 @@ async function removeCamera(d) {
   }
 }
 
+// "Find cameras". Fills the address below rather than adding anything itself: adding a camera
+// needs its password, and the probe that follows is the existing one, so there is still exactly
+// one way a camera gets into the config.
+async function findCameras() {
+  const btn = $('#findCams'), state = $('#findState'), msgs = $('#findmsgs'), list = $('#findList');
+  btn.disabled = true;
+  state.textContent = 'asking the network… about ten seconds';
+  msgs.innerHTML = '';
+  list.innerHTML = '';
+
+  try {
+    const res = await fetch('/api/cameras/find');
+    const body = await res.json();
+    if (!res.ok) { msgs.innerHTML = (body.errors || ['failed']).map(e => msg('err', esc(e))).join(''); return; }
+
+    const cams = body.cameras || [];
+    const fresh = cams.filter(c => !c.configuredAs);
+    state.textContent = `${cams.length} found on ${(body.subnets || []).join(', ')} — ${cams.length - fresh.length} already added, ${fresh.length} not`;
+
+    if (!cams.length) {
+      msgs.innerHTML = msg('warn', 'Nothing answered. If the cameras are on another subnet, this machine needs an address on it.');
+      return;
+    }
+
+    const notes = [];
+    const locked = cams.filter(c => c.activated === false);
+    if (locked.length)
+      notes.push(msg('err', `<b>Not activated:</b> ${locked.map(c => esc(c.address)).join(', ')} — a Hikvision that has never been activated has no password, and anybody on this network can set one. Activate it in its own web page first.`));
+    const sweepOnly = cams.filter(c => c.foundBy.length === 1 && c.foundBy[0] === 'port sweep' && !c.configuredAs);
+    if (sweepOnly.length)
+      notes.push(msg('warn', `${sweepOnly.map(c => esc(c.address)).join(', ')} answered no discovery question, only the port sweep, so what it is will be known once it is probed.`));
+    msgs.innerHTML = notes.join('');
+
+    const rows = cams.map((c, i) => {
+      const what = c.vendor ? esc(c.vendor) + (c.model ? `<small>${esc(c.model)}</small>` : '')
+                 : c.model ? esc(c.model)
+                 : `unknown<small>ports ${esc((c.ports || []).join(', '))}</small>`;
+      const status = c.configuredAs
+        ? `${esc(c.configuredAs)}<small>${esc(c.configuredName || '')}</small>`
+        : `<button class="ghost" data-find="${i}">Use this one</button>`;
+      return `<tr class="${c.configuredAs ? 'added' : ''}">
+        <td class="mono">${esc(c.address)}${c.mac ? `<small>${esc(c.mac)}</small>` : ''}</td>
+        <td>${what}</td>
+        <td>${c.name ? esc(c.name) : '—'}</td>
+        <td>${esc(c.foundBy.join(', '))}</td>
+        <td>${status}</td></tr>`;
+    }).join('');
+
+    list.innerHTML = `<div class="found-wrap"><table class="found">
+      <thead><tr><th>address</th><th>what it says it is</th><th>its own name</th><th>found by</th><th>added as</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>`;
+
+    list.querySelectorAll('[data-find]').forEach(b => b.addEventListener('click', () => {
+      const c = cams[+b.dataset.find];
+      $('#a_host').value = c.address;
+      if (c.name && !$('#a_name').value) $('#a_name').value = c.name;
+      $('#a_pass').focus();
+      $('#addmsgs').innerHTML = msg('ok', `${esc(c.address)} filled in. Give its login and press Probe and add.`);
+    }));
+  } catch {
+    msgs.innerHTML = msg('err', 'could not reach the service');
+  } finally {
+    btn.disabled = false;
+    if (state.textContent.startsWith('asking')) state.textContent = '';
+  }
+}
+
 async function addCamera() {
   const host = $('#a_host').value.trim();
   const msgs = $('#addmsgs');
@@ -2474,6 +2563,7 @@ $('#addToken').addEventListener('click', async () => {
 });
 
 $('#addCam').addEventListener('click', addCamera);
+$('#findCams').addEventListener('click', findCameras);
 $('#a_host').addEventListener('keydown', e => { if (e.key === 'Enter') addCamera(); });
 
 /* ------------------------------------------------------------------ the log

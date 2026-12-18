@@ -2587,6 +2587,50 @@ app.MapPost("/api/cameras", async (CameraAdd add, HttpContext http, Cancellation
         orCreate: true);
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
+/// "Find cameras": every camera on this machine's subnets, asked every way this fleet answers to,
+/// and which are already added. The same CameraFinder `find` runs, so the console and the page
+/// cannot come to list the network differently.
+///
+/// One search at a time: two at once would put every broadcast on the camera network twice and
+/// sweep the subnet twice for the same answer. A second caller waits for the first and gets a
+/// fresh search of its own rather than the first one's result, which may be a minute old.
+app.MapGet("/api/cameras/find", async (int? secs, CancellationToken ct) =>
+{
+    await OpenTrueView.Web.FindGate.Gate.WaitAsync(ct);
+    try
+    {
+        var config = ConfigDirectory.Current;
+        var listen = TimeSpan.FromSeconds(Math.Clamp(secs ?? 5, 2, 15));
+        var found = await CameraFinder.FindAsync(config, listen, ct);
+
+        return Results.Ok(new
+        {
+            subnets = CameraFinder.LocalSubnets().Select(l => l.Base + ".0/24"),
+            cameras = found.Select(f => new
+            {
+                f.Address,
+                mac = f.Mac,
+                f.Vendor,
+                f.Model,
+                f.Name,
+                f.Serial,
+                f.Firmware,
+                f.Activated,
+                f.Dhcp,
+                ports = f.OpenPorts,
+                foundBy = f.FoundBy,
+                configuredAs = f.ConfiguredAs,
+                configuredName = f.ConfiguredName
+            })
+        });
+    }
+    catch (InvalidOperationException ex)
+    {
+        return Results.BadRequest(new { errors = new[] { ex.Message } });
+    }
+    finally { OpenTrueView.Web.FindGate.Gate.Release(); }
+}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+
 /// The order every surface shows the fleet in.
 ///
 /// One list, moved rather than numbered - see OpenTrueViewConfig.Cameras for why there is no position

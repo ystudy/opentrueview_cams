@@ -247,6 +247,11 @@ public static class SelfTest
         MovementIsReadOffTheCameraAndBoundedWhenItIsSent();
         ALockThatIsForbiddenIsNotALockThatIsBusy();
 
+        Console.WriteLine("\n== Finding cameras ==\n");
+
+        EachVendorAnswerIsReadForWhatItCarries();
+        TheFindListIsOneRowPerCameraAndKnowsWhichAreAdded();
+
         Console.WriteLine("\n== Indexing a closed clip ==\n");
 
         TheThumbnailIsTakenAtTheTrigger();
@@ -9387,6 +9392,104 @@ public static class SelfTest
 
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
+    }
+
+    // ------------------------------------------------------------------------- finding cameras
+    // Each parser is fed the answer one of this site's own cameras gave on 2026-12-18.
+
+    private static void EachVendorAnswerIsReadForWhatItCarries()
+    {
+        var sadp = CameraFinder.ParseSadp("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <ProbeMatch><Uuid>812C8581-ABF9-42A2-99C4-B42363651387</Uuid><Types>inquiry</Types>
+            <DeviceType>141837</DeviceType><DeviceDescription>DS-2CD2385FWD-I</DeviceDescription>
+            <DeviceSN>DS-2CD2385FWD-I20171121AAWR135772205</DeviceSN><CommandPort>8000</CommandPort>
+            <MAC>b4-a3-82-5f-2a-d0</MAC><IPv4Address>192.168.20.27</IPv4Address><DHCP>false</DHCP>
+            <SoftwareVersion>V5.5.3build 171025</SoftwareVersion><Activated>true</Activated></ProbeMatch>
+            """, "192.168.20.27");
+        Check("SADP: model, MAC, firmware and activation off a Hikvision's answer",
+            sadp is { Model: "DS-2CD2385FWD-I", Activated: true, Dhcp: false, Firmware: "V5.5.3build 171025" }
+            && CameraFinder.NormaliseMac(sadp.Mac) == "B4:A3:82:5F:2A:D0", sadp?.Model);
+
+        // Our own probe comes back on the same multicast group, and is not a camera.
+        Check("SADP: our own question echoing back on the group is not an answer",
+            CameraFinder.ParseSadp("<?xml version=\"1.0\"?><Probe><Uuid>X</Uuid><Types>inquiry</Types></Probe>", "192.168.20.19") is null);
+
+        var json = """{"mac":"fc:b6:9d:cc:37:78","method":"client.notifyDevInfo","params":{"deviceInfo":{"DeviceType":"IPC-Color4K-T-2.8mm","IPv4Address":{"DhcpEnable":false,"IPAddress":"192.168.20.26"},"SerialNo":"8J042A6PAGA60AF","Version":"3.000.0000000.20.R"}}}""" + "\n";
+        var body = System.Text.Encoding.ASCII.GetBytes(json);
+        var head = new byte[32];
+        head[0] = 0x20; System.Text.Encoding.ASCII.GetBytes("DHIP").CopyTo(head, 4);
+        BitConverter.GetBytes(body.Length).CopyTo(head, 16);
+        var dahua = CameraFinder.ParseDahua([.. head, .. body], "192.168.20.26");
+        Check("Dahua: model, serial, MAC and the address it states for itself",
+            dahua is { Address: "192.168.20.26", Model: "IPC-Color4K-T-2.8mm", Serial: "8J042A6PAGA60AF", Dhcp: false }
+            && CameraFinder.NormaliseMac(dahua.Mac) == "FC:B6:9D:CC:37:78", dahua?.Model);
+        Check("Dahua: a packet without the DHIP header is not an answer",
+            CameraFinder.ParseDahua(body, "192.168.20.26") is null);
+
+        // cam-31's 388-byte answer, every non-zero byte where the camera put it.
+        var r = new byte[388];
+        r[0x33] = 0x02; r[0x34] = 0x01; r[0x36] = 0x01; r[0x38] = 0x29; r[0x39] = 0x01;
+        System.Text.Encoding.ASCII.GetBytes("IPC").CopyTo(r, 0x3A);
+        Convert.FromHexString("EC71DB981B26").CopyTo(r, 0x50);
+        Convert.FromHexString("AAAA0000").CopyTo(r, 0x68);
+        System.Text.Encoding.ASCII.GetBytes("192.168.20.31").CopyTo(r, 0x6C);
+        r[0x80] = 0x28; r[0x81] = 0x23;
+        System.Text.Encoding.ASCII.GetBytes("1stGarage").CopyTo(r, 0x84);
+        System.Text.Encoding.ASCII.GetBytes("XCPTP085443EJLNB").CopyTo(r, 0xE4);
+        var reolink = CameraFinder.ParseReolink(r, "192.168.20.31");
+        Check("Reolink: MAC, address, the camera's own name and its UID off a fixed record",
+            reolink is { Address: "192.168.20.31", Model: "IPC", Name: "1stGarage", Serial: "XCPTP085443EJLNB" }
+            && CameraFinder.NormaliseMac(reolink.Mac) == "EC:71:DB:98:1B:26", reolink?.Name);
+        Check("Reolink: a record with no address in it is not an answer",
+            CameraFinder.ParseReolink(new byte[388], "192.168.20.31") is null);
+    }
+
+    private static void TheFindListIsOneRowPerCameraAndKnowsWhichAreAdded()
+    {
+        var config = new OpenTrueViewConfig
+        {
+            Cameras =
+            [
+                new CameraConfig { Id = "cam-31", Name = "GARAGE BAY 2", Host = "192.168.20.31", Mac = "EC:71:DB:98:1B:26" },
+                // Moved address under DHCP: still the same camera, by its MAC.
+                new CameraConfig { Id = "cam-26", Name = "FRONT ENTRY", Host = "192.168.20.99", Mac = "FC:B6:9D:CC:37:78" },
+                new CameraConfig { Id = "cam-17", Name = "OFFICE 1", Host = "192.168.20.17" },
+            ]
+        };
+
+        var answers = new[]
+        {
+            new FoundCamera { Address = "192.168.20.26", OpenPorts = [80, 554, 37777], FoundBy = [CameraFinder.BySweep] },
+            new FoundCamera { Address = "192.168.20.26", Model = "IP Camera", OnvifUrl = "http://192.168.20.26/onvif/device_service", FoundBy = [CameraFinder.ByOnvif] },
+            new FoundCamera { Address = "192.168.20.26", Vendor = "Dahua family", Model = "IPC-Color4K-T-2.8mm", Mac = "fc:b6:9d:cc:37:78", FoundBy = [CameraFinder.ByDahua] },
+            new FoundCamera { Address = "192.168.20.26", FoundBy = [CameraFinder.BySsdp] },
+            new FoundCamera { Address = "192.168.20.31", Vendor = "Reolink", Mac = "EC71DB981B26", FoundBy = [CameraFinder.ByReolink] },
+            new FoundCamera { Address = "192.168.20.17", OpenPorts = [554, 80, 8000], FoundBy = [CameraFinder.BySweep] },
+            new FoundCamera { Address = "192.168.20.28", Vendor = "Dahua family", FoundBy = [CameraFinder.ByDahua] },
+        };
+
+        var rows = CameraFinder.Merge(answers, config);
+        var r26 = rows.FirstOrDefault(r => r.Address == "192.168.20.26");
+
+        Check("four answers about one address are one row", rows.Count == 4, $"{rows.Count} rows");
+        Check("the vendor's own model outranks ONVIF's generic one",
+            r26?.Model == "IPC-Color4K-T-2.8mm", r26?.Model);
+        Check("a camera whose address moved is still recognised by its MAC",
+            r26?.ConfiguredAs == "cam-26", r26?.ConfiguredAs);
+        Check("every method that found it is listed, vendor first and the sweep last",
+            r26 is not null && r26.FoundBy.SequenceEqual([CameraFinder.ByDahua, CameraFinder.ByOnvif, CameraFinder.BySsdp, CameraFinder.BySweep]),
+            r26 is null ? null : string.Join(", ", r26.FoundBy));
+
+        // Port 8000 open is what made the sweep call the Reolinks and cam-17 "Hikvision". It must
+        // never become a vendor here.
+        var r17 = rows.First(r => r.Address == "192.168.20.17");
+        Check("a camera only the sweep found has no vendor rather than a guessed one",
+            r17.Vendor is null && r17.ConfiguredAs == "cam-17", r17.Vendor ?? "no vendor");
+        Check("a camera nobody has added says so",
+            rows.First(r => r.Address == "192.168.20.28").ConfiguredAs is null);
+        Check("rows are in address order",
+            rows.Select(r => r.Address).SequenceEqual(["192.168.20.17", "192.168.20.26", "192.168.20.28", "192.168.20.31"]));
     }
 
     private static void Check(string label, bool ok, string? detail = null)
