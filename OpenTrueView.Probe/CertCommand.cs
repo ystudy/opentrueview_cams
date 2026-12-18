@@ -82,9 +82,7 @@ public static class CertCommand
 
             if (missing.Count > 0)
             {
-                Console.WriteLine($"  .  this machine also answers to {string.Join(", ", missing)}, which this");
-                Console.WriteLine("     certificate does not name. Serving HTTPS will replace it automatically;");
-                Console.WriteLine("     the fingerprint above changes when it does.\n");
+                Console.WriteLine($"  .  {WebCertificate.MissingNamesNote(missing)}\n");
             }
 
             if (described.Expired)
@@ -144,7 +142,8 @@ public static class CertCommand
             Console.WriteLine("  Replacing the certificate this machine already has.\n");
             Console.WriteLine($"    was   {old.Fingerprint}\n");
             Console.WriteLine("  Anyone who checked that fingerprint, or installed it as trusted, has to do it");
-            Console.WriteLine("  again for the new one. That is the whole cost of this command, and it is");
+            Console.WriteLine("  again for the new one - and every phone paired from the Pairing tab has to pair");
+            Console.WriteLine("  again, because the app pins it. That is the whole cost of this command, and it is");
             Console.WriteLine("  invisible from here - it lands on whoever opens the wall next.\n");
         }
 

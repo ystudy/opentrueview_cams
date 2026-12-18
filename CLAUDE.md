@@ -78,6 +78,16 @@ browser checked the name; a paired phone checks the pin and never the name - it 
 connecting by a Tailscale address the old certificate did not carry. So for every client that
 matters now, a remade certificate buys nothing and breaks all of them.
 
+**So the rule was changed the same day** (`WebCertificate.Ensure`): the certificate is remade only
+when it is missing, unreadable, expired or within 30 days of expiring. A name this machine has
+gained is **said** - at start-up and by `cert`, one shared wording - and the certificate is kept.
+Naming a new address is now a decision, `cert --new`, which says plainly that every paired phone
+pairs again. A browser visiting by an unnamed address gets a name warning beside the self-signing
+one it already gets; that is the trade. Pinned by two checks that replace the two pinning the old
+rule - restoring the old rule fails exactly those two. **1,087 checks.** Not deployed, and not
+urgent: the certificate made at 15:03 already names every address this machine has, so nothing
+would change at the next restart until an address is added.
+
 ### Two development computers now
 
 **MPMS-CAM** (this NVR, repo at `C:\Users\Camera\Desktop\CODE\OpenTrueView`) and **TOMPC2**

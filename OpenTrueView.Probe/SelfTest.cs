@@ -179,7 +179,7 @@ public static class SelfTest
 
         ACertificateNamesEveryWayThisMachineIsReached();
         TheFingerprintDoesNotChangeUnderneathSomebodyWhoCheckedIt();
-        ACertificateIsReplacedWhenItStopsCoveringThisMachine();
+        ACertificateIsKeptWhenThisMachineGainsAName();
         AnUnreadableCertificateIsReplacedRatherThanFatal();
 
         Console.WriteLine("\n== Export ==\n");
@@ -6437,10 +6437,12 @@ public static class SelfTest
     }
 
     /// <summary>
-    /// The other direction, which rots quietly: the host is given a static address on the camera
-    /// VLAN, and the certificate goes on naming one nobody types.
+    /// A name this machine gains is said and NOT acted on. The opposite was the rule until
+    /// 2026-12-18, when the first restart after Tailscale was installed replaced this site's
+    /// certificate and broke the phone paired that afternoon - which checks the pinned fingerprint
+    /// and never the name, so the new certificate bought nothing.
     /// </summary>
-    private static void ACertificateIsReplacedWhenItStopsCoveringThisMachine()
+    private static void ACertificateIsKeptWhenThisMachineGainsAName()
     {
         var path = Path.Combine(Path.GetTempPath(), $"opentrueview-selftest-{Guid.NewGuid():N}.pfx");
 
@@ -6450,14 +6452,15 @@ public static class SelfTest
             using (var made = WebCertificate.Create(["localhost"], say: null, path))
                 before = WebCertificate.Fingerprint(made);
 
-            using var after = WebCertificate.Ensure(say: null, path: path);
+            var said = new List<string>();
+            using var after = WebCertificate.Ensure(say: said.Add, path: path);
 
-            Check("a certificate that does not name this machine is replaced",
-                WebCertificate.Fingerprint(after) != before);
+            Check("a certificate that does not name every address this machine has is kept",
+                WebCertificate.Fingerprint(after) == before);
 
-            Check("and the replacement does name it",
-                WebCertificate.NamesForThisMachine()
-                    .All(n => WebCertificate.NamesIn(after).Contains(n, StringComparer.OrdinalIgnoreCase)));
+            Check("and the names it lacks are said, with the way to name them on purpose",
+                said.Count == 1 && said[0].Contains("does not name") && said[0].Contains("cert --new"),
+                said.FirstOrDefault());
         }
         finally
         {

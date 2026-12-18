@@ -95,13 +95,22 @@ public static class WebCertificate
             .Select(b => b.ToString("X2")));
 
     /// <summary>
-    /// The certificate to serve with, making one if there is none, if it has expired, or if it
-    /// does not answer to a name this machine now has.
+    /// The certificate to serve with, making one only if there is none, it cannot be read, or it
+    /// has expired or is about to.
     ///
-    /// <para>That last condition is the one that would otherwise rot quietly: a DHCP lease moves,
-    /// or the host is given a static address on the camera VLAN, and the certificate carries a
-    /// name nobody types any more. A browser reports that as a certificate error, which reads
-    /// exactly like the self-signing warning and is a different fault.</para>
+    /// <para><b>A name this machine has gained is reported, never acted on.</b> It used to be a
+    /// third reason to remake it, on the argument that a browser opening the site by an address
+    /// the certificate does not carry shows a name error. On 2026-12-18 that rule replaced this
+    /// site's certificate at the first restart after Tailscale was installed - and the client that
+    /// matters now is a paired phone, which checks the pinned fingerprint and never the name. It
+    /// had been connecting over a Tailscale address the old certificate did not name all
+    /// afternoon. So the remake bought nothing and broke every paired phone at once.</para>
+    ///
+    /// <para>The trade is now the other way round: a browser visiting by an unnamed address sees a
+    /// name warning beside the self-signing warning it already sees, and <c>cert --new</c> is how
+    /// somebody chooses to name it - knowing, because that command says so, that every paired
+    /// phone then pairs again. A change to the fingerprint is a decision, not a side effect of a
+    /// restart.</para>
     /// </summary>
     public static X509Certificate2 Ensure(
         IEnumerable<string>? extraNames = null, Action<string>? say = null, string? path = null)
@@ -121,17 +130,29 @@ public static class WebCertificate
             else if (description.DueForRenewal)
                 say?.Invoke($"the web certificate expires on {description.NotAfter:yyyy-MM-dd}; making a new one " +
                             "now rather than on the day nobody can sign in");
-            else if (missing.Count > 0)
-                say?.Invoke($"this machine answers to {string.Join(", ", missing)}, which the web certificate " +
-                            "does not name; making a new one that does");
             else
+            {
+                if (missing.Count > 0)
+                    say?.Invoke(MissingNamesNote(missing));
                 return existing;
+            }
 
             existing.Dispose();
         }
 
         return Create(wanted, say, path);
     }
+
+    /// <summary>
+    /// What to say about names this machine has that the certificate does not carry. One wording,
+    /// used by the web app at start-up and by <c>cert</c>, so they cannot come to disagree about
+    /// what happens next.
+    /// </summary>
+    public static string MissingNamesNote(IReadOnlyCollection<string> missing) =>
+        $"this machine also answers to {string.Join(", ", missing)}, which the certificate does not name. " +
+        "Kept as it is: a paired phone checks the fingerprint, not the name, and a new certificate would " +
+        "make every paired phone pair again. A browser opening the site by one of those names will add a " +
+        $"name warning to the usual one. To name them deliberately:  {Executable.Probe} cert --new";
 
     /// <summary>
     /// Makes one and stores it, replacing whatever was there.

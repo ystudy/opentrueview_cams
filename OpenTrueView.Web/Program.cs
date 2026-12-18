@@ -94,8 +94,8 @@ builder.WebHost.UseUrls(string.Join(';', listenOn));
 
 // The certificate is made on demand rather than configured, because a site that has to obtain
 // one before it can have encryption is a site that stays on plain HTTP. It is regenerated only
-// when it has expired or when this machine has gained a name it does not cover - both of which
-// change the fingerprint, so both say so.
+// when it is missing, unreadable, or expiring - never because this machine gained an address,
+// which would re-pair every phone for nothing (see WebCertificate.Ensure). A new name is said.
 if (OpenTrueView.Probe.WebExposure.WantsHttps(listenOn))
 {
     try
