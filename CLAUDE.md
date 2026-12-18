@@ -84,7 +84,10 @@ gained is **said** - at start-up and by `cert`, one shared wording - and the cer
 Naming a new address is now a decision, `cert --new`, which says plainly that every paired phone
 pairs again. A browser visiting by an unnamed address gets a name warning beside the self-signing
 one it already gets; that is the trade. Pinned by two checks that replace the two pinning the old
-rule - restoring the old rule fails exactly those two. **1,087 checks.** Not deployed, and not
+rule - restoring the old rule fails exactly those two. **1,087 checks.** **Deployed 2026-12-18 at
+15:09** (`5492048` -> `0db9a83`, ~6s, 14/14 armed and detecting, the recorder reporting `0db9a83`),
+and the restart kept the certificate: `C9:D5:...:84:33`, file untouched, no `certificate-replaced`.
+It was not
 urgent: the certificate made at 15:03 already names every address this machine has, so nothing
 would change at the next restart until an address is added.
 
