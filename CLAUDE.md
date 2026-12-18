@@ -49,7 +49,7 @@ find it, and it is the one row the picker offers to add.
 cameras gave. Verified on a scratch site (`OPENTRUEVIEW_CONFIG`, own accounts and footage root):
 15 rows, 14 matched to their ids, `.28` offered, *Use this one* fills the address and focuses the
 password, no console errors, 401 when not signed in. The live config, accounts and recorder were
-not touched. **Not deployed.**
+not touched. **Deployed the same day - see below.**
 
 ### Deployed 2026-12-18 at 15:03 - and the restart replaced the web certificate
 
