@@ -16,6 +16,8 @@ namespace OpenTrueView.Probe;
 ///
 /// <list type="bullet">
 /// <item><c>dpapi-user</c> / <c>dpapi-machine</c> - Windows DPAPI. The usual case.</item>
+/// <item><c>sealed</c> - AES-GCM under a key file beside the config. DPAPI's machine scope for
+///       hosts that have no DPAPI; see <see cref="SealedBox"/>.</item>
 /// <item><c>env</c> - the value names an environment variable. For installs that keep
 ///       secrets in a vault and inject them, and for CI.</item>
 /// <item><c>plain</c> - last resort, and the only way to express the four Reolinks'
@@ -75,18 +77,31 @@ public sealed record Secret
 
         if (!OperatingSystem.IsWindows())
         {
-            if (allowPlaintext)
+            // Off Windows there is no DPAPI, and until 2026-12-20 that meant a refusal here: the
+            // only ways to store a camera password were an environment file written by hand as
+            // root, or plaintext. Which made the browser's add-camera form fail for every camera
+            // with a password on every Linux install - see "Setting up from the browser" in
+            // CLAUDE.md. A key file beside the config is the same promise DPAPI's machine scope
+            // makes: the config can be copied, pasted and mailed without carrying a password,
+            // and anything that can read the key on this host can open them.
+            try
             {
-                warn?.Invoke("stored in the clear: DPAPI is Windows-only and plaintext was asked for.");
-                return Plain(value);
+                return Sealed(value, SealedBox.KeyPath());
             }
+            catch (Exception ex)
+            {
+                if (allowPlaintext)
+                {
+                    warn?.Invoke($"could not encrypt ({ex.Message}); stored in the clear, as asked.");
+                    return Plain(value);
+                }
 
-            warn?.Invoke(
-                "DPAPI is Windows-only, so this password could only be stored in the clear, in a " +
-                "file that gets copied between machines. Point it at an environment variable " +
-                "instead - 'config passwd <camera> --env CAM_PASS_FRONT', supplied by systemd's " +
-                "EnvironmentFile or a secrets manager - or pass --plaintext to mean it.");
-            return null;
+                warn?.Invoke(
+                    $"could not encrypt this password ({ex.Message}), so it could only be stored in " +
+                    "the clear. Point it at an environment variable instead - 'config passwd <camera> " +
+                    "--env CAM_PASS_FRONT' - or pass --plaintext to mean it.");
+                return null;
+            }
         }
 
         try
@@ -114,6 +129,13 @@ public sealed record Secret
             return null;
         }
     }
+
+    /// <summary>Encrypts with the key file at <paramref name="keyPath"/>, making it if absent.</summary>
+    internal static Secret Sealed(string value, string keyPath) => new()
+    {
+        Enc = "sealed",
+        Value = Convert.ToBase64String(SealedBox.Seal(Encoding.UTF8.GetBytes(value), SealedBox.LoadOrCreateKey(keyPath)))
+    };
 
     /// <summary>
     /// Recovers the password. Returns null when it cannot be recovered *on this machine or
@@ -158,9 +180,33 @@ public sealed record Secret
                     return null;
                 }
 
+            case "sealed":
+                return RevealSealed(SealedBox.KeyPath(), warn);
+
             default:
                 warn?.Invoke($"unknown password encoding '{Enc}'");
                 return null;
+        }
+    }
+
+    internal string? RevealSealed(string keyPath, Action<string>? warn = null)
+    {
+        if (SealedBox.LoadKey(keyPath) is not { } key)
+        {
+            warn?.Invoke($"the key that opens this password is not at {keyPath} (or this account cannot read it). " +
+                         "Run as the account the recorder uses, or re-enter the password with 'config passwd'.");
+            return null;
+        }
+
+        try
+        {
+            return Encoding.UTF8.GetString(SealedBox.Open(Convert.FromBase64String(Value), key));
+        }
+        catch (Exception)
+        {
+            warn?.Invoke($"could not decrypt with the key at {keyPath}. A config copied from another " +
+                         "machine needs its passwords re-entered here with 'config passwd'.");
+            return null;
         }
     }
 
@@ -171,6 +217,7 @@ public sealed record Secret
         "env"   => $"(from ${Value})",
         "dpapi-user" => "(DPAPI, this user)",
         "dpapi-machine" => "(DPAPI, this machine)",
+        "sealed" => "(encrypted, this machine)",
         _ => $"({Enc})"
     };
 }

@@ -1,0 +1,55 @@
+#!/bin/sh
+# Lets Open True View record to another disk.
+#
+#   sudo opentrueview-add-storage /mnt/video
+#
+# The services run sandboxed (ProtectSystem=strict), so they can only write where they are told
+# they may - and as the opentrueview account, which a freshly mounted disk does not belong to.
+# This does both halves: makes a folder the service owns, and adds it to the services'
+# ReadWritePaths with a drop-in. Then pick the folder it prints in Setup or Settings > Storage.
+#
+# Restarts the web service, and the recorder if it is running (a gap of a few seconds).
+set -e
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+
+target=${1%/}
+if [ -z "$target" ]; then
+  echo "usage: sudo opentrueview-add-storage <folder or mount point>"
+  echo
+  echo "Mounted disks on this machine:"
+  findmnt -rn -o TARGET,SIZE,AVAIL -t ext4,xfs,btrfs,ntfs,ntfs3,exfat,vfat,nfs,nfs4,cifs 2>/dev/null \
+    | grep -vE '^/(boot|efi)' | sed 's/^/  /' || true
+  exit 2
+fi
+
+case "$target" in
+  /*) ;;
+  *) echo "Give a full path, starting with /"; exit 2 ;;
+esac
+
+if [ ! -d "$target" ]; then
+  echo "There is no folder at $target. Mount the disk first, then run this again."
+  exit 1
+fi
+
+# A bare mount point gets a folder of its own, so the disk's other contents are left alone.
+folder=$target
+if mountpoint -q "$target"; then folder="$target/OpenTrueView"; fi
+
+install -d -o opentrueview -g opentrueview -m 0750 "$folder"
+
+name=$(printf '%s' "$folder" | sed 's#[^A-Za-z0-9]#_#g')
+for unit in recorder web; do
+  dir=/etc/systemd/system/opentrueview-$unit.service.d
+  mkdir -p "$dir"
+  printf '[Service]\nReadWritePaths=%s\n' "$folder" > "$dir/storage$name.conf"
+done
+
+systemctl daemon-reload
+systemctl restart opentrueview-web.service
+systemctl try-restart opentrueview-recorder.service
+
+echo
+echo "  Ready:  $folder"
+echo "  Choose this folder in the setup page, or later in Settings > Storage."
+echo

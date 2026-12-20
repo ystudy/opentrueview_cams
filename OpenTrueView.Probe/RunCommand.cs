@@ -207,7 +207,19 @@ public static class RunCommand
 
     public static async Task<int> RunAsync(string[] args, CancellationToken ct)
     {
-        var config = OpenTrueViewConfig.Load();
+        // --wait-for-cameras is what a packaged install's service runs: on a fresh install there
+        // is no config and no camera yet, and exiting with an error only has the service manager
+        // start it again every ten seconds, for ever, until somebody finishes setting up.
+        OpenTrueViewConfig config;
+        if (args.Contains("--wait-for-cameras", StringComparer.OrdinalIgnoreCase))
+        {
+            if (await WaitForCamerasAsync(ct) is not { } ready) return 0;
+            config = ready;
+        }
+        else
+        {
+            config = OpenTrueViewConfig.Load();
+        }
 
         var problems = config.Validate();
         if (problems.Count > 0)
@@ -1261,6 +1273,116 @@ public static class RunCommand
     /// makes "run --for 90" look like a request to record a camera called 90, and then report
     /// that no cameras matched.
     /// </summary>
+    /// <summary>
+    /// Holds a recorder with nothing to record yet, and hands back the config once there is.
+    ///
+    /// <para><b>Cameras present at start are taken at once.</b> Cameras that arrive while waiting
+    /// are taken when the setup wizard says it has finished (it drops a reload request), or once
+    /// the config has sat unchanged for <see cref="SettleTime"/> - so cameras added one by one,
+    /// from the browser or the console, are all picked up together instead of the first one
+    /// starting a recorder that then misses the rest until a restart.</para>
+    ///
+    /// <para>It writes a heartbeat marked <c>Waiting</c>, so the pages say "waiting for cameras"
+    /// rather than "not running", and so a second recorder is not started beside it. A stop
+    /// request ends it like it ends a running recorder. Null means it was stopped.</para>
+    /// </summary>
+    internal static async Task<OpenTrueViewConfig?> WaitForCamerasAsync(CancellationToken ct)
+    {
+        var started = DateTimeOffset.Now;
+        var first = true;
+        var said = "";
+        DateTime? lastChange = null;
+        DateTime lastStamp = default;
+
+        RecorderControl.ClearStop();
+        RecorderControl.ClearReload();
+
+        void Say(string line)
+        {
+            if (line == said) return;
+            said = line;
+            Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {line}");
+        }
+
+        try
+        {
+            for (var tick = 0; !ct.IsCancellationRequested; tick++)
+            {
+                if (RecorderControl.StopRequested())
+                {
+                    RecorderControl.ClearStop();
+                    Console.WriteLine("stop requested - was waiting for cameras, nothing to close");
+                    RecorderHeartbeat.Clear();
+                    return null;
+                }
+
+                OpenTrueViewConfig? config = null;
+                var path = OpenTrueViewConfig.ResolvePath();
+                try
+                {
+                    if (File.Exists(path))
+                    {
+                        var stamp = File.GetLastWriteTimeUtc(path);
+                        if (stamp != lastStamp) { lastStamp = stamp; lastChange = DateTime.UtcNow; }
+                        config = OpenTrueViewConfig.Load(path);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Say($"cannot read {path} yet ({ex.Message.ReplaceLineEndings(" ")}) - still waiting");
+                }
+
+                var ready = config is not null
+                            && config.Cameras.Any(c => c.Enabled)
+                            && config.Validate().Count == 0;
+
+                if (ready)
+                {
+                    var settled = lastChange is { } changed && DateTime.UtcNow - changed >= SettleTime;
+                    if (first || RecorderControl.ReloadRequested() || settled)
+                    {
+                        RecorderControl.ClearReload();
+                        if (!first) Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] cameras are set up - starting to record");
+                        return config;
+                    }
+
+                    Say("cameras found - starting once setup is finished");
+                }
+                else
+                {
+                    Say(config is null
+                        ? $"waiting for setup - no config yet at {path}. Finish setting up in the browser."
+                        : config.Cameras.Any(c => c.Enabled)
+                            ? "waiting - the config has problems: " + string.Join("; ", config.Validate())
+                            : "waiting for cameras - add them in the browser (Settings, or the setup wizard).");
+                }
+
+                first = false;
+
+                // A heartbeat every interval, checked every second - the same cadence as a
+                // running recorder, so a stop asked for from a page is never ignored for long.
+                if (tick % (int)RecorderHeartbeat.Interval.TotalSeconds == 0)
+                    RecorderHeartbeat.Write(new Heartbeat
+                    {
+                        Pid = Environment.ProcessId,
+                        StartedAt = started,
+                        At = DateTimeOffset.Now,
+                        Build = OpenTrueView.Probe.Build.Current,
+                        Waiting = true
+                    });
+
+                await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+
+        RecorderHeartbeat.Clear();
+        return null;
+    }
+
+    /// <summary>How long a newly written config must sit still before a waiting recorder takes it.</summary>
+    internal static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(20);
+
     private static (List<string> Cameras, int? Seconds) ParseArgs(string[] args)
     {
         var cameras = new List<string>();

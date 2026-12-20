@@ -1,5 +1,10 @@
 # Running OpenTrueView on Linux
 
+> **Superseded for installing, 2026-12-20.** Install with the package instead - see
+> [`../linux/README.md`](../linux/README.md). It does every step below, and the setup wizard in
+> the browser replaces the console steps. This file stays as the account of what the units do
+> and why; the units themselves are shipped by the package unchanged except where noted there.
+
 Item 7 of the Linux plan in `CLAUDE.md`.
 
 **What has been verified, and what has not.** OpenTrueView itself now runs on Linux: WSL 2 with Ubuntu

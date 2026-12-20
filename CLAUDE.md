@@ -1,5 +1,74 @@
 # Open True View
 
+## Setting up from the browser, and a Linux package to get there
+
+**Built 2026-12-20, not deployed. Installed, upgraded, removed and purged through apt/systemd in WSL Ubuntu 24.04 the same day; never on Debian 13 itself.** The
+site installed on Debian 13 and found it awkward: no Linux installer at all, a README that never
+mentioned creating the config or adding cameras, a web app that refused the network until an
+account existed and could only make that account from loopback (a headless box has no browser),
+and a Settings page that, with no config, showed nothing but console commands. This makes the
+install one command and everything after it a wizard.
+
+### What changed
+
+| piece | what it does |
+|---|---|
+| `SetupCode` | a one-time code, made by the web app when it starts **off loopback with no accounts**, kept in `setup-code` beside `users.json` (0600). `/api/setup` accepts it from another computer; wrong codes count against `AddressThrottle`; spent when the first admin exists. `WebExposure.Refusals(..., setupCodeArmed)` allows no-accounts-off-loopback **only** with it and **never** over plain HTTP. |
+| `setup-code` | console command: where to open, the code, the certificate fingerprint. The installer prints it. |
+| `setup.html` | the wizard: storage (disks, folder, days kept) -> cameras (`CameraFinder`, tick, one login, per-row retry) -> recording (two presets, clip timing) -> finish. A face on existing endpoints; first account lands here. |
+| `/api/storage`, `/api/defaults` | now `orCreate: true`, so the wizard's first save is what creates the config (`config init`'s job). |
+| `/api/wizard/finish` | drops a reload request for a waiting recorder, or starts one. |
+| `run --wait-for-cameras` | the recorder service's new mode: no config/cameras -> heartbeat marked `Waiting`, no exit, no restart loop. Cameras present at start are taken at once; added later, taken on the wizard's reload or after `SettleTime` (20 s) of an unchanged config, so adding several one by one starts them together. |
+| `SealedBox` / `Secret` enc `sealed` | **camera passwords off Windows**: AES-256-GCM under `secret.key` beside the config (0600, created with that mode). Was a refusal - which made the browser's add-camera fail for every passworded camera on Linux. Same promise as DPAPI machine scope. `SealedBox.Purpose` is key material, pinned by the self-test like `DpapiEntropy`. |
+| `deploy/linux/` | `build-deb.py` (self-contained publish, amd64 + arm64, `.deb` written in Python so modes do not depend on NTFS), `postinst`/`prerm`/`postrm`, `install.sh` (one line, from the latest release), and `/usr/bin` helpers: `opentrueview` (console as the service account), `opentrueview-setup-code`, `opentrueview-add-storage` (folder + `ReadWritePaths` drop-in). |
+
+Smaller: the wizard is where an empty Settings/wall now points; the menu-bar light says *Waiting
+for cameras* (grey) instead of a green *Recording* for a waiting recorder; `/api/session` no
+longer hands the account-store path to anonymous network callers; the clocks unit has a
+`ConditionPathExists` and is **not enabled** by the package (it needs chrony - a site decision).
+
+### Verified
+
+- Windows self-test all passes; the Linux build's self-test in WSL Ubuntu 24.04 passes everything
+  except *ffmpeg is resolvable* (WSL had no ffmpeg; the package depends on it). Two Linux-only
+  failures were fixed on the way: a Windows-path check now runs on Windows only, and the scope
+  check asserted the old refusal.
+- The wizard end to end on a scratch site (`OPENTRUEVIEW_CONFIG`): account -> storage -> found
+  the 4 cameras (plus 4 SSDP-only devices, now listed unticked) -> a wrong login gives *refused*
+  and a retry box -> recording -> the waiting recorder started on the finish request and the
+  page read back *Recording 4 cameras*. Cameras for the last two steps were copied from the
+  live config rather than typed.
+- Network first-run: `setupNeedsCode` from a LAN address, wrong or missing code -> 403, on
+  Windows and from the Linux build in WSL; the Linux build makes `setup-code` 0600 and starts
+  off loopback with no accounts.
+
+- **The package, in WSL Ubuntu 24.04 with systemd**: `install.sh` with a local `.deb` pulled in
+  ffmpeg and printed the banner; recorder `waiting`, 0 restarts; first account from loopback spent
+  the code; the storage step created the config; `/srv/...` refused (*Read-only file system*)
+  until `opentrueview-add-storage`, then usable; `/api/cameras/find` ran inside the sandbox;
+  `selftest` as the service account all passed; an upgrade kept the code and the certificate;
+  `remove` kept settings, `purge` removed them and the account and **kept a clip**.
+
+### The first install found one real bug
+
+**The units' `RestrictAddressFamilies` had no `AF_NETLINK`**, and .NET lists interfaces over
+netlink - so under the sandbox every address listing throws. The setup banner crashed the web
+service on start (core dump, restart loop). It was not new: **Find cameras, the certificate's
+host names and the reachability report would all have failed the same way under these units**;
+nothing had run them under systemd before. Fixed in all three units, and `SetupCode.OpenAt`
+now treats a failed listing as no addresses rather than a crash.
+
+Also from that run: the wizard's disk list on Linux is every mount (`/tmp`, `/etc/opentrueview`,
+Docker, WSL plumbing), so the page now keeps `/` (as the system disk) and real data mounts.
+
+### Not verified, and what to do first
+
+- **Not installed on Debian 13 itself** - WSL Ubuntu 24.04 only. The firewall step only ran its
+  "no active firewall" branch.
+- **The correct-code path from another computer** was not driven end to end (only the refusals).
+- arm64 is built, never run.
+- `Maintainer:` in the package says `support@opentrueview.com` - a placeholder.
+
 ## Find cameras: five questions and a sweep, because no one of them finds this fleet
 
 **Built 2026-12-18**, the first work done from this machine after the second development computer

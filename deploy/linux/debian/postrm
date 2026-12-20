@@ -1,0 +1,24 @@
+#!/bin/sh
+# Open True View - after the package's files are gone.
+#
+# `apt remove` keeps everything a site would want back: the config, the accounts, the camera
+# passwords and every recorded clip. `apt purge` removes the configuration and the service
+# account - but never the footage, which may be evidence. Deleting recordings is a decision
+# somebody makes on purpose, with the path in front of them, not a side effect of uninstalling.
+set -e
+
+case "$1" in
+  purge)
+    rm -rf /etc/opentrueview
+    rm -rf /etc/systemd/system/opentrueview-recorder.service.d /etc/systemd/system/opentrueview-web.service.d
+    if getent passwd opentrueview >/dev/null; then
+      userdel opentrueview >/dev/null 2>&1 || true
+    fi
+    echo "Open True View's settings were removed. Recorded video was NOT deleted:"
+    echo "  /var/lib/opentrueview/footage  (and any other folder you chose in setup)"
+    echo "Delete it yourself when you are sure nothing in it is needed."
+    ;;
+esac
+
+systemctl daemon-reload >/dev/null 2>&1 || true
+exit 0

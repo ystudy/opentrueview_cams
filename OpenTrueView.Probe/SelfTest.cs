@@ -1,4 +1,5 @@
-﻿namespace OpenTrueView.Probe;
+﻿using System.Text;
+namespace OpenTrueView.Probe;
 
 /// <summary>
 /// Exercises the pre-roll buffer against a simulated camera, so the keyframe-alignment
@@ -2072,8 +2073,12 @@ public static class SelfTest
         Check("the DPAPI entropy is unchanged, because it is key material and not a name",
             Secret.DpapiEntropy == "CamWatch/camera-credential/v1", Secret.DpapiEntropy);
 
-        // Null off Windows, where there is no DPAPI and storing it would mean plaintext. That is
-        // the refusal, and the rest of this check is about the platform that can encrypt.
+        // Off Windows this seals under a key file; pointed at a scratch one for the whole check,
+        // so the self-test never makes the real key (see SealedBox.KeyPathForTests).
+        var keyScratch = Path.Combine(Path.GetTempPath(), $"otv-selftest-key-{Guid.NewGuid():N}");
+        SealedBox.KeyPathForTests = Path.Combine(keyScratch, "secret.key");
+        try
+        {
         var protectedSecret = Secret.Protect(password);
 
         if (OperatingSystem.IsWindows())
@@ -2092,17 +2097,70 @@ public static class SelfTest
         }
         else
         {
-            // The whole point of the 2026-08-21 change: off Windows this used to return a
-            // plaintext secret with a warning that both callers folded into a notes list.
-            Check("without DPAPI a password is refused rather than written in the clear",
-                protectedSecret is null);
+            // Until 2026-12-20 this was a refusal: no DPAPI meant no way to store a password
+            // except by hand. Now it is sealed under the key file beside the config, which is
+            // what lets the browser's add-camera form work on a Linux install at all.
+            Check("without DPAPI a password is sealed under this machine's key, not refused",
+                protectedSecret is { Enc: "sealed" } && protectedSecret.Reveal() == password,
+                protectedSecret?.Enc);
+        }
+        }
+        finally
+        {
+            SealedBox.KeyPathForTests = null;
+            try { Directory.Delete(keyScratch, recursive: true); } catch { }
+        }
 
-            Check("and it says so, naming the environment-variable remedy", Warned(
-                w => Secret.Protect(password, warn: w),
-                "environment variable"));
+        // The sealed form is checked on every platform against a scratch key, because the host
+        // that runs this self-test most is Windows and would otherwise never exercise it.
+        {
+            var scratch = Path.Combine(Path.GetTempPath(), $"otv-selftest-{Guid.NewGuid():N}");
+            var keyPath = Path.Combine(scratch, "secret.key");
+            try
+            {
+                var sealedSecret = Secret.Sealed(password, keyPath);
 
-            var asked = Secret.Protect(password, allowPlaintext: true);
-            Check("unless somebody says they mean it", asked?.Reveal() == password, asked?.Enc);
+                Check("a sealed password survives seal/open with its key",
+                    sealedSecret.RevealSealed(keyPath) == password);
+                Check("the sealed value does not contain the password",
+                    !sealedSecret.Value.Contains(password, StringComparison.Ordinal)
+                    && !Encoding.UTF8.GetString(Convert.FromBase64String(sealedSecret.Value)).Contains(password));
+                Check("sealing twice gives two different values (a fresh nonce each time)",
+                    Secret.Sealed(password, keyPath).Value != sealedSecret.Value);
+                Check("the key file is made once and reused", File.ReadAllBytes(keyPath).Length == 32
+                    && Secret.Sealed(password, keyPath).RevealSealed(keyPath) == password);
+                Check("Describe says encrypted and never leaks the password",
+                    sealedSecret.Describe() == "(encrypted, this machine)");
+
+                if (!OperatingSystem.IsWindows())
+                    Check("the key file is readable by its owner only",
+                        (File.GetUnixFileMode(keyPath) & (UnixFileMode.GroupRead | UnixFileMode.OtherRead)) == 0);
+
+                // Another machine's key - a config copied between hosts - must fail closed, and
+                // say what to do, rather than return garbage.
+                var otherKey = Path.Combine(scratch, "other.key");
+                SealedBox.LoadOrCreateKey(otherKey);
+                Check("a password sealed under another key does not open",
+                    sealedSecret.RevealSealed(otherKey) is null);
+                Check("and says to re-enter it",
+                    Warned(w => sealedSecret.RevealSealed(otherKey, w), "config passwd"));
+
+                Check("a missing key reveals nothing and says where it looked",
+                    Warned(w => sealedSecret.RevealSealed(Path.Combine(scratch, "absent.key"), w), "absent.key"));
+
+                var tampered = Convert.FromBase64String(sealedSecret.Value);
+                tampered[^1] ^= 1;
+                Check("a tampered sealed value is refused",
+                    (sealedSecret with { Value = Convert.ToBase64String(tampered) }).RevealSealed(keyPath) is null);
+
+                // Key material, like the DPAPI entropy: pinned as a literal for the same reason.
+                Check("the sealed-box purpose is unchanged, because it is key material",
+                    SealedBox.Purpose == "OpenTrueView/camera-credential/sealed/v1");
+            }
+            finally
+            {
+                try { Directory.Delete(scratch, recursive: true); } catch { }
+            }
         }
 
         // An empty password is a real value on this fleet - the four Reolinks have none - and
@@ -4931,6 +4989,14 @@ public static class SelfTest
         Check("but the network with no accounts is refused",
             WebExposure.Refusals(["https://0.0.0.0:5443"], nobody).Count == 1);
 
+        // The headless-install path: no accounts on the network is allowed only while a setup
+        // code is in force, and never over plain HTTP, where the code would cross in the clear.
+        Check("the network with no accounts is allowed behind a setup code",
+            WebExposure.Refusals(["https://0.0.0.0:5443"], nobody, setupCodeArmed: true).Count == 0);
+
+        Check("but not over plain HTTP, even with the code",
+            WebExposure.Refusals(["http://0.0.0.0:5087"], nobody, plainHttpAcknowledged: true, setupCodeArmed: true).Count > 0);
+
         Check("the network with an administrator is allowed",
             WebExposure.Refusals(["https://192.168.20.19:5443"], somebody).Count == 0);
 
@@ -4946,6 +5012,44 @@ public static class SelfTest
 
         Check("and nothing is warned about on loopback",
             WebExposure.Warnings(["http://127.0.0.1:5087"], somebody).Count == 0);
+
+        // The setup code itself: made once, kept across restarts, forgiving about how it is
+        // typed, exact about what it is, and gone once spent.
+        var scratch = Path.Combine(Path.GetTempPath(), $"otv-setupcode-{Guid.NewGuid():N}");
+        var file = Path.Combine(scratch, "setup-code");
+        try
+        {
+            Check("no setup code until one is made", SetupCode.Read(file) is null && !SetupCode.Matches("anything", file));
+
+            var code = SetupCode.Ensure(file);
+            Check("a setup code is ten characters with no look-alikes",
+                code.Length == 10 && !code.Any(c => "01OIL".Contains(c)), code);
+            Check("and the same code comes back after a restart", SetupCode.Ensure(file) == code);
+            Check("it matches as shown", SetupCode.Matches(SetupCode.Format(code), file));
+            Check("and typed in lower case with spaces", SetupCode.Matches(" " + code.ToLowerInvariant()[..5] + " " + code[5..].ToLowerInvariant(), file));
+            Check("a near miss does not match",
+                !SetupCode.Matches(code[..9] + (code[9] == 'A' ? 'B' : 'A'), file));
+            Check("an empty answer does not match", !SetupCode.Matches("", file) && !SetupCode.Matches(null, file));
+
+            if (!OperatingSystem.IsWindows())
+                Check("the setup code file is readable by its owner only",
+                    (File.GetUnixFileMode(file) & (UnixFileMode.GroupRead | UnixFileMode.OtherRead)) == 0);
+
+            SetupCode.Clear(file);
+            Check("once spent it matches nothing", !SetupCode.Matches(code, file));
+
+            var shown = SetupCode.OpenAt(["https://0.0.0.0:5443", "http://127.0.0.1:5087"]);
+            Check("a wildcard binding is shown as this machine's own addresses, never as 0.0.0.0",
+                shown.Count == CameraFinder.LocalSubnets().Count()
+                && shown.All(u => !u.Contains("0.0.0.0") && !u.Contains("127.0.0.1") && u.EndsWith(":5443")),
+                string.Join(", ", shown));
+            Check("a named binding is shown as it is",
+                SetupCode.OpenAt(["https://nvr.example:5443"]).SequenceEqual(["https://nvr.example:5443"]));
+        }
+        finally
+        {
+            try { Directory.Delete(scratch, recursive: true); } catch { }
+        }
     }
 
     /// <summary>
@@ -7419,9 +7523,11 @@ public static class SelfTest
         // The same path spelled differently is the same path. On Windows that includes case,
         // which is how a config named on the command line and one resolved from ProgramData
         // would otherwise read as a disagreement.
-        Check("the same config spelled differently is not a disagreement",
-            Autostart.Blockers([], atLogon: true,
-                @"C:\ProgramData\OpenTrueView\..\OpenTrueView\opentrueview.json", live).Count == 0);
+        // A Windows path, so a Windows check: on Linux there is no ProgramData to spell twice.
+        if (OperatingSystem.IsWindows())
+            Check("the same config spelled differently is not a disagreement",
+                Autostart.Blockers([], atLogon: true,
+                    @"C:\ProgramData\OpenTrueView\..\OpenTrueView\opentrueview.json", live).Count == 0);
 
         // An entry's config comes from the entry's own executable, not from wherever the process
         // reading it happens to live. Those agree on a normal install, which is what makes the
@@ -7621,8 +7727,20 @@ public static class SelfTest
     {
         if (!OperatingSystem.IsWindows())
         {
-            Check("and the command that writes one still reaches it - off Windows, by there being no such scope",
-                Secret.Protect("x", machineScope: false, _ => { }) is null);
+            // Off Windows a password is sealed under the machine's key, which every account that
+            // can read the key can open - so there is no user scope for this warning to be about.
+            var scratchKey = Path.Combine(Path.GetTempPath(), $"otv-scope-key-{Guid.NewGuid():N}");
+            SealedBox.KeyPathForTests = Path.Combine(scratchKey, "secret.key");
+            try
+            {
+                Check("and the command that writes one still reaches it - off Windows, by there being no such scope",
+                    Secret.Protect("x", machineScope: false, _ => { }) is { Enc: "sealed" });
+            }
+            finally
+            {
+                SealedBox.KeyPathForTests = null;
+                try { Directory.Delete(scratchKey, recursive: true); } catch { }
+            }
             return;
         }
 

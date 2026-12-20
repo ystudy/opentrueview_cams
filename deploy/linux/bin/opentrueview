@@ -1,0 +1,20 @@
+#!/bin/sh
+# The Open True View console, run the way the services run it: as the opentrueview account,
+# against the installed config, with any vault-injected camera passwords loaded.
+#
+# Every console command in the docs works through this:   sudo opentrueview config list
+#
+# Running /opt/opentrueview/OpenTrueView.Probe directly as root instead is the mistake this
+# exists to prevent: it would read a different config (or none), and anything it wrote would be
+# root-owned and unreadable by the services.
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+
+if [ -f /etc/opentrueview/camera-passwords.env ]; then
+  set -a
+  . /etc/opentrueview/camera-passwords.env
+  set +a
+fi
+
+export OPENTRUEVIEW_CONFIG=/etc/opentrueview/opentrueview.json
+cd /var/lib/opentrueview
+exec runuser -u opentrueview -- /opt/opentrueview/OpenTrueView.Probe "$@"

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Where to open Open True View's setup page, and the one-time setup code to type there.
+# Printed by the installer; run it again any time before setup is finished.
+exec /usr/bin/opentrueview setup-code --url https://0.0.0.0:5443

@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace OpenTrueView.Web;
 
 public sealed record SignInRequest(string Name, string Password);
-public sealed record SetupRequest(string Name, string Password);
+public sealed record SetupRequest(string Name, string Password, string? Code = null);
 public sealed record ChangePasswordRequest(string Current, string Password);
 public sealed record UserWrite(string Name, string? Password, string? Role, bool? Disabled, bool? MustChange);
 public sealed record TokenWrite(string Account, string Label, string? Role);
@@ -37,11 +37,16 @@ public static class Sessions
                 signedIn = account is not null,
 
                 // The first-run form is only offered where it can actually be used - see Setup.
-                setupAvailable = !users.Configured && IsLocal(http),
+                // From another computer it needs the setup code, and only exists while one does.
+                setupAvailable = !users.Configured && (IsLocal(http) || SetupCode.Read() is not null),
+                setupNeedsCode = !users.Configured && !IsLocal(http),
 
                 // Named so somebody who has two configs on this machine can tell which set of
-                // logins they are looking at, the same way `config path` exists.
-                store = Users.ResolvePath(),
+                // logins they are looking at, the same way `config path` exists. Only to this
+                // machine or a signed-in administrator: since first run can happen over the
+                // network, an anonymous caller on the LAN is a real audience for this response.
+                store = IsLocal(http) || (account is not null && Auth.AtLeast(http.User, UserRole.Admin))
+                    ? Users.ResolvePath() : null,
 
                 name = account?.Name,
 
@@ -166,17 +171,41 @@ public static class Sessions
         /// install has no way to start.
         /// </summary>
         app.MapPost("/api/setup", async (
-            [FromBody] SetupRequest request, HttpContext http, UserDirectory directory) =>
+            [FromBody] SetupRequest request, HttpContext http, UserDirectory directory, AddressThrottle addresses) =>
         {
             var users = directory.Current;
 
             if (users.Configured)
                 return Results.BadRequest(new { errors = new[] { "Accounts already exist. Sign in instead." } });
 
-            if (!IsLocal(http))
-                return Results.Json(
-                    new { errors = new[] { "The first account has to be created at the machine itself." } },
-                    statusCode: StatusCodes.Status403Forbidden);
+            // From another computer the setup code stands in for standing at the machine - see
+            // SetupCode. A wrong code counts against the address exactly like a failed sign-in,
+            // and an address over its limit is refused before the code is even compared.
+            var local = IsLocal(http);
+            if (!local)
+            {
+                var remote = http.Connection.RemoteIpAddress;
+
+                if (addresses.Blocked(remote) is { } wait)
+                    return Results.Json(
+                        new { errors = new[] { $"Too many tries. Wait {Math.Ceiling(wait.TotalMinutes)} minute(s) and try again." } },
+                        statusCode: StatusCodes.Status429TooManyRequests);
+
+                if (SetupCode.Read() is null)
+                    return Results.Json(
+                        new { errors = new[] { "The first account has to be created at the machine itself." } },
+                        statusCode: StatusCodes.Status403Forbidden);
+
+                if (!SetupCode.Matches(request.Code))
+                {
+                    addresses.Failed(remote);
+                    EventLog.Write(EventLog.SignInRefused, Auth.ActorOf(http, nameIfAnonymous: request.Name ?? "?"),
+                        request.Name, "wrong setup code");
+                    return Results.Json(
+                        new { errors = new[] { "That setup code is not right. It was shown when Open True View was installed." } },
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
+            }
 
             // Named locals rather than the nullable fields, so what is validated and what is
             // hashed are provably the same two strings. Both validators reject empty, so a missing
@@ -190,6 +219,7 @@ public static class Sessions
 
             var account = Users.Create(name, password, UserRole.Admin);
             directory.Save(users.With(account));
+            SetupCode.Clear();
 
             await http.SignInAsync(Auth.Scheme, Auth.PrincipalFor(account),
                 new AuthenticationProperties { IsPersistent = true });
@@ -197,7 +227,8 @@ public static class Sessions
             // The first line in the log, and the one that dates everything after it: this is the
             // moment the site stopped being open to whoever could reach it.
             EventLog.Write(EventLog.AccountCreated, Auth.ActorOf(http, account.Name), account.Name,
-                "the first administrator, created at this machine on first run");
+                local ? "the first administrator, created at this machine on first run"
+                      : "the first administrator, created over the network with the setup code");
 
             return Results.Ok(new { name = account.Name, role = "admin" });
         }).AllowAnonymous();

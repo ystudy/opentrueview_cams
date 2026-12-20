@@ -64,6 +64,11 @@
   <div class="msg" id="msg"></div>
 
   <form id="form" autocomplete="on">
+    <label id="codefield" hidden>Setup code
+      <input id="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false"
+             placeholder="XXXXX-XXXXX">
+    </label>
+
     <label id="namefield">Username
       <input id="name" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
     </label>
@@ -85,9 +90,12 @@
   </form>
 
   <div class="note" id="setupnote" hidden>
-    <b>Nobody has an account yet.</b> The first one is an administrator, and it can only be created
-    from this machine — which is safe exactly because anyone standing here can already read the
-    config and run the recorder directly.
+    <b>Nobody has an account yet.</b> This first one is the administrator.
+  </div>
+
+  <div class="note" id="codenote" hidden>
+    The <b>setup code</b> was shown when Open True View was installed. To see it again, run
+    <code>sudo opentrueview-setup-code</code> on the server.
   </div>
 
   <div class="roles" id="roles" hidden>
@@ -149,8 +157,10 @@ async function start() {
   // check - a scratch OPENTRUEVIEW_CONFIG being the reason it might not be the one they expect.
   // That case is also loopback-only, because the app refuses to start off loopback without an
   // account. Everywhere else the path is on the settings page, behind an icon, for an admin.
+  // From another computer (setupNeedsCode) the path stays hidden: that caller has proved nothing yet.
   $('#store').textContent =
-    session.setupAvailable && session.store ? `the account will be created in  ${session.store}` : '';
+    session.setupAvailable && !session.setupNeedsCode && session.store
+      ? `the account will be created in  ${session.store}` : '';
 
   if (params.has('change') || (session.signedIn && session.mustChangePassword)) mode = 'change';
   else if (session.setupAvailable) mode = 'setup';
@@ -161,14 +171,18 @@ async function start() {
 
 function render(session) {
   if (mode === 'setup') {
-    $('#heading').textContent = 'Create the first account';
-    $('#lede').textContent = 'It will be an administrator, because otherwise nothing here could ever be changed.';
+    $('#heading').textContent = 'Welcome. Let\u2019s set up.';
+    $('#lede').textContent = 'First, create the administrator account. Next you\u2019ll choose where video is kept and add your cameras.';
     $('#passlabel').textContent = 'Choose a password';
     $('#password').autocomplete = 'new-password';
     $('#confirmfield').hidden = false;
-    $('#go').textContent = 'Create administrator';
+    $('#go').textContent = 'Create account and continue';
     $('#setupnote').hidden = false;
-    $('#roles').hidden = false;
+    if (session.setupNeedsCode) {
+      $('#codefield').hidden = false;
+      $('#code').required = true;
+      $('#codenote').hidden = false;
+    }
     return;
   }
 
@@ -206,7 +220,7 @@ $('#form').addEventListener('submit', async e => {
 
   try {
     const [url, body] =
-      mode === 'setup'  ? ['/api/setup',            { name: $('#name').value, password }] :
+      mode === 'setup'  ? ['/api/setup',            { name: $('#name').value, password, code: $('#code').value }] :
       mode === 'change' ? ['/api/session/password', { current: $('#current').value, password }] :
                           ['/api/session/signin',   { name: $('#name').value, password }];
 
@@ -235,7 +249,8 @@ $('#form').addEventListener('submit', async e => {
       return;
     }
 
-    location.replace(next);
+    // The first account goes straight on to the setup wizard rather than to an empty wall.
+    location.replace(mode === 'setup' ? '/setup.html' : next);
   } catch {
     say('Cannot reach Open True View. Is the server running?');
   } finally {

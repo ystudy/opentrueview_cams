@@ -17,7 +17,16 @@ G.711 codec are all implemented here rather than pulled in.
 
 FFmpeg is required at runtime and is only ever invoked as a **subprocess**, never linked.
 
-## Getting started
+## Installing on Linux
+
+One command on Debian 12/13 or Ubuntu 22.04+, then everything else happens in the browser - see
+[`deploy/linux/README.md`](deploy/linux/README.md):
+
+```
+curl -fsSL https://github.com/ystudy/opentrueview_cams/releases/latest/download/install.sh | sudo sh
+```
+
+## Getting started (from source)
 
 ```
 dotnet build

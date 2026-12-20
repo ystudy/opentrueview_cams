@@ -469,10 +469,13 @@
     // one at least looks stopped.
     const blind = info.running && info.notDetecting > 0;
 
-    const state = blind ? 'stale' : info.running ? 'on' : info.stale ? 'stale' : 'off';
+    // A recorder that is up but has no cameras yet (a fresh install) is not recording, and the
+    // green light must not say it is. Grey, like stopped, with the reason in the words.
+    const state = blind ? 'stale' : info.waiting ? 'off' : info.running ? 'on' : info.stale ? 'stale' : 'off';
 
     const label = blind
       ? `Not detecting (${info.notDetecting})`
+      : info.waiting ? 'Waiting for cameras'
       : info.running ? 'Recording' : info.stale ? 'Recorder lost' : 'Not recording';
 
     chip.dataset.state = state;

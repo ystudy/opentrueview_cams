@@ -1,6 +1,6 @@
 [Unit]
 Description=OpenTrueView recorder - motion clips and the continuous substream tier
-Documentation=file:/opt/opentrueview/CLAUDE.md
+Documentation=https://github.com/ystudy/opentrueview_cams/blob/master/deploy/linux/README.md
 After=network-online.target
 Wants=network-online.target
 
@@ -17,16 +17,20 @@ Group=opentrueview
 Environment=OPENTRUEVIEW_CONFIG=/etc/opentrueview/opentrueview.json
 WorkingDirectory=/var/lib/opentrueview
 
-# Camera passwords, for installs using the `env` encoding - which is the documented way to hold
-# them off Windows, since there is no DPAPI there and `config passwd` now refuses to write one in
-# the clear. One VAR=value line per camera, named by `config passwd <camera> --env VAR`.
+# Camera passwords, for installs using the `env` encoding. Since 2026-12-20 this is optional:
+# passwords entered in the browser or with `config add` are sealed under /etc/opentrueview/secret.key
+# instead (see SealedBox), so a fresh install never needs this file. It stays for sites that
+# keep secrets in a vault and inject them. One VAR=value line per camera.
 #
 # The leading '-' means "start anyway if it is absent", which is right: a fleet whose cameras have
 # no password (the Reolinks here) needs no such file. Keep it 0600 and owned by opentrueview - it is
 # the plaintext this whole arrangement exists to keep out of opentrueview.json.
 EnvironmentFile=-/etc/opentrueview/camera-passwords.env
 
-ExecStart=/opt/opentrueview/OpenTrueView.Probe run
+# --wait-for-cameras: on a fresh install there is no config and no camera yet. Without it the
+# recorder exits, and Restart=always starts it again every ten seconds until somebody finishes
+# setting up; with it, it waits quietly and starts recording when the setup wizard finishes.
+ExecStart=/opt/opentrueview/OpenTrueView.Probe run --wait-for-cameras
 
 # Every failure that matters on this fleet is transient: a camera reboots, a switch blinks, an
 # ONVIF event service runs out of threads. The recorder's own supervisor absorbs those per camera;
@@ -56,7 +60,12 @@ ReadWritePaths=/etc/opentrueview /var/lib/opentrueview
 
 # RTSP and ONVIF over IPv4 and IPv6; AF_UNIX because the runtime uses it internally. Anything
 # else this process tries to open is not something it was asked to do.
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# AF_NETLINK is how Linux answers "what are this machine's addresses" - .NET's
+# NetworkInterface.GetAllNetworkInterfaces() opens a netlink socket for it. Without it every
+# address listing throws: the setup banner, Find cameras, the certificate's names and the
+# reachability report. Found 2026-12-20 by the first real install, where the web service
+# crashed on start. Netlink here is read-only route/address queries; nothing is configured.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 
 [Install]
 WantedBy=multi-user.target

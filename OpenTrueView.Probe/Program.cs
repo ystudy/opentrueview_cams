@@ -32,6 +32,7 @@ try
         ["hold", ..] => Hold_(args),
         ["users", ..] => UserCommands.Run(args),
         ["cert", ..] => CertCommand.Run(args),
+        ["setup-code", ..] => SetupCode.Command(args),
         ["log", ..] => LogCommand.Run(args),
         ["machine", ..] => await MachineCommand.RunAsync(args, cts.Token),
         ["autostart", ..] => AutostartCommand.Run(args),
@@ -66,6 +67,7 @@ int Usage()
         Recording
           run [camera...] [--for secs]         record the configured fleet, supervised, until Ctrl+C
                                                motion clips off the main stream + continuous substream
+              [--wait-for-cameras]             with no cameras yet, wait for setup instead of exiting
           retention [--apply]                  show what the retention policy would delete (or do it)
           retention --drill [days] [--disk gb]  run the policy against a backdated tree and watch it work
           clips [camera] [--days n] [--all]    browse the clip archive, newest first

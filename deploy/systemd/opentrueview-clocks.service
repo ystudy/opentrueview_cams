@@ -1,6 +1,9 @@
 [Unit]
 Description=OpenTrueView - re-seed the camera clocks that drift
-Documentation=file:/opt/opentrueview/CLAUDE.md
+Documentation=https://github.com/ystudy/opentrueview_cams/blob/master/deploy/linux/README.md
+# Nothing to do before setup has made a config. The package installs this timer but does not
+# enable it: it needs a time server on this host (chrony), which is a site decision.
+ConditionPathExists=/etc/opentrueview/opentrueview.json
 
 [Service]
 Type=oneshot
@@ -35,4 +38,9 @@ RestrictSUIDSGID=yes
 # that camera had *then* rather than the one it has now.
 ReadWritePaths=/etc/opentrueview
 
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# AF_NETLINK is how Linux answers "what are this machine's addresses" - .NET's
+# NetworkInterface.GetAllNetworkInterfaces() opens a netlink socket for it. Without it every
+# address listing throws: the setup banner, Find cameras, the certificate's names and the
+# reachability report. Found 2026-12-20 by the first real install, where the web service
+# crashed on start. Netlink here is read-only route/address queries; nothing is configured.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK

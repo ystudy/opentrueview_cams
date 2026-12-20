@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up Open True View</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="/theme.css">
+<script src="/theme.js"></script>
+<!--
+  The setup wizard: the four things a fresh install needs, in order, in plain words.
+
+  Built 2026-12-20 so that an install ends at "open this address" instead of at a page of
+  console commands. It is a face on endpoints the settings page already uses - /api/volumes,
+  /api/storage/check, /api/storage, /api/cameras/find, /api/cameras, /api/defaults - plus
+  /api/wizard/finish, which gets the recorder going. Nothing here is a second implementation:
+  every rule (where footage may go, what makes a camera usable) is still decided server-side,
+  and this page only words the outcome for somebody who has never seen the settings page.
+
+  It can be opened again at any time; each step shows what is already set.
+-->
+<style>
+  body{margin:0;background:var(--ground);color:var(--ink);
+       font-family:"IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;font-size:.95rem;line-height:1.55;
+       -webkit-font-smoothing:antialiased}
+  .wrap{max-width:760px;margin:0 auto;padding:2rem 1.25rem 5rem;display:flex;flex-direction:column;gap:1.6rem}
+  h1,h2{font-family:Saira,"IBM Plex Sans",sans-serif;margin:0;line-height:1.15}
+  h1{font-size:1.9rem;font-weight:700;letter-spacing:-.02em}
+  h2{font-size:1.25rem;font-weight:600}
+  p{margin:0}
+  .lede{color:var(--ink-2)}
+
+  /* the step strip */
+  ol.steps{list-style:none;margin:0;padding:0;display:flex;gap:.4rem;flex-wrap:wrap}
+  ol.steps li{flex:1 1 8rem;padding:.5rem .7rem;border-radius:6px;border:1px solid var(--line);
+              background:var(--surface);font-size:.8rem;color:var(--muted)}
+  ol.steps li b{display:block;font-family:"IBM Plex Mono",monospace;font-size:.7rem;letter-spacing:.1em}
+  ol.steps li.now{border-color:var(--focus);color:var(--ink)}
+  ol.steps li.done{color:var(--confirmed)}
+
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:1.4rem 1.3rem;
+        display:flex;flex-direction:column;gap:1rem}
+  label{display:flex;flex-direction:column;gap:.25rem;font-size:.82rem;color:var(--ink-2)}
+  input,select{font:inherit;font-size:.9rem;padding:.45rem .6rem;border-radius:5px;
+        border:1px solid var(--line);background:var(--surface-2);color:var(--ink)}
+  input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+  .row{display:flex;gap:.8rem;flex-wrap:wrap;align-items:flex-end}
+  .row > label{flex:1 1 12rem}
+
+  button{font:inherit;font-size:.88rem;font-weight:600;padding:.5rem .95rem;border-radius:5px;cursor:pointer;
+         border:1px solid var(--line);background:var(--surface-2);color:var(--ink)}
+  button.primary{border-color:var(--confirmed);background:var(--confirmed);color:#fff}
+  button:disabled{opacity:.55;cursor:default}
+  .actions{display:flex;justify-content:space-between;gap:.8rem;align-items:center;flex-wrap:wrap}
+  .actions .spacer{flex:1}
+
+  .msg{font-size:.84rem;border-radius:6px;padding:.6rem .75rem}
+  .msg.bad{background:var(--refused-bg);color:var(--refused)}
+  .msg.warn{background:var(--signal-bg);color:var(--signal)}
+  .msg.ok{background:var(--confirmed-bg);color:var(--confirmed)}
+  .msg:empty{display:none}
+  .hint{font-size:.8rem;color:var(--muted)}
+  code{font-family:"IBM Plex Mono",monospace;font-size:.82em}
+
+  /* disks */
+  .disks{display:grid;grid-template-columns:repeat(auto-fill,minmax(13rem,1fr));gap:.6rem}
+  .disk{text-align:left;font-weight:400;display:flex;flex-direction:column;gap:.15rem;padding:.7rem .8rem}
+  .disk.on{border-color:var(--focus);box-shadow:0 0 0 1px var(--focus)}
+  .disk .n{font-family:"IBM Plex Mono",monospace;font-weight:600}
+  .disk .f{font-size:.8rem;color:var(--ink-2)}
+  .bar{height:5px;border-radius:3px;background:var(--line-soft);overflow:hidden}
+  .bar i{display:block;height:100%;background:var(--ink-2)}
+  .tag{font-size:.68rem;font-family:"IBM Plex Mono",monospace;color:var(--signal)}
+
+  /* cameras */
+  table{width:100%;border-collapse:collapse;font-size:.86rem}
+  th{text-align:left;font-weight:500;color:var(--muted);font-size:.75rem;padding:.3rem .4rem;border-bottom:1px solid var(--line)}
+  td{padding:.5rem .4rem;border-bottom:1px solid var(--line-soft);vertical-align:top}
+  td.addr{font-family:"IBM Plex Mono",monospace;white-space:nowrap}
+  td .sub{font-size:.76rem;color:var(--muted)}
+  td.state{font-size:.8rem}
+  .st-ok{color:var(--confirmed)} .st-bad{color:var(--refused)} .st-warn{color:var(--signal)}
+  .relogin{display:flex;gap:.4rem;margin-top:.4rem;flex-wrap:wrap}
+  .relogin input{width:8rem;font-size:.8rem;padding:.3rem .45rem}
+  .relogin button{font-size:.78rem;padding:.3rem .6rem}
+
+  /* presets */
+  .preset{display:flex;gap:.8rem;align-items:flex-start;padding:.85rem .9rem;border:1px solid var(--line);
+          border-radius:7px;cursor:pointer;color:var(--ink);font-size:.9rem;flex-direction:row}
+  .preset:has(input:checked){border-color:var(--focus);box-shadow:0 0 0 1px var(--focus)}
+  .preset input{margin-top:.25rem}
+  .preset b{display:block}
+  .preset span{color:var(--ink-2);font-size:.83rem}
+  details summary{cursor:pointer;font-size:.84rem;color:var(--ink-2)}
+
+  .big{font-family:Saira,sans-serif;font-size:1.4rem;font-weight:600}
+  [hidden]{display:none !important}
+</style>
+</head>
+<body>
+<script src="/session.js"></script>
+
+<div class="wrap">
+  <div>
+    <p class="eyebrow">Open True View</p>
+    <h1>Set up your recorder</h1>
+  </div>
+
+  <ol class="steps" id="steps">
+    <li data-step="storage"><b>1</b>Storage</li>
+    <li data-step="cameras"><b>2</b>Cameras</li>
+    <li data-step="recording"><b>3</b>Recording</li>
+    <li data-step="done"><b>4</b>Finish</li>
+  </ol>
+
+  <!-- 1. storage -->
+  <section class="card" data-panel="storage">
+    <h2>Where should video be kept?</h2>
+    <p class="lede">Pick the disk to record to. A separate disk is best — a full system disk can stop the computer working.</p>
+
+    <div class="disks" id="disks"><span class="hint">Looking at this computer's disks…</span></div>
+
+    <div class="row">
+      <label>Folder
+        <input id="root" spellcheck="false" autocomplete="off">
+      </label>
+      <label style="flex:0 1 11rem">Keep video for
+        <select id="days">
+          <option value="7">7 days</option>
+          <option value="14">14 days</option>
+          <option value="30" selected>30 days</option>
+          <option value="60">60 days</option>
+          <option value="90">90 days</option>
+        </select>
+      </label>
+    </div>
+    <p class="hint" id="linuxhint" hidden>
+      To record to another disk, mount it, then run <code>sudo opentrueview-add-storage /path/to/disk</code>
+      on the server and pick the folder it prints.
+    </p>
+    <p class="hint">Older video is deleted automatically after this many days. If the disk gets nearly full, the oldest video goes first.</p>
+
+    <div class="msg" id="storagemsg"></div>
+    <div class="actions"><span class="spacer"></span>
+      <button class="primary" id="storagenext">Save and continue</button>
+    </div>
+  </section>
+
+  <!-- 2. cameras -->
+  <section class="card" data-panel="cameras" hidden>
+    <h2>Add your cameras</h2>
+    <p class="lede" id="findstate">Searching your network for cameras…</p>
+
+    <table id="found" hidden>
+      <thead><tr><th style="width:2rem"></th><th>Camera</th><th>Address</th><th>Status</th></tr></thead>
+      <tbody></tbody>
+    </table>
+
+    <div id="loginbox" hidden>
+      <p class="hint" style="margin-bottom:.5rem">Enter the login for the ticked cameras. If some cameras use a different login, you can fix those afterwards.</p>
+      <div class="row">
+        <label>Camera username <input id="user" value="admin" autocomplete="off" spellcheck="false"></label>
+        <label>Camera password <input id="pass" type="password" autocomplete="new-password"></label>
+        <button class="primary" id="addsel" style="flex:0 0 auto">Add ticked cameras</button>
+      </div>
+    </div>
+
+    <details id="manual">
+      <summary>Camera not listed? Add it by its address</summary>
+      <div class="row" style="margin-top:.7rem">
+        <label>Address <input id="m_host" placeholder="192.168.1.64" spellcheck="false"></label>
+        <label>Username <input id="m_user" value="admin" spellcheck="false"></label>
+        <label>Password <input id="m_pass" type="password" autocomplete="new-password"></label>
+        <button id="m_add" style="flex:0 0 auto">Add</button>
+      </div>
+      <p class="hint" style="margin-top:.4rem">Cameras on a different network than this computer cannot be found by searching, but can be added by address.</p>
+    </details>
+
+    <div class="msg" id="cammsg"></div>
+    <div class="actions">
+      <button id="camback">Back</button>
+      <button id="research">Search again</button>
+      <span class="spacer"></span>
+      <button class="primary" id="camnext" disabled>Continue</button>
+    </div>
+  </section>
+
+  <!-- 3. recording -->
+  <section class="card" data-panel="recording" hidden>
+    <h2>How should it record?</h2>
+
+    <label class="preset">
+      <input type="radio" name="preset" value="motion" checked>
+      <div><b>Record when something moves <small class="hint">(recommended)</small></b>
+        <span>Full-quality clips whenever a camera sees movement, with a few seconds before and after. Uses the least space.</span></div>
+    </label>
+    <label class="preset">
+      <input type="radio" name="preset" value="backup">
+      <div><b>Movement clips, plus a low-quality recording all day</b>
+        <span>The same clips, and a continuous low-resolution copy as a safety net, in case movement was missed. Uses more space.</span></div>
+    </label>
+
+    <details>
+      <summary>Clip timing</summary>
+      <div class="row" style="margin-top:.7rem">
+        <label>Seconds before movement <input id="pre" type="number" min="0" max="60"></label>
+        <label>Seconds after movement stops <input id="post" type="number" min="0" max="300"></label>
+      </div>
+    </details>
+
+    <div class="msg" id="recmsg"></div>
+    <div class="actions">
+      <button id="recback">Back</button>
+      <span class="spacer"></span>
+      <button class="primary" id="recnext">Save and start recording</button>
+    </div>
+  </section>
+
+  <!-- 4. done -->
+  <section class="card" data-panel="done" hidden>
+    <h2 id="donehead">Starting to record…</h2>
+    <p class="big" id="donestate"></p>
+    <p class="lede" id="donemore"></p>
+    <div class="msg" id="donemsg"></div>
+    <div class="actions"><span class="spacer"></span>
+      <a href="/"><button class="primary">Go to live view</button></a>
+    </div>
+  </section>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => window.OTVEsc(s);
+const ORDER = ['storage', 'cameras', 'recording', 'done'];
+let settings = null;     // /api/settings, refreshed as we go
+let linux = false;
+
+async function api(url, options) {
+  const res = await fetch(url, options);
+  let body = {};
+  try { body = await res.json(); } catch {}
+  return { ok: res.ok, status: res.status, body };
+}
+const post = (url, data) => api(url, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data ?? {})
+});
+const errorsOf = r => (r.body?.errors ?? [r.body?.error ?? `Something went wrong (${r.status}).`]);
+
+function show(step) {
+  const at = ORDER.indexOf(step);
+  document.querySelectorAll('[data-panel]').forEach(p => p.hidden = p.dataset.panel !== step);
+  document.querySelectorAll('#steps li').forEach((li, i) => {
+    li.className = i === at ? 'now' : i < at ? 'done' : '';
+  });
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (step === 'cameras' && !findStarted) findCameras();
+  if (step === 'recording') fillRecording();
+}
+
+async function refresh() {
+  const r = await api('/api/settings');
+  settings = r.ok ? r.body : null;
+  linux = (settings?.path ?? '').startsWith('/');
+  return settings;
+}
+
+// ------------------------------------------------------------ 1. storage
+
+const gb = b => b / 1024 / 1024 / 1024;
+const size = b => gb(b) >= 1000 ? `${(gb(b) / 1024).toFixed(1)} TB` : `${Math.round(gb(b))} GB`;
+
+function joinPath(volume, leaf) {
+  const win = /^[A-Za-z]:/.test(volume) || volume.includes('\\');
+  const sep = win ? '\\' : '/';
+  return volume.replace(/[\\/]+$/, '') + sep + leaf;
+}
+
+async function loadDisks() {
+  const box = $('#disks');
+  const r = await api('/api/volumes');
+  let volumes = r.ok ? r.body : [];
+
+  // On Linux the list is every mount, most of which are not places anyone records to: the
+  // system's own folders, containers, WSL plumbing. Keep the root (shown as the system disk)
+  // and real data mounts; "/" is the system disk even though nothing marks it so.
+  if (linux) {
+    const skip = /^\/(usr|etc|tmp|var\/tmp|var\/lib\/(docker|containers|opentrueview)|run|proc|sys|dev|boot|snap|mnt\/wslg|opt)(\/|$)/;
+    volumes = volumes
+      .filter(v => v.name === '/' || !skip.test(v.name))
+      .filter(v => v.driveFormat !== 'overlay')
+      .map(v => v.name === '/' ? { ...v, isSystemDrive: true, label: 'System disk' } : v);
+  }
+
+  if (!volumes.length) { box.innerHTML = '<span class="hint">Could not list the disks. Type a folder below.</span>'; return; }
+
+  // The roomiest disk that is not the system disk, falling back to the roomiest of all.
+  const pick = [...volumes].sort((a, b) =>
+    (a.isSystemDrive - b.isSystemDrive) || (b.freeBytes - a.freeBytes))[0];
+
+  box.innerHTML = volumes.map(v => {
+    const used = v.totalBytes ? 100 - (v.freeBytes / v.totalBytes) * 100 : 0;
+    return `<button type="button" class="disk" data-name="${esc(v.name)}">
+        <span class="n">${esc(v.label || v.name)}</span>
+        <span class="f">${size(v.freeBytes)} free of ${size(v.totalBytes)}</span>
+        <span class="bar"><i style="width:${used.toFixed(0)}%"></i></span>
+        ${v.isSystemDrive ? '<span class="tag">system disk</span>' : ''}
+      </button>`;
+  }).join('');
+
+  box.querySelectorAll('.disk').forEach(b => b.addEventListener('click', () => choose(b.dataset.name)));
+
+  const current = settings?.storage?.root;
+  if (current) {
+    $('#root').value = current;
+    mark(volumes.find(v => current.toLowerCase().startsWith(v.name.toLowerCase()))?.name);
+  } else {
+    choose(pick.name);
+  }
+}
+
+function choose(name) {
+  // A packaged Linux install keeps footage under /var/lib/opentrueview unless told otherwise;
+  // only that path and folders prepared by opentrueview-add-storage are writable by the service.
+  $('#root').value = linux && name === '/' ? '/var/lib/opentrueview/footage' : joinPath(name, 'OpenTrueView');
+  mark(name);
+}
+
+function mark(name) {
+  document.querySelectorAll('.disk').forEach(b => b.classList.toggle('on', b.dataset.name === name));
+}
+
+$('#storagenext').addEventListener('click', async () => {
+  const msg = $('#storagemsg');
+  const button = $('#storagenext');
+  const root = $('#root').value.trim();
+  const days = Number($('#days').value);
+
+  msg.className = 'msg'; msg.textContent = '';
+  if (!root) { msg.className = 'msg bad'; msg.textContent = 'Choose a folder for the video.'; return; }
+
+  button.disabled = true;
+  try {
+    const check = await api('/api/storage/check?path=' + encodeURIComponent(root));
+    if (check.ok && !check.body.usable) {
+      msg.className = 'msg bad';
+      msg.innerHTML = 'That folder can’t be used: ' + esc((check.body.errors || []).join(' ')) +
+        (linux ? '<br>On Linux, run <code>sudo opentrueview-add-storage ' + esc(root) + '</code> on the server first, then try again.' : '');
+      return;
+    }
+
+    const builtins = settings?.builtins?.storage ?? {};
+    const saved = await post('/api/storage', {
+      root,
+      retentionDays: days,
+      continuousRetentionDays: Math.min(days, builtins.continuousRetentionDays ?? 14),
+      minFreeGb: settings?.storage?.minFreeGb ?? builtins.minFreeGb ?? 20
+    });
+
+    if (!saved.ok) { msg.className = 'msg bad'; msg.textContent = errorsOf(saved).join(' '); return; }
+
+    await refresh();
+    show('cameras');
+  } catch {
+    msg.className = 'msg bad'; msg.textContent = 'Could not reach Open True View.';
+  } finally {
+    button.disabled = false;
+  }
+});
+
+// ------------------------------------------------------------ 2. cameras
+
+let findStarted = false;
+let found = [];
+
+function describe(f) {
+  const what = [f.vendor, f.model].filter(Boolean).join(' ');
+  if (!what)
+    return `Unidentified device<div class="sub">${f.ports?.length
+      ? `has camera-like ports open (${esc(f.ports.join(', '))}) — tick it if it is one`
+      : 'probably not a camera (a router, TV or printer)'}</div>`;
+  return `${esc(what)}${f.name ? `<div class="sub">${esc(f.name)}</div>` : ''}`;
+}
+
+async function findCameras() {
+  findStarted = true;
+  const state = $('#findstate');
+  $('#research').disabled = true;
+  state.textContent = 'Searching your network for cameras… (about 10 seconds)';
+
+  const r = await api('/api/cameras/find?secs=6');
+  $('#research').disabled = false;
+
+  if (!r.ok) {
+    state.textContent = errorsOf(r).join(' ') + ' You can still add a camera by its address below.';
+    $('#manual').open = true;
+    return;
+  }
+
+  // Identified cameras first. A device that only answered the port sweep or SSDP (which routers,
+  // TVs and printers all answer) is listed but never ticked for the user - adding a router
+  // fails in a confusing way. A camera answers ONVIF or its maker's own protocol.
+  const identified = f => !!(f.vendor || f.model) ||
+    (f.foundBy || []).some(b => b !== 'port sweep' && b !== 'SSDP');
+  found = (r.body.cameras || []).sort((a, b) => identified(b) - identified(a));
+  const nets = (r.body.subnets || []).join(', ');
+
+  if (!found.length) {
+    state.innerHTML = `No cameras answered on ${esc(nets || 'this network')}. Check the cameras are powered and on the same network as this computer, then search again — or add one by its address.`;
+    $('#found').hidden = true;
+    $('#loginbox').hidden = true;
+    $('#manual').open = true;
+    updateNext();
+    return;
+  }
+
+  const fresh = found.filter(f => !f.configuredAs).length;
+  state.textContent = `Found ${found.length} device${found.length === 1 ? '' : 's'} on ${nets}.` +
+    (fresh ? ' Tick the ones to record and enter their login.' : ' All of them are already added.');
+
+  const rows = found.map((f, i) => {
+    const added = !!f.configuredAs;
+    const unactivated = f.activated === false;
+    const tick = identified(f) && !unactivated;
+    return `<tr data-i="${i}">
+      <td>${added ? '' : `<input type="checkbox" data-pick ${tick ? 'checked' : ''} aria-label="add ${esc(f.address)}">`}</td>
+      <td>${describe(f)}</td>
+      <td class="addr">${esc(f.address)}</td>
+      <td class="state" data-state>${
+        added ? `<span class="st-ok">✓ Added</span>` :
+        unactivated ? `<span class="st-warn">Not set up yet. Open <a href="http://${esc(f.address)}" target="_blank" rel="noopener noreferrer">its own page</a> to give it a password first.</span>` :
+        ''}</td>
+    </tr>`;
+  });
+
+  $('#found tbody').innerHTML = rows.join('');
+  $('#found').hidden = false;
+  $('#loginbox').hidden = fresh === 0;
+  updateNext();
+}
+
+$('#research').addEventListener('click', findCameras);
+
+function friendly(error) {
+  const e = String(error || '');
+  if (/401|unauthori[sz]ed|not authori[sz]ed|password|credential|login|NotAuthorized/i.test(e))
+    return 'The camera refused that username or password.';
+  if (/timed? ?out|did not answer|no route|refused|unreachable/i.test(e))
+    return 'The camera did not answer. Is it switched on and on this network?';
+  return e.length > 160 ? e.slice(0, 157) + '…' : e;
+}
+
+async function addOne(host, username, password, name) {
+  const r = await post('/api/cameras', { host, username, password, name, machineScope: true });
+  return r.ok ? { ok: true, camera: r.body.camera, notes: r.body.notes || [] }
+              : { ok: false, error: friendly(errorsOf(r).join(' ')) };
+}
+
+function setRowState(tr, html) { tr.querySelector('[data-state]').innerHTML = html; }
+
+function offerRetry(tr, f) {
+  const cell = tr.querySelector('[data-state]');
+  const box = document.createElement('div');
+  box.className = 'relogin';
+  box.innerHTML = `<input placeholder="username" value="admin"><input type="password" placeholder="password"><button>Try</button>`;
+  cell.appendChild(box);
+  const [u, p] = box.querySelectorAll('input');
+  box.querySelector('button').addEventListener('click', async () => {
+    box.querySelector('button').disabled = true;
+    setRowState(tr, '<span class="hint">Adding…</span>');
+    const result = await addOne(f.address, u.value.trim() || 'admin', p.value, f.name);
+    report(tr, f, result);
+  });
+}
+
+function report(tr, f, result) {
+  if (result.ok) {
+    f.configuredAs = result.camera.id;
+    tr.querySelector('[data-pick]')?.remove();
+    setRowState(tr, `<span class="st-ok">✓ Added as ${esc(result.camera.name || result.camera.id)}</span>`);
+  } else {
+    setRowState(tr, `<span class="st-bad">${esc(result.error)}</span>`);
+    offerRetry(tr, f);
+  }
+  updateNext();
+}
+
+$('#addsel').addEventListener('click', async () => {
+  const button = $('#addsel');
+  const picks = [...document.querySelectorAll('#found tbody tr')]
+    .filter(tr => tr.querySelector('[data-pick]')?.checked);
+
+  if (!picks.length) { $('#cammsg').className = 'msg warn'; $('#cammsg').textContent = 'Tick at least one camera to add.'; return; }
+  $('#cammsg').className = 'msg'; $('#cammsg').textContent = '';
+
+  button.disabled = true;
+  const user = $('#user').value.trim() || 'admin';
+  const pass = $('#pass').value;
+
+  // One at a time: each add talks to the camera, and the config is written under a lock anyway.
+  for (const tr of picks) {
+    const f = found[Number(tr.dataset.i)];
+    setRowState(tr, '<span class="hint">Adding…</span>');
+    report(tr, f, await addOne(f.address, user, pass, f.name));
+  }
+
+  button.disabled = false;
+  $('#loginbox').hidden = !found.some(f => !f.configuredAs && f.activated !== false);
+});
+
+$('#m_add').addEventListener('click', async () => {
+  const host = $('#m_host').value.trim();
+  const msg = $('#cammsg');
+  if (!host) { msg.className = 'msg warn'; msg.textContent = 'Type the camera’s address.'; return; }
+
+  $('#m_add').disabled = true;
+  msg.className = 'msg'; msg.textContent = 'Adding…';
+  const result = await addOne(host, $('#m_user').value.trim() || 'admin', $('#m_pass').value, null);
+  $('#m_add').disabled = false;
+
+  if (result.ok) {
+    msg.className = 'msg ok';
+    msg.textContent = `Added ${result.camera.name || result.camera.id} (${host}).`;
+    $('#m_host').value = ''; $('#m_pass').value = '';
+  } else {
+    msg.className = 'msg bad'; msg.textContent = result.error;
+  }
+  updateNext();
+});
+
+async function updateNext() {
+  await refresh();
+  const count = (settings?.cameras || []).filter(c => c.enabled !== false).length;
+  $('#camnext').disabled = count === 0;
+  $('#camnext').textContent = count ? `Continue with ${count} camera${count === 1 ? '' : 's'}` : 'Continue';
+}
+
+$('#camback').addEventListener('click', () => show('storage'));
+$('#camnext').addEventListener('click', () => show('recording'));
+
+// ------------------------------------------------------------ 3. recording
+
+function fillRecording() {
+  const d = settings?.defaults ?? {};
+  const b = settings?.builtins?.recording ?? {};
+  $('#pre').value = d.preRollSeconds ?? b.preRollSeconds ?? 10;
+  $('#post').value = d.postRollSeconds ?? b.postRollSeconds ?? 10;
+  const backup = d.continuous ?? b.continuous ?? false;
+  document.querySelector(`input[name=preset][value=${backup ? 'backup' : 'motion'}]`).checked = true;
+}
+
+$('#recback').addEventListener('click', () => show('cameras'));
+
+$('#recnext').addEventListener('click', async () => {
+  const msg = $('#recmsg');
+  const button = $('#recnext');
+  const b = settings?.builtins?.recording ?? {};
+  const pre = Number($('#pre').value), post_ = Number($('#post').value);
+
+  // Only what differs from the built-in values is stored, so a later change to a built-in still
+  // reaches this site - the same rule the settings page's "back to built-in" follows.
+  const defaults = { ...(settings?.defaults ?? {}) };
+  defaults.continuous = document.querySelector('input[name=preset]:checked').value === 'backup';
+  defaults.preRollSeconds = pre === b.preRollSeconds ? null : pre;
+  defaults.postRollSeconds = post_ === b.postRollSeconds ? null : post_;
+
+  button.disabled = true;
+  msg.className = 'msg'; msg.textContent = '';
+  try {
+    const saved = await post('/api/defaults', defaults);
+    if (!saved.ok) { msg.className = 'msg bad'; msg.textContent = errorsOf(saved).join(' '); return; }
+    show('done');
+    finish();
+  } catch {
+    msg.className = 'msg bad'; msg.textContent = 'Could not reach Open True View.';
+  } finally {
+    button.disabled = false;
+  }
+});
+
+// ------------------------------------------------------------ 4. finish
+
+async function finish() {
+  const r = await post('/api/wizard/finish');
+  if (!r.ok) {
+    $('#donehead').textContent = 'Almost there';
+    $('#donemsg').className = 'msg bad';
+    $('#donemsg').textContent = errorsOf(r).join(' ');
+    return;
+  }
+
+  if (r.body.restartNeeded) {
+    $('#donehead').textContent = 'Saved';
+    $('#donemsg').className = 'msg warn';
+    $('#donemsg').innerHTML = esc(r.body.message) + ' <a href="/machine.html">Open the Machine page</a>.';
+    return;
+  }
+
+  // Watch the recorder come up rather than claiming it did.
+  for (let i = 0; i < 30; i++) {
+    const s = await api('/api/recorder');
+    if (s.ok && s.body.running && !s.body.waiting && s.body.cameras > 0) {
+      $('#donehead').textContent = 'You’re all set';
+      $('#donestate').textContent = `Recording ${s.body.cameras} camera${s.body.cameras === 1 ? '' : 's'}`;
+      $('#donemore').textContent = `Video is kept in ${settings?.storage?.root ?? 'the folder you chose'} for ${settings?.storage?.retentionDays ?? ''} days. You can change any of this later under Settings.`;
+      return;
+    }
+    $('#donestate').textContent = 'Connecting to the cameras…';
+    await new Promise(res => setTimeout(res, 1000));
+  }
+
+  $('#donehead').textContent = 'Saved';
+  $('#donestate').textContent = '';
+  $('#donemsg').className = 'msg warn';
+  $('#donemsg').innerHTML = 'Your settings are saved, but the recorder has not reported in yet. Check the <a href="/machine.html">Machine page</a> in a minute.';
+}
+
+// ------------------------------------------------------------ start
+
+(async () => {
+  const session = await api('/api/session');
+  if (!session.ok || !session.body.signedIn) { location.replace('/login.html?next=/setup.html'); return; }
+  if (!session.body.can?.administer) { location.replace('/'); return; }
+
+  await refresh();
+  $('#linuxhint').hidden = !linux;
+  await loadDisks();
+
+  // Pick up where a fresh install actually is.
+  const hasStorage = settings?.configured;
+  const hasCameras = (settings?.cameras || []).length > 0;
+  show(!hasStorage ? 'storage' : !hasCameras ? 'cameras' : 'storage');
+})();
+</script>
+</body>
+</html>

@@ -746,9 +746,9 @@ async function boot() {
   $('#cfgpath').textContent = settings.path;
 
   if (!settings.configured) {
-    $('#boot').innerHTML = 'No configuration yet. Run <code>config init</code>, then ' +
-                           '<code>config add &lt;address&gt;</code> for one camera or ' +
-                           '<code>config add-subnet &lt;first three octets&gt;</code> to sweep a /24.';
+    // The setup wizard creates the config, so a fresh install goes there rather than to the
+    // console - which is where this used to send people, and where a browser user cannot follow.
+    location.replace('/setup.html');
     return;
   }
 

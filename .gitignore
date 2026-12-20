@@ -17,3 +17,9 @@ opentrueview.json
 
 # The Browser pane launcher: per-machine, and the scratch entry names a session temp path.
 .claude/launch.json
+
+# Built Linux packages and their publish staging (deploy/linux/build-deb.py)
+/dist/
+
+# The Linux helper commands, which the build-output rule above would otherwise swallow.
+!/deploy/linux/bin/

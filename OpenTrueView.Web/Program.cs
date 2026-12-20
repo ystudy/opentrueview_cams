@@ -174,7 +174,19 @@ if (!Directory.Exists(app.Environment.WebRootPath ?? ""))
 {
     var accounts = app.Services.GetRequiredService<OpenTrueView.Web.UserDirectory>().Current;
 
-    if (WebExposure.Refusals(listenOn, accounts, insecureHttp)
+    // A headless install's way in: with no accounts and a network binding, a one-time setup code
+    // is made (or the existing one kept), printed below, and demanded by /api/setup from anything
+    // that is not this machine. Spent once the first administrator exists - see SetupCode.
+    string? setupCode = null;
+    if (!accounts.Configured && listenOn.Any(u => !WebExposure.IsLoopback(u)))
+    {
+        try { setupCode = SetupCode.Ensure(); }
+        catch (Exception ex) { Console.Error.WriteLine($"Could not make a setup code: {ex.Message}"); }
+    }
+    else if (accounts.Configured)
+        SetupCode.Clear();
+
+    if (WebExposure.Refusals(listenOn, accounts, insecureHttp, setupCodeArmed: setupCode is not null)
             .Concat(ApiBinding.Refusals(siteOn, apiOn)).ToList() is { Count: > 0 } refusals)
     {
         Console.Error.WriteLine("\nOpenTrueView.Web refuses to start:\n");
@@ -185,7 +197,9 @@ if (!Directory.Exists(app.Environment.WebRootPath ?? ""))
     foreach (var warning in WebExposure.Warnings(listenOn, accounts, insecureHttp))
         Console.Error.WriteLine($"WARNING: {warning}");
 
-    if (!accounts.Configured)
+    if (setupCode is not null)
+        Console.WriteLine(SetupCode.Banner(listenOn, setupCode));
+    else if (!accounts.Configured)
         Console.WriteLine($"No accounts yet - open {listenOn[0]} to create the first administrator.\n" +
                           $"Accounts live in {OpenTrueView.Probe.Users.ResolvePath()}");
 }
@@ -576,9 +590,45 @@ app.MapGet("/api/recorder", () =>
         // that no longer exists.
         notDetecting = running
             ? beat!.Cameras.Count(c => c.Detecting == false)
-            : 0
+            : 0,
+
+        // Running, but holding off until there are cameras to record - a fresh install's
+        // recorder service sits here until setup finishes. See RunCommand.WaitForCamerasAsync.
+        waiting = running && beat!.Waiting
     });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Viewer);
+
+/// The setup wizard's last step: get recording going. A recorder already running and waiting for
+/// cameras (the packaged install's service) is told to look again, which starts it at once; with
+/// no recorder at all (a Windows install with no start-up entry, or `dotnet run`) one is started.
+app.MapPost("/api/wizard/finish", (HttpContext http) =>
+{
+    if (ConfigDirectory.Current is not { } config || !config.Cameras.Any(c => c.Enabled))
+        return Results.BadRequest(new { errors = new[] { "Add at least one camera first." } });
+
+    var beat = RecorderHeartbeat.Read();
+    var running = beat is not null && beat.Age(DateTimeOffset.UtcNow) < RecorderHeartbeat.Stale;
+
+    if (running)
+    {
+        RecorderControl.RequestReload();
+        return Results.Ok(new
+        {
+            message = beat!.Waiting
+                ? "Recording is starting."
+                : "The recorder was already running. Restart it from the Machine page so it picks up the new cameras.",
+            restartNeeded = !beat.Waiting
+        });
+    }
+
+    var (started, message) = RecorderControl.Start();
+    if (started)
+        EventLog.Write(EventLog.RecorderStarted, OpenTrueView.Web.Auth.ActorOf(http), null, "started by the setup wizard");
+
+    return started
+        ? Results.Ok(new { message = "Recording is starting." })
+        : Results.BadRequest(new { errors = new[] { message } });
+}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 app.MapPost("/api/recorder/start", (HttpContext http) =>
 {
@@ -1830,7 +1880,10 @@ app.MapPost("/api/storage", (StorageUpdate update, HttpContext http) =>
             // One writer for both storage events, shared with `config set`. Two events and not
             // one: moving the root orphans footage at the old location - which retention then
             // stops expiring, silently - and that is never something to infer from a "saved" line.
-            SiteEvents.StorageChanged(OpenTrueView.Web.Auth.ActorOf(http), was!, now!));
+            SiteEvents.StorageChanged(OpenTrueView.Web.Auth.ActorOf(http), was!, now!),
+        // The setup wizard's storage step is the first write on a fresh install, so this is also
+        // what creates the config - the same thing `config init` does on the console.
+        orCreate: true);
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 app.MapPost("/api/defaults", (RecordingOverrides defaults) =>
@@ -1850,7 +1903,7 @@ app.MapPost("/api/defaults", (RecordingOverrides defaults) =>
             recorder = OpenTrueView.Web.RecorderState.Notice(
                 SettingChanges.Between(stored.Defaults, defaults, "defaults."))
         }));
-    })
+    }, orCreate: true)
 ).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 app.MapPost("/api/cameras/{id}", (string id, CameraUpdate update, HttpContext http) =>

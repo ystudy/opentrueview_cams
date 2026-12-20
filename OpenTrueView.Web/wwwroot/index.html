@@ -284,9 +284,8 @@ async function boot() {
     $('#empty').hidden = false;
     // The example used to carry this property's own camera VLAN, which reads as an instruction
     // rather than as a shape. Angle brackets say "put yours here" in a way an address never can.
-    $('#empty').innerHTML = 'No cameras configured yet. Add one on the settings page, or from the ' +
-                            'console with <code>config add &lt;address&gt;</code> — or sweep a whole ' +
-                            '/24 with <code>config add-subnet &lt;first three octets&gt;</code>. Then reload.';
+    $('#empty').innerHTML = 'No cameras yet. <a href="/setup.html">Set up your cameras</a> ' +
+                            '— this needs an administrator account.';
     $('#status').textContent = '';
     return;
   }

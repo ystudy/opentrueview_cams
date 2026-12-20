@@ -16,6 +16,7 @@ public static class CertCommand
         Console.WriteLine("""
           cert [--path]                        the web app's HTTPS certificate, and its fingerprint
           cert --new [name...]                 replace it, optionally naming more hosts it answers to
+          setup-code [--url <listen url>]      where to open the setup page, and the one-time code for it
         """);
     }
 

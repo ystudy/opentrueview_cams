@@ -1,0 +1,17 @@
+#!/bin/sh
+# Open True View - before the package's files are removed.
+#
+# On removal, stop the services the way the recorder likes to be stopped: SIGTERM, which closes
+# every open clip and writes its sidecar (the unit allows 60 seconds for it). On upgrade, leave
+# them running - postinst restarts them onto the new files, which keeps the gap in recording to
+# the length of one restart.
+set -e
+
+case "$1" in
+  remove|deconfigure)
+    systemctl disable --now opentrueview-recorder.service opentrueview-web.service \
+      opentrueview-clocks.timer >/dev/null 2>&1 || true
+    ;;
+esac
+
+exit 0

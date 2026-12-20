@@ -1,0 +1,75 @@
+#!/bin/sh
+# Open True View - after the package's files are in place.
+#
+# Everything a person used to do by hand from deploy/systemd/README.md, in order: the service
+# account, the two directories, the units, the firewall, and then the one thing they actually
+# need to be told - which address to open and the setup code to type there.
+#
+# Safe to run again (upgrade, reinstall, `dpkg-reconfigure`): every step checks before it acts,
+# and an upgrade restarts the services rather than re-announcing setup.
+set -e
+export SYSTEMD_PAGER=cat PAGER=cat
+
+USER_NAME=opentrueview
+CONF_DIR=/etc/opentrueview
+DATA_DIR=/var/lib/opentrueview
+PORT=5443
+
+case "$1" in
+  configure) ;;
+  *) exit 0 ;;
+esac
+
+# --- the service account -------------------------------------------------------------------
+if ! getent passwd "$USER_NAME" >/dev/null; then
+  useradd --system --user-group --home-dir "$DATA_DIR" --no-create-home \
+          --shell /usr/sbin/nologin --comment "Open True View" "$USER_NAME"
+fi
+
+# --- the two directories -------------------------------------------------------------------
+# Config, accounts, certificate and the password key live in CONF_DIR; footage defaults to
+# DATA_DIR/footage until the setup wizard is told otherwise. Both 0750: the service account
+# reads them, root administers them, nobody else needs either.
+install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$CONF_DIR" "$DATA_DIR" "$DATA_DIR/footage"
+
+# --- the services --------------------------------------------------------------------------
+systemctl daemon-reload >/dev/null 2>&1 || true
+
+FIRST_INSTALL=1
+[ -n "$2" ] && FIRST_INSTALL=0
+
+systemctl enable opentrueview-web.service opentrueview-recorder.service >/dev/null 2>&1 || true
+if [ "$FIRST_INSTALL" = 1 ]; then
+  systemctl start opentrueview-web.service opentrueview-recorder.service || true
+else
+  systemctl try-restart opentrueview-web.service opentrueview-recorder.service || true
+fi
+
+# --- the firewall --------------------------------------------------------------------------
+# Debian installs no firewall by default, and then there is nothing to do. Where one is active,
+# open the web port to this machine's own local networks only - never to everything.
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+  for net in $(ip -4 route show scope link 2>/dev/null | awk '{print $1}' | grep -E '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)'); do
+    ufw allow from "$net" to any port "$PORT" proto tcp comment "Open True View" >/dev/null 2>&1 || true
+  done
+elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+  firewall-cmd --permanent --add-port="$PORT/tcp" >/dev/null 2>&1 && firewall-cmd --reload >/dev/null 2>&1 || true
+fi
+
+# --- tell them where to go -----------------------------------------------------------------
+if [ "$FIRST_INSTALL" = 1 ] || [ ! -f "$CONF_DIR/users.json" ]; then
+  # The web service writes the setup code as it starts; give it a moment.
+  i=0
+  while [ $i -lt 30 ] && [ ! -f "$CONF_DIR/setup-code" ] && [ ! -f "$CONF_DIR/users.json" ]; do
+    sleep 1; i=$((i + 1))
+  done
+  TERM=dumb /usr/bin/opentrueview-setup-code || {
+    echo
+    echo "  Open True View is installed, but the web service has not reported in yet."
+    echo "  Check it with:   systemctl status opentrueview-web"
+    echo "  Then run:        sudo opentrueview-setup-code"
+    echo
+  }
+fi
+
+exit 0

@@ -633,14 +633,23 @@ public static class WebExposure
     /// one real case: something in front of this - a reverse proxy - is terminating TLS already,
     /// and the plain-HTTP hop is a loopback-shaped hop this code cannot see.</para>
     /// </summary>
-    public static List<string> Refusals(IEnumerable<string> urls, Users users, bool plainHttpAcknowledged = false)
+    /// <para><paramref name="setupCodeArmed"/> is the web app saying a one-time setup code is in
+    /// force (see <see cref="SetupCode"/>). With it, no accounts off loopback is allowed: the only
+    /// things an unauthenticated caller can reach are the sign-in page and first-run setup, and
+    /// setup demands the code. Plain HTTP is still refused, so the code never crosses in the clear.</para>
+    public static List<string> Refusals(
+        IEnumerable<string> urls, Users users, bool plainHttpAcknowledged = false, bool setupCodeArmed = false)
     {
         var refusals = new List<string>();
         var exposed = urls.Where(u => !IsLoopback(u)).ToList();
 
         if (exposed.Count == 0) return refusals;
 
-        if (!users.Configured)
+        if (!users.Configured && setupCodeArmed && PlainHttp(exposed).Count == 0)
+        {
+            // Allowed: first run over the network, behind the setup code.
+        }
+        else if (!users.Configured)
             refusals.Add(
                 $"Listening on {string.Join(", ", exposed)} with no accounts would put the camera " +
                 "inventory, the storage settings and the legal holds on the network with nothing in " +

@@ -65,6 +65,13 @@ public sealed record Heartbeat
     public bool LiveTunables { get; init; }
 
     /// <summary>
+    /// Running with nothing to record yet: a packaged install's recorder service holds here until
+    /// the setup wizard (or the console) adds cameras, instead of exiting and being restarted by
+    /// the service manager every few seconds. See RunCommand.WaitForCamerasAsync.
+    /// </summary>
+    public bool Waiting { get; init; }
+
+    /// <summary>
     /// Which build is <b>actually recording</b> - the commit the running process was compiled
     /// from, stated by that process rather than inferred about it.
     ///
