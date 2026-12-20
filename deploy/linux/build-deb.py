@@ -171,7 +171,7 @@ def build(arch, version):
         "Package: opentrueview\n"
         f"Version: {version}\n"
         f"Architecture: {arch}\n"
-        "Maintainer: Open True View <support@opentrueview.com>\n"
+        "Maintainer: Open True View <5460786+ystudy@users.noreply.github.com>\n"
         f"Installed-Size: {installed_size_kb(staging)}\n"
         f"Depends: {DEPENDS}\n"
         "Section: video\n"

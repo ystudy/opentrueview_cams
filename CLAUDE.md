@@ -67,7 +67,7 @@ Docker, WSL plumbing), so the page now keeps `/` (as the system disk) and real d
   "no active firewall" branch.
 - **The correct-code path from another computer** was not driven end to end (only the refusals).
 - arm64 is built, never run.
-- `Maintainer:` in the package says `support@opentrueview.com` - a placeholder.
+- `Maintainer:` is the owner's GitHub noreply address, by their choice (2026-12-20) - no support mailbox yet.
 
 ## Find cameras: five questions and a sweep, because no one of them finds this fleet
 
