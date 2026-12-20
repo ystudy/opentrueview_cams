@@ -2247,7 +2247,7 @@ Console.WriteLine($"   # {"ID",-14} {"NAME",-24} {"HOST",-16} {"MAIN (clips)",-2
     {
         try
         {
-            var root = System.IO.Path.GetPathRoot(System.IO.Path.GetFullPath(config.Storage.Root));
+            var root = Retention.VolumeRoot(config.Storage.Root);
             if (root is null) return;
 
             var drive = new DriveInfo(root);

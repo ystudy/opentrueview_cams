@@ -5758,6 +5758,20 @@ public static class SelfTest
 
         Check("a mount point is itself", MachineSampler.MountFor("/var", mounts) == "/var");
 
+        // The free-space floor that decides when retention deletes footage early. It used
+        // GetPathRoot too, so on the first Debian VM a 984 GB footage disk at /srv/footage was
+        // measured as the 32 GB system disk - and a filling system disk would have deleted clips.
+        // Only meaningful where '/' is a rooted path, which is everywhere but Windows.
+        if (!OperatingSystem.IsWindows())
+        {
+            Check("the free-space floor is measured on the footage volume, not the root",
+                Retention.VolumeRoot("/srv/footage", ["/", "/boot", "/srv/footage"]) == "/srv/footage",
+                Retention.VolumeRoot("/srv/footage", ["/", "/boot", "/srv/footage"]));
+
+            Check("and footage with no mount of its own is on the root",
+                Retention.VolumeRoot("/var/lib/opentrueview/footage", ["/", "/boot"]) == "/");
+        }
+
         Check("nothing matching is null rather than the first thing tried",
             MachineSampler.MountFor(@"\\nas\share\footage", ["/", "/var"]) is null);
 

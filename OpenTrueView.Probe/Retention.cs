@@ -366,11 +366,39 @@ public static class Retention
         }
     }
 
+    /// <summary>
+    /// The volume a path is written to: the longest mount point that contains it.
+    ///
+    /// It was <see cref="Path.GetPathRoot"/>, which is the drive letter on Windows and <c>/</c>
+    /// for everything on Linux - so on a Linux box with footage on its own disk the free-space
+    /// floor was measured against the system disk. Found on the first Debian VM: a 984 GB footage
+    /// mount reported as "27.1 GB on /". That is wrong in both directions at once: a system disk
+    /// filling with logs makes the space pass delete clips off an empty footage disk, and a full
+    /// footage disk is never noticed at all. <see cref="MachineSampler.FootageVolume"/> had
+    /// already been fixed the same way for the machine panel; the floor that deletes footage
+    /// had not.
+    /// </summary>
+    public static string? VolumeRoot(string path)
+    {
+        string[] mounts;
+        try { mounts = DriveInfo.GetDrives().Select(d => d.Name).ToArray(); }
+        catch { mounts = []; }
+
+        return VolumeRoot(path, mounts);
+    }
+
+    /// <summary>Split out so the self-test can hand it Linux-shaped mounts on any host.</summary>
+    internal static string? VolumeRoot(string path, IEnumerable<string> mountPoints)
+    {
+        var full = Path.GetFullPath(path);
+        return MachineSampler.MountFor(full, mountPoints) ?? Path.GetPathRoot(full);
+    }
+
     public static long? FreeBytes(string path)
     {
         try
         {
-            var root = Path.GetPathRoot(Path.GetFullPath(path));
+            var root = VolumeRoot(path);
             if (root is null) return null;
 
             var drive = new DriveInfo(root);

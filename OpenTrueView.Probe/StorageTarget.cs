@@ -186,10 +186,14 @@ public static class StorageTarget
     {
         try
         {
-            var root = System.IO.Path.GetPathRoot(path);
+            // The longest mount containing it, not GetPathRoot - which is "/" for everything on
+            // Linux and would describe the system disk as wherever the footage goes.
+            var volumes = Volumes();
+            var root = MachineSampler.MountFor(System.IO.Path.GetFullPath(path), volumes.Select(v => v.Name))
+                       ?? System.IO.Path.GetPathRoot(path);
             if (root is null) return null;
 
-            return Volumes().FirstOrDefault(v => string.Equals(v.Name, root, StringComparison.OrdinalIgnoreCase));
+            return volumes.FirstOrDefault(v => string.Equals(v.Name, root, StringComparison.OrdinalIgnoreCase));
         }
         catch
         {
