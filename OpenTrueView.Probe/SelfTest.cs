@@ -9954,6 +9954,13 @@ public static class SelfTest
             && rec["domainName"]!.GetValue<string>() == "aptcams.com" && rec["textData"]!.GetValue<string>() == "v",
             rec.ToJsonString());
 
+        // Dynu refuses a chunked body as "Invalid." - measured - so the length must be known before sending.
+        using (var content = DynuDns.Body(rec))
+            Check("certificate: what is sent to Dynu has its length known up front, so it is never sent chunked",
+                content.Headers.ContentLength == System.Text.Encoding.UTF8.GetByteCount(rec.ToJsonString())
+                && content.Headers.ContentType?.MediaType == "application/json",
+                $"length {content.Headers.ContentLength?.ToString() ?? "unknown - would be chunked"}");
+
         // Dynu's reason, in every shape it may arrive in - the 2026-12-21 failure showed none of it.
         static string? Err(int http, string body)
         {

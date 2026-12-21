@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -40,11 +39,9 @@ public sealed class DynuDns(string apiKey, HttpClient? http = null) : IDisposabl
     }
 
     /// <summary>
-    /// The record exactly as a client known to work against Dynu sends it (lego's provider): TTL
-    /// 300, and the domain and full hostname beside the node. The first version sent TTL 120 and
-    /// no names, and Dynu answered 501 - its "an argument is missing or invalid" - on the first
-    /// real run, 2026-12-21. Which field it objected to was never shown, because the reason came
-    /// back in a shape the error reader did not look at; <see cref="ErrorIn"/> now reads both.
+    /// The record as lego's Dynu provider sends it: TTL 300, and the domain and full hostname
+    /// beside the node. Measured against this site's account on 2026-12-21, Dynu accepts this and
+    /// the bare minimum alike - the fields were never why it answered 501. See <see cref="Body"/>.
     /// </summary>
     public static JsonObject TxtRecord(string domain, string node, string value) => new()
     {
@@ -71,7 +68,7 @@ public sealed class DynuDns(string apiKey, HttpClient? http = null) : IDisposabl
         using var request = new HttpRequestMessage(method, Api + path);
         request.Headers.Add("API-Key", apiKey);
         request.Headers.Accept.ParseAdd("application/json");
-        if (body is not null) request.Content = JsonContent.Create(body);
+        if (body is not null) request.Content = Body(body);
 
         using var response = await _http.SendAsync(request, ct);
         var text = await response.Content.ReadAsStringAsync(ct);
@@ -87,6 +84,17 @@ public sealed class DynuDns(string apiKey, HttpClient? http = null) : IDisposabl
 
         return json ?? new JsonObject();
     }
+
+    /// <summary>
+    /// The request body, with its length known before it is sent. <c>JsonContent</c> is the
+    /// obvious choice and does not know its length, so .NET sends it chunked - and Dynu does not
+    /// read a chunked body: it answers <c>501 Argument Exception: Invalid.</c>, the same as for a
+    /// record that is genuinely wrong. Measured on 2026-12-21 by sending one record both ways
+    /// against this site's own account: accepted with a length, refused chunked, every other
+    /// difference held still. It is what failed the first two real issuances.
+    /// </summary>
+    public static HttpContent Body(JsonNode body) =>
+        new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
 
     /// <summary>
     /// Whether an answer from Dynu is a refusal, and Dynu's own words for it. Its OpenAPI
