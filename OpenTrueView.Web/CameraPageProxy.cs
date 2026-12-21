@@ -111,6 +111,16 @@ public static class CameraPageProxy
         }
 
         grant.LastUsed = DateTimeOffset.UtcNow;
+        http.Response.Headers.CacheControl = CameraPage.NoStore;
+
+        // The first stop after opening a camera: forget what this port's earlier cameras left in
+        // the browser's cache, then go to this camera's front page. See CameraPage.OpenedPath.
+        if (string.Equals(http.Request.Path.Value, CameraPage.OpenedPath, StringComparison.OrdinalIgnoreCase))
+        {
+            http.Response.Headers["Clear-Site-Data"] = "\"cache\"";
+            http.Response.Redirect("/");
+            return;
+        }
 
         var cameraOrigin = cameraBase.TrimEnd('/');
         var ourOrigin = $"{http.Request.Scheme}://{http.Request.Host}";

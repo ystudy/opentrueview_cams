@@ -49,6 +49,24 @@ public static class CameraPage
 
     private static readonly string[] Reserved = [GrantCookie, SessionCookie];
 
+    /// <summary>
+    /// Where a browser is first sent when a camera is opened: answered by OpenTrueView, never the
+    /// camera, with an instruction to forget everything it cached for this port and a redirect to
+    /// the camera's front page.
+    ///
+    /// <para>Every camera is served at the same address, so a page the browser kept from one
+    /// camera is a page it will show for the next - without asking. Found on 2026-12-21 the first
+    /// time anybody switched cameras: a Reolink's front page carries a Last-Modified and no
+    /// Cache-Control, a browser guessed it fresh for about seventeen hours, and every camera
+    /// opened after it showed the Reolink. The server had switched correctly; the browser never
+    /// asked it. Nothing is cached any more (see <see cref="DropFromCamera"/>); this clears what a
+    /// browser kept before that was true.</para>
+    /// </summary>
+    public const string OpenedPath = "/__otv/opened";
+
+    /// <summary>What every response on the camera port tells the browser about keeping it.</summary>
+    public const string NoStore = "no-store";
+
     // ------------------------------------------------------------------ bindings
 
     /// <summary>The scheme and host of a listen URL, read the same forgiving way PortOf does,
@@ -142,7 +160,7 @@ public static class CameraPage
             if (!IsWildcard(cam.Host) && cam.Host != bare.ToLowerInvariant()) continue;
             if (WebServerInfo.PortOf(url) is not { } port) continue;
 
-            return $"{cam.Scheme}://{bare}:{port}/";
+            return $"{cam.Scheme}://{bare}:{port}{OpenedPath}";
         }
 
         return null;
@@ -252,14 +270,26 @@ public static class CameraPage
     /// site's own address, and HSTS on a self-signed host removes the browser's click-through,
     /// locking the administrator out of OpenTrueView itself.</para>
     /// </summary>
+    /// <para>And every caching header, replaced by <see cref="NoStore"/>. One address serves every
+    /// camera, so a validator from one camera could even be answered 304 by another on a matching
+    /// date - nothing a camera says about keeping a response can be trusted here.</para>
     public static bool DropFromCamera(string header) =>
         header.Equals("Strict-Transport-Security", StringComparison.OrdinalIgnoreCase) ||
         header.Equals("Alt-Svc", StringComparison.OrdinalIgnoreCase) ||
+        header.Equals("Cache-Control", StringComparison.OrdinalIgnoreCase) ||
+        header.Equals("Expires", StringComparison.OrdinalIgnoreCase) ||
+        header.Equals("ETag", StringComparison.OrdinalIgnoreCase) ||
+        header.Equals("Last-Modified", StringComparison.OrdinalIgnoreCase) ||
+        header.Equals("Pragma", StringComparison.OrdinalIgnoreCase) ||
         IsHopByHop(header);
 
     /// <summary>Request headers that are about this connection rather than the request.</summary>
+    /// <para>The browser's conditional headers too: what it is holding came from whichever camera
+    /// was open before, and must not be offered to this one as if it were its own.</para>
     public static bool DropToCamera(string header) =>
         IsHopByHop(header) ||
+        header.Equals("If-None-Match", StringComparison.OrdinalIgnoreCase) ||
+        header.Equals("If-Modified-Since", StringComparison.OrdinalIgnoreCase) ||
         header.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
         header.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
         header.StartsWith("X-Forwarded-", StringComparison.OrdinalIgnoreCase) ||

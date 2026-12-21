@@ -9643,9 +9643,9 @@ public static class SelfTest
         // The browser is sent to the host exactly as it typed it, or its cookie stays behind.
         Check("camera pages: the address handed back is the one this browser reached the site on",
             CameraPage.UrlFor(["http://127.0.0.1:5088", "https://0.0.0.0:5445"], "https", "100.110.195.64:5443")
-                == "https://100.110.195.64:5445/"
-            && CameraPage.UrlFor(["http://127.0.0.1:5088"], "http", "127.0.0.1:5087") == "http://127.0.0.1:5088/"
-            && CameraPage.UrlFor(["https://[::]:5445"], "https", "[fd7a::1]:5443") == "https://[fd7a::1]:5445/");
+                == "https://100.110.195.64:5445/__otv/opened"
+            && CameraPage.UrlFor(["http://127.0.0.1:5088"], "http", "127.0.0.1:5087") == "http://127.0.0.1:5088/__otv/opened"
+            && CameraPage.UrlFor(["https://[::]:5445"], "https", "[fd7a::1]:5443") == "https://[fd7a::1]:5445/__otv/opened");
 
         Check("camera pages: no port for this address is null, and the page says so in words",
             CameraPage.UrlFor(["http://127.0.0.1:5088"], "https", "100.110.195.64:5443") is null
@@ -9708,6 +9708,12 @@ public static class SelfTest
         // that removes the browser's click-through and locks the administrator out of everything.
         Check("camera pages: a camera's HSTS never reaches the browser",
             CameraPage.DropFromCamera("Strict-Transport-Security") && !CameraPage.DropFromCamera("Content-Type"));
+
+        // Every camera is served at one address. A Reolink's Last-Modified with no Cache-Control
+        // was guessed fresh for hours, and every camera opened after it showed the Reolink.
+        Check("camera pages: a camera's caching headers never reach the browser, nor the browser's to a camera",
+            new[] { "Last-Modified", "ETag", "Cache-Control", "Expires" }.All(CameraPage.DropFromCamera)
+            && CameraPage.DropToCamera("If-Modified-Since") && CameraPage.DropToCamera("If-None-Match"));
 
         Check("camera pages: the browser's cookie and connection headers are not passed as-is",
             CameraPage.DropToCamera("Cookie") && CameraPage.DropToCamera("Host")

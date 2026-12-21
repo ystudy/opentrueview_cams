@@ -2,7 +2,7 @@
 
 ## A camera's own web page, through OpenTrueView, from anywhere
 
-**Built 2026-12-21 on MPMS-CAM, not deployed.** A headless Debian NVR has no browser, and a
+**Built and deployed 2026-12-21 on MPMS-CAM.** A headless Debian NVR has no browser, and a
 camera's own settings page is only reachable from the camera network - so changing anything
 OpenTrueView cannot (the camera's own motion sensitivity, IR, a Reolink's encoder) meant being at
 a machine on that network. Now the wall's pop-up has, for an administrator, **Settings** (this
@@ -67,9 +67,27 @@ Dahua sign-in challenge POSTed through answered byte-for-byte as it does directl
 the event log. In a browser: both buttons for an admin, **Camera page** landed on the Hikvision
 sign-in from the wall, **Settings** opened cam-26's card on the Cameras tab, 14 cards drawn.
 
+### Deployed 2026-12-21 at 09:49 - and switching cameras showed the wrong one
+
+`31f2ee7` -> `4e5a0cb`, ~6s, 15/15, the boot entry carrying
+`--camera-urls "http://127.0.0.1:5088;https://100.110.195.64:5445"` and a firewall rule for 5445
+from 100.64.0.0/10. **The site's owner then signed in to several cameras over Tailscale and found
+that after a Reolink, every camera opened showed the Reolink.** The event log proved the server had
+switched each time (`cam-24`, `cam-31`, `cam-22`, `cam-17`). The browser never asked: every camera
+is served at the same address, and **the Reolink's front page carries a Last-Modified and no
+Cache-Control**, so the browser guessed it fresh for about seventeen hours - the same heuristic
+that once left every page here without a menu.
+
+Fixed two ways: everything on the camera port is `no-store` with every caching header from the
+camera removed (and the browser's If-None-Match / If-Modified-Since never forwarded - one camera
+could answer 304 to another's date); and opening a camera now lands first on `/__otv/opened`,
+answered by OpenTrueView with `Clear-Site-Data: "cache"` and a redirect to `/`, which also clears
+whatever a browser kept from before the fix. Reproduced and cleared in a browser: Reolink ->
+Hikvision -> Reolink -> OFFICE 1, the right camera each time. **1,140 checks.**
+
 ### Not done, and what to do first
 
-- **Not deployed, and no `--camera-urls` on the live boot entry.** On this site:
+- ~~**Not deployed, and no `--camera-urls` on the live boot entry.**~~ Both done - see above. On this site:
   `--camera-urls "http://127.0.0.1:5088;https://100.110.195.64:5445"` and a firewall rule for 5445
   from 100.64.0.0/10, the same shape as 5443.
 - **Signing in to a camera through the built version has not been done** - the probe proved it,
