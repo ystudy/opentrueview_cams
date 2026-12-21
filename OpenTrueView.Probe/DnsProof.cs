@@ -39,17 +39,27 @@ public sealed class DynuDns(string apiKey, HttpClient? http = null) : IDisposabl
             json["domainName"]?.GetValue<string>() ?? "");
     }
 
-    public async Task<int> AddTxtAsync(int domainId, string node, string value, CancellationToken ct)
+    /// <summary>
+    /// The record exactly as a client known to work against Dynu sends it (lego's provider): TTL
+    /// 300, and the domain and full hostname beside the node. The first version sent TTL 120 and
+    /// no names, and Dynu answered 501 - its "an argument is missing or invalid" - on the first
+    /// real run, 2026-12-21. Which field it objected to was never shown, because the reason came
+    /// back in a shape the error reader did not look at; <see cref="ErrorIn"/> now reads both.
+    /// </summary>
+    public static JsonObject TxtRecord(string domain, string node, string value) => new()
     {
-        var body = new JsonObject
-        {
-            ["nodeName"] = node,
-            ["recordType"] = "TXT",
-            ["textData"] = value,
-            ["ttl"] = 120,
-            ["state"] = true
-        };
-        var json = await SendAsync(HttpMethod.Post, $"/dns/{domainId}/record", body, ct);
+        ["domainName"] = domain,
+        ["nodeName"] = node,
+        ["hostname"] = string.IsNullOrEmpty(node) ? domain : $"{node}.{domain}",
+        ["recordType"] = "TXT",
+        ["textData"] = value,
+        ["ttl"] = 300,
+        ["state"] = true
+    };
+
+    public async Task<int> AddTxtAsync(int domainId, string domain, string node, string value, CancellationToken ct)
+    {
+        var json = await SendAsync(HttpMethod.Post, $"/dns/{domainId}/record", TxtRecord(domain, node, value), ct);
         return json["id"]!.GetValue<int>();
     }
 
@@ -69,15 +79,48 @@ public sealed class DynuDns(string apiKey, HttpClient? http = null) : IDisposabl
         JsonNode? json = null;
         try { json = text.Length > 0 ? JsonNode.Parse(text) : null; } catch { }
 
-        if (!response.IsSuccessStatusCode || json?["exception"] is not null)
-        {
-            var message = json?["exception"]?["message"]?.GetValue<string>() ?? $"HTTP {(int)response.StatusCode}";
-            throw new InvalidOperationException((int)response.StatusCode == 401
-                ? $"Dynu refused the API key ({message}). It is the key under Control Panel, API Credentials - not the IP Update Password."
-                : $"Dynu said: {message}");
-        }
+        var error = ErrorIn((int)response.StatusCode, json, text);
+        if (error is not null)
+            throw new InvalidOperationException(error.Value.Status == 401
+                ? $"Dynu refused the API key ({error.Value.Message}). It is the key under Control Panel, API Credentials - not the IP Update Password."
+                : $"Dynu said: {error.Value.Message}");
 
         return json ?? new JsonObject();
+    }
+
+    /// <summary>
+    /// Whether an answer from Dynu is a refusal, and Dynu's own words for it. Its OpenAPI
+    /// document nests the reason under <c>exception</c>; what it actually sent on 2026-12-21 was
+    /// not that, so the reason was dropped and the site saw "HTTP 501" alone. So both shapes are
+    /// read - nested, and <c>statusCode</c>/<c>type</c>/<c>message</c> at the top - a status in
+    /// the body is believed as well as the HTTP one, and when no reason can be found the start
+    /// of the body is shown rather than nothing. The body never carries the key: it goes in a
+    /// header and Dynu does not echo it.
+    /// </summary>
+    public static (int Status, string Message)? ErrorIn(int httpStatus, JsonNode? json, string text)
+    {
+        var obj = json as JsonObject;
+        var inner = obj?["exception"] as JsonObject ?? obj;
+        int? bodyStatus = null;
+        try { bodyStatus = (inner?["statusCode"] ?? obj?["statusCode"])?.GetValue<int>(); } catch { }
+
+        var failed = httpStatus is < 200 or > 299 || obj?["exception"] is JsonObject
+                     || bodyStatus is int b && b / 100 != 2;
+        if (!failed) return null;
+
+        var status = httpStatus is < 200 or > 299 ? httpStatus : bodyStatus ?? httpStatus;
+        string? Str(string k) { try { return inner?[k]?.GetValue<string>(); } catch { return null; } }
+        var message = Str("message");
+        var type = Str("type");
+
+        var said = (type, message) switch
+        {
+            (not null, not null) when !message.StartsWith(type, StringComparison.OrdinalIgnoreCase) => $"{type}: {message}",
+            (_, not null) => message,
+            (not null, null) => type,
+            _ => text.Trim().Length == 0 ? "nothing" : text.Trim()[..Math.Min(text.Trim().Length, 300)]
+        };
+        return (status, $"HTTP {status} - {said}");
     }
 }
 

@@ -9946,6 +9946,33 @@ public static class SelfTest
         Check("certificate: Dynu's challenge node sits under the name's own node",
             DynuDns.ChallengeNode("mpms") == "_acme-challenge.mpms" && DynuDns.ChallengeNode("") == "_acme-challenge");
 
+        // What Dynu was sent when it answered 501 on the first real run, and what it is sent now.
+        var rec = DynuDns.TxtRecord("aptcams.com", "_acme-challenge.mpms", "v");
+        Check("certificate: the TXT record carries what a client known to work sends - TTL 300 and both names",
+            rec["ttl"]!.GetValue<int>() == 300 && rec["recordType"]!.GetValue<string>() == "TXT"
+            && rec["hostname"]!.GetValue<string>() == "_acme-challenge.mpms.aptcams.com"
+            && rec["domainName"]!.GetValue<string>() == "aptcams.com" && rec["textData"]!.GetValue<string>() == "v",
+            rec.ToJsonString());
+
+        // Dynu's reason, in every shape it may arrive in - the 2026-12-21 failure showed none of it.
+        static string? Err(int http, string body)
+        {
+            System.Text.Json.Nodes.JsonNode? node = null;
+            try { node = string.IsNullOrEmpty(body) ? null : System.Text.Json.Nodes.JsonNode.Parse(body); } catch { }
+            return DynuDns.ErrorIn(http, node, body)?.Message;
+        }
+        var top = Err(501, "{\"statusCode\":501,\"type\":\"Argument Exception\",\"message\":\"Invalid TTL.\"}");
+        var nested = Err(501, "{\"statusCode\":501,\"exception\":{\"statusCode\":501,\"type\":\"Argument Exception\",\"message\":\"Invalid.\"}}");
+        var inBody = Err(200, "{\"statusCode\":501,\"type\":\"Argument Exception\",\"message\":\"Invalid.\"}");
+        Check("certificate: Dynu's reason is shown whether it sits at the top of the body or under exception",
+            top == "HTTP 501 - Argument Exception: Invalid TTL." && nested == "HTTP 501 - Argument Exception: Invalid.", $"{top} | {nested}");
+        Check("certificate: a refusal Dynu reports only in the body, under HTTP 200, is still a refusal",
+            inBody == "HTTP 501 - Argument Exception: Invalid.", inBody);
+        Check("certificate: an answer with no reason in it shows its own start, never just a number",
+            Err(501, "<html>oops</html>") == "HTTP 501 - <html>oops</html>" && Err(501, "") == "HTTP 501 - nothing");
+        Check("certificate: a successful Dynu answer is not mistaken for a refusal",
+            Err(200, "{\"statusCode\":200,\"id\":7}") is null && Err(200, "{\"id\":7}") is null);
+
         // A DNS answer built by hand: one TXT record, the name compressed back to the question.
         var query = DnsTxt.Build("_acme-challenge.mpms.aptcams.com", 16, out var id);
         var answer = new List<byte>(query);

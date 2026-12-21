@@ -262,7 +262,7 @@ public static class NamedCertificate
         var value = Acme.DnsValue(challenge.KeyAuthorization);
 
         say($"Adding the TXT record {recordNode}.{domain} at Dynu.");
-        var recordId = await dynu.AddTxtAsync(domainId, recordNode, value, ct);
+        var recordId = await dynu.AddTxtAsync(domainId, domain, recordNode, value, ct);
         try
         {
             await WaitForTxtAsync($"_acme-challenge.{name}", value, say, ct);
