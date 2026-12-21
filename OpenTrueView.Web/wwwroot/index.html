@@ -144,9 +144,9 @@
   .ptzpad button[disabled]{opacity:.45}
   .ebar .spacer{flex:1 1 auto}
 
+  /* The icon is sized in em, and a heading-sized one shouts. */
+  h1 .otv-i{font-size:.42em;vertical-align:middle}
   .empty{padding:3rem 1rem;text-align:center;color:var(--muted)}
-  footer{border-top:1px solid var(--line);padding-top:1rem;color:var(--muted);font-size:.78rem;
-         display:flex;flex-direction:column;gap:.3rem}
 </style>
 <script src="/session.js"></script>
 <script src="/zoom.js"></script>
@@ -156,7 +156,22 @@
 
   <header>
     <div class="titles">
-      <h1>Live wall</h1>
+      <h1 data-info-title="What this page shows"
+          data-info="Tiles play live video wherever this browser can decode the camera's stream, and show still pictures, refreshed as fast as the camera allows, where it cannot. Click a tile to expand it.
+
+Watching: a recorder has that camera open and is looking for motion. It also says how long ago it last recorded some.
+
+Motion · rec: motion was found and a clip is being written right now.
+
+Rec on its own: only the all-day recording is running.
+
+Rec failing: the recorder thinks it is recording, but the file has stopped growing.
+
+Not detecting: a recorder has it open, but nothing can notice motion, so it will never cut a clip. The Health page says why.
+
+Not recording: no recorder is watching that camera.
+
+A live picture does not mean a camera is being recorded. The wall has its own connection to each camera and looks the same with the recorder stopped, so go by the label on the tile.">Live wall</h1>
       <p class="status" id="status">connecting…</p>
     </div>
 
@@ -252,23 +267,6 @@ focused, the arrow keys move it one place. Escape puts a drag back where it star
     </div>
   </dialog>
 
-  <footer>
-    <p><b>Video</b> where the substream is H.264 — the camera's own bytes, remuxed to fragmented MP4
-       and pushed to the browser, which does the decoding. Nothing here transcodes.</p>
-    <p><b>Stills</b> everywhere else: a camera whose substream is H.265 needs hardware decode the
-       machine you are reading this on may not have, and this page finds that out by trying rather
-       than by asking. Those tiles poll the camera's own JPEG encoder instead, which works whatever
-       the codec. Expanding one switches to the main stream.</p>
-    <p><b>Watching</b> means a recorder has that camera open and is watching its substream for
-       motion, and says how long ago it last recorded some. <b>Motion · rec</b> means motion was
-       found and a clip is being written from the main stream right now: the recorder says so the
-       moment it starts, and the clip file is checked to be growing. <b>Rec</b> alone means only the
-       all-day recording is running. <b>Rec failing</b> means the recorder thinks it is recording
-       but the file has stopped growing. Both watching and recording are needed, because a camera
-       that writes nothing for hours is behaving perfectly and a camera nobody is watching looks
-       exactly the same on disk. A live picture here is neither: the wall is its own connection to
-       the camera and looks identical with the recorder stopped.</p>
-  </footer>
 </div>
 
 <script>
