@@ -53,8 +53,6 @@
          font-size:.72rem;letter-spacing:.06em}
   .site a{color:var(--muted);text-decoration:none}
   .site a:hover{color:var(--ink-2);text-decoration:underline}
-  .roles{font-size:.78rem;color:var(--muted);display:flex;flex-direction:column;gap:.15rem}
-  .roles b{color:var(--ink-2);font-family:"IBM Plex Mono",monospace;font-weight:600}
 </style>
 </head>
 <body>
@@ -115,12 +113,6 @@
   <div class="note" id="codenote" hidden>
     The <b>setup code</b> was shown when Open True View was installed. To see it again, run
     <code>sudo opentrueview-setup-code</code> on the server.
-  </div>
-
-  <div class="roles" id="roles" hidden>
-    <span><b>viewer</b> &nbsp;the wall, the archive, the review timeline</span>
-    <span><b>operator</b> &nbsp;and legal holds, and the checks that touch the fleet</span>
-    <span><b>admin</b> &nbsp;and storage, cameras, camera passwords, encoders, accounts</span>
   </div>
 
   <footer id="store"></footer>
@@ -223,7 +215,8 @@ function render(session) {
     return;
   }
 
-  $('#roles').hidden = false;
+  // No role legend here any more: since 2026-12-21 this page is on the internet (a router
+  // forward to 5443), and what each role may do is nothing a stranger needs before signing in.
 }
 
 $('#form').addEventListener('submit', async e => {
@@ -299,7 +292,7 @@ $('#form').addEventListener('submit', async e => {
 function toCode(data) {
   mode = 'code';
   ticket = data.ticket;
-  for (const id of ['#namefield', '#passfield', '#roles']) { const el = $(id); if (el) el.hidden = true; }
+  for (const id of ['#namefield', '#passfield']) { const el = $(id); if (el) el.hidden = true; }
   $('#name').required = false;
   $('#password').required = false;
   $('#otpfield').hidden = false;
