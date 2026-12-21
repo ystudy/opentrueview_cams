@@ -235,6 +235,15 @@ public static class EventLog
     /// </summary>
     public const string CameraPageOpened = "camera-page-opened";
 
+    /// <summary>An authenticator app added to an account, or taken off it - by its owner, or by
+    /// an administrator for somebody who lost their phone. Either changes what a stolen password
+    /// is worth, which is the whole of why it is recorded.</summary>
+    public const string SecondStepAdded = "second-step-added";
+    public const string SecondStepRemoved = "second-step-removed";
+
+    /// <summary>Who must give a code at sign-in, changed. A standing decision about the site.</summary>
+    public const string SignInPolicyChanged = "sign-in-policy-changed";
+
     public const string WebStarted = "web-started";
     public const string CertificateReplaced = "certificate-replaced";
 

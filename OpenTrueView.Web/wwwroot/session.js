@@ -236,7 +236,8 @@
     const who = document.createElement('span');
     who.className = 'otv-who';
     who.innerHTML =
-      `${esc(state.name)} <span class="otv-role">(${esc(state.role)})</span> · ` +
+      `<a href="/account.html" title="Your password and authenticator">${esc(state.name)}</a> ` +
+      `<span class="otv-role">(${esc(state.role)})</span> · ` +
       `<a href="#" id="otv-signout">Sign out</a>`;
     bar.appendChild(who);
 

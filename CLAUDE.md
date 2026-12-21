@@ -1,5 +1,42 @@
 # Open True View
 
+## Authenticator codes at sign-in - each site picks its level
+
+**Built 2026-12-21 on MPMS-CAM, not deployed.** The first of the two things this file says must
+exist before the admin side is ever port-forwarded: a password is no longer necessarily the whole
+of a sign-in. A six-digit code from an authenticator app (RFC 6238 - Google Authenticator,
+Microsoft Authenticator, 1Password, Bitwarden), plus ten one-time recovery codes.
+
+**Each site chooses, and the default changes nothing** - asked for in those words ("they should be
+able to pick their level of security"):
+
+```
+  users policy [off|optional|admins|everyone] [--exempt-this-machine on|off]
+  users 2fa <name> --reset                 a lost phone, from the console
+```
+
+and on the Settings page, Accounts tab (the level, an "authenticator" tag per account, *Reset
+authenticator*). Every role manages their own from their name in the top bar -> `/account.html`:
+add, move to a new phone, new recovery codes, remove (refused where the site requires it, and only
+with a current code). Someone who must have one and has none is shown the QR at their next sign-in.
+
+The decisions: the policy lives in `users.json` beside the accounts, never in `opentrueview.json`;
+the secret is sealed like a camera password (DPAPI machine scope / SealedBox); a step already used
+is refused so no code works twice; recovery codes are hashed and single-use; a wrong code counts
+against the account and the address throttles exactly as a wrong password does, and five on one
+ticket means typing the password again; anybody who turned it on is asked whatever the level, even
+`off`; an administrator cannot set a level that would lock themselves out; `/api/session/signin/code`
+is a cookie endpoint, shut on the API-only port; tokens are untouched (a 256-bit token is not a
+password). Events: `second-step-added`, `second-step-removed`, `sign-in-policy-changed`.
+
+**Verified**: RFC 6238's own test vectors to the digit, 21 new checks, and breaking the replay
+check fails exactly its two. Driven on a scratch site with `users policy everyone`: password alone
+is not a session, wrong code 401, enrol -> 10 recovery codes, app code signs in, the same code again
+401, a recovery code once (`9 left`) and not twice, all in the event log. In a browser: password ->
+QR -> code -> recovery codes -> `/account.html`, and the Settings tab with 14 cards drawn. **Driving
+it found the sign-in page running its "do the two passwords match" check on the code step**, which
+refused every code before it was sent - fixed.
+
 ## A camera's own web page, through OpenTrueView, from anywhere
 
 **Built and deployed 2026-12-21 on MPMS-CAM.** A headless Debian NVR has no browser, and a

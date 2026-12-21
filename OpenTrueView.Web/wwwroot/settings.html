@@ -511,6 +511,34 @@ The numbers come from the recorder itself rather than from a copy kept by this p
 
       <div class="users" id="users"></div>
 
+      <!-- No backticks in any data-info on this page: the camera cards are built in a template
+           literal and a backtick has emptied this page of cameras twice. -->
+      <div class="panel" id="sspanel">
+        <h3 data-info-title="Authenticator codes at sign-in"
+            data-info="With a level above optional, signing in takes a password and a six-digit code from an authenticator app on the person's phone, so a stolen or reused password alone gets nobody in. It matters most once the site is reachable from the internet through a router port forward; on the property network or over a VPN it adds little.
+
+Each person adds their own app from their name in the top bar. Someone who must have one and has not added it yet is shown the QR code at their next sign-in.
+
+Lost phone: reset their authenticator here, or at the console with: users 2fa NAME --reset. Exempting this machine keeps a way back in at the NVR itself.">Authenticator codes at sign-in</h3>
+        <div class="grid">
+          <label><span class="lab">Who must give a code</span>
+            <select id="ss_level">
+              <option value="off">Nobody - not offered</option>
+              <option value="optional">Anyone who wants to (default)</option>
+              <option value="admins">Administrators must; anyone else may</option>
+              <option value="everyone">Every account must</option>
+            </select></label>
+          <label class="row" style="flex-direction:row;align-items:center;gap:.6rem">
+            <input type="checkbox" id="ss_exempt">
+            <span>Never ask at this machine itself</span></label>
+        </div>
+        <div class="msgs" id="ssmsgs"></div>
+        <div class="row">
+          <button class="save" id="ssSave">Save</button>
+          <a href="/account.html">Your own authenticator</a>
+        </div>
+      </div>
+
       <div class="panel">
         <h3>Add an account</h3>
         <p class="hint">
@@ -2341,6 +2369,11 @@ async function loadUsers() {
   accounts = data.accounts;
   me = (window.OpenTrueView?.session || {}).name;
 
+  if (data.signInPolicy) {
+    $('#ss_level').value = data.signInPolicy.level;
+    $('#ss_exempt').checked = !!data.signInPolicy.exemptThisMachine;
+  }
+
   // The path used to sit under this panel as a line of its own. It is a fact about the
   // installation rather than about the accounts, and it is only wanted when somebody is checking
   // which config a command is aimed at - so it is behind the icon now, together with the reason
@@ -2381,6 +2414,7 @@ function renderUsers() {
     const note = a.disabled ? '<span class="tag off">suspended</span>'
       : a.mustChangePassword ? '<span class="tag noev">starting password</span>'
       : !a.lastSignIn ? '<span class="tag noev">never used</span>' : '';
+    const twoStep = a.authenticator ? '<span class="tag">authenticator</span>' : '';
 
     const seen = a.lastSignIn
       ? 'last seen ' + new Date(a.lastSignIn).toLocaleString()
@@ -2389,7 +2423,7 @@ function renderUsers() {
     return `
       <div class="user${isMe ? ' self' : ''}" data-name="${esc(a.name)}">
         <span class="uname">${esc(a.name)}${isMe ? ' <span class="cmeta">(you)</span>' : ''}</span>
-        ${note}
+        ${note} ${twoStep}
         <span class="useen">${esc(seen)}</span>
         <select data-act="role" ${lastWayIn ? 'disabled' : ''}
                 title="${lastWayIn ? 'The only administrator left.' : ''}">
@@ -2397,11 +2431,24 @@ function renderUsers() {
             `<option value="${r}"${a.role === r ? ' selected' : ''}>${r}</option>`).join('')}
         </select>
         <button data-act="passwd">Set password</button>
+        ${a.authenticator ? '<button data-act="resetauth" title="For a lost phone">Reset authenticator</button>' : ''}
         <button data-act="disable" ${lastWayIn ? 'disabled' : ''}>${a.disabled ? 'Restore' : 'Suspend'}</button>
         <button data-act="remove" class="danger" ${lastWayIn ? 'disabled' : ''}>Remove</button>
       </div>`;
   }).join('');
 }
+
+$('#ssSave').addEventListener('click', async () => {
+  const r = await fetch('/api/sign-in-policy', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ level: $('#ss_level').value, exemptThisMachine: $('#ss_exempt').checked })
+  });
+  const d = await r.json().catch(() => ({}));
+  $('#ssmsgs').innerHTML = r.ok
+    ? msg('ok', 'Saved. It applies from each person\u2019s next sign-in.')
+    : msg('bad', esc((d.errors || [d.error || `Not saved (${r.status}).`]).join(' ')));
+  if (r.ok) loadUsers();
+});
 
 $('#users').addEventListener('change', async e => {
   const select = e.target.closest('select[data-act="role"]');
@@ -2428,6 +2475,16 @@ $('#users').addEventListener('click', async e => {
 
     await writeUser({ name, password, mustChange: true },
       `${name}'s password is set, and they are signed out until they choose their own.`);
+    return;
+  }
+
+  if (button.dataset.act === 'resetauth') {
+    if (!confirm(`Take the authenticator off ${name}?\n\nFor a lost phone. If this site requires one, ` +
+        `they add a new one at their next sign-in.`)) return;
+    const r = await fetch('/api/users/' + encodeURIComponent(name) + '/second-step/reset', { method: 'POST' });
+    $('#usermsgs').innerHTML = r.ok ? msg('ok', esc(`${name}'s authenticator is removed.`))
+                                    : msg('bad', esc(`Could not reset it (${r.status}).`));
+    loadUsers();
     return;
   }
 

@@ -121,6 +121,12 @@ public static class Sessions
 
             var account = result.User!;
 
+            // A password that checks out is not yet a session where this site or this account
+            // asks for an authenticator code - see SecondStepSignIn. The page is handed a ticket
+            // and asks for the code; the session is made when it arrives.
+            if (SecondStepSignIn.Demand(http, users, account) is { } demand)
+                return Results.Ok(demand);
+
             // Records the sign-in and re-hashes if the stored cost is below the current one; this
             // is the only moment the plaintext exists to re-hash from.
             directory.Save(users.SignedIn(account, password));
@@ -323,6 +329,11 @@ public static class Sessions
             {
                 store = Users.ResolvePath(),
                 warnings = users.Warnings(),
+                signInPolicy = new
+                {
+                    level = users.SignInPolicy.Level.ToString().ToLowerInvariant(),
+                    users.SignInPolicy.ExemptThisMachine
+                },
                 accounts = users.Accounts
                     .OrderByDescending(a => a.Role).ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
                     .Select(a => new
@@ -333,6 +344,7 @@ public static class Sessions
                         a.LastSignIn,
                         a.MustChangePassword,
                         a.Disabled,
+                        authenticator = a.Authenticator is not null,
                         // Never the hash or the salt. There is nothing a page can do with them
                         // except leak them into a cache. The same goes for a token's hash.
                         tokens = a.Tokens.Select(t => new

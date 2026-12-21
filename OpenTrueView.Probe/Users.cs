@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -74,6 +75,9 @@ public sealed record UserAccount
 
     /// <summary>API tokens issued for this account. See <see cref="ApiToken"/>.</summary>
     public List<ApiToken> Tokens { get; init; } = [];
+
+    /// <summary>The account's authenticator app, when it has one. See <see cref="SecondStep"/>.</summary>
+    public Authenticator? Authenticator { get; init; }
 }
 
 /// <summary>
@@ -208,6 +212,11 @@ public sealed record Users
     private const int HashBytes = 32;
 
     public List<UserAccount> Accounts { get; init; } = [];
+
+    /// <summary>Who must give an authenticator code at sign-in - each site's own choice. See
+    /// <see cref="SecondStep"/>. Absent in every store written before it existed, which reads as
+    /// the default: optional, which changes nothing for anybody.</summary>
+    public SecondStepPolicy SignInPolicy { get; init; } = new();
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -377,6 +386,46 @@ public sealed record Users
                                .ToList();
 
         return this with { Accounts = accounts };
+    }
+
+    // ------------------------------------------------------------------ the second step
+
+    /// <summary>The account with this authenticator, and fresh recovery codes - or without one.</summary>
+    public Users WithAuthenticator(string name, Authenticator? authenticator) =>
+        Find(name) is { } account ? With(account with { Authenticator = authenticator }) : this;
+
+    public Users WithSignInPolicy(SecondStepPolicy policy) => this with { SignInPolicy = policy };
+
+    /// <summary>
+    /// Check a code typed at sign-in: an authenticator code, or one of the recovery codes. On
+    /// success the store comes back with that step or that recovery code spent, so neither works
+    /// twice - the caller saves it. <paramref name="recoveryLeft"/> is null for an app code.
+    /// </summary>
+    public bool CheckCode(string name, string? typed, DateTimeOffset now, out Users spent, out int? recoveryLeft)
+    {
+        spent = this;
+        recoveryLeft = null;
+
+        if (Find(name)?.Authenticator is not { } auth) return false;
+
+        if (SecondStep.LooksLikeRecovery(typed))
+        {
+            var hash = SecondStep.HashRecovery(typed!);
+            var match = auth.Recovery.FirstOrDefault(r => CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(r), Encoding.UTF8.GetBytes(hash)));
+            if (match is null) return false;
+
+            var left = auth.Recovery.Where(r => r != match).ToList();
+            recoveryLeft = left.Count;
+            spent = WithAuthenticator(name, auth with { Recovery = left });
+            return true;
+        }
+
+        if (auth.Secret.Reveal() is not { Length: > 0 } secret) return false;
+        if (SecondStep.Verify(secret, typed, now, auth.LastStep) is not { } step) return false;
+
+        spent = WithAuthenticator(name, auth with { LastStep = step });
+        return true;
     }
 
     public Users Without(string name) => this with
@@ -751,7 +800,7 @@ public static class ApiBinding
     /// does not depend on that one staying true.
     /// </summary>
     public static readonly string[] CookieOnlyPaths =
-        ["/api/session/signin", "/api/session/signout", "/api/session/password", "/api/setup"];
+        ["/api/session/signin", "/api/session/signin/code", "/api/session/signout", "/api/session/password", "/api/setup"];
 
     /// <summary>
     /// Whether a request on an API-only binding may proceed. Everything refused here is a

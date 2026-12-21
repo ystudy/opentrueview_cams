@@ -25,6 +25,11 @@ public static class UserCommands
                                                browser - shown once, never stored
           users token revoke <name> <label>    refuse it from now on
           users tokens                         every token, and what each is capped at
+          users 2fa <name> --reset             take an authenticator off an account - for a
+                                               lost phone. They add a new one at their next
+                                               sign-in if the site requires it
+          users policy [off|optional|admins|everyone] [--exempt-this-machine on|off]
+                                               who must give an authenticator code at sign-in
         """);
     }
 
@@ -43,6 +48,8 @@ public static class UserCommands
             "enable" => SetDisabled(name, false),
             "remove" or "delete" or "rm" => Remove(name),
             "token" or "tokens" => Token(args),
+            "2fa" or "authenticator" => TwoStep(name, args),
+            "policy" => Policy(args),
             _ => Unknown(verb)
         };
     }
@@ -91,6 +98,8 @@ public static class UserCommands
                 : a.MustChangePassword ? "must choose their own password"
                 : a.LastSignIn is null ? "never used"
                 : "";
+            if (a.Authenticator is not null)
+                note = (note.Length > 0 ? note + ", " : "") + $"authenticator ({a.Authenticator.Recovery.Count} recovery left)";
 
             Console.WriteLine($"  {a.Name.PadRight(width)}  {a.Role.ToString().ToLowerInvariant().PadRight(8)}  " +
                               $"{(a.LastSignIn?.LocalDateTime.ToString("yyyy-MM-dd HH:mm") ?? "-"),-19}  {note}");
@@ -102,6 +111,9 @@ public static class UserCommands
             Console.WriteLine();
             foreach (var w in warnings) Console.WriteLine($"  !  {w}");
         }
+
+        Console.WriteLine($"\n  authenticator codes at sign-in: {SecondStep.Describe(users.SignInPolicy.Level)}" +
+                          (users.SignInPolicy.ExemptThisMachine ? "; never asked at this machine" : ""));
 
         Console.WriteLine("\n  viewer    the wall, the archive, the review timeline");
         Console.WriteLine("  operator  and legal holds, and the health checks that touch the fleet");
@@ -196,6 +208,88 @@ public static class UserCommands
 
         Console.WriteLine($"'{name}' is now {role.ToString().ToLowerInvariant()}.");
         if (account.Role != role) Console.WriteLine("It takes effect on their next click - they are not signed out.");
+        return 0;
+    }
+
+    // ------------------------------------------------------------------ the second step
+
+    /// <summary>
+    /// The way back for a lost phone, from the console - which is the point of having it here:
+    /// an administrator who lost theirs cannot reach the page that would reset it.
+    /// </summary>
+    private static int TwoStep(string? name, string[] args)
+    {
+        if (name is null || !args.Contains("--reset")) return Missing("users 2fa <name> --reset");
+
+        var users = Users.Load();
+        if (users.Find(name) is not { } account) return NoSuch(name);
+
+        if (account.Authenticator is null)
+        {
+            Console.WriteLine($"'{account.Name}' has no authenticator - nothing to reset.");
+            return 0;
+        }
+
+        users.WithAuthenticator(account.Name, null).Save();
+        EventLog.Write(EventLog.SecondStepRemoved, Actor.AtTheConsole(), account.Name,
+            "reset at the console - the account adds a new one at its next sign-in if the site requires it");
+
+        Console.WriteLine($"'{account.Name}' has no authenticator now. " +
+            (SecondStep.Required(users.SignInPolicy, account with { Authenticator = null }, false)
+                ? "This site requires one, so they will be shown a QR code to add a new one at their next sign-in."
+                : "Their password alone signs them in until they add a new one from their name in the top bar."));
+        return 0;
+    }
+
+    private static int Policy(string[] args)
+    {
+        var users = Users.Load();
+        var before = users.SignInPolicy;
+        var level = before.Level;
+        var exempt = before.ExemptThisMachine;
+        var changed = false;
+
+        if (args.Length > 2 && !args[2].StartsWith('-'))
+        {
+            if (!Enum.TryParse(args[2], ignoreCase: true, out level))
+            {
+                Console.Error.WriteLine("ERROR: the level is off, optional, admins or everyone.");
+                return 2;
+            }
+            changed = true;
+        }
+
+        var flag = Array.FindIndex(args, a => a.Equals("--exempt-this-machine", StringComparison.OrdinalIgnoreCase));
+        if (flag >= 0)
+        {
+            if (flag + 1 >= args.Length || args[flag + 1].ToLowerInvariant() is not ("on" or "off"))
+            {
+                Console.Error.WriteLine("ERROR: --exempt-this-machine takes on or off.");
+                return 2;
+            }
+            exempt = args[flag + 1].Equals("on", StringComparison.OrdinalIgnoreCase);
+            changed = true;
+        }
+
+        if (changed)
+        {
+            var policy = new SecondStepPolicy { Level = level, ExemptThisMachine = exempt };
+            users.WithSignInPolicy(policy).Save();
+            EventLog.Write(EventLog.SignInPolicyChanged, Actor.AtTheConsole(), level.ToString().ToLowerInvariant(),
+                $"{SecondStep.Describe(level)}; this machine {(exempt ? "exempt" : "not exempt")}" +
+                $" - was {before.Level.ToString().ToLowerInvariant()}");
+        }
+
+        Console.WriteLine($"Authenticator codes at sign-in: {SecondStep.Describe(level)}" +
+                          (exempt ? "; never asked at this machine." : "."));
+
+        var missing = users.Accounts
+            .Where(a => !a.Disabled && a.Authenticator is null &&
+                        SecondStep.Required(new SecondStepPolicy { Level = level }, a, false))
+            .Select(a => a.Name).ToList();
+        if (missing.Count > 0)
+            Console.WriteLine($"  {missing.Count} account(s) must add one and have not yet - they are shown a QR " +
+                              $"code at their next sign-in: {string.Join(", ", missing)}");
         return 0;
     }
 

@@ -40,6 +40,12 @@
   .note{background:var(--surface-2);border:1px solid var(--line-soft);border-radius:7px;
         padding:.7rem .8rem;font-size:.8rem;color:var(--ink-2)}
   .note b{color:var(--ink)}
+  /* The QR is black on white whatever the theme - it exists to be read by a camera, and the
+     quiet zone and the contrast are the standard's, the same as the pairing QR. */
+  .qr{background:#fff;padding:.6rem;border-radius:6px;width:220px;align-self:center}
+  .qr svg{display:block;width:100%;height:auto}
+  .secret{font-family:"IBM Plex Mono",monospace;font-size:.8rem;word-break:break-all;color:var(--ink)}
+  .codes{font-family:"IBM Plex Mono",monospace;font-size:.85rem;columns:2;margin:.4rem 0;padding-left:1.1rem}
 
   footer{font-family:"IBM Plex Mono",monospace;font-size:.7rem;color:var(--muted);
          border-top:1px solid var(--line-soft);padding-top:.8rem;word-break:break-all}
@@ -77,13 +83,26 @@
       <input id="current" type="password" autocomplete="current-password">
     </label>
 
-    <label>
+    <label id="passfield">
       <span id="passlabel">Password</span>
       <input id="password" type="password" autocomplete="current-password" required>
     </label>
 
     <label id="confirmfield" hidden>Repeat it
       <input id="confirm" type="password" autocomplete="new-password">
+    </label>
+
+    <!-- The second step. Shown only after a password checked out on a site or an account that
+         asks for an authenticator code; the password fields are hidden by then. -->
+    <div id="enrol" hidden>
+      <p class="note">This site asks for a code from an authenticator app as well as your password.
+        Scan this with one - Google Authenticator, Microsoft Authenticator, 1Password, Bitwarden
+        and the rest all work - then type the six-digit code it shows.</p>
+      <div class="qr" id="enrolqr"></div>
+      <p class="note">Cannot scan? Type this key into the app instead:<br><span class="secret" id="enrolsecret"></span></p>
+    </div>
+    <label id="otpfield" hidden><span id="otplabel">Code from your authenticator app</span>
+      <input id="otp" inputmode="numeric" autocomplete="one-time-code" spellcheck="false">
     </label>
 
     <button class="save" id="go" type="submit">Sign in</button>
@@ -123,7 +142,9 @@ const next = (() => {
   return raw.startsWith('/') && !raw.startsWith('//') ? raw : '/';
 })();
 
-let mode = 'signin';   // signin | setup | change
+let mode = 'signin';   // signin | setup | change | code
+let ticket = null;
+let landing = null;    // where to go once recovery codes have been read
 
 function say(text, kind = 'bad') {
   const box = $('#msg');
@@ -211,7 +232,7 @@ $('#form').addEventListener('submit', async e => {
 
   const password = $('#password').value;
 
-  if (mode !== 'signin' && password !== $('#confirm').value) {
+  if ((mode === 'setup' || mode === 'change') && password !== $('#confirm').value) {
     say('Those two passwords do not match.');
     return;
   }
@@ -219,9 +240,12 @@ $('#form').addEventListener('submit', async e => {
   $('#go').disabled = true;
 
   try {
+    if (landing) { location.replace(landing); return; }
+
     const [url, body] =
       mode === 'setup'  ? ['/api/setup',            { name: $('#name').value, password, code: $('#code').value }] :
       mode === 'change' ? ['/api/session/password', { current: $('#current').value, password }] :
+      mode === 'code'   ? ['/api/session/signin/code', { ticket, code: $('#otp').value }] :
                           ['/api/session/signin',   { name: $('#name').value, password }];
 
     const res = await fetch(url, {
@@ -235,8 +259,22 @@ $('#form').addEventListener('submit', async e => {
     if (!res.ok) {
       say(data.errors ?? data.error ?? `Sign-in failed (${res.status}).`,
           res.status === 429 ? 'warn' : 'bad');
+      // A ticket that has expired or run out of tries means typing the password again.
+      if (mode === 'code' && /again/i.test(data.error || '')) toPassword();
       return;
     }
+
+    // The password checked out and a code is wanted: keep the ticket, swap the form over.
+    if (data.second) { toCode(data); return; }
+
+    // Added an authenticator just now: its recovery codes are shown once, before going on.
+    if (mode === 'code' && data.recovery?.length) {
+      showRecovery(data.recovery);
+      landing = data.mustChangePassword ? '/login.html?change=1' : next;
+      return;
+    }
+    if (mode === 'code' && data.recoveryLeft != null && data.recoveryLeft < 4)
+      alert(`That was a recovery code. ${data.recoveryLeft} left - make new ones on the Settings page, Accounts tab.`);
 
     // A brand-new account whose password an admin chose lands on the change form rather than
     // on the wall - the gate would only bounce it back here anyway.
@@ -257,6 +295,47 @@ $('#form').addEventListener('submit', async e => {
     $('#go').disabled = false;
   }
 });
+
+function toCode(data) {
+  mode = 'code';
+  ticket = data.ticket;
+  for (const id of ['#namefield', '#passfield', '#roles']) { const el = $(id); if (el) el.hidden = true; }
+  $('#name').required = false;
+  $('#password').required = false;
+  $('#otpfield').hidden = false;
+  $('#otp').value = '';
+  $('#otp').required = true;
+  $('#heading').textContent = data.second === 'enrol' ? 'Add an authenticator' : 'One more step';
+  $('#lede').textContent = data.second === 'enrol'
+    ? 'Your password is right. This site asks for an authenticator code too, and this account does not have one yet.'
+    : 'Your password is right. Now the code from your authenticator app - or one of your recovery codes.';
+  $('#otplabel').textContent = data.second === 'enrol'
+    ? 'Code the app shows now' : 'Code from your authenticator app, or a recovery code';
+  $('#enrol').hidden = data.second !== 'enrol';
+  if (data.enrol) {
+    $('#enrolqr').innerHTML = data.enrol.qr;
+    $('#enrolsecret').textContent = data.enrol.secret;
+  }
+  $('#go').textContent = 'Continue';
+  $('#otp').focus();
+}
+
+function toPassword() {
+  location.replace(location.pathname + location.search);
+}
+
+function showRecovery(codes) {
+  $('#enrol').hidden = true;
+  $('#otpfield').hidden = true;
+  $('#otp').required = false;
+  $('#heading').textContent = 'Keep these recovery codes';
+  $('#lede').textContent = 'Each one signs you in once if you lose your phone. They are shown this once - print them or keep them somewhere safe, not on the phone.';
+  say('');
+  const box = $('#msg');
+  box.className = 'msg warn';
+  box.innerHTML = `<ol class="codes">${codes.map(c => `<li>${esc(c)}</li>`).join('')}</ol>`;
+  $('#go').textContent = 'I have kept them - continue';
+}
 
 start();
 </script>

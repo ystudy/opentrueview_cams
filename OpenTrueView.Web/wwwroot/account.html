@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open True View — Your sign-in</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="/theme.css">
+<script src="/theme.js"></script>
+<style>
+  body{margin:0;background:var(--ground);color:var(--ink);
+       font-family:"IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;font-size:.95rem;line-height:1.5;
+       -webkit-font-smoothing:antialiased}
+  .wrap{max-width:760px;margin:0 auto;padding:1.5rem 1.25rem 4rem;display:flex;flex-direction:column;gap:1.25rem}
+  h1{font-family:Saira,sans-serif;font-size:1.7rem;font-weight:700;letter-spacing:-.02em;margin:0;line-height:1.1}
+  h2{font-family:Saira,sans-serif;font-size:1rem;font-weight:600;margin:0 0 .5rem;letter-spacing:-.01em}
+  header{border-bottom:1px solid var(--line);padding-bottom:1rem}
+  .panel{border:1px solid var(--line);border-radius:7px;background:var(--surface);padding:.9rem 1rem;
+         display:flex;flex-direction:column;gap:.7rem}
+  .note{background:var(--surface-2);border:1px solid var(--line-soft);border-radius:7px;
+        padding:.7rem .9rem;font-size:.82rem;color:var(--ink-2)}
+  .msg{font-size:.82rem;border-radius:6px;padding:.6rem .75rem}
+  .msg.ok{background:var(--confirmed-bg, var(--surface-2));color:var(--confirmed)}
+  .msg.bad{background:var(--refused-bg);color:var(--refused)}
+  .msg.warn{background:var(--signal-bg);color:var(--signal)}
+  .row{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center}
+  label{display:flex;flex-direction:column;gap:.25rem;font-size:.8rem;color:var(--ink-2)}
+  input{font:inherit;font-size:.9rem;padding:.45rem .6rem;border-radius:5px;max-width:14rem;
+        border:1px solid var(--line);background:var(--ground);color:var(--ink)}
+  button.ghost,button.save,a.save{font:inherit;font-size:.82rem;padding:.4rem .75rem;border-radius:5px;
+        border:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer;text-decoration:none}
+  button.save,a.save{background:var(--confirmed);border-color:var(--confirmed);color:#fff;font-weight:600}
+  button:disabled{opacity:.55;cursor:default}
+  button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+  /* Black on white whatever the theme: it is read by a phone's camera. */
+  .qr{background:#fff;padding:.6rem;border-radius:6px;width:220px}
+  .qr svg{display:block;width:100%;height:auto}
+  .secret{font-family:"IBM Plex Mono",monospace;font-size:.8rem;word-break:break-all;color:var(--ink)}
+  .codes{font-family:"IBM Plex Mono",monospace;font-size:.9rem;columns:2;margin:.2rem 0;padding-left:1.3rem}
+  .state{font-family:"IBM Plex Mono",monospace;font-size:.8rem}
+  .state.on{color:var(--confirmed)} .state.off{color:var(--muted)}
+</style>
+<script src="/session.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Your sign-in</h1>
+  </header>
+
+  <!-- Every role reaches this page, because an authenticator belongs to the person and not to
+       the site's administrators: a viewer may protect their own account whatever the site
+       requires. The site-wide level is set on the Settings page, Accounts tab. -->
+  <div class="panel">
+    <h2>Password</h2>
+    <div class="row"><a class="save" href="/login.html?change=1">Change your password</a></div>
+  </div>
+
+  <div class="panel" id="auth">
+    <h2>Authenticator app</h2>
+    <p id="authstate" class="state">loading</p>
+    <p class="note" id="authwhy"></p>
+    <div id="authmsg"></div>
+
+    <div class="row" id="authbtns">
+      <button class="save" id="add" hidden>Add an authenticator</button>
+      <button class="ghost" id="replace" hidden>Move to a new phone</button>
+      <button class="ghost" id="newcodes" hidden>Make new recovery codes</button>
+      <button class="ghost" id="remove" hidden>Remove it</button>
+    </div>
+
+    <div id="enrol" hidden>
+      <p class="note">Scan this with an authenticator app - Google Authenticator, Microsoft
+        Authenticator, 1Password, Bitwarden and the rest all work - then type the six-digit code it shows.</p>
+      <div class="qr" id="qr"></div>
+      <p class="note">Cannot scan? Type this key into the app instead:<br><span class="secret" id="secret"></span></p>
+    </div>
+
+    <div class="row" id="codebox" hidden>
+      <label><span id="codelabel">Code your app shows now</span>
+        <input id="code" inputmode="numeric" autocomplete="one-time-code" spellcheck="false"></label>
+      <button class="save" id="confirm">Confirm</button>
+      <button class="ghost" id="cancel">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => window.OTVEsc(s);
+let status = null, ticket = null, action = null;
+
+function say(kind, html) { $('#authmsg').innerHTML = html ? `<div class="msg ${kind}">${html}</div>` : ''; }
+
+async function load() {
+  const r = await fetch('/api/session/second-step');
+  if (!r.ok) return;
+  status = await r.json();
+  const s = status;
+
+  $('#authstate').className = 'state ' + (s.enrolled ? 'on' : 'off');
+  $('#authstate').textContent = s.enrolled
+    ? `On since ${new Date(s.since).toLocaleDateString()} · ${s.recoveryLeft} recovery code(s) left`
+    : 'Off';
+
+  $('#authwhy').textContent =
+    `This site: ${s.levelText}.` +
+    (s.exemptThisMachine ? ' Signing in at the NVR itself never asks for a code.' : '') +
+    (s.required ? ' Your account must have one.' : '') +
+    ' With it on, a stolen password alone does not get anybody into your account.';
+
+  $('#add').hidden = s.enrolled || !s.offered;
+  $('#replace').hidden = !s.enrolled;
+  $('#newcodes').hidden = !s.enrolled;
+  $('#remove').hidden = !s.enrolled || s.required;
+}
+
+function ask(kind, label) {
+  action = kind;
+  $('#codebox').hidden = false;
+  $('#codelabel').textContent = label;
+  $('#code').value = '';
+  $('#code').focus();
+}
+
+function done() {
+  action = null; ticket = null;
+  $('#codebox').hidden = true;
+  $('#enrol').hidden = true;
+}
+
+async function begin() {
+  say('', '');
+  const r = await fetch('/api/session/second-step/begin', { method: 'POST' });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { say('bad', esc(d.error || `Could not start (${r.status}).`)); return; }
+  ticket = d.ticket;
+  $('#qr').innerHTML = d.enrol.qr;
+  $('#secret').textContent = d.enrol.secret;
+  $('#enrol').hidden = false;
+  ask('confirm', 'Code your app shows now');
+}
+
+function showCodes(codes) {
+  say('warn', '<b>Your recovery codes.</b> Each signs you in once if you lose your phone. They are '
+    + 'shown this once - print them or keep them somewhere safe, not on the phone.'
+    + `<ol class="codes">${codes.map(c => `<li>${esc(c)}</li>`).join('')}</ol>`);
+}
+
+$('#add').addEventListener('click', begin);
+$('#replace').addEventListener('click', begin);
+$('#newcodes').addEventListener('click', () => ask('recovery', 'A code from your app, to make new recovery codes'));
+$('#remove').addEventListener('click', () => ask('remove', 'A code from your app, to remove it'));
+$('#cancel').addEventListener('click', () => { done(); say('', ''); });
+
+$('#confirm').addEventListener('click', async () => {
+  const code = $('#code').value;
+  const [url, body] =
+    action === 'confirm'  ? ['/api/session/second-step/confirm', { ticket, code }] :
+    action === 'recovery' ? ['/api/session/second-step/recovery', { code }] :
+                            ['/api/session/second-step/remove', { code }];
+  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { say('bad', esc(d.error || `That did not work (${r.status}).`)); return; }
+  done();
+  if (d.recovery) showCodes(d.recovery);
+  else if (d.removed) say('ok', 'The authenticator is off. Your password alone signs you in again.');
+  load();
+});
+
+load();
+</script>
+</body>
+</html>

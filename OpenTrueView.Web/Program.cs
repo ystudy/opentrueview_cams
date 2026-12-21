@@ -364,6 +364,7 @@ app.Use(async (context, next) =>
 app.Services.GetRequiredService<OpenTrueView.Web.MachineMonitor>();
 
 app.MapSessionEndpoints();
+SecondStepSignIn.Map(app);
 app.MapExportEndpoints();
 
 // ---------------------------------------------------------------- live wall

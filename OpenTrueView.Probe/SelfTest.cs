@@ -259,6 +259,12 @@ public static class SelfTest
         ACameraNeverSeesOpenTrueViewsOwnCookies();
         ACameraPageIsKeptToItsOwnOrigin();
 
+        Console.WriteLine("\n== Authenticator codes at sign-in ==\n");
+
+        TheCodesAreTheStandardsCodes();
+        ACodeWorksOnceAndRecoveryCodesOnceEach();
+        EachSiteChoosesWhoMustGiveACode();
+
         Console.WriteLine("\n== Indexing a closed clip ==\n");
 
         TheThumbnailIsTakenAtTheTrigger();
@@ -9725,6 +9731,138 @@ public static class SelfTest
             CameraPage.FromCameraPort("https://100.110.195.64:5445", new HashSet<int> { 5445 })
             && !CameraPage.FromCameraPort("https://100.110.195.64:5443", new HashSet<int> { 5445 })
             && !CameraPage.FromCameraPort(null, new HashSet<int> { 5445 }));
+    }
+
+    private static void TheCodesAreTheStandardsCodes()
+    {
+        // RFC 6238 appendix B, SHA-1, cut to the six digits every authenticator app shows.
+        var rfc = SecondStep.Base32(System.Text.Encoding.ASCII.GetBytes("12345678901234567890"));
+        Check("authenticator: the secret is the RFC's own, in base32", rfc == "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", rfc);
+
+        string At(long unix) => SecondStep.CodeAt(rfc, SecondStep.StepAt(DateTimeOffset.FromUnixTimeSeconds(unix)));
+        Check("authenticator: RFC 6238's test vectors, to the digit",
+            At(59) == "287082" && At(1111111109) == "081804" && At(1234567890) == "005924"
+            && At(2000000000) == "279037", $"{At(59)} {At(1111111109)} {At(1234567890)} {At(2000000000)}");
+
+        var secret = SecondStep.NewSecret();
+        Check("authenticator: a new secret is 160 bits and reads back",
+            secret.Length == 32 && SecondStep.FromBase32(secret).Length == 20);
+
+        var uri = SecondStep.OtpauthUri(secret, "admin", "MPMS-CAM");
+        Check("authenticator: the QR carries the secret, the site and the account an app shows",
+            uri.StartsWith("otpauth://totp/Open%20True%20View:MPMS-CAM%3Aadmin?") && uri.Contains($"secret={secret}")
+            && uri.Contains("digits=6") && uri.Contains("period=30"), uri);
+    }
+
+    private static void ACodeWorksOnceAndRecoveryCodesOnceEach()
+    {
+        var secret = SecondStep.NewSecret();
+        var now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_015);
+        var step = SecondStep.StepAt(now);
+        var code = SecondStep.CodeAt(secret, step);
+
+        Check("authenticator: the code for now is accepted, typed with a space or not",
+            SecondStep.Verify(secret, code, now, null) == step
+            && SecondStep.Verify(secret, code[..3] + " " + code[3..], now, null) == step);
+
+        Check("authenticator: a phone thirty seconds out either way still signs in",
+            SecondStep.Verify(secret, SecondStep.CodeAt(secret, step - 1), now, null) == step - 1
+            && SecondStep.Verify(secret, SecondStep.CodeAt(secret, step + 1), now, null) == step + 1);
+
+        Check("authenticator: a code two steps old is refused",
+            SecondStep.Verify(secret, SecondStep.CodeAt(secret, step - 2), now, null) is null);
+
+        // Read over a shoulder or lifted off the wire, a code is good for thirty seconds - and
+        // must not be good twice.
+        Check("authenticator: a step already used is refused, so no code works twice",
+            SecondStep.Verify(secret, code, now, lastUsed: step) is null
+            && SecondStep.Verify(secret, SecondStep.CodeAt(secret, step - 1), now, lastUsed: step) is null);
+
+        Check("authenticator: not six digits is not a code",
+            SecondStep.Verify(secret, "12345", now, null) is null && SecondStep.Verify(secret, null, now, null) is null);
+
+        var recovery = SecondStep.NewRecoveryCodes();
+        var users = new Users().With(Users.Create("ann", "a long enough password", UserRole.Admin) with
+        {
+            Authenticator = new Authenticator
+            {
+                Secret = Secret.Plain(secret),
+                Recovery = recovery.Select(SecondStep.HashRecovery).ToList()
+            }
+        });
+
+        Check("authenticator: ten recovery codes, distinct, in an alphabet that copies off paper",
+            recovery.Count == 10 && recovery.Distinct().Count() == 10
+            && recovery.All(r => r.Length == 11 && !r.Any(c => "01OIL".Contains(c))));
+
+        var first = users.CheckCode("ann", recovery[3].ToLowerInvariant(), now, out var spent, out var left);
+        var again = spent.CheckCode("ann", recovery[3], now, out _, out _);
+        Check("authenticator: a recovery code signs in once, in any case, and is then spent",
+            first && left == 9 && !again && spent.Find("ann")!.Authenticator!.Recovery.Count == 9);
+
+        var app = users.CheckCode("ann", code, now, out var used, out var noRecovery);
+        Check("authenticator: an app code is recorded as used, and the store saves that",
+            app && noRecovery is null && used.Find("ann")!.Authenticator!.LastStep == step
+            && !used.CheckCode("ann", code, now, out _, out _));
+
+        Check("authenticator: an account with none accepts no code at all",
+            !new Users().With(Users.Create("bob", "a long enough password", UserRole.Viewer))
+                .CheckCode("bob", code, now, out _, out _));
+
+        // Written and read back through the real store, because the level is an enum in a file
+        // whose own serializer decides how enums are spelled.
+        var path = Path.Combine(Path.GetTempPath(), $"otv-2fa-{Guid.NewGuid():N}.json");
+        try
+        {
+            users.WithSignInPolicy(new SecondStepPolicy { Level = SecondStepLevel.Admins, ExemptThisMachine = true }).Save(path);
+            var text = File.ReadAllText(path);
+            var back = Users.Load(path);
+            Check("authenticator: the policy and the authenticator survive the account store",
+                text.Contains("\"level\": \"admins\"") && back.SignInPolicy is { Level: SecondStepLevel.Admins, ExemptThisMachine: true }
+                && back.Find("ann")!.Authenticator!.Recovery.Count == 10, text.Length.ToString());
+
+            File.WriteAllText(path, "{ \"accounts\": [] }");
+            Check("authenticator: a store from before this existed reads as optional, changing nothing",
+                Users.Load(path).SignInPolicy is { Level: SecondStepLevel.Optional, ExemptThisMachine: false });
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        Check("authenticator: the code step is a cookie endpoint, shut on the API-only binding",
+            !ApiBinding.Allows("/api/session/signin/code", bearerAuthenticated: true));
+    }
+
+    private static void EachSiteChoosesWhoMustGiveACode()
+    {
+        var admin = Users.Create("ann", "a long enough password", UserRole.Admin);
+        var viewer = Users.Create("bob", "a long enough password", UserRole.Viewer);
+        var enrolled = viewer with { Authenticator = new Authenticator { Secret = Secret.Plain("X") } };
+
+        SecondStepPolicy P(SecondStepLevel l, bool exempt = false) => new() { Level = l, ExemptThisMachine = exempt };
+
+        Check("authenticator: optional, the default, asks nobody who has not added one",
+            !SecondStep.Required(P(SecondStepLevel.Optional), admin, false)
+            && !SecondStep.Required(P(SecondStepLevel.Optional), viewer, false));
+
+        // Turning it on for yourself and then not being asked would be a promise broken quietly.
+        Check("authenticator: anybody who added one is asked, whatever the site's level - even off",
+            SecondStep.Required(P(SecondStepLevel.Optional), enrolled, false)
+            && SecondStep.Required(P(SecondStepLevel.Off), enrolled, false));
+
+        Check("authenticator: 'admins' asks administrators and not viewers",
+            SecondStep.Required(P(SecondStepLevel.Admins), admin, false)
+            && !SecondStep.Required(P(SecondStepLevel.Admins), viewer, false));
+
+        Check("authenticator: 'everyone' asks every account",
+            SecondStep.Required(P(SecondStepLevel.Everyone), viewer, false)
+            && SecondStep.Required(P(SecondStepLevel.Everyone), admin, false));
+
+        Check("authenticator: this machine is exempt only when the site chose that",
+            !SecondStep.Required(P(SecondStepLevel.Everyone, exempt: true), admin, atThisMachine: true)
+            && SecondStep.Required(P(SecondStepLevel.Everyone, exempt: true), admin, atThisMachine: false)
+            && SecondStep.Required(P(SecondStepLevel.Everyone), admin, atThisMachine: true));
     }
 
     private static void EachVendorAnswerIsReadForWhatItCarries()
