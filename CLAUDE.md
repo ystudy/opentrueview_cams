@@ -9,6 +9,26 @@ recording; verified by looking - both DLLs and the recorder's heartbeat stamped 
 `data-tab="remote"` and `account.html` in the installed wwwroot, sign-in level `optional`.
 `OpenTrueView.previous` holds `d27b27e`. Steps 1-2 below are done; **step 3 (the Dynu API key) is next.**
 
+**Then the staging issuance, 11:10-11:28 the same morning: steps 3 and 4 are DONE, and it took two
+fixes found only by running it** (install now `be77624`, verified each time: 15/15, cert unchanged):
+
+1. `bca785a`/`17d1f73` - Dynu answered `501 Argument Exception: Invalid.` to every add. **Dynu does
+   not read a chunked body**, and `JsonContent` has no length, so .NET sends it chunked. Proved by
+   sending one record both ways against the site's account (with the site's permission, test
+   records deleted): accepted with a length, refused chunked. `DynuDns.Body` is a `StringContent`.
+   The error reader also only looked for the nested `exception` shape, so the reason was dropped;
+   `DynuDns.ErrorIn` reads both. (The TTL/names change in `bca785a` was a wrong guess - harmless.)
+2. `be77624` - Let's Encrypt: "No TXT record found". **Dynu's nameservers are not in step**: a new
+   record reached ns3-ns6 in 2s and ns1-ns2 in 11.5s, measured. The wait asked two (the fast ones)
+   and stopped at the first answer. It now needs every nameserver of the closest zone (at Dynu
+   `mpms.aptcams.com` is a domain of its own), then 15s more.
+
+Then: `Done: mpms.aptcams.com, good until 2027-02-23` (staging). Read off the sockets afterwards:
+by name on 5443 -> the staging certificate, issuer "(STAGING) Ersatz Emmer YR2"; by address on 5443,
+and **5444 by name or address -> `C9:D5:...` unchanged**, so the phone pin holds. **1,183 checks.**
+**Next: the real issuance (untick staging) - the site's click.** Until then a browser asking by name
+gets an untrusted staging certificate, which warns exactly as the self-signed one did.
+
 *(What follows was written before the deploy.)* The two commits were pushed and not deployed:
 Both change nothing by arriving - the sign-in level defaults to `optional` and the certificate to
 OpenTrueView's own self-signed one - so deploying them is safe and costs the usual ~6 seconds of
