@@ -2,8 +2,14 @@
 
 ## Hand over, 2026-12-21 evening: read this first
 
-**The install on MPMS-CAM is `d27b27e`. Two commits on `master` are pushed and NOT deployed:**
-`cc98c6b` (authenticator codes at sign-in) and `13e9346` (Let's Encrypt + the Remote access tab).
+**DEPLOYED 2026-12-21 at 11:02: the install on MPMS-CAM is `784e6c2`**, carrying `cc98c6b`
+(authenticator codes at sign-in) and `13e9346` (Let's Encrypt + the Remote access tab). ~6s of not
+recording; verified by looking - both DLLs and the recorder's heartbeat stamped `784e6c2` not dirty,
+15/15 armed and detecting, certificate `C9:D5:...:84:33` unchanged, 5444 an empty 401,
+`data-tab="remote"` and `account.html` in the installed wwwroot, sign-in level `optional`.
+`OpenTrueView.previous` holds `d27b27e`. Steps 1-2 below are done; **step 3 (the Dynu API key) is next.**
+
+*(What follows was written before the deploy.)* The two commits were pushed and not deployed:
 Both change nothing by arriving - the sign-in level defaults to `optional` and the certificate to
 OpenTrueView's own self-signed one - so deploying them is safe and costs the usual ~6 seconds of
 not recording. **Deploying is the site's call; ask first.** Both sections are directly below.
