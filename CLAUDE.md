@@ -2,7 +2,7 @@
 
 ## Hand over, 2026-12-21 afternoon: the site is on the internet, and the Remote access tab acts
 
-**The install is `9c4c56b`. The router forward is DONE and works**: pfSense, WAN TCP **5443** ->
+**The install is `ebe386a`. The router forward is DONE and works**: pfSense, WAN TCP **5443** ->
 `192.168.20.19:5443` (not 443 - **GOMPMS already owns the 443 forward on this network**). So the
 address is **`https://mpms.aptcams.com:5443`**, trusted certificate, password + authenticator code
 for everyone. The site confirmed it working from outside. Next, the site's: **one account per
@@ -26,9 +26,19 @@ machine that receives 443 (shared with GOMPMS) - not built, only if `:5443` is a
   Reading the real firewall first found the judge counting rules for other programs, services and
   Store apps (most of the 608 here) as open-from-anywhere; it now counts only rules for every
   program or this one, and not ones with an owner SID. **1,198 checks.**
-- **Camera pages (5445) stay Tailscale-only**, deliberately - they are already behind the admin
-  session (so behind the authenticator), but camera makers' pages are the least trustworthy part.
-  The tab offers the listen button for them with that caution; the site has not asked for it.
+- **Camera pages (5445) are still Tailscale-only**, and the wall's *Camera page* used from the
+  internet says so. **Using it that way found a bug** (`ebe386a`): `CameraPage.UrlFor` matched the
+  camera binding against the NAME the browser typed, and through a forward the browser types
+  `mpms.aptcams.com` while arriving on `192.168.20.19` - so even a 5445 binding on the local address
+  would never have matched (only a wildcard could). It now also matches the address the connection
+  arrived on and hands back the URL under the typed name, so the cookie and the trusted certificate
+  (checked: 5445 by name serves Let's Encrypt) go with it. The camera-port Origin check is by port,
+  so **a forward must keep the same port on both sides**. **1,200 checks.**
+  To open camera pages from outside - **the site's choice, not yet made** - three steps: Remote
+  access -> *Also listen on https://192.168.20.19:5445* (restarts the web app; first live press of
+  that button), then *Allow through the firewall* on that row, then pfSense WAN TCP 5445 ->
+  192.168.20.19:5445. Caution given: camera makers' pages are the weakest software here; they sit
+  behind the admin session (password + code) and only the camera opened from the wall.
 
 ## Hand over, 2026-12-21 midday: the REAL certificate is live, and the site is set up for a router forward
 
