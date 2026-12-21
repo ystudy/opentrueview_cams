@@ -1,5 +1,83 @@
 # Open True View
 
+## A camera's own web page, through OpenTrueView, from anywhere
+
+**Built 2026-12-21 on MPMS-CAM, not deployed.** A headless Debian NVR has no browser, and a
+camera's own settings page is only reachable from the camera network - so changing anything
+OpenTrueView cannot (the camera's own motion sensitivity, IR, a Reolink's encoder) meant being at
+a machine on that network. Now the wall's pop-up has, for an administrator, **Settings** (this
+camera's card: `/settings.html#cameras/cam-22`) and **Camera page**, which opens the camera's own
+web interface through a new port, from wherever the site itself is reachable.
+
+```
+  OpenTrueView.Web --urls "http://127.0.0.1:5087;https://100.110.195.64:5443"
+                   --camera-urls "http://127.0.0.1:5088;https://100.110.195.64:5445"
+  autostart --web --install ... --camera-urls "..."     carried into the boot entry
+```
+
+### Measured before it was built
+
+A throwaway pass-through, one port per camera, against **five families on this fleet** - Hikvision
+2021 and 2017 firmware, Dahua, Amcrest, Reolink and the D80A. The site's owner signed in to each
+and saved a setting: **all five worked, and none needed a byte of its pages rewritten** - no camera
+here writes its own address into its pages, so the HTTPS question answered itself. Amcrest's own
+live view even played through it (`/rtspoverwebsocket`). What does not come through is each
+camera's *own* live view where it never worked anyway: Hikvision's on port 7681, Dahua's plug-in,
+Reolink's Flash. **OFFICE 1's page sends the camera's username and password to a local Windows
+program (`WebCtrlPlayer`, `ws://127.0.0.1:9002`) and checks `mydownload.store` for its updates** -
+the camera's design, written down so nobody installs that program unknowing.
+
+### One camera at a time, on a port of its own
+
+A camera's interface is an app with absolute paths (`/doc/page/login.asp`, `/RPC2`,
+`/cgi-bin/api.cgi`); under a prefix on the site they would escape it. Given a whole origin it
+believes it is talking to the camera. **Camera page** POSTs `/api/cameras/{id}/page` (admin), which
+remembers *this browser opened this camera* behind an `otv-campage` cookie and returns the address
+to open; everything on the port then goes to that camera's own host from the config - never
+anything a request names. Idle 30 minutes, 4 hours at most. Logged as `camera-page-opened`, which
+is the only record anybody had that admin page open: what is changed there is invisible here.
+
+### The rules, each of which would fail quietly - `CameraPage`, in the recorder
+
+- **Admin, browser session, the opened camera, or an empty 401.** A token never opens one.
+- **The sign-in reaches the port because cookies are per host, not per port** - but only on the
+  same scheme, since the session is `SameSite=Strict` and http and https are different sites. So a
+  camera binding must pair with a site binding of the same scheme on a compatible address, or it
+  is **refused at start** rather than a port that 401s everybody for ever.
+- **OpenTrueView's own cookies are never forwarded**, and a camera may not set one of those names.
+  Everything else is - camera pages set their own session cookies from JavaScript, so a filter
+  built from Set-Cookie would break every sign-in. One camera never sees another's because opening
+  a different camera deletes every cookie name the previous one used.
+- **A camera's `Domain` is stripped** (it would make the browser reject the cookie), **its HSTS is
+  dropped** (pinned on the site's own self-signed address it would lock the administrator out of
+  OpenTrueView), and redirects to its own address come back through the port.
+- **The site refuses any request whose Origin is a camera port.** The camera page is the same
+  *site* as OpenTrueView, so SameSite does not stop it sending requests carrying the
+  administrator's session. Camera firmware is not trusted to be benign. The wall also cuts
+  `window.opener` so the camera's tab cannot steer it.
+
+### Verified
+
+**1,139 self-test checks**, up from 1,118; breaking the cookie filter and the HSTS rule on purpose
+fails exactly those three. A scratch site (`OPENTRUEVIEW_CONFIG`, scratch admin) with
+`--camera-urls`: anonymous 401, signed in with nothing opened 401, opened -> GARAGE 2's sign-in
+page; switching to cam-20 served the Reolink and the old grant 401'd; a token 401; a request to
+the site with a camera-port Origin 403; the https site handed back the https camera port; a
+Dahua sign-in challenge POSTed through answered byte-for-byte as it does directly; both entries in
+the event log. In a browser: both buttons for an admin, **Camera page** landed on the Hikvision
+sign-in from the wall, **Settings** opened cam-26's card on the Cameras tab, 14 cards drawn.
+
+### Not done, and what to do first
+
+- **Not deployed, and no `--camera-urls` on the live boot entry.** On this site:
+  `--camera-urls "http://127.0.0.1:5088;https://100.110.195.64:5445"` and a firewall rule for 5445
+  from 100.64.0.0/10, the same shape as 5443.
+- **Signing in to a camera through the built version has not been done** - the probe proved it,
+  this code was driven up to each camera's sign-in page. One sign-in per family after deploying.
+- **Hikvision's own live view (port 7681) is not carried.** Optional.
+- **Before any of this is port-forwarded to the internet:** a second sign-in factor and a real
+  certificate. Today a password is the only thing between the internet and the admin side.
+
 ## Setting up from the browser, and a Linux package to get there
 
 **Built 2026-12-20, not deployed. Installed, upgraded, removed and purged through apt/systemd in WSL Ubuntu 24.04 the same day; never on Debian 13 itself.** The

@@ -226,6 +226,15 @@ public static class EventLog
     /// </summary>
     public const string CameraSentToPreset = "camera-preset-recalled";
 
+    /// <summary>
+    /// A camera's own web interface opened through OpenTrueView's camera-page port.
+    ///
+    /// <para>What is changed there is the camera's own business and nothing here can see it -
+    /// the page is passed through, not read - so this line is the only record that somebody had
+    /// that camera's admin page open, and when, and from where.</para>
+    /// </summary>
+    public const string CameraPageOpened = "camera-page-opened";
+
     public const string WebStarted = "web-started";
     public const string CertificateReplaced = "certificate-replaced";
 

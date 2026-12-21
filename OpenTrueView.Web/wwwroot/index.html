@@ -238,6 +238,15 @@ focused, the arrow keys move it one place. Escape puts a drag back where it star
           <button class="ghost" type="button" data-move="in"    title="Zoom in">+</button>
         </span>
         <button class="ghost" type="button" id="zoomMode" hidden></button>
+
+        <!-- Administrators only, and REMOVED for anyone else by session.js - so both are looked
+             up with a guard below. The settings link stays inside OpenTrueView; the camera page
+             is the camera's own web interface, passed through the camera-page port so it works
+             from anywhere this site does rather than only from a machine on the camera network. -->
+        <button class="ghost" type="button" id="zoomSettings" data-needs="admin"
+                title="This camera's card on the settings page">Settings</button>
+        <button class="ghost" type="button" id="zoomCamPage" data-needs="admin"
+                title="The camera's own web interface - sign in with the camera's own password">Camera page</button>
         <button class="ghost" type="button" id="zoomClose">Close</button>
       </div>
     </div>
@@ -1635,6 +1644,35 @@ $('#zoomPtz')?.addEventListener('click', e => {
 });
 
 $('#zoomClose').addEventListener('click', closeZoom);
+
+$('#zoomSettings')?.addEventListener('click', () => {
+  if (zoomCam) location.href = '/settings.html#cameras/' + encodeURIComponent(zoomCam);
+});
+
+// The camera's own web interface, through the camera-page port. The tab is opened before the
+// request rather than after it: a window opened once an await has returned is no longer an
+// answer to a click, and browsers block it as a pop-up. A refusal closes it again and says why
+// on the picture - most often that this address has no camera-page port, which only the person
+// running the site can change.
+$('#zoomCamPage')?.addEventListener('click', async () => {
+  const id = zoomCam;
+  if (!id) return;
+  const tab = window.open('about:blank', '_blank');
+  try {
+    const r = await fetch(`/api/cameras/${encodeURIComponent(id)}/page`, { method: 'POST' });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      tab?.close();
+      $('#zoomSound').textContent = (body.errors || [`Could not open the camera page (${r.status}).`]).join(' ');
+      return;
+    }
+    // The camera's page must not be able to reach back and steer the wall through window.opener.
+    if (tab) { tab.opener = null; tab.location = body.url; } else window.location = body.url;
+  } catch {
+    tab?.close();
+    $('#zoomSound').textContent = 'Could not reach OpenTrueView to open the camera page.';
+  }
+});
 $('#zoomMode').addEventListener('click', e => {
   const next = e.target.dataset.next;
   // 'main' resolves through mainMode(): a machine that has shown it cannot decode this

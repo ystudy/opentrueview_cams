@@ -1333,6 +1333,23 @@ It fills the form; nothing is written until you press Save.">Back to site defaul
       d.querySelector('[data-e="gopFrames"]').disabled = gop.value !== 'frames';
     });
   });
+
+  openWantedCamera();
+}
+
+// #cameras/cam-22 opens that camera's card - the wall's pop-up links here. Remembered from the
+// hash and applied once the cards exist, because the hash is read long before they are drawn.
+// Once only: re-rendering after a save must not keep scrolling somebody back to it.
+let wantedCamera = null;
+
+function openWantedCamera() {
+  if (!wantedCamera) return;
+  const card = [...document.querySelectorAll('#cams details.cam')]
+    .find(d => d.dataset.id === wantedCamera);
+  wantedCamera = null;
+  if (!card) return;
+  card.open = true;
+  card.scrollIntoView({ block: 'start' });
 }
 
 /* ------------------------------------------------------------------ detection zones
@@ -2714,9 +2731,13 @@ function showTab(name, { scroll = true } = {}) {
 }
 
 function fromHash({ scroll = false } = {}) {
-  const hash = location.hash.slice(1);
+  const [hash, camera] = decodeURIComponent(location.hash.slice(1)).split('/');
   const wantsLog = hash === 'log';
   showTab(wantsLog ? 'history' : hash, { scroll });
+  if (hash === 'cameras' && camera) {
+    wantedCamera = camera;
+    if (document.querySelector('#cams details.cam')) openWantedCamera();
+  }
   return wantsLog;
 }
 

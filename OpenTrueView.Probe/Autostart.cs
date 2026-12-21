@@ -875,11 +875,13 @@ public static class Autostart
     /// class of fault as every other quoting trap this project has recorded.</para>
     /// </summary>
     public static (string Arguments, List<string> Refusals) WebArguments(
-        IReadOnlyList<string> siteUrls, IReadOnlyList<string> apiUrls, Users users)
+        IReadOnlyList<string> siteUrls, IReadOnlyList<string> apiUrls, Users users,
+        IReadOnlyList<string>? cameraUrls = null)
     {
         var refusals = new List<string>();
+        cameraUrls ??= [];
 
-        foreach (var url in siteUrls.Concat(apiUrls))
+        foreach (var url in siteUrls.Concat(apiUrls).Concat(cameraUrls))
             if (!WebServerInfo.IsListenable(url))
                 refusals.Add($"'{url}' is not something the server can listen on. It wants a scheme, " +
                              "a host and usually a port: https://0.0.0.0:5443, https://+:5443.");
@@ -887,13 +889,20 @@ public static class Autostart
         if (refusals.Count > 0) return ("", refusals);
 
         // The bindings the app will really have, judged by the code that will really judge them.
-        var all = siteUrls.Concat(apiUrls).ToList();
+        var all = siteUrls.Concat(apiUrls).Concat(cameraUrls).ToList();
         if (all.Count > 0) refusals.AddRange(WebExposure.Refusals(all, users));
         refusals.AddRange(ApiBinding.Refusals(siteUrls, apiUrls));
+
+        // Judged against the site the app will really have: none named means its own loopback
+        // default, which is what a camera binding on 127.0.0.1 pairs with.
+        if (cameraUrls.Count > 0)
+            refusals.AddRange(CameraPage.Refusals(
+                siteUrls.Count > 0 ? siteUrls : ["http://127.0.0.1:5087"], apiUrls, cameraUrls));
 
         var parts = new List<string>();
         if (siteUrls.Count > 0) parts.Add($"--urls \"{string.Join(';', siteUrls)}\"");
         if (apiUrls.Count > 0) parts.Add($"--api-urls \"{string.Join(';', apiUrls)}\"");
+        if (cameraUrls.Count > 0) parts.Add($"--camera-urls \"{string.Join(';', cameraUrls)}\"");
 
         return (string.Join(' ', parts), refusals);
     }

@@ -253,6 +253,12 @@ public static class SelfTest
         EachVendorAnswerIsReadForWhatItCarries();
         TheFindListIsOneRowPerCameraAndKnowsWhichAreAdded();
 
+        Console.WriteLine("\n== Camera pages through OpenTrueView ==\n");
+
+        ACameraPagePortOnlyExistsBesideASiteItsSessionReaches();
+        ACameraNeverSeesOpenTrueViewsOwnCookies();
+        ACameraPageIsKeptToItsOwnOrigin();
+
         Console.WriteLine("\n== Indexing a closed clip ==\n");
 
         TheThumbnailIsTakenAtTheTrigger();
@@ -9605,6 +9611,115 @@ public static class SelfTest
 
     // ------------------------------------------------------------------------- finding cameras
     // Each parser is fed the answer one of this site's own cameras gave on 2026-12-18.
+
+    private static void ACameraPagePortOnlyExistsBesideASiteItsSessionReaches()
+    {
+        // This site's own arrangement: loopback http, Tailscale https, the phone's API port.
+        string[] site = ["http://127.0.0.1:5087", "https://100.110.195.64:5443"];
+        string[] api = ["https://0.0.0.0:5444"];
+
+        Check("camera pages: http beside the loopback site and https beside the Tailscale one start",
+            CameraPage.Refusals(site, api, ["http://127.0.0.1:5088", "https://100.110.195.64:5445"]).Count == 0);
+
+        // The session cookie is SameSite=Strict, and http and https are different sites, so a
+        // camera port on the other scheme would 401 everybody for ever. Refused, not discovered.
+        Check("camera pages: a port on a scheme no site binding shares is refused",
+            CameraPage.Refusals(site, api, ["https://127.0.0.1:5088"]).Count == 1);
+
+        Check("camera pages: a port on an address no site binding shares is refused",
+            CameraPage.Refusals(site, api, ["https://192.168.20.19:5445"]).Count == 1);
+
+        Check("camera pages: a wildcard site pairs with a camera port on any address of its scheme",
+            CameraPage.Refusals(["https://0.0.0.0:5443"], [], ["https://100.110.195.64:5445"]).Count == 0
+            && CameraPage.Refusals(["https://+:5443"], [], ["https://0.0.0.0:5445"]).Count == 0);
+
+        Check("camera pages: a port shared with the site or the API binding is refused",
+            CameraPage.Refusals(site, api, ["https://100.110.195.64:5443"]).Any(r => r.Contains("5443"))
+            && CameraPage.Refusals(["https://0.0.0.0:5443"], api, ["https://0.0.0.0:5444"]).Any(r => r.Contains("5444")));
+
+        Check("camera pages: a binding whose port cannot be read is refused",
+            CameraPage.Refusals(site, api, ["http://+"]).Any(r => r.Contains("cannot be read")));
+
+        // The browser is sent to the host exactly as it typed it, or its cookie stays behind.
+        Check("camera pages: the address handed back is the one this browser reached the site on",
+            CameraPage.UrlFor(["http://127.0.0.1:5088", "https://0.0.0.0:5445"], "https", "100.110.195.64:5443")
+                == "https://100.110.195.64:5445/"
+            && CameraPage.UrlFor(["http://127.0.0.1:5088"], "http", "127.0.0.1:5087") == "http://127.0.0.1:5088/"
+            && CameraPage.UrlFor(["https://[::]:5445"], "https", "[fd7a::1]:5443") == "https://[fd7a::1]:5445/");
+
+        Check("camera pages: no port for this address is null, and the page says so in words",
+            CameraPage.UrlFor(["http://127.0.0.1:5088"], "https", "100.110.195.64:5443") is null
+            && CameraPage.UrlFor([], "http", "127.0.0.1:5087") is null);
+
+        Check("camera pages: --camera-urls is carried into the boot entry, and refused there too",
+            Autostart.WebArguments(["http://127.0.0.1:5087"], [], new Users(), ["http://127.0.0.1:5088"])
+                is { Refusals.Count: 0 } ok && ok.Arguments.Contains("--camera-urls \"http://127.0.0.1:5088\"")
+            && Autostart.WebArguments([], [], new Users(), ["https://127.0.0.1:5088"]).Refusals.Count > 0);
+    }
+
+    private static void ACameraNeverSeesOpenTrueViewsOwnCookies()
+    {
+        var forwarded = CameraPage.ForwardCookies(
+            "opentrueview=CfDJ8secret; WebSession_d1104bace9=abc; otv-campage=TOKEN; language=en");
+        Check("camera pages: the session and the grant are stripped, the camera's own cookies kept",
+            forwarded == "WebSession_d1104bace9=abc; language=en", forwarded);
+
+        // Dahua and Hikvision set cookies from JavaScript, not only Set-Cookie - a filter built
+        // from Set-Cookie alone would strip the camera's own session and sign-in would fail.
+        Check("camera pages: a cookie the camera page set for itself is passed on",
+            CameraPage.ForwardCookies("DhWebClientSessionID=123") == "DhWebClientSessionID=123");
+
+        Check("camera pages: nothing left to forward is no Cookie header at all",
+            CameraPage.ForwardCookies("opentrueview=x; otv-campage=y") is null
+            && CameraPage.ForwardCookies(null) is null);
+
+        Check("camera pages: a camera may not set a cookie under OpenTrueView's own names",
+            CameraPage.AcceptSetCookie("opentrueview=evil; path=/") is null
+            && CameraPage.AcceptSetCookie("OTV-CAMPAGE=x") is null);
+
+        // A Domain naming the camera's own address makes the browser reject the cookie on any
+        // other host - a camera that will not stay signed in.
+        var kept = CameraPage.AcceptSetCookie("WebSession_d1=abc; Domain=192.168.20.22; path=/; HttpOnly");
+        Check("camera pages: a camera's Domain attribute is removed and the rest kept",
+            kept == "WebSession_d1=abc; path=/; HttpOnly", kept);
+
+        Check("camera pages: the names a camera's page used are what gets cleared next time",
+            CameraPage.Names("a=1; opentrueview=2; b=3").SequenceEqual(["a", "b"])
+            && CameraPage.SetCookieName("WebClientSessionID=9; path=/") == "WebClientSessionID");
+    }
+
+    private static void ACameraPageIsKeptToItsOwnOrigin()
+    {
+        const string ours = "https://100.110.195.64:5445", cam = "http://192.168.20.22";
+
+        Check("camera pages: Origin and Referer reach the camera as its own address",
+            CameraPage.ToCamera("https://100.110.195.64:5445/doc/page/login.asp", ours, cam)
+                == "http://192.168.20.22/doc/page/login.asp");
+
+        Check("camera pages: a redirect to the camera's own address comes back through this port",
+            CameraPage.FromCamera("http://192.168.20.22/doc/page/login.asp", ours, cam)
+                == "https://100.110.195.64:5445/doc/page/login.asp"
+            && CameraPage.FromCamera("/relative", ours, cam) == "/relative");
+
+        Check("camera pages: a redirect anywhere else is the camera's decision and left alone",
+            CameraPage.FromCamera("https://mydownload.store/x", ours, cam) == "https://mydownload.store/x");
+
+        // HSTS from a camera would pin itself on the site's own address - on a self-signed host
+        // that removes the browser's click-through and locks the administrator out of everything.
+        Check("camera pages: a camera's HSTS never reaches the browser",
+            CameraPage.DropFromCamera("Strict-Transport-Security") && !CameraPage.DropFromCamera("Content-Type"));
+
+        Check("camera pages: the browser's cookie and connection headers are not passed as-is",
+            CameraPage.DropToCamera("Cookie") && CameraPage.DropToCamera("Host")
+            && CameraPage.DropToCamera("X-Forwarded-For") && !CameraPage.DropToCamera("Authorization"));
+
+        // A camera page is the same site as OpenTrueView, so it could send requests carrying the
+        // administrator's session. Anything whose Origin is a camera port is refused by the site.
+        Check("camera pages: a request to the site from a camera page's origin is recognised",
+            CameraPage.FromCameraPort("https://100.110.195.64:5445", new HashSet<int> { 5445 })
+            && !CameraPage.FromCameraPort("https://100.110.195.64:5443", new HashSet<int> { 5445 })
+            && !CameraPage.FromCameraPort(null, new HashSet<int> { 5445 }));
+    }
 
     private static void EachVendorAnswerIsReadForWhatItCarries()
     {

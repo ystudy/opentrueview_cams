@@ -36,6 +36,11 @@ var insecureHttp =
 // form. Read off argv like --insecure-http and removed before the builder sees it; the rules
 // themselves are ApiBinding's, in the recorder, where the self-test drives them.
 var apiOn = Array.Empty<string>();
+
+// --camera-urls names bindings that pass one camera's own web interface through to an
+// administrator's browser - the rules are CameraPage's, in the recorder, and the plumbing is
+// CameraPageProxy. Read off argv the same way and for the same reason.
+var cameraOn = Array.Empty<string>();
 var filteredArgs = new List<string>();
 for (var i = 0; i < args.Length; i++)
 {
@@ -51,6 +56,19 @@ for (var i = 0; i < args.Length; i++)
     {
         if (i + 1 < args.Length)
             apiOn = args[++i]
+                .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        continue;
+    }
+    if (arg.StartsWith("--camera-urls=", StringComparison.OrdinalIgnoreCase))
+    {
+        cameraOn = arg["--camera-urls=".Length..]
+            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        continue;
+    }
+    if (arg.Equals("--camera-urls", StringComparison.OrdinalIgnoreCase))
+    {
+        if (i + 1 < args.Length)
+            cameraOn = args[++i]
                 .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         continue;
     }
@@ -88,7 +106,7 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 // them without knowing they are special.
 var siteOn = (builder.Configuration["urls"] ?? "http://127.0.0.1:5087")
     .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-var listenOn = siteOn.Concat(apiOn).ToArray();
+var listenOn = siteOn.Concat(apiOn).Concat(cameraOn).ToArray();
 
 builder.WebHost.UseUrls(string.Join(';', listenOn));
 
@@ -187,7 +205,8 @@ if (!Directory.Exists(app.Environment.WebRootPath ?? ""))
         SetupCode.Clear();
 
     if (WebExposure.Refusals(listenOn, accounts, insecureHttp, setupCodeArmed: setupCode is not null)
-            .Concat(ApiBinding.Refusals(siteOn, apiOn)).ToList() is { Count: > 0 } refusals)
+            .Concat(ApiBinding.Refusals(siteOn, apiOn))
+            .Concat(CameraPage.Refusals(siteOn, apiOn, cameraOn)).ToList() is { Count: > 0 } refusals)
     {
         Console.Error.WriteLine("\nOpenTrueView.Web refuses to start:\n");
         foreach (var refusal in refusals) Console.Error.WriteLine($"  {refusal}\n");
@@ -205,6 +224,38 @@ if (!Directory.Exists(app.Environment.WebRootPath ?? ""))
 }
 
 app.UseAuthentication();
+
+// The camera-page port: the whole of it is CameraPageProxy, and nothing on it ever reaches the
+// site - no page, no API, no static file. After authentication, because it admits nobody but an
+// administrator's browser session.
+var cameraPorts = cameraOn.Select(WebServerInfo.PortOf)
+    .Where(p => p is not null).Select(p => p!.Value).ToHashSet();
+if (cameraPorts.Count > 0)
+{
+    app.MapWhen(http => cameraPorts.Contains(http.Connection.LocalPort), branch =>
+    {
+        branch.UseWebSockets();
+        branch.Run(CameraPageProxy.HandleAsync);
+    });
+
+    // A camera's page is the same *site* as OpenTrueView to a browser - different origin, same
+    // host - so SameSite=Strict does not stop it sending requests here with the administrator's
+    // session. Browsers put the Origin on every cross-origin write, so anything arriving from a
+    // camera-page origin is refused outright. Camera firmware is not trusted to be benign.
+    app.Use(async (http, next) =>
+    {
+        if (CameraPage.FromCameraPort(http.Request.Headers.Origin.ToString(), cameraPorts))
+        {
+            http.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+        await next();
+    });
+
+    Console.WriteLine(
+        $"Camera pages on {string.Join(", ", cameraOn)} - one camera's own web interface at a time, " +
+        "for an administrator who opened it from the wall. Everybody else gets an empty 401.");
+}
 
 // The API-only door: after authentication, because the verdict needs to know whether a Bearer
 // credential actually authenticated, and before everything else, so no page, no static file
@@ -2259,6 +2310,51 @@ app.MapGet("/api/cameras/{id}/audio", async (string id, CancellationToken ct) =>
 /// <c>ptz</c> verb runs, so the console and the page cannot drift - the rule that already makes
 /// CameraHealth, CameraTuner, CameraProvision and CameraAudio one implementation each.</para>
 /// </summary>
+/// <summary>
+/// Open a camera's own web interface for this browser, on the camera-page port.
+///
+/// <para>Answers with the address to open rather than redirecting, so the wall can open it in a
+/// new tab and say in words why when there is nowhere to send this browser - a binding on another
+/// scheme or address would never receive the session, and an address that 401s for ever reads as
+/// broken. Recorded in the event log: what is changed on the camera is invisible to OpenTrueView,
+/// so this line is the only record somebody had its admin page open.</para>
+/// </summary>
+app.MapPost("/api/cameras/{id}/page", (string id, HttpContext http) =>
+{
+    var config = ConfigDirectory.Current;
+    var cam = config?.Cameras.FirstOrDefault(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase));
+    if (cam is null) return Results.NotFound(new { errors = new[] { $"No camera '{id}'." } });
+
+    var direct = CameraWeb.UrlFor(cam);
+    if (direct is null)
+        return Results.Conflict(new { errors = new[] { $"{cam.Id}'s host cannot be made into an address." } });
+
+    if (http.User.Identity?.AuthenticationType != Auth.Scheme)
+        return Results.Json(new { errors = new[] { "Camera pages are for a signed-in browser, not a token." } },
+            statusCode: StatusCodes.Status403Forbidden);
+
+    var url = CameraPage.UrlFor(cameraOn, http.Request.Scheme, http.Request.Host.Value ?? "");
+    if (url is null)
+        return Results.Json(new
+        {
+            direct,
+            errors = new[]
+            {
+                cameraOn.Length == 0
+                    ? "Camera pages are not served by this web app. Start it with --camera-urls " +
+                      "(for example http://127.0.0.1:5088 beside the loopback site) to open them from here."
+                    : $"No camera-page port is served on {http.Request.Scheme}://{http.Request.Host} - the " +
+                      "address this page was opened on. Open the site on the address that has one, or add one here."
+            }
+        }, statusCode: StatusCodes.Status409Conflict);
+
+    var name = Auth.NameOf(http.User) ?? "";
+    CameraPageProxy.Open(http, cam.Id, name);
+    EventLog.Write(EventLog.CameraPageOpened, Auth.ActorOf(http), cam.Id, $"{direct} through {url}");
+
+    return Results.Ok(new { url, direct });
+}).RequireAuthorization(Auth.Admin);
+
 app.MapGet("/api/cameras/{id}/ptz", async (string id, CancellationToken ct) =>
 {
     if (ConfigDirectory.Current is not { } config) return Results.NotFound();
