@@ -1,5 +1,30 @@
 # Open True View
 
+## Hand over, 2026-12-21 midday: the REAL certificate is live, and the site is set up for a router forward
+
+**The install is `c476445`.** Everything below this box is the history of getting here.
+
+- **Let's Encrypt, the real one**, issuer YR1, until 2027-03-21, issued 11:52 through Dynu, and
+  **trusted by Windows** (a strict curl by name loads `/login.html`). Served by name on 5443 only;
+  by address and on **5444 the phone still gets `C9:D5:...:84:33`**, so nobody re-pairs.
+- **The bosses need access from their own computers and Tailscale was ruled out** ("too many
+  restrictions"), so a router forward is the route, chosen by the site. Done on this machine:
+  the web boot entry now also binds **`https://192.168.20.19:5443`** (Ethernet, gateway
+  `192.168.20.1`); firewall rule *OpenTrueView site 5443 (router forward)*, TCP 5443 to
+  192.168.20.19 from anywhere; **8 stale "allow this program" rules removed** - all pointed at test
+  copies in Temp, `bin\Debug` and `otv-webtest`, none at the install. 5445 (camera pages) stays
+  Tailscale-only on purpose.
+- **`users policy everyone`** - authenticator codes required for every account, set after `admin`
+  was confirmed enrolled (10 recovery codes).
+- **Fixed on the way** (each found by the site running it): Dynu refuses a chunked body
+  (`17d1f73`); Dynu's ns1-ns2 lag ns3-ns6 by ~11s, so the wait needs every nameserver (`be77624`);
+  Get certificate requested the *saved* choice, so unticking practice without Save got staging
+  again (`c476445` - it saves first now).
+
+**Next, all the site's:** the router forward **TCP external 443 -> 192.168.20.19:5443**, a test from
+a phone on cellular at `https://mpms.aptcams.com`, then one account per boss on Settings ->
+Accounts (viewer, or operator for holds/exports) - each scans a QR at first sign-in.
+
 ## Hand over, 2026-12-21 evening: read this first
 
 **DEPLOYED 2026-12-21 at 11:02: the install on MPMS-CAM is `784e6c2`**, carrying `cc98c6b`
