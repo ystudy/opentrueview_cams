@@ -166,6 +166,30 @@ public static class DnsTxt
         }
     }
 
+    /// <summary>
+    /// After every nameserver answers, how much longer to wait before Let's Encrypt is asked.
+    /// Dynu's slowest measured at 11.5s behind its fastest; this covers a server that answers
+    /// from here before the copy a validator elsewhere reaches has caught up.
+    /// </summary>
+    public static readonly TimeSpan Margin = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// The zones a record could live in, closest first - never the bare top-level domain.
+    /// <c>_acme-challenge.mpms.aptcams.com</c> gives <c>mpms.aptcams.com</c> then
+    /// <c>aptcams.com</c>: at Dynu <c>mpms.aptcams.com</c> is a domain of its own, and taking the
+    /// last two labels would ask the parent's servers about a zone they may not serve.
+    /// </summary>
+    public static IReadOnlyList<string> Zones(string record)
+    {
+        var labels = record.TrimEnd('.').Split('.');
+        return Enumerable.Range(1, Math.Max(0, labels.Length - 2))
+            .Select(i => string.Join('.', labels.Skip(i))).ToList();
+    }
+
+    /// <summary>The servers that have not yet answered with the record, in their own order.</summary>
+    public static IReadOnlyList<string> Missing(IReadOnlyList<string> servers, IReadOnlySet<string> showing) =>
+        servers.Where(s => !showing.Contains(s)).ToList();
+
     /// <summary>The nameservers for a zone, asked of a public resolver, as addresses.</summary>
     public static async Task<IReadOnlyList<string>> NameserversAsync(string zone, CancellationToken ct)
     {

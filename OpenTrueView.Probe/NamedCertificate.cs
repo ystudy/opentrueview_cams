@@ -282,22 +282,47 @@ public static class NamedCertificate
     /// Wait until the record answers with the value, from the name's own nameservers where they can
     /// be found, so Let's Encrypt is not asked to check before it can see it.
     /// </summary>
+    /// <summary>
+    /// Waits until EVERY nameserver for the record's zone answers with it, then a little longer.
+    /// The first version asked two of them and stopped at the first that answered - and Dynu's
+    /// are not in step: measured 2026-12-21, a new record reached ns3-ns6 in 2s and ns1-ns2 in
+    /// 11.5s. It asked ns5 and ns6, said "visible" after 2s, and Let's Encrypt - which asks
+    /// from several places, of whichever server it reaches - asked one of the slow two and
+    /// failed the order: "No TXT record found". Hence all of them, and then a margin, because
+    /// "every server we can see answers" is still only what is true from here.
+    /// </summary>
     private static async Task WaitForTxtAsync(string record, string value, Action<string> say, CancellationToken ct)
     {
-        var zone = string.Join('.', record.Split('.').TakeLast(2));
-        var servers = (await DnsTxt.NameserversAsync(zone, ct)).Take(2).ToList();
-        if (servers.Count == 0) servers = [.. DnsTxt.Public];
-
-        say($"Waiting for the record to be visible ({string.Join(", ", servers)}).");
-        for (var i = 0; i < 24; i++)
+        IReadOnlyList<string> servers = [];
+        foreach (var zone in DnsTxt.Zones(record))
         {
-            foreach (var server in servers)
-                if ((await DnsTxt.AskAsync(record, server, ct)).Contains(value)) { say("The record is visible."); return; }
-
-            await Task.Delay(TimeSpan.FromSeconds(10), ct);
+            servers = await DnsTxt.NameserversAsync(zone, ct);
+            if (servers.Count > 0) break;
         }
+        if (servers.Count == 0) servers = DnsTxt.Public;
 
-        say("The record has not shown up after four minutes; asking Let's Encrypt anyway.");
+        say($"Waiting until all {servers.Count} nameservers answer with the record ({string.Join(", ", servers)}).");
+        var showing = new HashSet<string>();
+        var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(4);
+        while (true)
+        {
+            foreach (var server in DnsTxt.Missing(servers, showing))
+                if ((await DnsTxt.AskAsync(record, server, ct)).Contains(value)) showing.Add(server);
+
+            var missing = DnsTxt.Missing(servers, showing);
+            if (missing.Count == 0)
+            {
+                say($"Every nameserver has it. Waiting {DnsTxt.Margin.TotalSeconds:0}s more, because Let's Encrypt asks from several places.");
+                await Task.Delay(DnsTxt.Margin, ct);
+                return;
+            }
+            if (DateTime.UtcNow > deadline)
+            {
+                say($"After four minutes {string.Join(", ", missing)} still do not answer with it; asking Let's Encrypt anyway.");
+                return;
+            }
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+        }
     }
 
     private static async Task<CertificateChoice> FinishAsync(

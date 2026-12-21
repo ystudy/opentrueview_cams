@@ -9954,6 +9954,19 @@ public static class SelfTest
             && rec["domainName"]!.GetValue<string>() == "aptcams.com" && rec["textData"]!.GetValue<string>() == "v",
             rec.ToJsonString());
 
+        // Dynu's nameservers are not in step (ns1-ns2 11.5s behind ns3-ns6, measured), so the wait
+        // asks the closest zone's servers and needs every one of them.
+        var zones = DnsTxt.Zones("_acme-challenge.mpms.aptcams.com");
+        Check("certificate: the record's zone is looked for closest first, and never as a bare TLD",
+            zones.SequenceEqual(["mpms.aptcams.com", "aptcams.com"]) && DnsTxt.Zones("_acme-challenge.example.com").SequenceEqual(["example.com"]),
+            string.Join(",", zones));
+        string[] six = ["ns1", "ns2", "ns3", "ns4", "ns5", "ns6"];
+        Check("certificate: four of six nameservers answering is not visible - the two slow ones are still owed",
+            DnsTxt.Missing(six, new HashSet<string> { "ns3", "ns4", "ns5", "ns6" }).SequenceEqual(["ns1", "ns2"])
+            && DnsTxt.Missing(six, new HashSet<string>(six)).Count == 0);
+        Check("certificate: after every nameserver answers there is still a margin before Let's Encrypt is asked",
+            DnsTxt.Margin >= TimeSpan.FromSeconds(10));
+
         // Dynu refuses a chunked body as "Invalid." - measured - so the length must be known before sending.
         using (var content = DynuDns.Body(rec))
             Check("certificate: what is sent to Dynu has its length known up front, so it is never sent chunked",
