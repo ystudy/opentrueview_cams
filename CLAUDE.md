@@ -1,8 +1,38 @@
 # Open True View
 
+## Hand over, 2026-12-21 afternoon: the site is on the internet, and the Remote access tab acts
+
+**The install is `9c4c56b`. The router forward is DONE and works**: pfSense, WAN TCP **5443** ->
+`192.168.20.19:5443` (not 443 - **GOMPMS already owns the 443 forward on this network**). So the
+address is **`https://mpms.aptcams.com:5443`**, trusted certificate, password + authenticator code
+for everyone. The site confirmed it working from outside. Next, the site's: **one account per
+boss** on Settings -> Accounts (viewer, or operator for holds/exports); each scans a QR at first
+sign-in. If a boss's office network only allows outgoing 443, the answer is an SNI relay on the
+machine that receives 443 (shared with GOMPMS) - not built, only if `:5443` is actually blocked.
+
+**Since the midday note below:**
+
+- **The sign-in page no longer shows the viewer/operator/admin legend** (`8195694`) - it named no
+  account, but a page on the internet has no business describing what is behind it. Checked: the
+  anonymous `/api/session` from the network does not carry the account-store path.
+- **Settings -> Remote access checks and changes things itself** (`9c4c56b`) - asked for because
+  it sent the site to PowerShell for rules that already existed. Each port reads Windows Firewall
+  through its COM interface (`FirewallRules`) and shows a tick, or **Allow through the firewall**
+  (only a port this app listens on, on its own address; slug `firewall-changed`). **Also listen on
+  192.168.20.19** rewrites the web start-up entry through `Autostart.WebArguments` and restarts the
+  web app from a one-off scheduled task (`WebSelfChange`), refused unless this process is the one
+  that entry runs. **Neither button has been pressed on the live machine yet** - the site's first
+  press is the real test; the console command is still under "From a console instead".
+  Reading the real firewall first found the judge counting rules for other programs, services and
+  Store apps (most of the 608 here) as open-from-anywhere; it now counts only rules for every
+  program or this one, and not ones with an owner SID. **1,198 checks.**
+- **Camera pages (5445) stay Tailscale-only**, deliberately - they are already behind the admin
+  session (so behind the authenticator), but camera makers' pages are the least trustworthy part.
+  The tab offers the listen button for them with that caution; the site has not asked for it.
+
 ## Hand over, 2026-12-21 midday: the REAL certificate is live, and the site is set up for a router forward
 
-**The install is `c476445`.** Everything below this box is the history of getting here.
+**The install was `c476445`** (now `9c4c56b`, above). Everything below this box is the history of getting here.
 
 - **Let's Encrypt, the real one**, issuer YR1, until 2027-03-21, issued 11:52 through Dynu, and
   **trusted by Windows** (a strict curl by name loads `/login.html`). Served by name on 5443 only;
@@ -21,9 +51,8 @@
   Get certificate requested the *saved* choice, so unticking practice without Save got staging
   again (`c476445` - it saves first now).
 
-**Next, all the site's:** the router forward **TCP external 443 -> 192.168.20.19:5443**, a test from
-a phone on cellular at `https://mpms.aptcams.com`, then one account per boss on Settings ->
-Accounts (viewer, or operator for holds/exports) - each scans a QR at first sign-in.
+~~**Next, all the site's:** the router forward TCP external 443 -> 192.168.20.19:5443~~ - done as
+**external 5443** instead (GOMPMS owns 443), tested from a phone; see the afternoon note above.
 
 ## Hand over, 2026-12-21 evening: read this first
 
