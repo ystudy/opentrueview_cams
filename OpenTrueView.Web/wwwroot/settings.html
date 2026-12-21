@@ -3752,6 +3752,14 @@ $('#certSave').addEventListener('click', async () => {
     $('#certMsgs').innerHTML = r.ok ? raNote('ok', `Using the certificate for ${esc(d.name)}.`) : raNote('bad', esc((d.errors || ['Not taken.']).join(' ')));
     certEditing = false; loadCert(); return;
   }
+  await certSave();
+});
+
+// Saves what the form says. Returned so that Get certificate can save first: that button works
+// from the STORED choice, and on 2026-12-21 the practice box was unticked, Get pressed without
+// Save, and a staging certificate came back - the page said nothing, because nothing was wrong
+// with the request it actually sent. Whatever is on screen is what gets requested now.
+async function certSave() {
   const body = {
     source: $('#c_source').value, proof: $('#c_proof').value, name: $('#c_name').value,
     email: $('#c_email').value, staging: $('#c_staging').checked
@@ -3760,8 +3768,9 @@ $('#certSave').addEventListener('click', async () => {
   const r = await fetch('/api/certificate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
   $('#certMsgs').innerHTML = r.ok ? raNote('ok', 'Saved.') : raNote('bad', esc((d.errors || ['Not saved.']).join(' ')));
-  if (r.ok) { $('#c_key').value = ''; certEditing = false; loadCert(); }
-});
+  if (r.ok) { $('#c_key').value = ''; certEditing = false; await loadCert(); }
+  return r.ok;
+}
 
 async function certRun(url) {
   const r = await fetch(url, { method: 'POST' });
@@ -3773,7 +3782,10 @@ async function certRun(url) {
   $('#certMsgs').innerHTML = '';
   setTimeout(loadCert, 500);
 }
-$('#certGet').addEventListener('click', () => certRun('/api/certificate/obtain'));
+$('#certGet').addEventListener('click', async () => {
+  if (certEditing && !(await certSave())) return;   // unsaved changes - e.g. the practice box - are what get requested
+  certRun('/api/certificate/obtain');
+});
 $('#certContinue').addEventListener('click', () => certRun('/api/certificate/continue'));
 loadPair();
 
