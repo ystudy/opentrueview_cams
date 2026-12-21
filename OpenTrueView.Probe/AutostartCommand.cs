@@ -29,6 +29,9 @@ public static class AutostartCommand
                                                API there - no page, no sign-in form, no cookie.
                                                --camera-urls passes one camera's own web page
                                                through, to an administrator who opened it.
+                                    [--acme-http-urls http://0.0.0.0:80]
+                                               answer Let's Encrypt's check on port 80, for a
+                                               certificate proved that way - nothing else there
                                                Omitted means the app's own loopback binding
           autostart [--web] --remove           stop it coming back
         """);
@@ -278,8 +281,9 @@ public static class AutostartCommand
         var siteUrls = ListAfter(args, "--urls");
         var apiUrls = ListAfter(args, "--api-urls");
         var cameraUrls = ListAfter(args, "--camera-urls");
+        var acmeUrls = ListAfter(args, "--acme-http-urls");
 
-        if (role.Key != "web" && (siteUrls.Count > 0 || apiUrls.Count > 0 || cameraUrls.Count > 0))
+        if (role.Key != "web" && (siteUrls.Count > 0 || apiUrls.Count > 0 || cameraUrls.Count > 0 || acmeUrls.Count > 0))
         {
             Console.Error.WriteLine(
                 "\nNot installed. --urls and --api-urls describe where the web app listens, and this " +
@@ -288,9 +292,9 @@ public static class AutostartCommand
             return 1;
         }
 
-        if (siteUrls.Count > 0 || apiUrls.Count > 0 || cameraUrls.Count > 0)
+        if (siteUrls.Count > 0 || apiUrls.Count > 0 || cameraUrls.Count > 0 || acmeUrls.Count > 0)
         {
-            var (arguments, refusals) = Autostart.WebArguments(siteUrls, apiUrls, Users.Load(), cameraUrls);
+            var (arguments, refusals) = Autostart.WebArguments(siteUrls, apiUrls, Users.Load(), cameraUrls, acmeUrls);
 
             if (refusals.Count > 0)
             {

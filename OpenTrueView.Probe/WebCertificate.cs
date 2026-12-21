@@ -240,7 +240,7 @@ public static class WebCertificate
     /// whatever account ends up running the web app as a service. The cost is that the file is
     /// useless if copied to another machine, which is right: it names <i>this</i> host.</para>
     /// </summary>
-    private static void Store(X509Certificate2 cert, string path, Action<string>? say)
+    public static void Store(X509Certificate2 cert, string path, Action<string>? say)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
 

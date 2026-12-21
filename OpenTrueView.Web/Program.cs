@@ -41,6 +41,12 @@ var apiOn = Array.Empty<string>();
 // administrator's browser - the rules are CameraPage's, in the recorder, and the plumbing is
 // CameraPageProxy. Read off argv the same way and for the same reason.
 var cameraOn = Array.Empty<string>();
+
+// --acme-http-urls names a plain-HTTP listener - port 80, forwarded from the router - that answers
+// nothing but Let's Encrypt's check file, for a site proving its name that way. It carries no
+// sign-in and no page, so it is outside the plain-HTTP-off-loopback refusal: there is nothing on
+// it to read in the clear but a token Let's Encrypt itself published.
+var acmeOn = Array.Empty<string>();
 var filteredArgs = new List<string>();
 for (var i = 0; i < args.Length; i++)
 {
@@ -56,6 +62,19 @@ for (var i = 0; i < args.Length; i++)
     {
         if (i + 1 < args.Length)
             apiOn = args[++i]
+                .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        continue;
+    }
+    if (arg.StartsWith("--acme-http-urls=", StringComparison.OrdinalIgnoreCase))
+    {
+        acmeOn = arg["--acme-http-urls=".Length..]
+            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        continue;
+    }
+    if (arg.Equals("--acme-http-urls", StringComparison.OrdinalIgnoreCase))
+    {
+        if (i + 1 < args.Length)
+            acmeOn = args[++i]
                 .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         continue;
     }
@@ -108,7 +127,7 @@ var siteOn = (builder.Configuration["urls"] ?? "http://127.0.0.1:5087")
     .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 var listenOn = siteOn.Concat(apiOn).Concat(cameraOn).ToArray();
 
-builder.WebHost.UseUrls(string.Join(';', listenOn));
+builder.WebHost.UseUrls(string.Join(';', listenOn.Concat(acmeOn)));
 
 // The certificate is made on demand rather than configured, because a site that has to obtain
 // one before it can have encryption is a site that stays on plain HTTP. It is regenerated only
@@ -121,8 +140,17 @@ if (OpenTrueView.Probe.WebExposure.WantsHttps(listenOn))
         var certificate = OpenTrueView.Probe.WebCertificate.Ensure(
             say: message => Console.WriteLine($"certificate: {message}"));
 
+        // A selector rather than one certificate: the site's own name gets its Let's Encrypt or
+        // uploaded certificate when there is one (NamedCertificate), and everything else - an IP
+        // address, a Tailscale address, and the phone's API-only port always - keeps this one.
+        // The phone pins this one's fingerprint, so a real certificate must never cost a re-pair.
+        OpenTrueView.Web.Certificates.UseSelfSigned(certificate);
+        OpenTrueView.Web.Certificates.PhonePorts = apiOn.Select(WebServerInfo.PortOf)
+            .Where(p => p is not null).Select(p => p!.Value).ToHashSet();
         builder.WebHost.ConfigureKestrel(kestrel =>
-            kestrel.ConfigureHttpsDefaults(https => https.ServerCertificate = certificate));
+            kestrel.ConfigureHttpsDefaults(https => https.ServerCertificateSelector = (connection, name) =>
+                OpenTrueView.Web.Certificates.Select(
+                    connection?.LocalEndPoint is System.Net.IPEndPoint local ? local.Port : 0, name)));
 
         Console.WriteLine(
             $"HTTPS with OpenTrueView's own certificate.\n" +
@@ -206,7 +234,8 @@ if (!Directory.Exists(app.Environment.WebRootPath ?? ""))
 
     if (WebExposure.Refusals(listenOn, accounts, insecureHttp, setupCodeArmed: setupCode is not null)
             .Concat(ApiBinding.Refusals(siteOn, apiOn))
-            .Concat(CameraPage.Refusals(siteOn, apiOn, cameraOn)).ToList() is { Count: > 0 } refusals)
+            .Concat(CameraPage.Refusals(siteOn, apiOn, cameraOn))
+            .Concat(AcmeHttpRefusals(acmeOn, listenOn)).ToList() is { Count: > 0 } refusals)
     {
         Console.Error.WriteLine("\nOpenTrueView.Web refuses to start:\n");
         foreach (var refusal in refusals) Console.Error.WriteLine($"  {refusal}\n");
@@ -221,6 +250,26 @@ if (!Directory.Exists(app.Environment.WebRootPath ?? ""))
     else if (!accounts.Configured)
         Console.WriteLine($"No accounts yet - open {listenOn[0]} to create the first administrator.\n" +
                           $"Accounts live in {OpenTrueView.Probe.Users.ResolvePath()}");
+}
+
+// Port 80 for Let's Encrypt: its check file and nothing else, before any sign-in, page or gate.
+var acmePorts = acmeOn.Select(WebServerInfo.PortOf).Where(p => p is not null).Select(p => p!.Value).ToHashSet();
+if (acmePorts.Count > 0)
+{
+    app.MapWhen(http => acmePorts.Contains(http.Connection.LocalPort), branch => branch.Run(async http =>
+    {
+        const string prefix = "/.well-known/acme-challenge/";
+        var path = http.Request.Path.Value ?? "";
+        if (path.StartsWith(prefix, StringComparison.Ordinal) &&
+            NamedCertificate.Port80Answers.TryGetValue(path[prefix.Length..], out var answer))
+        {
+            http.Response.ContentType = "text/plain";
+            await http.Response.WriteAsync(answer);
+            return;
+        }
+        http.Response.StatusCode = StatusCodes.Status404NotFound;
+    }));
+    Console.WriteLine($"Let's Encrypt's check on {string.Join(", ", acmeOn)} - nothing else is served there.");
 }
 
 app.UseAuthentication();
@@ -365,6 +414,9 @@ app.Services.GetRequiredService<OpenTrueView.Web.MachineMonitor>();
 
 app.MapSessionEndpoints();
 SecondStepSignIn.Map(app);
+OpenTrueView.Web.Certificates.Map(app, port80Listening: acmeOn.Length > 0);
+app.Lifetime.ApplicationStarted.Register(() =>
+    _ = OpenTrueView.Web.Certificates.RenewLoopAsync(app.Lifetime.ApplicationStopping));
 app.MapExportEndpoints();
 
 // ---------------------------------------------------------------- live wall
@@ -1699,6 +1751,65 @@ app.MapGet("/api/webserver", (OpenTrueView.Web.UserDirectory directory, string? 
 /// passive panel's claim that it asks nothing has to stay true of the passive panel. A forward
 /// itself is only visible from outside the router, so the answer includes the one test that
 /// settles it rather than pretending to know.
+/// <summary>
+/// Everything the Remote access tab needs to say what to forward at a router and how to test it:
+/// every binding this process has and what it serves, this machine's addresses, the dynamic DNS
+/// name, and who must give an authenticator code. Reports only - a running server cannot move
+/// itself, so changing a binding is a command the page hands over, not a button.
+/// </summary>
+app.MapGet("/api/remote-access", (OpenTrueView.Web.UserDirectory directory) =>
+{
+    object Binding(string url, string kind) => new
+    {
+        url,
+        kind,
+        port = WebServerInfo.PortOf(url),
+        scheme = url.Split("://")[0].ToLowerInvariant(),
+        loopbackOnly = WebExposure.IsLoopback(url),
+        host = OpenTrueView.Probe.CameraPage.Parts(url)?.Host
+    };
+
+    return Results.Ok(new
+    {
+        bindings = siteOn.Select(u => Binding(u, "site"))
+            .Concat(apiOn.Select(u => Binding(u, "api")))
+            .Concat(cameraOn.Select(u => Binding(u, "camera")))
+            .Concat(acmeOn.Select(u => Binding(u, "acme"))),
+        addresses = WebServerInfo.Addresses().Where(a => !a.Loopback)
+            .Select(a => new { a.Address, a.Interface, a.Scope }),
+        ddns = ConfigDirectory.Current?.Ddns is { Configured: true } d ? d.Hostname : null,
+        signInLevel = directory.Current.SignInPolicy.Level.ToString().ToLowerInvariant(),
+        arguments = string.Join(' ', new[]
+        {
+            siteOn.Length > 0 ? $"--urls \"{string.Join(';', siteOn)}\"" : null,
+            apiOn.Length > 0 ? $"--api-urls \"{string.Join(';', apiOn)}\"" : null,
+            cameraOn.Length > 0 ? $"--camera-urls \"{string.Join(';', cameraOn)}\"" : null,
+            acmeOn.Length > 0 ? $"--acme-http-urls \"{string.Join(';', acmeOn)}\"" : null
+        }.Where(x => x is not null))
+    });
+}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+
+/// The one check that sends anything anywhere: asks a STUN server what this site looks like from
+/// outside, and DNS what the dynamic name points at. On a click, never on page load.
+app.MapPost("/api/remote-access/check", async (CancellationToken ct) =>
+{
+    var seen = await InternetExposure.DiscoverAsync(ct);
+    var host = ConfigDirectory.Current?.Ddns is { Configured: true } d ? d.Hostname : null;
+    var dnsSays = host is null ? null : await DynamicDns.ResolveAsync(host, ct);
+    return Results.Ok(new
+    {
+        publicAddress = seen.Address,
+        failure = seen.Failure,
+        hostname = host,
+        dnsSays,
+        agree = host is not null && dnsSays is not null && dnsSays == seen.Address,
+        // Carrier-grade NAT hands the router an address from 100.64.0.0/10. Seen here only if
+        // STUN reports one - more often the symptom is a forward that never answers.
+        carrierNat = seen.Address is { } a && System.Net.IPAddress.TryParse(a, out var ip) &&
+                     ip.GetAddressBytes() is [100, var b, ..] && b is >= 64 and < 128
+    });
+}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+
 app.MapGet("/api/webserver/internet", async (OpenTrueView.Web.UserDirectory directory, CancellationToken ct) =>
 {
     var seen = await InternetExposure.DiscoverAsync(ct);
@@ -3023,6 +3134,24 @@ EventLog.Write(EventLog.WebStarted, Actor.System, string.Join(", ", listenOn),
 
 app.Run();
 return 0;
+
+// The port-80 listener answers Let's Encrypt and nothing else, so plain HTTP is its point - but it
+// must not share a port with anything that is a site, and it must actually be plain HTTP.
+static List<string> AcmeHttpRefusals(string[] acmeOn, string[] listenOn)
+{
+    var refusals = new List<string>();
+    var taken = listenOn.Select(WebServerInfo.PortOf).Where(p => p is not null).ToList();
+    foreach (var url in acmeOn)
+    {
+        if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            refusals.Add($"--acme-http-urls {url}: Let's Encrypt's check is fetched over plain http, on port 80.");
+        else if (WebServerInfo.PortOf(url) is not { } port)
+            refusals.Add($"--acme-http-urls {url}: the port cannot be read from it.");
+        else if (taken.Contains(port))
+            refusals.Add($"Port {port} is in --acme-http-urls and another binding. It answers only Let's Encrypt.");
+    }
+    return refusals;
+}
 
 static object Estimate(OpenTrueViewConfig config)
 {

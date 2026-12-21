@@ -298,6 +298,7 @@
       <button type="button" role="tab" data-tab="autostart">Starting up</button>
       <button type="button" role="tab" data-tab="detector">Recognising things</button>
       <button type="button" role="tab" data-tab="ddns">Dynamic DNS</button>
+      <button type="button" role="tab" data-tab="remote">Remote access</button>
       <button type="button" role="tab" data-tab="pairing">Pairing</button>
       <button type="button" role="tab" data-tab="history">History</button>
     </nav>
@@ -675,6 +676,121 @@ This does not open any port. Whether anything from the internet can reach this s
       with tokens nobody scanned. NO BACKTICKS in any data-info here - that has emptied this
       page of all fourteen cameras twice.
     -->
+    <!-- Remote access. No backticks in any data-info here: this page builds its camera cards in a
+         template literal, and a backtick has emptied it of cameras twice. -->
+    <section data-tab="remote">
+      <div class="sec-head">
+        <p class="eyebrow">Remote access</p>
+        <h2>Reaching this site from outside</h2>
+        <p class="hint">
+          Three things decide it: what your router forwards here, which certificate visitors get,
+          and how much a sign-in asks for. A VPN such as Tailscale or WireGuard needs none of the
+          forwarding below - it is the safer way in. A router port forward is the way in that needs
+          nothing on the phone or laptop, and it puts this site in front of the whole internet.
+        </p>
+      </div>
+
+      <div class="panel">
+        <h3>1. Can the internet see this site?</h3>
+        <p class="hint">Asks a public STUN server what this site looks like from outside, and DNS where your
+          name points. Nothing about the site is sent. Run it on a click, not on its own.</p>
+        <div class="row"><button class="save" id="raCheck">Check now</button><span class="hint" id="raCheckState"></span></div>
+        <div class="msgs" id="raCheckOut"></div>
+      </div>
+
+      <div class="panel">
+        <h3>2. What to forward at your router</h3>
+        <p class="hint">Each row is a port this web app is listening on. In your router's port-forwarding page,
+          forward the outside port to this computer's address and the same port, TCP. Only forward what a row
+          says is ready.</p>
+        <div id="raPorts"></div>
+        <details style="margin-top:.6rem">
+          <summary>Change which ports the web app listens on</summary>
+          <p class="hint">A running server cannot move itself, so this is a command for an administrator
+            console on this computer, then restart the web app (or the computer). It is running with:</p>
+          <pre class="mono" id="raArgs" style="white-space:pre-wrap"></pre>
+          <p class="hint">For example, to put the site on every address of this computer over HTTPS, add
+            <span class="mono">https://0.0.0.0:5443</span> to --urls. Keep the http loopback entry so this computer
+            still has its own way in.</p>
+        </details>
+      </div>
+
+      <div class="panel">
+        <h3>3. Test it from outside</h3>
+        <p class="hint">Testing from inside your own network usually fails even when the forward works -
+          most routers do not loop a request for their own address back in. Use a phone with Wi-Fi turned
+          off, so it comes in over the mobile network like a stranger would:</p>
+        <div id="raTests"></div>
+        <p class="hint">Nothing loads at all: the forward is missing or pointed at the wrong address, Windows
+          firewall is blocking the port, or your internet provider shares one public address between customers
+          (carrier-grade NAT) - then no router setting can open a port, and a VPN is the way in.</p>
+      </div>
+
+      <div class="panel" id="certpanel">
+        <h3 data-info-title="Which certificate visitors get"
+            data-info="The certificate is what lets a browser trust it has reached this site and not something pretending to be it.
+
+Open True View's own certificate encrypts everything, but nothing vouches for it, so every browser warns. Let's Encrypt is a free authority every browser trusts: with its certificate for your name, there is no warning - so a warning means something is wrong.
+
+The phone app's port always keeps Open True View's own certificate, because the app pins it. Getting a real certificate never means pairing the phone again.
+
+Let's Encrypt certificates last 90 days and are renewed 30 days before they run out, automatically with Dynu or port 80.">4. Certificate</h3>
+        <div id="certNow" class="msgs"></div>
+
+        <div class="grid">
+          <label><span class="lab">Visitors get</span>
+            <select id="c_source">
+              <option value="SelfSigned">Open True View's own (browsers warn)</option>
+              <option value="LetsEncrypt">Let's Encrypt, free, trusted everywhere</option>
+              <option value="File">A certificate I already have (.pfx)</option>
+            </select></label>
+        </div>
+
+        <div id="c_le">
+          <div class="grid">
+            <label><span class="lab">Your name</span>
+              <input type="text" id="c_name" spellcheck="false" placeholder="cameras.example.com"></label>
+            <label><span class="lab">Prove the name by</span>
+              <select id="c_proof">
+                <option value="Dynu">Dynu (automatic, no port 80)</option>
+                <option value="DnsByHand">A TXT record I add myself (any DNS provider)</option>
+                <option value="Port80">Port 80 forwarded to this computer</option>
+              </select></label>
+            <label><span class="lab">Email (optional)</span>
+              <input type="email" id="c_email" spellcheck="false" placeholder="for expiry warnings"></label>
+          </div>
+          <div id="c_dynu">
+            <label><span class="lab">Dynu API key</span>
+              <input type="password" id="c_key" autocomplete="off" placeholder="leave blank to keep the stored one"></label>
+            <p class="hint">Not the IP Update Password your dynamic DNS uses - a separate key. In Dynu's control panel:
+              <a id="c_keyhelp" href="https://www.dynu.com/ControlPanel/APICredentials" target="_blank" rel="noopener noreferrer">API Credentials</a>,
+              then copy the API Key. Open True View uses it only to add a TXT record for a minute while Let's Encrypt
+              checks it, then removes it.</p>
+          </div>
+          <p class="hint" id="c_proofhelp"></p>
+          <label class="row" style="flex-direction:row;align-items:center;gap:.6rem">
+            <input type="checkbox" id="c_staging">
+            <span>Practice run first (Let's Encrypt staging - an untrusted test certificate, so mistakes cost nothing)</span></label>
+        </div>
+
+        <div id="c_file" hidden>
+          <div class="grid">
+            <label><span class="lab">Certificate file (.pfx with its key)</span><input type="file" id="c_pfx" accept=".pfx,.p12"></label>
+            <label><span class="lab">Its password</span><input type="password" id="c_pfxpass" autocomplete="off"></label>
+          </div>
+        </div>
+
+        <div class="msgs" id="certMsgs"></div>
+        <div class="row">
+          <button class="save" id="certSave">Save</button>
+          <button class="ghost" id="certGet">Get the certificate now</button>
+          <button class="ghost" id="certContinue" hidden>I have added the record - continue</button>
+        </div>
+        <div id="certWaiting" class="msgs"></div>
+        <pre class="mono" id="certLog" style="white-space:pre-wrap" hidden></pre>
+      </div>
+    </section>
+
     <section data-tab="pairing">
       <div class="sec-head">
         <p class="eyebrow">Pairing</p>
@@ -3462,6 +3578,203 @@ $('#pairpanel').addEventListener('click', async e => {
 
 loadAi();
 loadDdns();
+loadRemote();
+
+// ------------------------------------------------------------------ remote access
+
+let RA = null, CERT = null, certPoll = null;
+
+// .msg lays its children out in a row; everything on this tab is a paragraph, so it gets one block.
+const raNote = (kind, html) => msg(kind, `<div style="display:block;min-width:0">${html}</div>`);
+
+const KIND = {
+  site:   'The whole site: the wall, clips, settings - the sign-in page',
+  api:    'The phone app only: no pages, no sign-in form, an empty 401 to anyone without a token',
+  camera: 'Camera pages: one camera\u2019s own web interface, for an administrator who opened it',
+  acme:   'Let\u2019s Encrypt\u2019s check, for a certificate proved by port 80 - nothing else'
+};
+
+async function loadRemote() {
+  const r = await fetch('/api/remote-access');
+  if (!r.ok) return;
+  RA = await r.json();
+  await loadCert();
+  renderRemote();
+}
+
+function lanAddress() {
+  const a = (RA.addresses || []).find(x => x.scope === 'private' && /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(x.address));
+  return a ? a.address : (RA.addresses?.[0]?.address || 'this computer');
+}
+
+function renderRemote() {
+  if (!RA) return;
+  const lan = lanAddress();
+  const strong = RA.signInLevel === 'admins' || RA.signInLevel === 'everyone';
+  const realCert = CERT && CERT.source !== 'SelfSigned' && CERT.named && !CERT.staging;
+  const name = RA.ddns || CERT?.name || null;
+
+  $('#raArgs').textContent = `OpenTrueView.Probe.exe autostart --web --install ${RA.arguments}`;
+
+  $('#raPorts').innerHTML = (RA.bindings || []).map(b => {
+    let verdict, ready;
+    if (b.loopbackOnly) {
+      verdict = 'Listens on this computer only - it cannot be forwarded. Add an address to forward to (below).';
+      ready = 'no';
+    } else if (b.kind === 'api') {
+      verdict = 'Safe to forward. It serves nothing but the phone app.';
+      ready = 'yes';
+    } else if (b.kind === 'acme') {
+      verdict = 'Forward outside port 80 here only while using the port-80 proof for a certificate.';
+      ready = 'yes';
+    } else {
+      const missing = [];
+      if (!strong) missing.push('a sign-in level that asks administrators for an authenticator code (Accounts tab)');
+      if (!realCert) missing.push('a trusted certificate (section 4)');
+      verdict = missing.length
+        ? 'Not ready for the internet. First: ' + missing.join(' and ') + '. Over a VPN it is fine as it is.'
+        : 'Ready: authenticator codes are required and the certificate is trusted.';
+      ready = missing.length ? 'no' : 'yes';
+    }
+    const rule = b.loopbackOnly ? '' :
+      `<div class="mono" style="margin-top:.35rem">router: outside port ${b.port} &rarr; ${esc(lan)}:${b.port} (TCP)</div>` +
+      `<div class="mono" style="word-break:break-all">firewall (administrator PowerShell): New-NetFirewallRule -DisplayName "OpenTrueView ${esc(b.kind)} ${b.port} (internet)" -Direction Inbound -Protocol TCP -LocalPort ${b.port} -Action Allow -Profile Any</div>`;
+    // One block inside the box: .msg lays its children out in a row, which put the router and
+    // firewall lines in cramped columns beside the verdict.
+    return raNote(ready === 'yes' ? 'ok' : 'warn',
+      `<div style="display:block;min-width:0"><b>${esc(b.url)}</b> &nbsp; ${esc(KIND[b.kind] || b.kind)}` +
+      `<br>${esc(verdict)}${rule}</div>`);
+  }).join('');
+
+  const forwardable = (RA.bindings || []).filter(b => !b.loopbackOnly && b.kind !== 'acme');
+  const where = name || 'YOUR-PUBLIC-ADDRESS';
+  $('#raTests').innerHTML = forwardable.length ? forwardable.map(b => {
+    const url = `${b.scheme}://${where}:${b.port}/`;
+    const expect = b.kind === 'site' ? 'the sign-in page'
+      : 'a blank page, or the word 401 - that is it working: this port answers nobody without a key';
+    return raNote('', `<span class="mono">${esc(url)}</span><br>Expect: ${esc(expect)}.`);
+  }).join('') : raNote('warn', 'Nothing is listening on an address that can be forwarded yet - see section 2.');
+}
+
+$('#raCheck').addEventListener('click', async () => {
+  $('#raCheckState').textContent = 'asking...';
+  const r = await fetch('/api/remote-access/check', { method: 'POST' });
+  const d = await r.json().catch(() => ({}));
+  $('#raCheckState').textContent = '';
+  const out = [];
+  if (d.publicAddress) out.push(raNote('ok', `From the internet this site is <b>${esc(d.publicAddress)}</b>.`));
+  else out.push(raNote('bad', esc(d.failure || 'Could not learn the public address.')));
+  if (d.hostname)
+    out.push(d.agree ? raNote('ok', `${esc(d.hostname)} points here.`)
+      : raNote('warn', `${esc(d.hostname)} points at ${esc(d.dnsSays || 'nothing')}, not here. Check the Dynamic DNS tab.`));
+  else out.push(raNote('', 'No dynamic DNS name is set up. One keeps working when your internet provider changes your address - the Dynamic DNS tab.'));
+  if (d.carrierNat)
+    out.push(raNote('bad', 'That address is in the range internet providers use when they share one address between customers. Ports cannot be forwarded through that - a VPN is the way in.'));
+  out.push(raNote('', 'Whether a forward actually works can only be seen from outside your network - section 3.'));
+  $('#raCheckOut').innerHTML = out.join('');
+});
+
+async function loadCert() {
+  const r = await fetch('/api/certificate');
+  if (!r.ok) return;
+  CERT = await r.json();
+  renderCert();
+}
+
+function renderCert() {
+  const c = CERT;
+  const now = [];
+  if (c.named && c.source !== 'SelfSigned') {
+    now.push(raNote(c.staging ? 'warn' : 'ok',
+      `Visitors to <b>${esc(c.named.names.join(', '))}</b> get a certificate from <b>${esc(c.named.issuer)}</b>, ` +
+      `good until ${new Date(c.named.notAfter).toLocaleDateString()}.` +
+      (c.staging ? ' It is a staging test certificate, so browsers still warn - untick the practice run and get it again.' : '')));
+  } else {
+    now.push(raNote('', 'Visitors get Open True View\u2019s own certificate, so browsers warn.' +
+      (c.selfSigned ? ` Its fingerprint: <span class="mono">${esc(c.selfSigned.fingerprint)}</span>` : '')));
+  }
+  if (c.byHandRenewal && c.expires)
+    now.push(raNote('warn', `Renewing needs the TXT record step again before ${new Date(new Date(c.expires).getTime() - 30*864e5).toLocaleDateString()}.`));
+  if (c.lastError) now.push(raNote('bad', 'Last attempt: ' + esc(c.lastError)));
+  now.push(raNote('', 'The phone app\u2019s port always keeps Open True View\u2019s own certificate, which the app pinned - so a new certificate never means pairing the phone again.'));
+  $('#certNow').innerHTML = now.join('');
+
+  if (!certEditing) {
+    $('#c_source').value = c.source;
+    $('#c_proof').value = c.proof;
+    $('#c_name').value = c.name || RA?.ddns || '';
+    $('#c_email').value = c.email || '';
+    $('#c_staging').checked = c.name ? !!c.staging : true;
+    $('#c_key').placeholder = c.hasDynuKey ? 'stored - leave blank to keep it' : 'paste the API key';
+  }
+  certShape();
+
+  $('#certLog').hidden = !(c.log && c.log.length);
+  $('#certLog').textContent = (c.log || []).join('\n');
+  $('#certContinue').hidden = !c.waiting;
+  $('#certWaiting').innerHTML = c.waiting ? raNote('warn',
+    `Add this record at your DNS provider, wait a minute, then press continue:<br>` +
+    `<span class="mono">Type: TXT &nbsp; Name: ${esc(c.waiting.record)}</span><br>` +
+    `<span class="mono">Value: ${esc(c.waiting.value)}</span>`) : '';
+  $('#certGet').disabled = c.running;
+
+  if (c.running && !certPoll) certPoll = setInterval(loadCert, 2000);
+  if (!c.running && certPoll) { clearInterval(certPoll); certPoll = null; renderRemote(); }
+}
+
+let certEditing = false;
+for (const id of ['#c_source', '#c_proof', '#c_name', '#c_email', '#c_key', '#c_staging'])
+  $(id).addEventListener('input', () => { certEditing = true; certShape(); });
+
+function certShape() {
+  const src = $('#c_source').value, proof = $('#c_proof').value;
+  $('#c_le').hidden = src !== 'LetsEncrypt';
+  $('#c_file').hidden = src !== 'File';
+  $('#c_dynu').hidden = proof !== 'Dynu';
+  $('#certGet').hidden = src !== 'LetsEncrypt';
+  $('#c_proofhelp').textContent =
+    proof === 'DnsByHand' ? 'Works with any DNS provider. Open True View shows a TXT record to add; you add it, then continue. Every renewal, about every 60 days, needs the same step - this page says when.'
+    : proof === 'Port80' ? (RA?.bindings?.some(b => b.kind === 'acme')
+        ? 'Port 80 is answering here. Forward outside port 80 to this computer while Let\u2019s Encrypt checks.'
+        : 'Nothing is listening on port 80 for this yet: the web app needs --acme-http-urls http://0.0.0.0:80, and nothing else on this computer may be using port 80 (Blue Iris often is). Dynu or a TXT record by hand need neither.')
+    : 'Automatic: Open True View adds the TXT record through Dynu\u2019s API, Let\u2019s Encrypt checks it, the record is removed. Renewals happen by themselves.';
+}
+
+$('#certSave').addEventListener('click', async () => {
+  if ($('#c_source').value === 'File') {
+    const f = $('#c_pfx').files[0];
+    if (!f) { $('#certMsgs').innerHTML = raNote('bad', 'Choose the .pfx file.'); return; }
+    const form = new FormData();
+    form.append('file', f);
+    form.append('password', $('#c_pfxpass').value);
+    const r = await fetch('/api/certificate/upload', { method: 'POST', body: form });
+    const d = await r.json().catch(() => ({}));
+    $('#certMsgs').innerHTML = r.ok ? raNote('ok', `Using the certificate for ${esc(d.name)}.`) : raNote('bad', esc((d.errors || ['Not taken.']).join(' ')));
+    certEditing = false; loadCert(); return;
+  }
+  const body = {
+    source: $('#c_source').value, proof: $('#c_proof').value, name: $('#c_name').value,
+    email: $('#c_email').value, staging: $('#c_staging').checked
+  };
+  if ($('#c_key').value.trim()) body.dynuKey = $('#c_key').value.trim();
+  const r = await fetch('/api/certificate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  $('#certMsgs').innerHTML = r.ok ? raNote('ok', 'Saved.') : raNote('bad', esc((d.errors || ['Not saved.']).join(' ')));
+  if (r.ok) { $('#c_key').value = ''; certEditing = false; loadCert(); }
+});
+
+async function certRun(url) {
+  const r = await fetch(url, { method: 'POST' });
+  if (!r.ok) {
+    const d = await r.json().catch(() => ({}));
+    $('#certMsgs').innerHTML = raNote('bad', esc((d.errors || [`Could not start (${r.status}).`]).join(' ')));
+    return;
+  }
+  $('#certMsgs').innerHTML = '';
+  setTimeout(loadCert, 500);
+}
+$('#certGet').addEventListener('click', () => certRun('/api/certificate/obtain'));
+$('#certContinue').addEventListener('click', () => certRun('/api/certificate/continue'));
 loadPair();
 
 boot();

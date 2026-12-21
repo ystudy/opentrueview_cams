@@ -1,5 +1,52 @@
 # Open True View
 
+## A trusted certificate, and a Remote access tab that explains port forwarding
+
+**Built 2026-12-21 on MPMS-CAM, not deployed.** The second of the two things that must exist before
+the admin side is port-forwarded, and the guide the site asked for: *"can the internet see this"*,
+what to forward, how to test it. A new Settings tab, **Remote access**, in four parts: a check
+(STUN for the public address, DNS for the Dynu name, a carrier-grade-NAT warning - on a click
+only); a row per listening port saying what it serves, whether it is ready for the internet, and
+the exact router and Windows-firewall entries; how to test from a phone with Wi-Fi off (and why
+testing from inside fails on most routers); and the certificate.
+
+### The certificate: every option, each site picks
+
+| visitors get | how the name is proved | renewal |
+|---|---|---|
+| OpenTrueView's own (**the default - nothing changes until a site chooses**) | - | - |
+| Let's Encrypt | **Dynu's API** - a TXT record for a minute, then removed. No port 80, which Blue Iris has here | automatic |
+| Let's Encrypt | **a TXT record added by hand** at any DNS provider | by hand, the page says when |
+| Let's Encrypt | **port 80** - `--acme-http-urls http://0.0.0.0:80` serves the check file and nothing else | automatic |
+| a .pfx the site already has | uploaded; refused without its key, expired, or naming nothing | the site's |
+
+**The phone keeps its pinned certificate.** A per-connection selector (`NamedCertificate.Pick`)
+hands the named certificate only to a browser that asked for a name it covers; an IP address, a
+Tailscale address and **the API-only port always** get the self-signed one - so a real certificate
+never costs a re-pair. Renewals are re-read off disk within a minute, no restart.
+
+**The ACME client is hand-written (RFC 8555, ES256), the zero-NuGet line held again.** The Dynu API
+was read off Dynu's own OpenAPI document rather than guessed: `GET /dns/getroot/{host}` -> id and
+node, `POST /dns/{id}/record` with `recordType: TXT` and `textData`, `DELETE` by record id,
+`API-Key` header. **That key is not the IP Update Password** the DDNS loop uses; Dynu issues it
+under Control Panel, API Credentials. Before telling Let's Encrypt to check, the TXT record is read
+back with a hand-written DNS query to the name's own nameservers - asking too early fails the order
+and spends a rate-limited attempt. Secrets (Dynu key, ACME account key) sealed like camera
+passwords, in `web-cert-source.json`; the certificate in `web-cert-named.pfx`, DPAPI-wrapped like
+the self-signed one. A practice run against Let's Encrypt **staging** is a tick-box, on by default.
+
+### Verified, and what is not
+
+**1,174 self-test checks**: which certificate each connection gets (the phone port never the named
+one), wildcards, renewal timing, names vs addresses, a keyless .pfx refused for the right reason,
+the TXT digest pinned against an independent Python computation, the JWK member order, a DNS answer
+parsed and someone else's ignored. **Against Let's Encrypt staging, for real**: account, order and
+the offered challenges, through to the exact TXT record on the page. Driving it found that Let's
+Encrypt offers a challenge type with no token, which threw before any could be used - fixed.
+
+**Not yet done: a whole issuance.** It needs a real TXT record, so it waits for the site's Dynu API
+key - a staging run first, then the real one.
+
 ## Authenticator codes at sign-in - each site picks its level
 
 **Built 2026-12-21 on MPMS-CAM, not deployed.** The first of the two things this file says must

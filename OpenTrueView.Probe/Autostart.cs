@@ -876,10 +876,15 @@ public static class Autostart
     /// </summary>
     public static (string Arguments, List<string> Refusals) WebArguments(
         IReadOnlyList<string> siteUrls, IReadOnlyList<string> apiUrls, Users users,
-        IReadOnlyList<string>? cameraUrls = null)
+        IReadOnlyList<string>? cameraUrls = null, IReadOnlyList<string>? acmeUrls = null)
     {
         var refusals = new List<string>();
         cameraUrls ??= [];
+        acmeUrls ??= [];
+
+        foreach (var url in acmeUrls)
+            if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || !WebServerInfo.IsListenable(url))
+                refusals.Add($"--acme-http-urls {url}: Let's Encrypt's check is plain http, usually http://0.0.0.0:80.");
 
         foreach (var url in siteUrls.Concat(apiUrls).Concat(cameraUrls))
             if (!WebServerInfo.IsListenable(url))
@@ -903,6 +908,7 @@ public static class Autostart
         if (siteUrls.Count > 0) parts.Add($"--urls \"{string.Join(';', siteUrls)}\"");
         if (apiUrls.Count > 0) parts.Add($"--api-urls \"{string.Join(';', apiUrls)}\"");
         if (cameraUrls.Count > 0) parts.Add($"--camera-urls \"{string.Join(';', cameraUrls)}\"");
+        if (acmeUrls.Count > 0) parts.Add($"--acme-http-urls \"{string.Join(';', acmeUrls)}\"");
 
         return (string.Join(' ', parts), refusals);
     }

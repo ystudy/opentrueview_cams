@@ -1,4 +1,5 @@
-﻿using System.Text;
+﻿using System.Security.Cryptography.X509Certificates;
+using System.Text;
 namespace OpenTrueView.Probe;
 
 /// <summary>
@@ -264,6 +265,11 @@ public static class SelfTest
         TheCodesAreTheStandardsCodes();
         ACodeWorksOnceAndRecoveryCodesOnceEach();
         EachSiteChoosesWhoMustGiveACode();
+
+        Console.WriteLine("\n== A certificate for the site's own name ==\n");
+
+        ThePhonePortKeepsTheCertificateItPinned();
+        LetsEncryptsAnswersAreWorkedOutTheStandardWay();
 
         Console.WriteLine("\n== Indexing a closed clip ==\n");
 
@@ -9863,6 +9869,95 @@ public static class SelfTest
             !SecondStep.Required(P(SecondStepLevel.Everyone, exempt: true), admin, atThisMachine: true)
             && SecondStep.Required(P(SecondStepLevel.Everyone, exempt: true), admin, atThisMachine: false)
             && SecondStep.Required(P(SecondStepLevel.Everyone), admin, atThisMachine: true));
+    }
+
+    private static X509Certificate2 TestCertificate(string[] names, DateTimeOffset notAfter)
+    {
+        using var key = System.Security.Cryptography.RSA.Create(2048);
+        var request = new CertificateRequest($"CN={names[0]}", key,
+            System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        var san = new SubjectAlternativeNameBuilder();
+        foreach (var n in names) san.AddDnsName(n);
+        request.CertificateExtensions.Add(san.Build());
+        return request.CreateSelfSigned(notAfter.AddDays(-30), notAfter);
+    }
+
+    private static void ThePhonePortKeepsTheCertificateItPinned()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var self = TestCertificate(["localhost"], now.AddDays(700));
+        var named = TestCertificate(["mpms.aptcams.com"], now.AddDays(80));
+
+        Check("certificate: a browser asking for the site's name gets the named certificate",
+            NamedCertificate.Pick(self, named, "mpms.aptcams.com", phonePort: false, now) == named);
+
+        // The phone app pins the self-signed fingerprint. A real certificate must never cost a re-pair.
+        Check("certificate: the phone's port gets the pinned self-signed one, even for the name",
+            NamedCertificate.Pick(self, named, "mpms.aptcams.com", phonePort: true, now) == self);
+
+        Check("certificate: an IP address, another name or no name gets the self-signed one",
+            NamedCertificate.Pick(self, named, "100.110.195.64", false, now) == self
+            && NamedCertificate.Pick(self, named, "other.example.com", false, now) == self
+            && NamedCertificate.Pick(self, named, null, false, now) == self);
+
+        Check("certificate: a named certificate that has run out is not served",
+            NamedCertificate.Pick(self, named, "mpms.aptcams.com", false, now.AddDays(81)) == self);
+
+        var wildcard = TestCertificate(["*.example.com"], now.AddDays(80));
+        Check("certificate: a wildcard covers one label and no more",
+            NamedCertificate.Covers(wildcard, "cameras.example.com") && !NamedCertificate.Covers(wildcard, "a.b.example.com")
+            && !NamedCertificate.Covers(wildcard, "example.com") && NamedCertificate.Covers(named, "MPMS.aptcams.com."));
+
+        var le = new CertificateChoice { Source = CertificateSource.LetsEncrypt, Expires = now.AddDays(60) };
+        Check("certificate: renewal is due inside 30 days, or when there never was one",
+            !NamedCertificate.Due(le, now) && NamedCertificate.Due(le with { Expires = now.AddDays(29) }, now)
+            && NamedCertificate.Due(le with { Expires = null }, now)
+            && !NamedCertificate.Due(new CertificateChoice(), now));
+
+        Check("certificate: a name, not an address, is what a certificate can be for",
+            NamedCertificate.LooksLikeAName("mpms.aptcams.com") && !NamedCertificate.LooksLikeAName("100.110.195.64")
+            && !NamedCertificate.LooksLikeAName("localhost") && !NamedCertificate.LooksLikeAName("bad_name.example.com"));
+
+        var refused = new List<string>();
+        // A real .pfx with no private key in it - the shape somebody exports by mistake.
+        var keyless = X509CertificateLoader.LoadCertificate(self.Export(X509ContentType.Cert)).Export(X509ContentType.Pkcs12);
+        try { NamedCertificate.Import(keyless, null, new CertificateChoice(), _ => { }); }
+        catch (InvalidOperationException ex) { refused.Add(ex.Message); }
+        Check("certificate: an uploaded certificate without its key is refused before it is served",
+            refused.Count == 1 && refused[0].Contains("no private key"), refused.FirstOrDefault());
+    }
+
+    private static void LetsEncryptsAnswersAreWorkedOutTheStandardWay()
+    {
+        // A key authorisation's digest, worked out independently (Python hashlib) and pinned.
+        Check("certificate: the TXT value is base64url SHA-256 of the key authorisation",
+            Acme.DnsValue("evaGxfADs6pSRb2LAv9IZf17Dt3juxGJ-PCt92wr-oA.9jg46WB3rR_AHD-EBXdN7cBkH1WOu0tA3M9fm21mqTI")
+                == "lCM7cZyQXcVHK2nnW3jjAhNT3Fvm18UN-kWZZknKoYM");
+
+        using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        var jwk = Acme.Jwk(key);
+        Check("certificate: the account key's JWK has its members in RFC 7638's order, nothing else",
+            jwk.StartsWith("{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"") && jwk.Contains("\",\"y\":\"")
+            && !jwk.Contains('=') && Acme.Thumbprint(key).Length == 43, jwk);
+
+        Check("certificate: the key authorisation is token, dot, thumbprint",
+            Acme.KeyAuthorization("tok", key) == $"tok.{Acme.Thumbprint(key)}");
+
+        Check("certificate: Dynu's challenge node sits under the name's own node",
+            DynuDns.ChallengeNode("mpms") == "_acme-challenge.mpms" && DynuDns.ChallengeNode("") == "_acme-challenge");
+
+        // A DNS answer built by hand: one TXT record, the name compressed back to the question.
+        var query = DnsTxt.Build("_acme-challenge.mpms.aptcams.com", 16, out var id);
+        var answer = new List<byte>(query);
+        answer[2] = 0x81; answer[3] = 0x80; answer[7] = 1;
+        answer.AddRange([0xC0, 0x0C, 0, 16, 0, 1, 0, 0, 0, 60]);
+        var txt = System.Text.Encoding.ASCII.GetBytes("lCM7cZyQXcVHK2nnW3jjAhNT3Fvm18UN-kWZZknKoYM");
+        answer.AddRange([0, (byte)(txt.Length + 1), (byte)txt.Length]);
+        answer.AddRange(txt);
+        var read = DnsTxt.Parse(answer.ToArray(), id, 16).Select(DnsTxt.ReadTxt).ToList();
+        Check("certificate: a TXT answer is read back, and someone else's answer is not",
+            read.SequenceEqual(["lCM7cZyQXcVHK2nnW3jjAhNT3Fvm18UN-kWZZknKoYM"])
+            && DnsTxt.Parse(answer.ToArray(), (ushort)(id ^ 1), 16).Count == 0, string.Join(",", read));
     }
 
     private static void EachVendorAnswerIsReadForWhatItCarries()
