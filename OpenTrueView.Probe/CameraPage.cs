@@ -150,14 +150,24 @@ public static class CameraPage
     /// Where to send a browser that reached the site as <paramref name="scheme"/>://
     /// <paramref name="host"/> - the host exactly as it typed it, so the session cookie goes with
     /// it. Null when no camera binding pairs with that, which the page says in words.
+    ///
+    /// <para><paramref name="arrivedOn"/> is the address of this machine the connection came in
+    /// on. A visitor through a router forward types a name (<c>mpms.aptcams.com</c>) and arrives on
+    /// the local address (<c>192.168.20.19</c>), so matching the name alone never found a camera
+    /// binding on that address - found 2026-12-21, the first time the wall's Camera page was used
+    /// from the internet. The address handed back still uses the name typed, so the cookie, and the
+    /// certificate for that name, go with it.</para>
     /// </summary>
-    public static string? UrlFor(IEnumerable<string> cameraUrls, string scheme, string host)
+    public static string? UrlFor(IEnumerable<string> cameraUrls, string scheme, string host, string? arrivedOn = null)
     {
         var bare = HostWithoutPort(host);
+        var local = (arrivedOn ?? "").Trim().ToLowerInvariant();
+        if (local.StartsWith("::ffff:")) local = local["::ffff:".Length..];
         foreach (var url in cameraUrls)
         {
             if (Parts(url) is not { } cam || cam.Scheme != scheme.ToLowerInvariant()) continue;
-            if (!IsWildcard(cam.Host) && cam.Host != bare.ToLowerInvariant()) continue;
+            if (!IsWildcard(cam.Host) && cam.Host != bare.ToLowerInvariant()
+                && (local.Length == 0 || cam.Host != local)) continue;
             if (WebServerInfo.PortOf(url) is not { } port) continue;
 
             return $"{cam.Scheme}://{bare}:{port}{OpenedPath}";

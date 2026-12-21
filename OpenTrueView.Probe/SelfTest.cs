@@ -9662,6 +9662,14 @@ public static class SelfTest
         Check("camera pages: no port for this address is null, and the page says so in words",
             CameraPage.UrlFor(["http://127.0.0.1:5088"], "https", "100.110.195.64:5443") is null
             && CameraPage.UrlFor([], "http", "127.0.0.1:5087") is null);
+        // Through a router forward the browser types a name and arrives on the local address.
+        Check("camera pages: a visitor by name, arriving on the address a camera binding uses, is sent there under the name",
+            CameraPage.UrlFor(["http://127.0.0.1:5088", "https://100.110.195.64:5445", "https://192.168.20.19:5445"], "https", "mpms.aptcams.com:5443", "192.168.20.19")
+                == "https://mpms.aptcams.com:5445/__otv/opened"
+            && CameraPage.UrlFor(["https://192.168.20.19:5445"], "https", "mpms.aptcams.com:5443", "::ffff:192.168.20.19")
+                == "https://mpms.aptcams.com:5445/__otv/opened");
+        Check("camera pages: arriving on an address with no camera binding still finds none",
+            CameraPage.UrlFor(["http://127.0.0.1:5088", "https://100.110.195.64:5445"], "https", "mpms.aptcams.com:5443", "192.168.20.19") is null);
 
         Check("camera pages: --camera-urls is carried into the boot entry, and refused there too",
             Autostart.WebArguments(["http://127.0.0.1:5087"], [], new Users(), ["http://127.0.0.1:5088"])

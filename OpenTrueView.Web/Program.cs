@@ -2530,7 +2530,8 @@ app.MapPost("/api/cameras/{id}/page", (string id, HttpContext http) =>
         return Results.Json(new { errors = new[] { "Camera pages are for a signed-in browser, not a token." } },
             statusCode: StatusCodes.Status403Forbidden);
 
-    var url = CameraPage.UrlFor(cameraOn, http.Request.Scheme, http.Request.Host.Value ?? "");
+    var url = CameraPage.UrlFor(cameraOn, http.Request.Scheme, http.Request.Host.Value ?? "",
+        http.Connection.LocalIpAddress?.ToString());
     if (url is null)
         return Results.Json(new
         {
@@ -2540,8 +2541,9 @@ app.MapPost("/api/cameras/{id}/page", (string id, HttpContext http) =>
                 cameraOn.Length == 0
                     ? "Camera pages are not served by this web app. Start it with --camera-urls " +
                       "(for example http://127.0.0.1:5088 beside the loopback site) to open them from here."
-                    : $"No camera-page port is served on {http.Request.Scheme}://{http.Request.Host} - the " +
-                      "address this page was opened on. Open the site on the address that has one, or add one here."
+                    : $"Camera pages are not reachable the way you opened this site ({http.Request.Host}). " +
+                      "Today they answer over Tailscale and on this computer. To open them from here too, an " +
+                      "administrator can add them on Settings - Remote access, and forward that port at the router."
             }
         }, statusCode: StatusCodes.Status409Conflict);
 
