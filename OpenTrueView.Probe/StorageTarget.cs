@@ -182,7 +182,8 @@ public static class StorageTarget
         return new StorageCheck(full, errors.Count == 0, errors, warnings, volume, existingBytes, existingFiles);
     }
 
-    private static VolumeInfo? VolumeFor(string path)
+    /// <summary>The volume a path is on - the longest mount containing it, on Linux.</summary>
+    public static VolumeInfo? VolumeFor(string path)
     {
         try
         {

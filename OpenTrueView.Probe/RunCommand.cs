@@ -173,6 +173,8 @@ public static class RunCommand
     /// <see cref="MotionBus"/> plays for motion itself. Both fields are volatile because all three
     /// threads touch them.</para>
     /// </summary>
+    private sealed record OpenClip(DateTimeOffset Since, string File);
+
     private sealed class Live
     {
         /// <summary>The clip recorder is up, so this camera's ONVIF event pump exists.</summary>
@@ -180,6 +182,12 @@ public static class RunCommand
 
         /// <summary>The differencer currently running here, or null between restarts.</summary>
         public volatile PixelMotionDetector? Pixel;
+
+        /// <summary>The motion clip open right now, or null. Set by the clip tier, read by the heartbeat.</summary>
+        public volatile OpenClip? Clip;
+
+        /// <summary>When the last clip closed, as a boxed value so it can be volatile.</summary>
+        public volatile System.Runtime.CompilerServices.StrongBox<DateTimeOffset>? LastClipEnded;
 
         /// <summary>
         /// Something can raise motion for this camera right now.
@@ -696,6 +704,24 @@ public static class RunCommand
             // The audit outlives the recorder, which is replaced on every restart, so it counts
             // triggers as they happen rather than reading a total off an object that will be
             // thrown away.
+            // Said the moment it happens, not on the next beat: the live wall's REC is only worth
+            // having while the clip is still being cut.
+            void OnClipOpened(ClipResult c)
+            {
+                plan.Live.Clip = new OpenClip(c.Started, c.Path);
+                RecorderHeartbeat.Nudge();
+            }
+
+            void OnClipClosed(ClipResult c)
+            {
+                plan.Live.Clip = null;
+                plan.Live.LastClipEnded = new(DateTimeOffset.Now);
+                RecorderHeartbeat.Nudge();
+            }
+
+            recorder.ClipOpened += OnClipOpened;
+            recorder.ClipClosed += OnClipClosed;
+
             void OnOnvifTrigger() => plan.Audit?.RecordOnvif();
             void OnEventServiceAnswered() => plan.Audit?.RecordEventServiceAnswered();
 
@@ -713,6 +739,16 @@ public static class RunCommand
             finally
             {
                 plan.Live.Clips = false;
+
+                recorder.ClipOpened -= OnClipOpened;
+                recorder.ClipClosed -= OnClipClosed;
+
+                // A recorder that died mid-clip has no clip open any more, whatever it last said.
+                if (plan.Live.Clip is not null)
+                {
+                    plan.Live.Clip = null;
+                    RecorderHeartbeat.Nudge();
+                }
 
                 if (plan.PixelMotion) plan.Bus.Motion -= OnBusMotion;
 
@@ -1037,6 +1073,7 @@ public static class RunCommand
                     Pid = pid,
                     StartedAt = started,
                     LiveTunables = true,
+                    ReportsClips = true,
 
                     // What is actually recording, said by the thing that is doing it. Nothing
                     // else on this host can answer it: both live processes run as SYSTEM, so a
@@ -1044,9 +1081,13 @@ public static class RunCommand
                     Build = OpenTrueView.Probe.Build.Current,
                     At = DateTimeOffset.Now,
                     Cameras = plans
-                        .Select(p => new HeartbeatCamera(
-                            p.Cam.Id, p.Clips, p.Substream, p.KeepSubstream, p.Live.Detecting(p),
-                            p.CanClassify))
+                        .Select(p =>
+                        {
+                            var clip = p.Live.Clip;
+                            return new HeartbeatCamera(
+                                p.Cam.Id, p.Clips, p.Substream, p.KeepSubstream, p.Live.Detecting(p),
+                                p.CanClassify, clip?.Since, clip?.File, p.Live.LastClipEnded?.Value);
+                        })
                         .ToList()
                 });
 
@@ -1075,7 +1116,8 @@ public static class RunCommand
                         return;
                     }
 
-                    await Task.Delay(TimeSpan.FromSeconds(1), ct);
+                    // A nudge - a clip opened or closed - ends the wait so the beat is written now.
+                    if (await RecorderHeartbeat.WaitForNudgeAsync(TimeSpan.FromSeconds(1), ct)) break;
                 }
             }
         }

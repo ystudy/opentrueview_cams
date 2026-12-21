@@ -11,8 +11,34 @@ public sealed record CameraRecording
     public DateTimeOffset? LastContinuousWrite { get; init; }
     public DateTimeOffset? LastClipWrite { get; init; }
 
-    /// <summary>Something was written for this camera inside the freshness window.</summary>
+    /// <summary>Something was written for this camera inside the freshness window: a motion
+    /// clip (<see cref="Motion"/>) or a continuous segment (<see cref="Continuous"/>).</summary>
     public bool Writing { get; init; }
+
+    /// <summary>
+    /// A motion clip is being cut right now. From the recorder's own word where it gives it
+    /// (<see cref="Heartbeat.ReportsClips"/>), confirmed against the file; from the footage
+    /// folder for an older recorder.
+    /// </summary>
+    public bool Motion { get; init; }
+
+    /// <summary>When the open motion clip started, where the recorder said.</summary>
+    public DateTimeOffset? MotionSince { get; init; }
+
+    /// <summary>
+    /// The recorder says a clip is open and the file has not grown for longer than
+    /// <see cref="RecordingState.Confirm"/> - a disk that is full or refusing, or a stream that
+    /// died mid-clip. Never shown as REC: the whole point of reading the disk is that a red light
+    /// means footage exists.
+    /// </summary>
+    public bool MotionFailing { get; init; }
+
+    /// <summary>A continuous (all-day) segment was written inside the freshness window.</summary>
+    public bool Continuous { get; init; }
+
+    /// <summary>The last time motion was recorded on this camera today: an open clip's latest
+    /// write, the newest clip's, or when the recorder last closed one.</summary>
+    public DateTimeOffset? LastMotion { get; init; }
 
     /// <summary>
     /// A recorder is running and has this camera armed - so nothing being written means nothing
@@ -110,6 +136,13 @@ public static class RecordingState
     /// </summary>
     public static readonly TimeSpan Fresh = TimeSpan.FromSeconds(45);
 
+    /// <summary>
+    /// How long an open clip may go without its file growing before it is called failing.
+    /// Clips are written in fragments, a keyframe interval apart - a few seconds on most cameras,
+    /// eight or more on some - so this is several of those, not one.
+    /// </summary>
+    public static readonly TimeSpan Confirm = TimeSpan.FromSeconds(20);
+
     /// <param name="heartbeat">
     /// Where to get the recorder's liveness from. A <b>function</b> rather than a value, so that
     /// "no recorder is running" can be expressed at all: as a plain nullable, null had to mean
@@ -143,19 +176,41 @@ public static class RecordingState
             var latest = Later(clip, continuous);
             var quiet = latest is { } l ? (at - l).TotalSeconds : (double?)null;
 
-            // A clip carries no sidecar until it closes, so "the newest clip has no sidecar and
-            // was touched a moment ago" is a clip open *right now* rather than a guess from a
-            // timeout. It is what makes the light go out the instant recording stops instead of
-            // however many seconds later the freshness window happens to be - and under
-            // motion-triggered recording that is the difference between an indicator and a lag.
-            var clipOpen = clipPath is not null
-                           && !File.Exists(ClipIndex.SidecarFor(clipPath))
-                           && clip is { } c && (at - c).TotalSeconds <= Fresh.TotalSeconds;
-
             var segmentWriting = continuous is { } s && (at - s).TotalSeconds <= Fresh.TotalSeconds;
 
             var armed = beat?.Cameras.FirstOrDefault(
                 h => h.Camera.Equals(cam.Id, StringComparison.OrdinalIgnoreCase));
+
+            bool clipOpen, failing = false;
+            DateTimeOffset? since = null;
+
+            if (beat is { ReportsClips: true })
+            {
+                // The recorder's own word, written the moment a clip opens or closes - then
+                // checked against the file, because a recorder can believe it is recording while
+                // nothing reaches the disk. A clip just opened gets the confirmation window as
+                // grace: its first fragment may not be out yet.
+                since = armed?.ClipSince;
+                var grew = armed?.ClipFile is { } file ? LastWrite(file) : null;
+                var fresh = (since is { } st && at - st <= Confirm)
+                            || (grew is { } g && at - g <= Confirm);
+
+                clipOpen = since is not null && fresh;
+                failing = since is not null && !fresh;
+                if (clipOpen && grew is { } written) clip = Later(clip, written);
+            }
+            else
+            {
+                // An older recorder says nothing about clips, so read the folder. Its newest clip
+                // is open when its sidecar is missing *or says open* - a clip has carried an open
+                // sidecar from its first frame since 2026-09-04 (exports from a clip still being
+                // cut), and a test for "no sidecar" alone never lit REC for a motion clip again.
+                clipOpen = clipPath is not null
+                           && SidecarSaysOpen(clipPath)
+                           && clip is { } c && (at - c).TotalSeconds <= Fresh.TotalSeconds;
+            }
+
+            var lastMotion = Later(clip, armed?.LastClipEnded);
 
             cameras.Add(new CameraRecording
             {
@@ -164,6 +219,11 @@ public static class RecordingState
                 LastClipWrite = clip,
                 LastContinuousWrite = continuous,
                 Writing = clipOpen || segmentWriting,
+                Motion = clipOpen,
+                MotionSince = clipOpen ? since : null,
+                MotionFailing = failing,
+                Continuous = segmentWriting,
+                LastMotion = lastMotion,
                 Watching = armed is not null,
                 ArmedNotDetecting = armed is not null && armed.Detecting == false,
                 CanTrigger = armed?.Clips ?? false,
@@ -192,6 +252,28 @@ public static class RecordingState
             // independently reporting it is how a page teaches people to ignore it.
             ArmedNotDetecting = cameras.Where(c => c.ArmedNotDetecting).Select(c => c.Camera).ToList()
         };
+    }
+
+    private static DateTimeOffset? LastWrite(string file)
+    {
+        try { return File.Exists(file) ? new DateTimeOffset(File.GetLastWriteTime(file)) : null; }
+        catch { return null; }
+    }
+
+    /// <summary>No sidecar yet, or one written at open and not yet replaced at close.</summary>
+    private static bool SidecarSaysOpen(string clipPath)
+    {
+        var sidecar = ClipIndex.SidecarFor(clipPath);
+        try
+        {
+            if (!File.Exists(sidecar)) return true;
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(sidecar));
+            foreach (var p in doc.RootElement.EnumerateObject())
+                if (p.Name.Equals("open", StringComparison.OrdinalIgnoreCase))
+                    return p.Value.ValueKind == System.Text.Json.JsonValueKind.True;
+            return false;
+        }
+        catch { return false; }
     }
 
     /// <summary>When the newest file in a folder was last written, and which file that was.</summary>

@@ -542,14 +542,27 @@ app.MapGet("/api/recording", () =>
         {
             c.Camera,
             c.Writing,
+            c.Motion,
+            c.MotionSince,
+            c.MotionFailing,
+            c.Continuous,
             c.Watching,
             c.ArmedNotDetecting,
             c.CanTrigger,
             c.ContinuousConfigured,
+            c.LastMotion,
             quietFor = c.QuietFor
         })
     });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Viewer);
+
+/// The same answer as /api/recording, pushed: a Server-Sent Events stream that sends the state
+/// when it connects and again whenever it changes - within about a second of a clip opening or
+/// closing. See RecordingFeed for why, and for what it costs. The wall falls back to asking
+/// /api/recording if this stream cannot be held open.
+app.MapGet("/api/recording/events", (HttpContext http) =>
+    OpenTrueView.Web.RecordingFeed.StreamAsync(http, app.Lifetime.ApplicationStopping))
+    .RequireAuthorization(OpenTrueView.Web.Auth.Viewer);
 
 /// Starting and stopping the recorder.
 ///
@@ -1243,6 +1256,15 @@ app.MapGet("/api/settings", (HttpContext http) =>
 /// every load - so an operator or admin opening the wall paid a stat-walk over the whole
 /// measured archive to draw fourteen tiles that show none of it. Only the settings page reads
 /// these numbers, so only the settings page fetches them.
+/// The menu bar's storage gauge. Viewer-visible for the same reason /api/recording is: whether
+/// there will be anything to watch later is worth knowing at every role. Nothing in it says where
+/// anything is beyond the footage folder's own name, which every role already sees on Clips.
+app.MapGet("/api/storage/gauge", () =>
+{
+    if (ConfigDirectory.Current is not { } config) return Results.NotFound();
+    return OpenTrueView.Web.StorageGauge.Read(config) is { } gauge ? Results.Ok(gauge) : Results.NoContent();
+}).RequireAuthorization(OpenTrueView.Web.Auth.Viewer);
+
 app.MapGet("/api/storage/estimate", () =>
 {
     if (ConfigDirectory.Current is not { } config) return Results.NotFound();

@@ -39,9 +39,16 @@ namespace OpenTrueView.Probe;
 /// <para>Null means a recorder that did not report it, and callers turn that into "restart it" -
 /// the same direction as <paramref name="Detecting"/>, for the same reason.</para>
 /// </param>
+/// <param name="ClipSince">When the motion clip open right now started, or null when none is.
+/// Written the moment a clip opens or closes (see <see cref="RecorderHeartbeat.Nudge"/>), not
+/// only on the ten-second beat.</param>
+/// <param name="ClipFile">The open clip's file, so a reader can confirm it is actually growing
+/// rather than take the recorder's word for it.</param>
+/// <param name="LastClipEnded">When this camera's most recent clip closed, in this run.</param>
 public sealed record HeartbeatCamera(
     string Camera, bool Clips, bool Watching, bool KeepingSubstream, bool? Detecting = null,
-    bool? CanClassify = null);
+    bool? CanClassify = null, DateTimeOffset? ClipSince = null, string? ClipFile = null,
+    DateTimeOffset? LastClipEnded = null);
 
 /// <summary>The recorder saying it is alive, and what it is doing.</summary>
 public sealed record Heartbeat
@@ -70,6 +77,13 @@ public sealed record Heartbeat
     /// the service manager every few seconds. See RunCommand.WaitForCamerasAsync.
     /// </summary>
     public bool Waiting { get; init; }
+
+    /// <summary>
+    /// This recorder reports open clips itself (<see cref="HeartbeatCamera.ClipSince"/>). Absent
+    /// means an older build, whose silence about clips says nothing - readers then fall back to
+    /// reading the footage folder.
+    /// </summary>
+    public bool ReportsClips { get; init; }
 
     /// <summary>
     /// Which build is <b>actually recording</b> - the commit the running process was compiled
@@ -176,6 +190,21 @@ public static class RecorderHeartbeat
             return null;
         }
     }
+
+    private static readonly SemaphoreSlim Nudged = new(0, 1);
+
+    /// <summary>
+    /// Asks the heartbeat loop to write now rather than at the end of its interval - a clip has
+    /// opened or closed. Cheap and safe from any thread; repeated nudges collapse into one write.
+    /// </summary>
+    public static void Nudge()
+    {
+        try { if (Nudged.CurrentCount == 0) Nudged.Release(); } catch (SemaphoreFullException) { }
+    }
+
+    /// <summary>Waits up to <paramref name="timeout"/>, returning early (true) if nudged.</summary>
+    public static async Task<bool> WaitForNudgeAsync(TimeSpan timeout, CancellationToken ct) =>
+        await Nudged.WaitAsync(timeout, ct);
 
     /// <summary>Removed on a clean shutdown, so a stop is noticed immediately rather than in a minute.</summary>
     public static void Clear()

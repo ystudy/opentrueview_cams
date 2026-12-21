@@ -1056,7 +1056,19 @@ function renderCameras() {
               <option value="off"   ${c.motionModeSet === 'off'   ? 'selected' : ''}>off — no clips</option>
             </select>
           </label>
-          <label><span class="lab">Pixel threshold (% of frame)</span>
+          <!-- No backticks in this data-info, for the same reason as the others on this card. -->
+          <label><span class="lab" data-info-title="Pixel threshold: how big a movement counts"
+                 data-info="How much of the picture has to change before Open True View's own motion detection says something moved. Lower is more sensitive. Higher ignores smaller movements.
+
+How it works: the recorder watches the camera's small second stream as a grey picture 160 by 90 pixels (14,400 in all), four times a second. A pixel counts as changed when its brightness moves noticeably from the frame before. When the changed pixels add up to more than this share of the whole picture, that is motion.
+
+As a guide: 0.1 is about 14 pixels - very sensitive; it catches a small or far-away person, and also insects, rain and night-time noise. 0.25, the default, is about 36 pixels - a person crossing a yard-sized view. 0.5 is about 72 pixels and ignores leaves and birds. 1 or more is about 144 pixels or more - only large or close movement, such as a car or someone near the camera.
+
+Too many clips of nothing? Raise it a little, to 0.4 or 0.5. If one area causes them - a tree, a flag, a road - mark that area to ignore below instead, so the rest of the picture stays as sensitive as before.
+
+Missing people? Lower it, to 0.15 or so, especially on a wide view where a person is small in the picture.
+
+This only matters when Motion from is pixel, both or auto. With onvif, the camera's own detector decides and this number is not used. Leave the box empty to use the site-wide default of 0.25.">Pixel threshold (% of frame)</span>
             <input type="number" step="0.05" min="0.01" max="50" data-f="motionThreshold"
                    value="${c.motionThreshold != null ? (c.motionThreshold * 100).toFixed(2) : ''}" placeholder="inherit (0.25)"></label>
 

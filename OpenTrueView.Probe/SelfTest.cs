@@ -2641,6 +2641,80 @@ public static class SelfTest
             Check("a clip being written counts as recording, not only a continuous segment",
                 RecordingState.Read(config, now, () => beating).Cameras.Single(c => c.Camera == "cam-25").Writing);
 
+            // ---- the open sidecar ------------------------------------------------------------
+            //
+            // Since 2026-09-04 a clip carries a sidecar from its first frame, marked open, so an
+            // export can be cut from it while it is still recording. The check above wrote no
+            // sidecar at all - so it passed for three months while REC never lit for a real
+            // motion clip. Found 2026-12-20 by somebody watching a person cross the yard on a
+            // tile that said "watching" the whole time.
+            var openClip = Directory.EnumerateFiles(clipDir, "*.mp4").Single();
+            File.WriteAllText(ClipIndex.SidecarFor(openClip), "{ \"Started\": \"2026-12-20T10:00:00Z\", \"Seconds\": 0, \"Open\": true }");
+
+            var fromOpenSidecar = RecordingState.Read(config, now, () => beating).Cameras.Single(c => c.Camera == "cam-25");
+            Check("a clip whose sidecar says open is a motion clip being cut, from an older recorder too",
+                fromOpenSidecar is { Writing: true, Motion: true, Continuous: false });
+
+            File.WriteAllText(ClipIndex.SidecarFor(openClip), "{ \"Started\": \"2026-12-20T10:00:00Z\", \"Seconds\": 12.5 }");
+            Check("and one whose sidecar was rewritten at close is not",
+                RecordingState.Read(config, now, () => beating).Cameras.Single(c => c.Camera == "cam-25") is { Motion: false });
+
+            Check("a continuous segment is recording, and not motion",
+                RecordingState.Read(config, now, () => beating).Cameras.Single(c => c.Camera == "cam-20")
+                    is { Writing: true, Continuous: true, Motion: false });
+
+            // ---- told, not read ----------------------------------------------------------------
+            //
+            // A recorder that reports clips is believed about whether one is open - and checked:
+            // the file must be growing. A red light has to mean footage exists.
+            HeartbeatCamera Told(string cam, DateTimeOffset? since, string? file, DateTimeOffset? ended = null) =>
+                new(cam, Clips: true, Watching: true, KeepingSubstream: false, Detecting: true,
+                    ClipSince: since, ClipFile: file, LastClipEnded: ended);
+
+            var growing = Path.Combine(clipDir, "growing.mp4");
+            File.WriteAllBytes(growing, new byte[64]);
+            File.SetLastWriteTime(growing, now.LocalDateTime.AddSeconds(-3));
+
+            var told = beating with
+            {
+                ReportsClips = true,
+                Cameras = [Told("cam-25", now.AddSeconds(-40), growing), Told("cam-20", null, null)]
+            };
+            var toldState = RecordingState.Read(config, now, () => told);
+            var toldCam = toldState.Cameras.Single(c => c.Camera == "cam-25");
+
+            Check("a clip the recorder says is open, whose file is growing, is motion - with when it started",
+                toldCam is { Motion: true, MotionFailing: false, Writing: true }
+                && toldCam.MotionSince == now.AddSeconds(-40));
+
+            File.SetLastWriteTime(growing, now.LocalDateTime.AddSeconds(-60));
+            var stalled = RecordingState.Read(config, now, () => told).Cameras.Single(c => c.Camera == "cam-25");
+            Check("a clip the recorder says is open whose file stopped growing is failing, never REC",
+                stalled is { Motion: false, MotionFailing: true },
+                "the disk is the evidence; the recorder's word alone could hide a full disk");
+
+            var justOpened = told with { Cameras = [Told("cam-25", now.AddSeconds(-2), Path.Combine(clipDir, "not-yet.mp4"))] };
+            Check("a clip opened a moment ago is motion before its first fragment reaches the disk",
+                RecordingState.Read(config, now, () => justOpened).Cameras.Single(c => c.Camera == "cam-25")
+                    is { Motion: true, MotionFailing: false });
+
+            var closed = told with { Cameras = [Told("cam-25", null, null, ended: now.AddMinutes(-4))] };
+            var closedCam = RecordingState.Read(config, now, () => closed).Cameras.Single(c => c.Camera == "cam-25");
+            Check("a recorder that says no clip is open is believed over an old open sidecar",
+                closedCam is { Motion: false, MotionFailing: false });
+            Check("and last motion is reported, for 'watching · motion 4m'",
+                closedCam.LastMotion is { } lm && lm >= now.AddMinutes(-4));
+
+            File.Delete(growing);
+
+            // The nudge that makes the beat immediate: several collapse into one wake.
+            RecorderHeartbeat.Nudge();
+            RecorderHeartbeat.Nudge();
+            var woke = RecorderHeartbeat.WaitForNudgeAsync(TimeSpan.FromMilliseconds(200), CancellationToken.None).GetAwaiter().GetResult();
+            var again = RecorderHeartbeat.WaitForNudgeAsync(TimeSpan.FromMilliseconds(50), CancellationToken.None).GetAwaiter().GetResult();
+            Check("a clip opening wakes the heartbeat at once, and repeated nudges are one write",
+                woke && !again);
+
             // The verdict follows the recorder, never the configuration. Under motion-triggered
             // recording an empty tree is the normal state of a quiet site, so a rule that read
             // anything into it would fire on every well-behaved installation - and stay silent on

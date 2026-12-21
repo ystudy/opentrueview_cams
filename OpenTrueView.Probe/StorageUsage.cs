@@ -343,9 +343,8 @@ public static class StorageUsage
     private static DateTime? Later(DateTime? a, DateTime? b) =>
         a is null ? b : b is null ? a : a > b ? a : b;
 
-    private static long Free(string root)
-    {
-        try { return new DriveInfo(Path.GetPathRoot(Path.GetFullPath(root))!).AvailableFreeSpace; }
-        catch { return 0; }
-    }
+    // The volume the footage is actually on. GetPathRoot is "/" for every path on Linux, which
+    // measured the system disk wherever the footage went - the same mistake Retention made until
+    // its fix, found again here on 2026-12-20.
+    private static long Free(string root) => Retention.FreeBytes(root) ?? 0;
 }

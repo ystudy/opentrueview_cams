@@ -83,8 +83,11 @@
        text-transform:uppercase;padding:.14rem .4rem;border-radius:3px;
        background:rgba(0,0,0,.62);color:#fff}
   .rec::before{content:"";width:.42rem;height:.42rem;border-radius:50%;background:currentColor}
-  .rec.on{color:#f87171}
+  .rec.on{color:#f87171;background:rgba(127,29,29,.78)}
   .rec.on::before{animation:recpulse 2s ease-in-out infinite}
+  /* The all-day copy: recording, but nothing is happening - red, quietly, with no pulse. */
+  .rec.cont{color:#fca5a5}
+  .rec.fail{color:#fbbf24}
   .rec.armed{color:#4ade80}
   .rec.off{color:#fbbf24}
 
@@ -248,8 +251,11 @@ focused, the arrow keys move it one place. Escape puts a drag back where it star
        than by asking. Those tiles poll the camera's own JPEG encoder instead, which works whatever
        the codec. Expanding one switches to the main stream.</p>
     <p><b>Watching</b> means a recorder has that camera open and is watching its substream for
-       motion. <b>REC</b> means motion was found and a clip is being written from the main stream
-       right now — read from the disk, not from the settings. Both are needed, because a camera
+       motion, and says how long ago it last recorded some. <b>Motion · rec</b> means motion was
+       found and a clip is being written from the main stream right now: the recorder says so the
+       moment it starts, and the clip file is checked to be growing. <b>Rec</b> alone means only the
+       all-day recording is running. <b>Rec failing</b> means the recorder thinks it is recording
+       but the file has stopped growing. Both watching and recording are needed, because a camera
        that writes nothing for hours is behaving perfectly and a camera nobody is watching looks
        exactly the same on disk. A live picture here is neither: the wall is its own connection to
        the camera and looks identical with the recorder stopped.</p>
@@ -295,10 +301,32 @@ async function boot() {
   render();
   updateStatus();
   recording();
+  listenRecording();
 
-  // Once. boot() is reachable a second time now, and a second timer would ask fourteen
-  // cameras the same question twice as often for nobody.
-  recordingTimer ??= setInterval(recording, 20000);
+  // Once. boot() is reachable a second time now, and a second timer would ask the same
+  // question twice as often for nobody. The timer is only the fallback: while the pushed stream
+  // is open it asks nothing, and between pushes it only redraws "motion 4m" so it stays true.
+  recordingTimer ??= setInterval(() => {
+    if (!recordingStream || recordingStream.readyState !== EventSource.OPEN) recording();
+    else if (lastRecording) applyRecording(lastRecording);
+  }, 20000);
+}
+
+// ------------------------------------------------------- told, not asked
+//
+// The recorder announces a clip the moment it opens and the server pushes that here, so REC is
+// on the tile within about a second - instead of up to twenty seconds late, by which time a short
+// clip could already be over and never have shown at all. EventSource reconnects by itself,
+// including after the server ends a stream on purpose every ten minutes to re-check the session.
+let recordingStream = null, lastRecording = null;
+
+function listenRecording() {
+  if (recordingStream || typeof EventSource === 'undefined') return;
+
+  recordingStream = new EventSource('/api/recording/events');
+  recordingStream.onmessage = e => {
+    try { applyRecording(JSON.parse(e.data)); } catch { }
+  };
 }
 
 // ------------------------------------------------------- is any of this being recorded?
@@ -319,6 +347,12 @@ async function recording() {
   } catch {
     return;   // the page says nothing rather than guessing; its other calls will report the outage
   }
+
+  applyRecording(state);
+}
+
+function applyRecording(state) {
+  lastRecording = state;
 
   for (const cam of state.cameras) {
     const el = document.querySelector(`.rec[data-for="${CSS.escape(cam.camera)}"]`);
@@ -349,6 +383,10 @@ async function recording() {
 }
 
 function render() {
+  // New tiles start with their badge hidden; put the last known state back on them as soon as
+  // they exist rather than waiting for the next change, which on a quiet night could be hours.
+  queueMicrotask(() => { if (lastRecording) applyRecording(lastRecording); });
+
   // Callable more than once. It is only reached a second time when a saved order turns out
   // not to be the one on screen, or when the fleet changed under this page - and everything the
   // old tiles owned has to go with them, or their poll timers go on firing at elements that are

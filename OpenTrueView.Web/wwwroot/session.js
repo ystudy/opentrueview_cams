@@ -136,6 +136,25 @@
                         70%{box-shadow:0 0 0 .32rem transparent}}
     @media (prefers-reduced-motion:reduce){.otv-rec[data-state="on"] .otv-dot{animation:none}}
 
+    /* The storage gauge: one bar for the footage disk - footage, everything else, free - with a
+       tick at the free-space floor. Amber when the policy does not fit or free space nears the
+       floor, red only below it, which is when retention starts deleting early. */
+    .otv-disk{display:inline-flex;align-items:center;gap:.45rem;padding:.26rem .6rem;
+            border:1px solid var(--line);border-radius:999px;background:transparent;
+            font:inherit;font-size:.72rem;letter-spacing:.04em;text-transform:uppercase;
+            color:var(--muted);white-space:nowrap;cursor:pointer}
+    .otv-disk:hover{background:var(--surface-2);color:var(--ink)}
+    .otv-disk:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+    .otv-disk-bar{position:relative;display:flex;width:4.5rem;height:.5rem;border-radius:3px;
+            overflow:hidden;background:var(--surface-2);box-shadow:inset 0 0 0 1px var(--line)}
+    .otv-disk-bar i{display:block;height:100%}
+    .otv-disk-bar .f{background:var(--confirmed)}
+    .otv-disk-bar .o{background:var(--muted);opacity:.55}
+    .otv-disk-bar .floor{position:absolute;top:-1px;bottom:-1px;width:2px;background:var(--ink);opacity:.7}
+    .otv-disk[data-level="low"]{color:var(--signal);border-color:var(--signal)}
+    .otv-disk[data-level="out"]{color:var(--live);border-color:var(--live)}
+    @media (max-width:760px){.otv-disk-text{display:none}}
+
     /* An explanation somebody can ask for, rather than a paragraph everybody has to read. Most
        of what this system does needs a sentence of why, and putting all of it on the page at
        once is how a settings page becomes an essay nobody finishes. */
@@ -313,25 +332,60 @@
   // looks like; "not detecting" is armed with nothing able to notice anything - added 2026-08-22
   // because for six hours it read as watching while six cameras recorded nothing behind it; and
   // "not recording" is nothing watching at all.
+  /// "4m", "2h", "now" - short enough for a tile's corner.
+  function ago(iso) {
+    const s = (Date.now() - new Date(iso).getTime()) / 1000;
+    if (!(s >= 0)) return null;
+    if (s < 60) return 'now';
+    if (s < 3600) return `${Math.floor(s / 60)}m`;
+    return `${Math.floor(s / 3600)}h`;
+  }
+
+  function clock(iso) {
+    return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+
   window.OpenTrueView.applyRecBadge = function (el, cam) {
-    const state = cam.writing ? 'on'
+    // A server too old to say motion apart from continuous answers only 'writing'; read that the
+    // old way rather than calling everything continuous.
+    const told = cam.motion !== undefined;
+
+    const state = (told ? cam.motion : cam.writing) ? 'on'
+      : cam.motionFailing ? 'fail'
+      : told && cam.continuous ? 'cont'
       : cam.armedNotDetecting ? 'blind'
       : cam.watching ? 'armed' : 'off';
 
-    for (const s of ['on', 'armed', 'blind', 'off']) el.classList.toggle(s, state === s);
+    for (const s of ['on', 'fail', 'cont', 'armed', 'blind', 'off']) el.classList.toggle(s, state === s);
 
-    el.textContent = state === 'on' ? 'rec'
+    const last = cam.lastMotion ? ago(cam.lastMotion) : null;
+
+    el.textContent = state === 'on' ? (told ? 'motion · rec' : 'rec')
+      : state === 'fail' ? 'rec failing'
+      : state === 'cont' ? (last && last !== 'now' ? `rec · motion ${last}` : 'rec')
       : state === 'blind' ? 'not detecting'
-      : state === 'armed' ? 'watching' : 'not recording';
+      : state === 'armed' ? (last ? `watching · ${last === 'now' ? 'motion now' : 'motion ' + last}` : 'watching')
+      : 'not recording';
+
+    const lastLine = cam.lastMotion
+      ? ` Last motion recorded at ${clock(cam.lastMotion)}.`
+      : (told ? ' No motion recorded today.' : '');
 
     el.title =
-      state === 'on'   ? 'Recording now — a clip is being written for this camera.' :
+      state === 'on' ? (cam.motionSince
+        ? `Recording motion now — a clip has been written since ${clock(cam.motionSince)}.`
+        : 'Recording now — a clip is being written for this camera.') :
+      state === 'fail' ? 'The recorder says it is recording, but the clip file has stopped growing. ' +
+        'The disk may be full or refusing writes, or the camera stopped sending mid-clip. ' +
+        'The health page says more.' :
+      state === 'cont' ? 'The all-day recording is running. Nothing is moving right now — a motion ' +
+        'clip starts by itself when something does.' + lastLine :
       state === 'blind' ? 'The recorder has this camera open and nothing can notice anything on '
         + 'it — no event service and no working motion detection. It will never cut a clip. '
         + 'The health page says why.' :
       state === 'armed' ? (cam.canTrigger
         ? 'Watching for motion. Nothing is being written because nothing has moved — recording ' +
-          'starts by itself when it does.'
+          'starts by itself when it does.' + lastLine
         : 'The recorder has this camera open, but nothing can trigger a clip on it. ' +
           'Check its triggers in Settings.')
       : 'No recorder is running for this camera, so nothing would be recorded whatever happened.';
@@ -364,11 +418,15 @@
       }).join('') +
       `</span><span class="otv-gap"></span>` +
       themeControl() +
+      `<button class="otv-disk" type="button" hidden><span class="otv-disk-bar">` +
+      `<i class="f"></i><i class="o"></i><i class="floor"></i></span>` +
+      `<span class="otv-disk-text"></span></button>` +
       `<button class="otv-rec" type="button" data-state="off" data-can="0" hidden>` +
       `<span class="otv-dot"></span><span class="otv-rec-text">Recorder</span></button>`;
 
     document.body.prepend(nav);
     nav.querySelector('.otv-rec').addEventListener('click', toggleRecorder);
+    nav.querySelector('.otv-disk').addEventListener('click', explainDisk);
     wireTheme(nav);
   }
 
@@ -449,6 +507,85 @@
   /// "running" was perfectly true - the recorder was up, the cameras were armed, the substreams
   /// were being pulled. Armed is not detecting, and this was the thing reporting otherwise.
   let recTimer = null;
+
+  // ---------------------------------------------------------------- the storage gauge
+
+  let diskTimer = null, disk = null;
+
+  // Binary units, labelled GB and TB, the way the Settings and Machine pages count them - so the
+  // same disk reads the same everywhere.
+  function size(bytes) {
+    const gb = bytes / 1073741824;
+    if (gb >= 1000) return `${(gb / 1024).toFixed(2)} TB`;
+    return `${gb.toFixed(gb >= 100 ? 0 : 1)} GB`;
+  }
+
+  async function diskGauge() {
+    const chip = document.querySelector('.otv-disk');
+    if (!chip) return;
+
+    try {
+      const res = await realFetch('/api/storage/gauge');
+      if (res.status !== 200) { chip.hidden = true; return; }
+      disk = await res.json();
+    } catch {
+      return;   // keep the last reading; the recorder light reports an outage better
+    }
+
+    const t = disk.totalBytes;
+    const other = Math.max(0, t - disk.freeBytes - disk.footageBytes);
+    chip.querySelector('.f').style.width = `${(disk.footageBytes / t * 100).toFixed(2)}%`;
+    chip.querySelector('.o').style.width = `${(other / t * 100).toFixed(2)}%`;
+
+    const floor = chip.querySelector('.floor');
+    floor.hidden = !(disk.floorBytes > 0);
+    floor.style.left = `calc(${((t - disk.floorBytes) / t * 100).toFixed(2)}% - 1px)`;
+
+    const level = disk.freeBytes < disk.floorBytes ? 'out'
+      : (disk.fits === false || disk.freeBytes < disk.floorBytes * 1.5) ? 'low' : 'ok';
+    chip.dataset.level = level;
+
+    chip.querySelector('.otv-disk-text').textContent = `${size(disk.freeBytes)} free`;
+    chip.title = `Footage disk ${disk.volume}: ${size(disk.freeBytes)} free of ${size(t)}. ` +
+                 `Footage uses ${size(disk.footageBytes)}. Click for more.`;
+    chip.hidden = false;
+  }
+
+  function explainDisk() {
+    if (!disk) return;
+
+    const t = disk.totalBytes;
+    const other = Math.max(0, t - disk.freeBytes - disk.footageBytes);
+    const keep = disk.continuousRetentionDays && disk.continuousRetentionDays !== disk.retentionDays
+      ? `motion clips for ${disk.retentionDays} days and the all-day recording for ${disk.continuousRetentionDays}`
+      : `footage for ${disk.retentionDays} days`;
+
+    const parts = [
+      `${size(disk.freeBytes)} free of ${size(t)} on ${disk.volume}, the disk your footage is on (${disk.root}).`,
+      `Footage uses ${size(disk.footageBytes)}. Everything else on this disk uses ${size(other)}.`
+    ];
+
+    parts.push(disk.gbPerDay != null
+      ? `This site records about ${disk.gbPerDay} GB a day.`
+      : 'There is not enough recording yet to measure how much a day takes. Check again after an hour or two of recording.');
+
+    if (disk.fits === true)
+      parts.push(`Your settings keep ${keep}. That fits: the oldest footage is deleted automatically ` +
+                 `every day, so this disk will not fill up. A disk that looks nearly full is normal here.`);
+    else if (disk.fits === false)
+      parts.push(`Your settings keep ${keep}, and at this rate that does not fit.` +
+                 (disk.daysUntilFull != null ? ` Free space reaches the ${size(disk.floorBytes)} floor in about ${Math.round(disk.daysUntilFull)} days.` : '') +
+                 ` When it does, the oldest footage is deleted early to make room, so you keep fewer days than you asked for. ` +
+                 `Keep fewer days in Settings, Storage, or record to a bigger disk.`);
+
+    if (disk.freeBytes < disk.floorBytes)
+      parts.push(`Free space is below the ${size(disk.floorBytes)} floor right now, so the oldest footage is being ` +
+                 `deleted to make room and the all-day recording is paused. Motion clips carry on.`);
+
+    parts.push(`The tick on the bar is the free-space floor. Teal is footage, grey is everything else, the empty part is free.`);
+
+    showInfo('Storage', parts.join('\n\n'));
+  }
 
   async function recorderLight() {
     const chip = document.querySelector('.otv-rec');
@@ -561,11 +698,17 @@
       paint();
       explanations();
       recorderLight();
+      diskGauge();
 
       // Ten seconds, the same interval the heartbeat is written at, so the light is never more
       // than one beat behind what the recorder is actually doing.
       clearInterval(recTimer);
       recTimer = setInterval(recorderLight, 10000);
+
+      // A minute for the disk: it fills by a few GB an hour, and the server keeps its footage
+      // total for ten minutes anyway - so this is one cheap free-space read per page per minute.
+      clearInterval(diskTimer);
+      diskTimer = setInterval(diskGauge, 60000);
     };
 
     if (document.readyState === 'loading')

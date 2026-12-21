@@ -328,6 +328,17 @@ public sealed class ClipRecorder(
     /// </summary>
     public event Action? EventServiceAnswered;
 
+    /// <summary>
+    /// Raised the moment a clip opens and the moment it closes, so the recorder can say so at
+    /// once instead of on its next ten-second heartbeat - which is what lets the live wall show
+    /// REC while the clip is being cut rather than after it is over. Best effort: a listener that
+    /// throws is swallowed here, because this runs on the frame loop.
+    /// </summary>
+    public event Action<ClipResult>? ClipOpened;
+
+    /// <inheritdoc cref="ClipOpened"/>
+    public event Action<ClipResult>? ClipClosed;
+
     public async Task RunAsync(TimeSpan duration, CancellationToken ct = default)
     {
         using var life = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -481,6 +492,8 @@ public sealed class ClipRecorder(
         try { ClipIndex.WriteSidecar(clip); }
         catch (Exception ex) { Log?.Invoke($"clip: could not write the index entry - {ex.Message}"); }
 
+        try { ClipClosed?.Invoke(clip); } catch { }
+
         return clip;
     }
 
@@ -497,6 +510,8 @@ public sealed class ClipRecorder(
     {
         try { ClipIndex.WriteSidecar(clip, open: true); }
         catch (Exception ex) { Log?.Invoke($"clip: could not write the index entry - {ex.Message}"); }
+
+        try { ClipOpened?.Invoke(clip); } catch { }
     }
 
     private void Consider(CameraEvent e)
