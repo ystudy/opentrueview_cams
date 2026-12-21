@@ -1,5 +1,41 @@
 # Open True View
 
+## Hand over, 2026-12-21 evening: read this first
+
+**The install on MPMS-CAM is `d27b27e`. Two commits on `master` are pushed and NOT deployed:**
+`cc98c6b` (authenticator codes at sign-in) and `13e9346` (Let's Encrypt + the Remote access tab).
+Both change nothing by arriving - the sign-in level defaults to `optional` and the certificate to
+OpenTrueView's own self-signed one - so deploying them is safe and costs the usual ~6 seconds of
+not recording. **Deploying is the site's call; ask first.** Both sections are directly below.
+
+**The very next step, once deployed:**
+
+1. `git pull --ff-only` (TOMPC2 pushes Linux work to the same `origin` - **never force-push,
+   never rewrite GitHub history**, the site said so in those words).
+2. Publish both projects to `C:\Users\Camera\Desktop\CODE\otv-stage`, dry-run
+   `deploy\deploy-build.ps1`, then run it elevated (the site approves the UAC prompt). Delete any
+   old transcript first so a stale log cannot read as success. **Verify by looking**: installed DLL
+   stamps, the recorder heartbeat's commit, 15 cameras armed, certificate fingerprint unchanged
+   (`C9:D5:...:84:33`), 5444 still an empty 401, and `data-tab="remote"` in the installed
+   `settings.html`.
+3. The site opens **Settings -> Remote access**, enters its **Dynu API key** itself (Dynu Control
+   Panel -> API Credentials; it is **not** the IP Update Password the DDNS loop uses). Never ask
+   for the key in chat.
+4. A **staging** (practice) issuance for `mpms.aptcams.com` - the tick-box is on by default. This
+   is the one thing never done: a whole issuance needs a real TXT record. Then the real one.
+5. Optionally `users policy admins` (or `everyone`) once the site has enrolled its own
+   authenticator from `/account.html`.
+
+**Still true and still open:** no router forward exists; Tailscale (5443/5445, firewall-scoped to
+100.64.0.0/10) is how the site reaches the admin side today. Port 80 is Blue Iris's, which is why
+Dynu's API is the default proof rather than `--acme-http-urls`. The phone `phonex2` must re-pair
+(fingerprint changed 2026-12-18). Edge's green camera tiles cleared after a browser restart -
+not a code fault. **1,174 self-test checks**, all passing.
+
+**Testing without touching the live site:** scratch config via `OPENTRUEVIEW_CONFIG`, web app
+*published* (not `-o` built - that drops `wwwroot`) to a scratch folder. Never type real camera
+passwords; the site signs in to cameras itself.
+
 ## A trusted certificate, and a Remote access tab that explains port forwarding
 
 **Built 2026-12-21 on MPMS-CAM, not deployed.** The second of the two things that must exist before
