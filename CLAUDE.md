@@ -2,7 +2,8 @@
 
 ## Hand over, 2026-12-21 afternoon: the site is on the internet, and the Remote access tab acts
 
-**The install is `ebe386a`. The router forward is DONE and works**: pfSense, WAN TCP **5443** ->
+**The install is `1e9292b`** (~6s, 15/15, certificate `C9:D5:...:84:33` unchanged;
+`OpenTrueView.previous` holds `ebe386a`). **The router forward is DONE and works**: pfSense, WAN TCP **5443** ->
 `192.168.20.19:5443` (not 443 - **GOMPMS already owns the 443 forward on this network**). So the
 address is **`https://mpms.aptcams.com:5443`**, trusted certificate, password + authenticator code
 for everyone. The site confirmed it working from outside. Next, the site's: **one account per
@@ -11,6 +12,12 @@ sign-in. If a boss's office network only allows outgoing 443, the answer is an S
 machine that receives 443 (shared with GOMPMS) - not built, only if `:5443` is actually blocked.
 
 **Since the midday note below:**
+
+- **The live wall's footer paragraphs are behind an info icon** on the heading (`1e9292b`) - asked
+  for to tidy the page. The text is shorter and corrected: it still claimed an H.265 substream only
+  ever shows stills. "Not detecting" and "not recording" are explained too. Clips, Review, Health,
+  Machine and Settings still have footer text - offered, not asked for. Checked on a scratch site
+  with no cameras, then in the installed page.
 
 - **The sign-in page no longer shows the viewer/operator/admin legend** (`8195694`) - it named no
   account, but a page on the internet has no business describing what is behind it. Checked: the
