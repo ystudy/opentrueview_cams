@@ -32,6 +32,54 @@ fi
 # reads them, root administers them, nobody else needs either.
 install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$CONF_DIR" "$DATA_DIR" "$DATA_DIR/footage"
 
+# --- an install made by hand from the old guide ------------------------------------------
+# deploy/systemd/README.md had people copy the units into /etc/systemd/system, and a unit there
+# outranks the package's copy in /lib/systemd/system - so the old units, with their old
+# sandbox and old command lines, would silently stay in charge. Move them aside (kept, not
+# deleted) and carry over the one thing a person was told to edit in them: extra ReadWritePaths
+# for a footage disk. Found 2026-12-20 on the first site to upgrade a hand-made install.
+OLD_UNITS="$CONF_DIR/old-units"
+MIGRATED=0
+CLOCKS_WAS_ON=0
+[ -f /etc/systemd/system/opentrueview-clocks.timer ] && systemctl is-enabled -q opentrueview-clocks.timer 2>/dev/null && CLOCKS_WAS_ON=1
+for unit in opentrueview-web.service opentrueview-recorder.service \
+            opentrueview-clocks.service opentrueview-clocks.timer; do
+  f=/etc/systemd/system/$unit
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  install -d -m 0750 "$OLD_UNITS"
+  case "$unit" in
+    *.service)
+      extra=$(sed -n 's/^ReadWritePaths=//p' "$f" | tr ' ' '\n' \
+              | grep -vxE "$CONF_DIR|$DATA_DIR|" || true)
+      if [ -n "$extra" ]; then
+        mkdir -p "/etc/systemd/system/$unit.d"
+        { echo "[Service]"; echo "$extra" | sed 's/^/ReadWritePaths=/'; } \
+          > "/etc/systemd/system/$unit.d/storage-from-old-install.conf"
+      fi ;;
+  esac
+  mv "$f" "$OLD_UNITS/$unit"
+  MIGRATED=1
+  echo "  Moved the hand-installed $unit to $OLD_UNITS/ - the package's own copy is used now."
+done
+
+# The footage folder the config already names, if the service could not otherwise write it.
+# Best effort: read with grep because nothing else here can parse JSON, and skip anything odd.
+if [ -f "$CONF_DIR/opentrueview.json" ]; then
+  root=$(grep -o '"root"[[:space:]]*:[[:space:]]*"[^"]*"' "$CONF_DIR/opentrueview.json" 2>/dev/null \
+         | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+  case "$root" in
+    "$DATA_DIR"|"$DATA_DIR"/*|"") ;;
+    /*)
+      if [ -d "$root" ] && ! grep -rqsx "ReadWritePaths=$root" /etc/systemd/system/opentrueview-*.service.d/; then
+        for unit in opentrueview-web.service opentrueview-recorder.service; do
+          mkdir -p "/etc/systemd/system/$unit.d"
+          printf '[Service]\nReadWritePaths=%s\n' "$root" > "/etc/systemd/system/$unit.d/storage-from-config.conf"
+        done
+        echo "  Allowed the services to write the footage folder your settings name: $root"
+      fi ;;
+  esac
+fi
+
 # --- the services --------------------------------------------------------------------------
 systemctl daemon-reload >/dev/null 2>&1 || true
 
@@ -39,8 +87,15 @@ FIRST_INSTALL=1
 [ -n "$2" ] && FIRST_INSTALL=0
 
 systemctl enable opentrueview-web.service opentrueview-recorder.service >/dev/null 2>&1 || true
+if [ "$MIGRATED" = 1 ]; then
+  # The boot links still point at the moved files; reenable points them at the package's units.
+  systemctl reenable opentrueview-web.service opentrueview-recorder.service >/dev/null 2>&1 || true
+  [ "$CLOCKS_WAS_ON" = 1 ] && systemctl reenable --now opentrueview-clocks.timer >/dev/null 2>&1 || true
+fi
 if [ "$FIRST_INSTALL" = 1 ]; then
-  systemctl start opentrueview-web.service opentrueview-recorder.service || true
+  # restart, not start: on a machine that already ran Open True View by hand, start would leave
+  # the old programs running.
+  systemctl restart opentrueview-web.service opentrueview-recorder.service || true
 else
   systemctl try-restart opentrueview-web.service opentrueview-recorder.service || true
 fi
