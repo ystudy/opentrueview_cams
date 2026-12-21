@@ -90,8 +90,9 @@ Hikvision -> Reolink -> OFFICE 1, the right camera each time. **1,140 checks.**
 - ~~**Not deployed, and no `--camera-urls` on the live boot entry.**~~ Both done - see above. On this site:
   `--camera-urls "http://127.0.0.1:5088;https://100.110.195.64:5445"` and a firewall rule for 5445
   from 100.64.0.0/10, the same shape as 5443.
-- **Signing in to a camera through the built version has not been done** - the probe proved it,
-  this code was driven up to each camera's sign-in page. One sign-in per family after deploying.
+- ~~**Signing in to a camera through the built version has not been done**~~ - **done by the
+  site's owner over Tailscale on 2026-12-21**: signed in to several cameras through the camera
+  port, and after `d27b27e` switching between them showed the right camera every time.
 - **Hikvision's own live view (port 7681) is not carried.** Optional.
 - **Before any of this is port-forwarded to the internet:** a second sign-in factor and a real
   certificate. Today a password is the only thing between the internet and the admin side.
