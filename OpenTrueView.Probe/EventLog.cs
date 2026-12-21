@@ -244,6 +244,10 @@ public static class EventLog
     /// <summary>Who must give a code at sign-in, changed. A standing decision about the site.</summary>
     public const string SignInPolicyChanged = "sign-in-policy-changed";
 
+    /// <summary>A firewall rule added from the Remote access tab - a port opened on this machine,
+    /// which is exactly the kind of change somebody needs to find the author of later.</summary>
+    public const string FirewallChanged = "firewall-changed";
+
     public const string WebStarted = "web-started";
     public const string CertificateReplaced = "certificate-replaced";
 

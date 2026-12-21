@@ -702,16 +702,14 @@ This does not open any port. Whether anything from the internet can reach this s
         <h3>2. What to forward at your router</h3>
         <p class="hint">Each row is a port this web app is listening on. In your router's port-forwarding page,
           forward the outside port to this computer's address and the same port, TCP. Only forward what a row
-          says is ready.</p>
+          says is ready. Each row also says whether Windows Firewall lets it in, with a button where it does not.</p>
         <div id="raPorts"></div>
+        <div class="msgs" id="raListen" style="margin-top:.6rem"></div>
         <details style="margin-top:.6rem">
-          <summary>Change which ports the web app listens on</summary>
-          <p class="hint">A running server cannot move itself, so this is a command for an administrator
-            console on this computer, then restart the web app (or the computer). It is running with:</p>
+          <summary>From a console instead</summary>
+          <p class="hint">The same change by hand, from an administrator console, then restart the web app.
+            It is running with:</p>
           <pre class="mono" id="raArgs" style="white-space:pre-wrap"></pre>
-          <p class="hint">For example, to put the site on every address of this computer over HTTPS, add
-            <span class="mono">https://0.0.0.0:5443</span> to --urls. Keep the http loopback entry so this computer
-            still has its own way in.</p>
         </details>
       </div>
 
@@ -3602,7 +3600,76 @@ async function loadRemote() {
   renderRemote();
 }
 
+// What Windows Firewall does to one port, in words, with a button where something is missing.
+// Read by the server on every load, so a rule added by hand shows here as soon as it exists.
+function raFirewallLine(b, tailnet) {
+  const f = b.firewall;
+  if (!f) return b.firewallCommand
+    ? `<div class="mono" style="word-break:break-all">firewall: ${esc(b.firewallCommand)}</div>`
+    : (RA.canChange && !RA.firewallReadable ? '<div class="hint">Windows Firewall could not be read from here.</div>' : '');
+  const btn = `<button class="ghost" data-fw="${esc(b.url)}" style="margin-top:.3rem">Allow through the firewall</button>`;
+  if (f.blockedBy) return `<div>&#10007; Windows Firewall <b>blocks</b> it: rule "${esc(f.blockedBy)}". Remove or disable that rule in Windows Firewall first.</div>`;
+  if (f.open && f.fromAnywhere) return `<div>&#10003; Windows Firewall lets it in from anywhere${f.rules?.length ? ` (${esc(f.rules.join(', '))})` : ''}.</div>`;
+  if (f.open) return tailnet
+    ? `<div>&#10003; Windows Firewall lets it in from ${esc(f.from)}.</div>`
+    : `<div>&#9888; Windows Firewall only lets it in from ${esc(f.from)}, so a router forward from the internet will not get through.</div>${btn}`;
+  return `<div>&#9888; Windows Firewall does not let it in yet.</div>${btn}`;
+}
+
+function raListenPanel() {
+  if (!RA.canChange) { $('#raListen').innerHTML = ''; return; }
+  const parts = [];
+  if (!RA.lan) parts.push(raNote('warn', 'This computer has no local network address to listen on.'));
+  else {
+    parts.push(RA.addSite
+      ? raNote('warn', `<div style="display:block">The site does not listen on <b>${esc(RA.lan)}</b>, the address a router forward points at.<br>` +
+          `<button class="save" data-listen="site" style="margin-top:.35rem">Also listen on ${esc(RA.addSite)}</button>` +
+          `<span class="hint"> The web app restarts itself - pages are away for a few seconds. Recording is not affected.</span></div>`)
+      : raNote('ok', `The site listens on <b>${esc(RA.lan)}</b>, the address a router forward points at.`));
+    if (RA.addCamera) parts.push(raNote('', `<div style="display:block">Camera pages listen only over Tailscale and on this computer. ` +
+      `They are an administrator's tool for each camera's own settings, and camera makers' pages are the least trustworthy part of the system - keep them off the internet unless you need them there.<br>` +
+      `<button class="ghost" data-listen="camera" style="margin-top:.35rem">Also listen on ${esc(RA.addCamera)}</button></div>`));
+  }
+  $('#raListen').innerHTML = parts.join('');
+}
+
+// The web app restarts itself after a listen change; wait for it to answer again, then redraw.
+async function raWaitForRestart(note) {
+  $('#raListen').innerHTML = raNote('warn', esc(note) + ' Waiting for it to come back...');
+  await new Promise(r => setTimeout(r, 6000));
+  for (let i = 0; i < 30; i++) {
+    try { const r = await fetch('/api/remote-access', { cache: 'no-store' }); if (r.ok) { RA = await r.json(); renderRemote(); return; } } catch { }
+    await new Promise(r => setTimeout(r, 2000));
+  }
+  $('#raListen').innerHTML = raNote('bad', 'The web app has not answered for a minute. Reload this page; if it still does not load, restart the computer.');
+}
+
+document.addEventListener('click', async e => {
+  const fw = e.target.closest?.('[data-fw]');
+  const ls = e.target.closest?.('[data-listen]');
+  if (!fw && !ls) return;
+  const btn = fw || ls;
+  btn.disabled = true;
+  if (fw) {
+    const r = await fetch('/api/remote-access/firewall', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: fw.dataset.fw }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { alert((d.errors || ['Not changed.']).join(' ')); btn.disabled = false; return; }
+    loadRemote();
+    return;
+  }
+  const kind = ls.dataset.listen;
+  if (!confirm(kind === 'camera'
+      ? 'Make the camera pages answer on the local network address too? Forward them at the router only if you mean to reach camera settings from the internet. The web app restarts.'
+      : 'Make the site answer on the local network address too, so a router forward can reach it? The web app restarts; recording is not affected.')) { btn.disabled = false; return; }
+  const r = await fetch('/api/remote-access/listen', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { $('#raListen').innerHTML = raNote('bad', esc((d.errors || ['Not changed.']).join(' '))); return; }
+  if (d.restarting) raWaitForRestart(`Added ${d.added}. ${d.message}`);
+  else $('#raListen').innerHTML = raNote('warn', esc(`Added ${d.added} to the start-up entry. ${d.message}`));
+});
+
 function lanAddress() {
+  if (RA.lan) return RA.lan;   // the server's choice - the same one the listen button uses
   const a = (RA.addresses || []).find(x => x.scope === 'private' && /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(x.address));
   return a ? a.address : (RA.addresses?.[0]?.address || 'this computer');
 }
@@ -3636,15 +3703,19 @@ function renderRemote() {
         : 'Ready: authenticator codes are required and the certificate is trusted.';
       ready = missing.length ? 'no' : 'yes';
     }
+    const tailnet = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(b.host || '');
     const rule = b.loopbackOnly ? '' :
-      `<div class="mono" style="margin-top:.35rem">router: outside port ${b.port} &rarr; ${esc(lan)}:${b.port} (TCP)</div>` +
-      `<div class="mono" style="word-break:break-all">firewall (administrator PowerShell): New-NetFirewallRule -DisplayName "OpenTrueView ${esc(b.kind)} ${b.port} (internet)" -Direction Inbound -Protocol TCP -LocalPort ${b.port} -Action Allow -Profile Any</div>`;
+      (tailnet ? `<div class="hint" style="margin-top:.35rem">Tailscale address - reached over the VPN, never through a router forward.</div>`
+               : `<div class="mono" style="margin-top:.35rem">router: outside port ${b.port} &rarr; ${esc(lan)}:${b.port} (TCP)</div>`) +
+      raFirewallLine(b, tailnet);
     // One block inside the box: .msg lays its children out in a row, which put the router and
     // firewall lines in cramped columns beside the verdict.
     return raNote(ready === 'yes' ? 'ok' : 'warn',
       `<div style="display:block;min-width:0"><b>${esc(b.url)}</b> &nbsp; ${esc(KIND[b.kind] || b.kind)}` +
       `<br>${esc(verdict)}${rule}</div>`);
   }).join('');
+
+  raListenPanel();
 
   const forwardable = (RA.bindings || []).filter(b => !b.loopbackOnly && b.kind !== 'acme');
   const where = name || 'YOUR-PUBLIC-ADDRESS';

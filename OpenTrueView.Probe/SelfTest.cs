@@ -9967,6 +9967,66 @@ public static class SelfTest
         Check("certificate: after every nameserver answers there is still a margin before Let's Encrypt is asked",
             DnsTxt.Margin >= TimeSpan.FromSeconds(10));
 
+        // The Remote access tab reads the firewall instead of printing a command under every port.
+        // This site's own rules, as they stood on 2026-12-21.
+        const int pub = 4, priv = 2;
+        FirewallRule[] rules =
+        [
+            new("OpenTrueView site 5443 (Tailscale)", true, true, true, FirewallRules.Tcp, "5443", "*", "100.64.0.0/255.192.0.0", FirewallRules.AllProfiles),
+            new("OpenTrueView site 5443 (router forward)", true, true, true, FirewallRules.Tcp, "5443", "192.168.20.19", "*", FirewallRules.AllProfiles),
+            new("OpenTrueView camera pages 5445 (Tailscale)", true, true, true, FirewallRules.Tcp, "5445", "*", "100.64.0.0/255.192.0.0", FirewallRules.AllProfiles),
+            new("old and switched off", false, true, true, FirewallRules.Tcp, "5446", "*", "*", FirewallRules.AllProfiles),
+            new("only on a domain network", true, true, true, FirewallRules.Tcp, "5447", "*", "*", 1),
+            new("a range", true, true, true, FirewallRules.Tcp, "5000-5500", "192.168.20.0/24", "*", FirewallRules.AllProfiles),
+        ];
+        var lanSite = FirewallRules.Judge(rules, 5443, "192.168.20.19", pub | priv);
+        var tsCams = FirewallRules.Judge(rules, 5445, "100.110.195.64", pub | priv);
+        var lanCams = FirewallRules.Judge(rules.Where(r => !r.Name.StartsWith("a range")), 5445, "192.168.20.19", pub | priv);
+        Check("remote access: the site on the local address is let in from anywhere, as a forward needs",
+            lanSite is { Open: true, FromAnywhere: true } && lanSite.Rules.Contains("OpenTrueView site 5443 (router forward)"), string.Join(",", lanSite.Rules));
+        Check("remote access: a Tailscale-only rule is open, and says it is not from anywhere",
+            tsCams is { Open: true, FromAnywhere: false } && tsCams.From == "100.64.0.0/255.192.0.0", tsCams.From);
+        Check("remote access: camera pages on the local address are let in only from Tailscale - a forward would not get through, so the button is offered",
+            lanCams is { Open: true, FromAnywhere: false } && lanCams.From == "100.64.0.0/255.192.0.0", lanCams.From);
+        Check("remote access: a port no rule mentions is not let in at all",
+            FirewallRules.Judge(rules, 6000, "192.168.20.19", pub | priv) is { Open: false, BlockedBy: null });
+        Check("remote access: a disabled rule, or one for a profile not in force, lets nothing in",
+            !FirewallRules.Judge(rules, 5446, "10.0.0.9", pub).Open && !FirewallRules.Judge(rules, 5447, "10.0.0.9", pub | priv).Open);
+        Check("remote access: port ranges and subnets in a rule are honoured",
+            FirewallRules.Judge(rules, 5300, "192.168.20.19", pub).Open && !FirewallRules.Judge(rules, 5300, "192.168.30.5", pub).Open);
+        Check("remote access: a block rule wins over an allow, as it does in Windows Firewall",
+            FirewallRules.Judge(rules.Append(new("deny it", true, true, false, FirewallRules.Tcp, "5443", "*", "*", FirewallRules.AllProfiles)), 5443, "192.168.20.19", pub)
+                is { Open: false, BlockedBy: "deny it" });
+        Check("remote access: with the firewall off for every profile, nothing needs allowing",
+            FirewallRules.Judge([], 5443, "192.168.20.19", pub, firewallOn: false) is { Open: true, FromAnywhere: true });
+        FirewallRule[] others =
+        [
+            new("AnyDesk", true, true, true, FirewallRules.Tcp, "*", "*", "*", FirewallRules.AllProfiles, Program: @"C:\Program Files (x86)\AnyDesk\AnyDesk.exe"),
+            new("Some service", true, true, true, 256, "*", "*", "*", FirewallRules.AllProfiles, Service: "SomeSvc"),
+            new("A Store app", true, true, true, 256, "*", "*", "*", FirewallRules.AllProfiles, Package: "S-1-15-2-1"),
+            new("Microsoft Store", true, true, true, 256, "", "*", "*", 7, Owner: "S-1-5-21-1810292657-1622978294-615905392-1001"),
+            new("ours", true, true, true, FirewallRules.Tcp, "*", "*", "*", FirewallRules.AllProfiles, Program: @"C:\Program Files\OpenTrueView\OpenTrueView.Web.exe"),
+        ];
+        Check("remote access: rules for another program, a service or a Store app do not let this one in",
+            !FirewallRules.Judge(others.Take(4), 5443, "192.168.20.19", pub, program: @"C:\Program Files\OpenTrueView\OpenTrueView.Web.exe").Open);
+        Check("remote access: a rule for this very program does",
+            FirewallRules.Judge(others, 5443, "192.168.20.19", pub, program: @"c:\program files\opentrueview\OPENTRUEVIEW.WEB.EXE").Rules.SequenceEqual(["ours"]));
+        Check("remote access: a wildcard binding counts only rules for every local address",
+            !FirewallRules.Judge(rules, 5443, "0.0.0.0", pub).FromAnywhere && FirewallRules.Judge(rules, 5443, "0.0.0.0", pub).Open);
+
+        // Which address the listen button adds - and that it adds nothing already there.
+        Check("remote access: the site gets the local address on the port it already uses over HTTPS",
+            WebSelfChange.AddressToAdd(["http://127.0.0.1:5087", "https://100.110.195.64:5443"], "192.168.20.19", 5443) == "https://192.168.20.19:5443");
+        Check("remote access: nothing is added when it already listens there, or on every address",
+            WebSelfChange.AddressToAdd(["http://127.0.0.1:5087", "https://192.168.20.19:5443"], "192.168.20.19", 5443) is null
+            && WebSelfChange.AddressToAdd(["https://0.0.0.0:5443"], "192.168.20.19", 5443) is null);
+        Check("remote access: a loopback-only site gets HTTPS on the usual port, never plain HTTP off loopback",
+            WebSelfChange.AddressToAdd(["http://127.0.0.1:5087"], "192.168.20.19", 5443) == "https://192.168.20.19:5443");
+        var script = WebSelfChange.RestartScript("OpenTrueView web");
+        Check("remote access: the restart helper ends and starts the web task, then removes itself, with no console-only command",
+            script.Contains("/end /tn \"OpenTrueView web\"") && script.Contains("/run /tn \"OpenTrueView web\"")
+            && script.Contains($"/delete /tn \"{WebSelfChange.RestartTask}\"") && !script.Contains("timeout "));
+
         // Dynu refuses a chunked body as "Invalid." - measured - so the length must be known before sending.
         using (var content = DynuDns.Body(rec))
             Check("certificate: what is sent to Dynu has its length known up front, so it is never sent chunked",

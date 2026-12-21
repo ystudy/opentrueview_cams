@@ -1759,15 +1759,35 @@ app.MapGet("/api/webserver", (OpenTrueView.Web.UserDirectory directory, string? 
 /// </summary>
 app.MapGet("/api/remote-access", (OpenTrueView.Web.UserDirectory directory) =>
 {
-    object Binding(string url, string kind) => new
+    // Read once per request: what the firewall does to each binding, so the page shows a tick or
+    // a button instead of a PowerShell command under every port whether or not it was done.
+    var fw = OperatingSystem.IsWindows() ? FirewallRules.Read() : null;
+    var lan = RemoteAccessLan();
+
+    object Binding(string url, string kind)
     {
-        url,
-        kind,
-        port = WebServerInfo.PortOf(url),
-        scheme = url.Split("://")[0].ToLowerInvariant(),
-        loopbackOnly = WebExposure.IsLoopback(url),
-        host = OpenTrueView.Probe.CameraPage.Parts(url)?.Host
-    };
+        var host = OpenTrueView.Probe.CameraPage.Parts(url)?.Host ?? "";
+        var port = WebServerInfo.PortOf(url);
+        var loopback = WebExposure.IsLoopback(url);
+        var verdict = loopback || port is null || fw is not { } f ? null
+            : FirewallRules.Judge(f.Rules, port.Value, host, f.CurrentProfiles, f.On, Environment.ProcessPath);
+        return new
+        {
+            url,
+            kind,
+            port,
+            scheme = url.Split("://")[0].ToLowerInvariant(),
+            loopbackOnly = loopback,
+            host,
+            firewall = verdict is null ? null : new
+            {
+                verdict.Open, verdict.FromAnywhere, verdict.From, verdict.BlockedBy, verdict.Rules
+            },
+            // Only off Windows, where the page cannot act and still has to hand over a command.
+            firewallCommand = OperatingSystem.IsWindows() || loopback || port is null ? null
+                : HostFirewall.AllowCommand(port.Value, "tcp", "0.0.0.0/0", name: $"OpenTrueView {kind} {port}")
+        };
+    }
 
     return Results.Ok(new
     {
@@ -1785,8 +1805,73 @@ app.MapGet("/api/remote-access", (OpenTrueView.Web.UserDirectory directory) =>
             apiOn.Length > 0 ? $"--api-urls \"{string.Join(';', apiOn)}\"" : null,
             cameraOn.Length > 0 ? $"--camera-urls \"{string.Join(';', cameraOn)}\"" : null,
             acmeOn.Length > 0 ? $"--acme-http-urls \"{string.Join(';', acmeOn)}\"" : null
-        }.Where(x => x is not null))
+        }.Where(x => x is not null)),
+        lan,
+        firewallReadable = fw is not null,
+        canChange = OperatingSystem.IsWindows(),
+        // What "listen on the local network" would add for each kind, or null when it already does.
+        addSite = lan is null ? null : WebSelfChange.AddressToAdd(siteOn, lan, 5443),
+        addCamera = lan is null || cameraOn.Length == 0 ? null : WebSelfChange.AddressToAdd(cameraOn, lan, 5445)
     });
+}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+
+/// Lets one of this app's own ports in through Windows Firewall, from anywhere - the button
+/// beside a port on the Remote access tab. Only a port this app is listening on, on the address it
+/// listens on: the page cannot be used to open an arbitrary port on this machine.
+app.MapPost("/api/remote-access/firewall", (HttpContext http, RemoteAccessFirewallRequest body) =>
+{
+    if (!OperatingSystem.IsWindows())
+        return Results.BadRequest(new { errors = new[] { "Only Windows Firewall can be changed from here; the page shows the command for this firewall." } });
+
+    var mine = siteOn.Select(u => (u, "site")).Concat(apiOn.Select(u => (u, "api"))).Concat(cameraOn.Select(u => (u, "camera")))
+        .FirstOrDefault(b => string.Equals(b.u, body.Url, StringComparison.OrdinalIgnoreCase));
+    if (mine.u is null || WebExposure.IsLoopback(mine.u) || WebServerInfo.PortOf(mine.u) is not { } port)
+        return Results.BadRequest(new { errors = new[] { "That is not a port this web app listens on off this computer." } });
+
+    var host = OpenTrueView.Probe.CameraPage.Parts(mine.u)?.Host ?? "";
+    var label = FirewallRules.IsWildcard(host) ? "every address" : host;
+    var (done, message) = FirewallRules.AllowInbound($"OpenTrueView {mine.Item2} {port} ({label})", port, host);
+    if (!done) return Results.BadRequest(new { errors = new[] { message } });
+
+    EventLog.Write(EventLog.FirewallChanged, OpenTrueView.Web.Auth.ActorOf(http), $"{port}",
+        $"TCP {port} allowed in from anywhere to {label} - from the Remote access tab");
+    return Results.Ok(new { message });
+}).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
+
+/// Makes the site, or the camera pages, also listen on this computer's local network address -
+/// what a router forward points at - by rewriting the web app's start-up entry and restarting it.
+/// The new bindings go through the same refusals as 'autostart --web --install', and nothing is
+/// written unless they pass and the entry is the one this process was started from.
+app.MapPost("/api/remote-access/listen", (HttpContext http, OpenTrueView.Web.UserDirectory directory, RemoteAccessListenRequest body) =>
+{
+    if (!OperatingSystem.IsWindows())
+        return Results.BadRequest(new { errors = new[] { "Only a Windows start-up entry can be changed from here; the page shows the command." } });
+    if (RemoteAccessLan() is not { } lan)
+        return Results.BadRequest(new { errors = new[] { "This computer has no local network address to listen on." } });
+
+    var camera = string.Equals(body.Kind, "camera", StringComparison.OrdinalIgnoreCase);
+    var add = camera ? (cameraOn.Length == 0 ? null : WebSelfChange.AddressToAdd(cameraOn, lan, 5445))
+                     : WebSelfChange.AddressToAdd(siteOn, lan, 5443);
+    if (add is null) return Results.BadRequest(new { errors = new[] { $"It already listens on {lan}." } });
+
+    var site = camera ? siteOn : siteOn.Append(add).ToArray();
+    var cams = camera ? cameraOn.Append(add).ToArray() : cameraOn;
+    var (arguments, refusals) = Autostart.WebArguments(site, apiOn, directory.Current, cams, acmeOn);
+    if (refusals.Count > 0) return Results.BadRequest(new { errors = refusals });
+
+    var entry = Autostart.Report(Autostart.Role.Web);
+    var folder = Path.GetDirectoryName(OpenTrueViewConfig.ResolvePath()) ?? ".";
+    if (!entry.Installed || entry.Command is not { } command || !command.Contains(Environment.ProcessPath ?? "?", StringComparison.OrdinalIgnoreCase))
+        return Results.BadRequest(new { errors = new[] { "This web app was not started by its start-up entry, so changing that entry would not change this app. Use the console command shown below instead." } });
+
+    var (installed, message) = Autostart.Install(!entry.AtBoot, Autostart.Role.Web.WithArguments(arguments));
+    if (!installed) return Results.BadRequest(new { errors = new[] { message } });
+
+    EventLog.Write(EventLog.AutostartChanged, OpenTrueView.Web.Auth.ActorOf(http), "web",
+        $"now also listens on {add} - from the Remote access tab");
+
+    var (restarting, restartMessage) = WebSelfChange.ScheduleRestart(Autostart.Report(Autostart.Role.Web), folder);
+    return Results.Ok(new { added = add, restarting, message = restartMessage });
 }).RequireAuthorization(OpenTrueView.Web.Auth.Admin);
 
 /// The one check that sends anything anywhere: asks a STUN server what this site looks like from
@@ -3133,6 +3218,18 @@ EventLog.Write(EventLog.WebStarted, Actor.System, string.Join(", ", listenOn),
             : "loopback only");
 
 app.Run();
+
+// This computer's address on the local network, the one a router forward points at: the first
+// private IPv4 address, never loopback or a Tailscale/CGNAT one.
+static string? RemoteAccessLan() =>
+    WebServerInfo.Addresses()
+        .Where(a => !a.Loopback && System.Net.IPAddress.TryParse(a.Address, out var ip)
+                    && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        .Select(a => a.Address)
+        .FirstOrDefault(a => a.StartsWith("192.168.") || a.StartsWith("10.")
+                             || (a.StartsWith("172.") && int.TryParse(a.Split('.')[1], out var b) && b is >= 16 and <= 31));
+
+
 return 0;
 
 // The port-80 listener answers Let's Encrypt and nothing else, so plain HTTP is its point - but it
@@ -3345,3 +3442,7 @@ record DdnsUpdate(string? Hostname, string? Username, string? Password, string? 
 /// fleet reaches for when its camera passwords are bound to an account, not the plain answer.
 /// </summary>
 record AutostartRequest(bool AtLogon, string? Role);
+
+record RemoteAccessFirewallRequest(string Url);
+
+record RemoteAccessListenRequest(string Kind);
